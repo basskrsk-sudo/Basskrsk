@@ -1457,6 +1457,12 @@ async function processUpdate(update) {
     await replyNewProduct(msg.chat.id, newProductBroadcast.startBroadcast(msg.chat.id));
     return;
   }
+  if (msg.chat.type === 'private' && /^\/clubmax(?:@\w+)?(?:\s|$)/i.test(text)) {
+    const club=require('./routes-partner-club');
+    const result=await require('./partner-club-max').control(text,()=>club.isClubModerator(msg.chat.id));
+    await replyToChat(msg.chat.id,result.message);
+    return;
+  }
   if (msg.chat.type === 'private') {
     const create = text.match(/^\/clubpost(?:@\w+)?(?:\s+([\s\S]+))?$/i);
     if (create) {

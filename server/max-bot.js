@@ -200,6 +200,27 @@ async function sendMaxMessage(chatId, text, attachments) {
   }
 }
 
+// Partner Club uses confirmed MAX message IDs, not the generic bot reply shape.
+async function getClubMaxChat(chatId) {
+  return maxApi('/chats/'+encodeURIComponent(String(chatId)));
+}
+async function postClubMaxMessage(chatId, html) {
+  try {
+    const response=await maxApi('/messages?chat_id='+encodeURIComponent(String(chatId)),{
+      method:'POST',body:JSON.stringify({text:html,format:'html'}),
+    });
+    const message=response?.message;
+    if(message?.body?.mid && message.recipient?.chat_type==='chat' &&
+      String(message.recipient.chat_id)===String(chatId))
+      return {state:'sent',mid:String(message.body.mid)};
+    return {state:'uncertain'};
+  } catch(error) {
+    // A timeout, broken connection or 5xx may hide an accepted message.
+    const code=error.statusCode;
+    return {state:code>=400&&code<500&&code!==408?'failed':'uncertain'};
+  }
+}
+
 async function answerMaxCallback(callbackId, text = '✅ Действие принято', removeButtons = false) {
   if (!callbackId) return { ok: false, skipped: true };
   try {
@@ -532,6 +553,13 @@ async function processUpdate(update) {
   const contactType=update.message.recipient && update.message.recipient.chat_type;
   const ownPrivate=!!chatId && !!senderId && (!contactType ||
     contactType==='dialog' || contactType==='private');
+  // Group IDs are only disclosed within the group itself; this does not bind it.
+  if (contactType==='chat' && /^\/chatid$/i.test(cleaned)) {
+    const id=String(chatId??'');
+    if (/^-?\d{1,19}$/.test(id) && (typeof chatId!=='number'||Number.isSafeInteger(chatId)))
+      await sendMaxMessage(chatId,'🐾 ID этой группы MAX: '+id+'\nСкопируйте число для подключения клуба через личный Telegram.');
+    return;
+  }
   if (/^\/support(?:\s|$)/i.test(cleaned)) {
     if (!ownPrivate) {
       await sendMaxMessage(chatId,'Обратитесь в поддержку в личном чате с ботом MAX.');
@@ -646,5 +674,5 @@ module.exports = {
   phoneFromVcard,
   processUpdate,
   answerMaxCallback,
-  sendMaxMessage,
+  sendMaxMessage, getClubMaxChat, postClubMaxMessage,
 };
