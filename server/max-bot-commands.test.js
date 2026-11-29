@@ -87,6 +87,17 @@ test('/app sends an open_app button to any private MAX user, no staff role requi
     assert.match(call.body.text,/каталог и рабочие кабинеты/i);
   }
 });
+test('MAX /chatid shows a group ID only in that group',async()=>{
+  const calls=await recordMax(async()=>{
+    const update=updateMessage('-70012345','/chatid');
+    update.message.recipient.chat_type='chat';
+    await bot.processUpdate(update);
+    await bot.processUpdate(updateMessage('88002','/chatid'));
+  });
+  assert.equal(calls.length,1);
+  assert.match(calls[0].body.text,/-70012345/);
+  assert.match(calls[0].url,/chat_id=-70012345/);
+});
 test('start without token, /help, /commands and /menu return usable help',async()=>{
   const calls=await recordMax(async()=>{
     for(const cmd of ['/start','/help','/commands','/menu','команды']){

@@ -12,6 +12,7 @@ const { safeMarkdownHtml, htmlFromTelegramEntities } = require('./telegram-forma
 const { SALE_ENDINGS, saleEndingAt } = require('./partner-club-sale-endings');
 const { saleMessage, saleMessageHtml, withSaleEnding } = require('./partner-club-sale-format');
 const clubPhotos = require('./partner-club-photo-posts');
+const clubMax = require('./partner-club-max');
 
 const FLAGS=['sales','record_check','record_day','first_sale','daily','weekly','milestones','new_points','tips','new_products','top_products_week','top_products_all'];
 const DEFAULTS=Object.freeze({sales:true,record_check:true,record_day:true,first_sale:true,daily:true,weekly:true,milestones:true,new_points:true,tips:false,new_products:false,top_products_week:true,top_products_all:false,sales_mode:'all',hourly_limit:5,include_groomer_names:false,enabled:false,chat_id:null});
@@ -506,9 +507,19 @@ async function handleClubCallback(chatId,data){
    db.prepare("UPDATE partner_club_reviews SET state='pending' WHERE event_id=? AND state='sending'").run(id);
    return {ok:false,message:'Telegram не подтвердил публикацию. Попробуйте ещё раз.'};
  }
- db.prepare("UPDATE partner_club_reviews SET state='sent' WHERE event_id=?").run(id);
- db.prepare("INSERT OR IGNORE INTO partner_club_delivery_log(event_id) VALUES(?)").run(id);
+ // Telegram is already confirmed. Persist its success and the MAX job together.
+ // MAX failure must never turn a successful Telegram draft into a retryable one.
+ const maxJob=withImmediateTransaction(()=>{
+   db.prepare("UPDATE partner_club_reviews SET state='sent' WHERE event_id=?").run(id);
+   db.prepare("INSERT OR IGNORE INTO partner_club_delivery_log(event_id) VALUES(?)").run(id);
+   return clubMax.queue(id,message,photos.length);
+ });
  cancelClubInput(chatId);
+ if(maxJob==='photos')return {ok:true,message:'✅ Telegram: опубликовано. MAX: посты с фото пока отправляются только в Telegram.'};
+ if(maxJob==='queued'){
+   const max=await clubMax.deliver(id);
+   return {ok:true,message:'✅ Telegram: опубликовано.\n'+max.message};
+ }
  return {ok:true,message:'✅ Опубликовано в группе.'};
 }
 async function handleClubEdit(chatId,text,entities=[]){
