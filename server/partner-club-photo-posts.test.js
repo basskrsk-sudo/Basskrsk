@@ -199,3 +199,32 @@ test('manual photo post can be edited while keeping its gallery and review butto
    /<b>Изменённый текст с фотографией<\/b>/);
  assert.ok(buttons().includes('club:send:'+id));
 });
+
+test('publication button shows configured destinations and changes when photos are attached or removed',async()=>{
+ const config=db.prepare('SELECT chat_id,title FROM partner_club_max_config WHERE id=1').get();
+ const label=id=>{
+  const preview=sent.filter(m=>m.chat===ADMIN&&m.options?.reply_markup).at(-1);
+  const row=preview.options.reply_markup.inline_keyboard.find(r=>r.some(b=>b.callback_data==='club:send:'+id));
+  assert.equal(row.length,1,'publication label must use the entire keyboard row');
+  return row[0].text;
+ };
+ try{
+  db.prepare('DELETE FROM partner_club_max_config WHERE id=1').run();
+  assert.equal(club.startClubPost(ADMIN).ok,true);
+  assert.equal((await club.handleClubPostInput(ADMIN,'Проверка подписи')).ok,true);
+  const id=latest();
+  assert.equal(label(id),'✅ Опубликовать в Telegram');
+  db.prepare('INSERT INTO partner_club_max_config(id,chat_id,title) VALUES(1,?,?)').run('-700001','MAX');
+  assert.equal((await club.sendClubReviewPreview(ADMIN,id)).ok,true);
+  assert.equal(label(id),'✅ Опубликовать в TG и MAX');
+  assert.equal((await club.handleClubPhotoCallback(ADMIN,'club:addphoto:'+id)).ok,true);
+  await club.handleClubPhotoMessage({chat:{id:ADMIN,type:'private'},photo:[{file_id:fid(22)}]});
+  assert.equal((await club.handleClubPhotoCallback(ADMIN,'club:photosdone')).ok,true);
+  assert.equal(label(id),'✅ Опубликовать в Telegram');
+  assert.equal((await club.handleClubPhotoCallback(ADMIN,'club:clearphotos:'+id)).ok,true);
+  assert.equal(label(id),'✅ Опубликовать в TG и MAX');
+ }finally{
+  db.prepare('DELETE FROM partner_club_max_config WHERE id=1').run();
+  if(config)db.prepare('INSERT INTO partner_club_max_config(id,chat_id,title) VALUES(1,?,?)').run(config.chat_id,config.title);
+ }
+});
