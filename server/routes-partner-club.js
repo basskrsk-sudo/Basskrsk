@@ -326,7 +326,7 @@ function registerPartnerClubRoutes(router){
      return sendJson(res,502,{error:'Черновик не доставлен модератору. Проверьте личный Telegram и повторите попытку.'});
    }
    db.prepare("INSERT INTO partner_club_reviews(event_id,state,reviewer_chat_id,requested_at) VALUES(?,'pending',?,CURRENT_TIMESTAMP)").run(id,reviewer);
-   sendJson(res,200,{ok:true,id,message:'Черновик отправлен в ваш личный Telegram. В группе он появится только после нажатия «Отправить в группу».',published:false});
+   sendJson(res,200,{ok:true,id,message:'Черновик отправлен в ваш личный Telegram. Публикация начнётся только после нажатия кнопки «Опубликовать…».',published:false});
  });
  router.post('/api/admin/partner-club/preview',(req,res,ctx)=>{if(!auth(req,res,ctx))return;const msg=preview(String(ctx.body?.type||'sales'),ctx.body?.data);if(!msg)return sendJson(res,400,{error:'Неизвестный тип'});sendJson(res,200,{message:msg,delivered:false});});
  router.get('/api/admin/partner-club/analytics',(req,res,ctx)=>{if(!auth(req,res,ctx))return;const p=ctx.query.period||'yesterday';if(!['today','yesterday','week'].includes(p))return sendJson(res,400,{error:'Недопустимый период'});sendJson(res,200,analytics(p));});
@@ -393,13 +393,19 @@ function reviewerForClub(){
  return r&&r.role==='super'&&r.active&&r.telegram_chat_id?String(r.telegram_chat_id):null;
 }
 function isClubModerator(chatId){return !!chatId&&String(chatId)===reviewerForClub();}
+function clubPublishLabel(hasPhotos=false){
+ // Photos still travel only to Telegram; do not promise delivery to MAX.
+ return !hasPhotos && clubMax.configured()
+   ? '✅ Опубликовать в TG и MAX'
+   : '✅ Опубликовать в Telegram';
+}
 function reviewButtons(id, canChangeGreeting=false, manual=false, hasPhotos=false){
  return {inline_keyboard:[
    ...(canChangeGreeting ? [[{text:'🔄 Другое поздравление',callback_data:'club:reroll:'+id}]] : []),
    ...(manual ? [[{text:'📷 Добавить фотографии',callback_data:'club:addphoto:'+id},
      ...(hasPhotos ? [{text:'🗑 Убрать фотографии',callback_data:'club:clearphotos:'+id}] : [])]] : []),
-   [{text:'✅ Отправить в группу',callback_data:'club:send:'+id},
-    {text:'✏️ Скорректировать',callback_data:'club:edit:'+id}],
+   [{text:clubPublishLabel(hasPhotos),callback_data:'club:send:'+id}],
+   [{text:'✏️ Скорректировать',callback_data:'club:edit:'+id}],
    [{text:'🚫 Отклонить',callback_data:'club:reject:'+id}]
  ]};
 }
@@ -611,7 +617,7 @@ async function handleClubPostInput(chatId,text,entities=[]){
  }
  db.prepare("INSERT INTO partner_club_reviews(event_id,state,reviewer_chat_id,requested_at) VALUES(?,'pending',?,CURRENT_TIMESTAMP)").run(id,String(chatId));
  cancelClubInput(chatId);
- return {ok:true,message:'✅ Черновик #'+id+' готов. Для публикации нажмите «Отправить в группу» под предпросмотром.'};
+ return {ok:true,message:'✅ Черновик #'+id+' готов. Для публикации нажмите кнопку «Опубликовать…» под предпросмотром.'};
 }
 // Photos can arrive in a standalone Telegram message or as a media group.
 // During a group album, only the first photo gets a response to avoid floods.
