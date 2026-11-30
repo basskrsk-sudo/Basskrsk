@@ -19,6 +19,8 @@ const { correlateBackupWithHealth, describeBackupStall } = require('./backup-loa
 const {snapshotSlowSqlite,selectSqliteOperation}=require('./sqlite-runtime-diagnostics');
 const {createBoundedProbe,readSqliteHealth,readCheckoutHealth,HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
 const {createCheckoutHealthProbe}=require('./checkout-health');
+const {maintenanceGate}=require('./maintenance-gate');
+const {createIoAlertTracker,createDelayedSampler,IO_CONFIRM_INTERVAL_MS,HEALTH_STARTUP_DELAY_MS}=require('./health-io-alerts');
 const checkoutHealthProbe=createCheckoutHealthProbe({
   run:()=>readCheckoutHealth(db.DB_PATH),
   isPaymentConfigured:()=>require('./yookassa').isConfigured(),
@@ -72,6 +74,7 @@ let sampleInFlight = null;
 let healthFileCounter = 0;
 let lastSample = null;
 let previousSampleAt = BOOTED_AT;
+let expectedSampleIntervalMs=SAMPLE_INTERVAL_MS;
 let previousCpuUsage = process.cpuUsage();
 let lastTemporaryStorageProbe = null;
 let lastTemporaryStorageProbeAt = 0;
@@ -86,9 +89,11 @@ const boundedCpuThrottle=createBoundedProbe(()=>sampleCpuThrottling());
 // a 100ms sampling resolution instead of a continuous 20ms timer.
 const loopHistogram = monitorEventLoopDelay({resolution:100});
 let loopState={slowSamples:0,healthySamples:0,warning:false};
-let watcher = null;
+const sampler=createDelayedSampler({sample,intervalMs:SAMPLE_INTERVAL_MS,
+  onError:e=>console.warn('[health] sample failed:',e.code||'unknown')});
 const lastAlerts = new Map();
 const states = new Map();
+const ioAlerts=createIoAlertTracker({record:appendEvent,notify:alert});
 
 // Historical site_health_* tables in existing installations are deliberately
 // left untouched. Monitoring no longer reads, creates or updates them.
@@ -162,16 +167,19 @@ function shouldProbeDatabase(nowMs,lastAt,lastStatus,urgent=false) {
   const interval=urgent||lastStatus!=='ok'?SAMPLE_INTERVAL_MS:DATABASE_PROBE_INTERVAL_MS;
   return !lastAt || nowMs<lastAt || nowMs-lastAt>=interval;
 }
-async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase=false,urgentStorage=false} = {}) {
+async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase=false,urgentStorage=false,
+  confirmDatabase=false,confirmStorage=false} = {}) {
   const now = Date.now();
   if (!force && currentHealth && now - lastHealthAt < HEALTH_CACHE_MS) return currentHealth;
   if (healthInFlight) return healthInFlight;
   healthInFlight = (async () => {
     const started = performance.now();
     const sqliteCached=reuseDatabase && !!lastDatabaseProbe &&
+      !(confirmDatabase&&now-lastDatabaseProbeAt>=IO_CONFIRM_INTERVAL_MS) &&
       !shouldProbeDatabase(now,lastDatabaseProbeAt,lastDatabaseProbe.database,urgentStorage);
-    const cached = reuseStorage && !!lastPersistentStorageProbe && !shouldProbePersistentStorage(
-      now,lastPersistentStorageProbeAt,lastPersistentStorageProbe.storage,
+    const cached = reuseStorage && !!lastPersistentStorageProbe &&
+      !(confirmStorage&&now-lastPersistentStorageProbeAt>=IO_CONFIRM_INTERVAL_MS) &&
+      !shouldProbePersistentStorage(now,lastPersistentStorageProbeAt,lastPersistentStorageProbe.storage,
       urgentStorage || lastDatabaseProbe?.database==='error' || lastPersistentStorageProbe.durationMs>=1500);
     // Parallel independent, bounded probes. The worker performs a real read
     // of SQLite, never a synchronous query on the checkout event loop.
@@ -198,11 +206,13 @@ async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase=f
       probe_ms: Math.round(performance.now() - started),
       probe_sqlite_ms: sqliteMs,
       sqlite_probe_cached:sqliteCached,
+      sqlite_probe_at_ms:lastDatabaseProbeAt,
       sqlite_probe_timed_out:lastDatabaseProbe.timedOut===true,
       sqlite_probe_age_ms:Math.max(0,Date.now()-lastDatabaseProbeAt),
       // Cached timing is unknown: never represent a stale measurement as 0.
       probe_storage_ms: cached ? null : disk.durationMs,
       storage_probe_cached: cached,
+      storage_probe_at_ms:lastPersistentStorageProbeAt,
       storage_probe_timed_out:disk.timedOut===true,
       storage_probe_age_ms: Math.max(0,Date.now() - lastPersistentStorageProbeAt),
     };
@@ -242,6 +252,7 @@ async function metrics() {
     timestamp:new Date().toISOString(),
     uptime_seconds:Math.floor((Date.now()-BOOTED_AT)/1000),
     events_retention:'process',
+    maintenance:maintenanceGate.snapshot(),
     memory,
     storage_free_mb:Number.isFinite(free)?Math.round(free/1048576):null,
     // Read once on DB startup: no per-admin-request PRAGMA or disk I/O.
@@ -263,17 +274,19 @@ async function metrics() {
     event_loop_stalls:eventLoopStallProfiler.snapshot(),
   };
 }
-async function alert(type, severity, detail) {
+async function alert(type, severity, detail,{recovery=false}={}) {
   const now = Date.now();
-  if (now - (lastAlerts.get(type) || 0) < alertCooldownMs(type)) return;
-  lastAlerts.set(type,now);
-  const label = severity==='critical'?'🔴':'🟡';
+  if (!recovery && now - (lastAlerts.get(type) || 0) < alertCooldownMs(type)) return false;
+  if(!recovery)lastAlerts.set(type,now);
+  const label = recovery?'🟢':severity==='critical'?'🔴':'🟡';
   // Does not work while the whole server is down. Tracker.ru and GitHub
   // provide independent downtime/recovery checks.
   try {
-    await sendTelegram(label + ' <b>ХвостМаркет · Состояние системы</b>\n' +
+    const result=await sendTelegram(label + ' <b>ХвостМаркет · Состояние системы</b>\n' +
       detail + '\nМониторинг внутри Amvera; доступность проверяют Tracker.ru и GitHub.');
-  } catch (_) {}
+    if(recovery&&result?.ok)lastAlerts.delete(type);
+    return result?.ok===true;
+  } catch (_) {return false;}
 }
 function transition(type, bad, severity, detail) {
   const previous = states.get(type);
@@ -342,7 +355,8 @@ function sample() {
 async function runSample() {
     const now = Date.now();
     const elapsedMs = Math.max(1, now - previousSampleAt);
-    const delay = Math.max(0, elapsedMs - SAMPLE_INTERVAL_MS);
+    const delay = Math.max(0, elapsedMs - expectedSampleIntervalMs);
+    expectedSampleIntervalMs=SAMPLE_INTERVAL_MS;
     previousSampleAt = now;
     const cpuNow = process.cpuUsage();
     const elapsedCpu = (cpuNow.user - previousCpuUsage.user) +
@@ -363,51 +377,63 @@ async function runSample() {
       event_loop_p99_ms:p99LoopDelayMs,sample_schedule_drift_ms:Math.round(delay),
       cpu_percent:cpuPercent,cpu_throttle:null,io_probe:null};
 
-    // CPU/RAM/event-loop remain minute-based. Reuse healthy DB/disk probes
-    // and request faster, bounded checks after an anomaly.
+    // The light CPU/RAM/event-loop sampler runs even during a backup.
+    // Optional background I/O does not compete with snapshot/tier work.
+    // Public /api/health is deliberately independent of the maintenance gate.
     const urgent=maxLoopDelayMs>=1500 || p99LoopDelayMs>=750 || delay>=1500;
-    const [health, cpuResult] = await Promise.all([
-      healthProbe(true,{reuseStorage:true,reuseDatabase:true,urgentStorage:urgent}),
-      boundedCpuThrottle(),
-    ]);
-    const cpuThrottle=cpuResult.value||{available:false,reason:cpuResult.timedOut?'timeout':'unavailable'};
-    // The sample never waits on indefinite native I/O. If /data is already
-    // stuck, do not use another threadpool slot for statfs on the same mount.
-    let temporary=lastTemporaryStorageProbe;
-    const forceCapacity=health.status!=='ok'||Number(health.probe_storage_ms)>=1500||
-      Number(health.probe_sqlite_ms)>=1500||maxLoopDelayMs>=1500||p99LoopDelayMs>=750||delay>=1500;
-    const [tempResult,capacity]=await Promise.all([
-      shouldProbeTemporaryStorage(Date.now(),lastTemporaryStorageProbeAt,health,
-        maxLoopDelayMs,p99LoopDelayMs,delay)?boundedTemporaryStorage():null,
-      health.storage_probe_timed_out
-        ?Promise.resolve({free:null,durationMs:null,cached:true,skipped:true})
-        :storageCapacityProbe(forceCapacity&&(!lastCapacityProbeAt||
-          Date.now()-lastCapacityProbeAt>=PROBE_RETRY_INTERVAL_MS)),
-    ]);
-    if(tempResult){
-      temporary={storage:tempResult.value?.storage==='ok'?'ok':'error',
-        durationMs:tempResult.durationMs,timedOut:tempResult.timedOut};
-      lastTemporaryStorageProbe=temporary;
-      lastTemporaryStorageProbeAt=tempResult.at;
+    const cpuJob=boundedCpuThrottle();
+    const releaseIo=maintenanceGate.tryAcquire('health_io');
+    let health=null,temporary=lastTemporaryStorageProbe;
+    let capacity={free:null,durationMs:null,cached:true,skipped:true};
+    try{
+      if(releaseIo){
+        health=await healthProbe(true,{reuseStorage:true,reuseDatabase:true,urgentStorage:urgent,
+          confirmDatabase:ioAlerts.needsConfirmation('database'),
+          confirmStorage:ioAlerts.needsConfirmation('storage')});
+        const forceCapacity=health.status!=='ok'||Number(health.probe_storage_ms)>=1500||
+          Number(health.probe_sqlite_ms)>=1500||maxLoopDelayMs>=1500||p99LoopDelayMs>=750||delay>=1500;
+        const [tempResult,capacityResult]=await Promise.all([
+          shouldProbeTemporaryStorage(Date.now(),lastTemporaryStorageProbeAt,health,
+            maxLoopDelayMs,p99LoopDelayMs,delay)?boundedTemporaryStorage():null,
+          health.storage_probe_timed_out
+            ?Promise.resolve({free:null,durationMs:null,cached:true,skipped:true})
+            :storageCapacityProbe(forceCapacity&&(!lastCapacityProbeAt||
+              Date.now()-lastCapacityProbeAt>=PROBE_RETRY_INTERVAL_MS)),
+        ]);
+        capacity=capacityResult;
+        if(tempResult){
+          temporary={storage:tempResult.value?.storage==='ok'?'ok':'error',
+            durationMs:tempResult.durationMs,timedOut:tempResult.timedOut};
+          lastTemporaryStorageProbe=temporary;
+          lastTemporaryStorageProbeAt=tempResult.at;
+        }
+      }
+    }finally{
+      // Do not block a safety backup indefinitely on an unresolved native
+      // probe. Its own single-flight slot still prevents duplicate I/O.
+      releaseIo?.();
     }
+    const cpuResult=await cpuJob;
+    const cpuThrottle=cpuResult.value||{available:false,reason:cpuResult.timedOut?'timeout':'unavailable'};
     lastSample.cpu_throttle=cpuThrottle;
     const free=capacity.free,statMs=capacity.durationMs;
-    const freshTemp=isTemporaryProbeFresh(Date.now(),lastTemporaryStorageProbeAt);
+    const freshTemp=!!health&&isTemporaryProbeFresh(Date.now(),lastTemporaryStorageProbeAt);
     lastSample.io_probe = {
-      sqlite_ms: health.probe_sqlite_ms,
-      sqlite_probe_cached:health.sqlite_probe_cached,
-      sqlite_probe_timed_out:health.sqlite_probe_timed_out,
-      sqlite_probe_age_ms:health.sqlite_probe_age_ms,
-      storage_write_ms: health.probe_storage_ms,
-      storage_probe_cached: health.storage_probe_cached,
-      storage_probe_timed_out:health.storage_probe_timed_out,
-      storage_probe_age_ms: health.storage_probe_age_ms,
-      temp_write_ms: freshTemp ? temporary?.durationMs ?? null : null,
-      temp_status: freshTemp ? (temporary?.storage || 'not_sampled') :
-        (lastTemporaryStorageProbeAt ? 'stale' : 'not_sampled'),
-      temp_sampled_at: lastTemporaryStorageProbeAt ?
-        new Date(lastTemporaryStorageProbeAt).toISOString() : null,
-      storage_stat_ms: statMs,
+      maintenance_skipped:!releaseIo,
+      sqlite_ms:health?.probe_sqlite_ms??null,
+      sqlite_probe_cached:health?.sqlite_probe_cached??true,
+      sqlite_probe_timed_out:health?.sqlite_probe_timed_out??null,
+      sqlite_probe_age_ms:health?.sqlite_probe_age_ms??null,
+      storage_write_ms:health?.probe_storage_ms??null,
+      storage_probe_cached:health?.storage_probe_cached??true,
+      storage_probe_timed_out:health?.storage_probe_timed_out??null,
+      storage_probe_age_ms:health?.storage_probe_age_ms??null,
+      temp_write_ms:freshTemp?temporary?.durationMs??null:null,
+      temp_status:freshTemp?(temporary?.storage||'not_sampled'):
+        (lastTemporaryStorageProbeAt?'stale':'not_sampled'),
+      temp_sampled_at:lastTemporaryStorageProbeAt?
+        new Date(lastTemporaryStorageProbeAt).toISOString():null,
+      storage_stat_ms:statMs,
       storage_stat_cached:capacity.cached,
       storage_stat_timed_out:capacity.timed_out===true,
       storage_stat_skipped:capacity.skipped===true,
@@ -421,13 +447,14 @@ async function runSample() {
             Math.round(backupFresh.age_ms/3600000)+' ч). Проверьте копирование и доставку.'
           :'Нет подтверждённой успешной резервной копии. Проверьте копирование и доставку.');
     }
-    const criticalSample=health.status!=='ok'||maxLoopDelayMs>=1500||
+    const criticalSample=(health!==null&&health.status!=='ok')||maxLoopDelayMs>=1500||
       p99LoopDelayMs>=750||cpuPercent>=90||(container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO);
     healthHistory.record({
       ...ram,
       cpu_percent:cpuPercent,event_loop_max_ms:maxLoopDelayMs,
-      event_loop_p99_ms:p99LoopDelayMs,sqlite_ms:health.probe_sqlite_ms,
-      storage_write_ms:health.probe_storage_ms,
+      event_loop_p99_ms:p99LoopDelayMs,sqlite_ms:health?.probe_sqlite_ms??null,
+      storage_write_ms:health?.probe_storage_ms??null,
+      maintenance_skipped:!releaseIo,
       temp_write_ms:lastSample.io_probe.temp_write_ms,
       temp_status:lastSample.io_probe.temp_status,
       cpu_throttle_pct:cpuThrottle.throttled_periods_pct ?? null,
@@ -448,10 +475,18 @@ async function runSample() {
       now - Date.parse(entry.at) >= 0 &&
       now - Date.parse(entry.at) <= SAMPLE_INTERVAL_MS + 10000);
     const recentSqlite=selectSqliteOperation(snapshotSlowSqlite(),recentStall,now,SAMPLE_INTERVAL_MS+10000);
-    transition('database',health.checks.database!=='ok','critical',health.sqlite_probe_timed_out?
-      'SQLite: чтение не завершилось за '+HEALTH_PROBE_TIMEOUT_MS+' мс; новый поток не запускается до завершения предыдущего.':'SQLite не отвечает на проверку');
-    transition('storage',health.checks.storage!=='ok','critical',health.storage_probe_timed_out?
-      '/data: проба записи не завершилась за '+HEALTH_PROBE_TIMEOUT_MS+' мс; повтор не запускается до завершения предыдущей.':'Постоянное хранилище недоступно для записи');
+    if(health){
+      ioAlerts.observe('database',{status:health.checks.database,timedOut:health.sqlite_probe_timed_out,
+        probeAt:health.sqlite_probe_at_ms,attempted:!health.sqlite_probe_cached,
+        detail:health.sqlite_probe_timed_out?
+          'SQLite: чтение не завершилось за '+HEALTH_PROBE_TIMEOUT_MS+' мс; новый поток не запускается до завершения предыдущего.':
+          'SQLite не отвечает на проверку'});
+      ioAlerts.observe('storage',{status:health.checks.storage,timedOut:health.storage_probe_timed_out,
+        probeAt:health.storage_probe_at_ms,attempted:!health.storage_probe_cached,
+        detail:health.storage_probe_timed_out?
+          '/data: проба записи не завершилась за '+HEALTH_PROBE_TIMEOUT_MS+' мс; повтор не запускается до завершения предыдущей.':
+          'Постоянное хранилище недоступно для записи'});
+    }
     transition('memory',container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO,'warning',
       (container.source==='node_rss'?'Память Node.js (RSS, весь контейнер недоступен)':'Рабочая память контейнера')+
       ': '+ram.usage_percent+'% лимита ('+Math.round(container.working/1048576)+' из '+ram.limit_mb+
@@ -470,8 +505,9 @@ async function runSample() {
       (cpuThrottle.available && cpuThrottle.throttled_periods_pct != null
         ? 'CPU cgroup throttled '+cpuThrottle.throttled_periods_pct+'% периодов, '+
           cpuThrottle.throttled_ms+' мс. ' : '')+
-      'Проверки: SQLite '+(health.probe_sqlite_ms==null?'нет свежей пробы':health.probe_sqlite_ms+' мс')+', /data '+
-      (health.probe_storage_ms==null?'нет свежей пробы':health.probe_storage_ms+' мс')+', /tmp '+
+      (!releaseIo?'Фоновые файловые пробы отложены: выполняется обслуживание. ':'')+
+      'Проверки: SQLite '+(health?.probe_sqlite_ms==null?'нет свежей пробы':health.probe_sqlite_ms+' мс')+', /data '+
+      (health?.probe_storage_ms==null?'нет свежей пробы':health.probe_storage_ms+' мс')+', /tmp '+
       (lastSample.io_probe.temp_write_ms==null?'нет свежих данных':
         lastSample.io_probe.temp_write_ms+' мс')+', statfs '+(statMs==null?'кэш':statMs+' мс')+
       '. '+
@@ -492,21 +528,17 @@ async function runSample() {
       describeIoSpike(lastSample.io_probe));
 }
 function startHealthWatcher() {
-  if (watcher) return;
-  appendEvent('startup','info','Процесс Node.js запущен');
+  if(sampler.started)return;
+  appendEvent('startup','info','Процесс Node.js запущен; фоновая диагностика через 120 секунд');
   loopHistogram.enable();
   eventLoopStallProfiler.start();
-  previousSampleAt=Date.now()-SAMPLE_INTERVAL_MS;
-  void sample().catch(e => console.warn('[health] sample failed:', e.code || 'unknown'));
   previousSampleAt=Date.now();
-  watcher=setInterval(() => {
-    void sample().catch(e => console.warn('[health] sample failed:', e.code || 'unknown'));
-  },SAMPLE_INTERVAL_MS);
-  if (watcher.unref) watcher.unref();
+  previousCpuUsage=process.cpuUsage();
+  expectedSampleIntervalMs=HEALTH_STARTUP_DELAY_MS;
+  sampler.start();
 }
 function stopHealthWatcher() {
-  if(watcher) clearInterval(watcher);
-  watcher=null;
+  sampler.stop();
   loopHistogram.disable();
   eventLoopStallProfiler.stop();
 }

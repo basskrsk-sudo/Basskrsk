@@ -1693,6 +1693,8 @@
           ' · CPU: '+(health.cpu_percent==null?'—':number(health.cpu_percent)+'%')+
           ' · Ограничения CPU: '+(!health.cpu_throttle || !health.cpu_throttle.available || health.cpu_throttle.throttled_periods_pct==null
             ? 'нет данных' : number(health.cpu_throttle.throttled_periods_pct)+'% периодов')+'</p>'+
+        (health.io_probe && health.io_probe.maintenance_skipped
+          ? '<p class="work-note">Фоновые файловые пробы отложены из-за обслуживания. CPU и память измеряются.</p>' : '')+
         '<p class="work-note">События текущего запуска. После перезапуска история доступна в журнале Amvera. Внешний контроль — Tracker.ru.</p>'+
         rows((health.events||[]).slice(0,7).map(function(event){
           return line(event.severity==='critical'?'🔴 '+event.event_type:

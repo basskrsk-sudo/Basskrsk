@@ -4633,6 +4633,12 @@ async function renderSystemHealth() {
         ? (info.cpu_throttle.throttled_periods_pct==null?'Сбор начат':n(info.cpu_throttle.throttled_periods_pct)+'% периодов')
         : 'Нет данных','cgroup: '+(info.cpu_throttle?.throttled_ms==null?'—':n(info.cpu_throttle.throttled_ms)+' мс задержки')],
     ];
+    const maintenance=info.maintenance||{};
+    const maintenanceNames={backup:'Создание снимка базы',tier_review:'Пересчёт уровней',health_io:'Диагностика диска'};
+    values.push(['Фоновые операции',maintenanceNames[maintenance.active?.name]||'Свободно',
+      maintenance.backup_waiting?'Резервная копия ожидает завершения операции':
+      info.io_probe?.maintenance_skipped?'Последние фоновые файловые пробы отложены из-за обслуживания':
+      maintenance.last_completed?.name?'Последняя завершённая: '+(maintenanceNames[maintenance.last_completed.name]||'Обслуживание'):'']);
     const backup=info.backup||{};
     const backupStatus=backup.running?'Выполняется · '+(backup.phase||''):
       backup.result==='success'?'✅ Успешно':
