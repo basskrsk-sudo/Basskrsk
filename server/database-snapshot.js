@@ -4,6 +4,7 @@
 // responsive while a backup is being built.
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
+const {maintenanceGate}=require('./maintenance-gate');
 const MAX_SNAPSHOT_TIME_MS = 120000;
 let queue = Promise.resolve();
 
@@ -41,7 +42,11 @@ function createDatabaseSnapshot(source, destination, { timeoutMs = MAX_SNAPSHOT_
   if (!source || !destination) return Promise.reject(new Error('Не указан путь базы данных или снимка'));
   // Never launch two VACUUM INTO operations in parallel. Failed jobs must not
   // poison the queue and block all later backups.
-  const job = queue.then(() => runWorker(source, destination, timeoutMs));
+  const job = queue.then(async()=>{
+    const release=await maintenanceGate.acquireBackup();
+    try{return await runWorker(source,destination,timeoutMs);}
+    finally{release();}
+  });
   queue = job.catch(() => {});
   return job;
 }
