@@ -44,3 +44,25 @@ test('failed snapshot does not prevent the next backup; concurrent snapshots que
     db.close();
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('backup waits for existing optional maintenance and has priority over the next probe',async()=>{
+  const {maintenanceGate}=require('./maintenance-gate');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hm-snapshot-gate-'));
+  const original=path.join(directory,'site.db'),target=path.join(directory,'backup.db');
+  const db=new DatabaseSync(original);
+  db.exec('CREATE TABLE test(n INTEGER); INSERT INTO test VALUES(1)');
+  const release=maintenanceGate.tryAcquire('health_io');
+  assert.equal(typeof release,'function');
+  try{
+    const job=createDatabaseSnapshot(original,target);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(maintenanceGate.snapshot().backup_waiting,true);
+    assert.equal(fs.existsSync(target),false);
+    release();
+    assert.equal(maintenanceGate.snapshot().active.name,'backup');
+    assert.equal(maintenanceGate.tryAcquire('health_io'),null);
+    await job;
+    assert.equal(maintenanceGate.snapshot().active,null);
+    assert.equal(fs.existsSync(target),true);
+  }finally{release();db.close();fs.rmSync(directory,{recursive:true,force:true});}
+});
