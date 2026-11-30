@@ -70,6 +70,7 @@ const { registerMiniAppTaskRoutes, ensureTaskAccountBindings } = require('./rout
 const { registerMiniAppManagerMessageRoutes } = require('./miniapp-manager-messages');
 const { registerOperationsRoutes } = require('./routes-operations');
 const { registerSiteHealthRoutes, startHealthWatcher, stopHealthWatcher } = require('./site-health');
+const {maintenanceGate}=require('./maintenance-gate');
 const { registerPointLaunchRoutes } = require('./routes-point-launch');
 const { registerPointEquipmentRoutes } = require('./routes-point-equipment');
 const { registerPartnerClubRoutes } = require('./routes-partner-club');
@@ -84,6 +85,7 @@ require('./salon-page-storage').initializeSalonPagePersistence();
 
 // Daily tier timer is owned by the HTTP server lifecycle.
 let partnerTierReviewTimer = null;
+let partnerTierReviewEnabled=false;
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 // Тот же путь, что и в routes-products.js — фото товаров живут в постоянном
@@ -349,7 +351,8 @@ installGracefulShutdown(server, {
     require('./new-product-broadcast').stopBroadcastWorker();
     require('./backup').stopBackups();
     stopHealthWatcher();
-    if (partnerTierReviewTimer) clearInterval(partnerTierReviewTimer);
+    partnerTierReviewEnabled=false;
+    if (partnerTierReviewTimer) clearTimeout(partnerTierReviewTimer);
     partnerTierReviewTimer = null;
   },
 });
@@ -380,11 +383,24 @@ server.listen(PORT, () => {
   // Opt in again explicitly when background capacity permits.
   if (process.env.PARTNER_DAILY_TIER_REVIEW === '1') {
     const { checkAllPartnerTiers } = require('./partner-tiers');
-    partnerTierReviewTimer = setInterval(() => {
-      checkAllPartnerTiers().catch((e) =>
-        console.warn('Ошибка ежесуточной проверки уровней:', e.message));
-    }, 24 * 60 * 60 * 1000);
-    partnerTierReviewTimer.unref?.();
+    partnerTierReviewEnabled=true;
+    const scheduleTierReview=delay=>{
+      if(!partnerTierReviewEnabled)return;
+      partnerTierReviewTimer=setTimeout(async()=>{
+        partnerTierReviewTimer=null;
+        if(!partnerTierReviewEnabled)return;
+        const release=maintenanceGate.tryAcquire('tier_review');
+        if(!release){scheduleTierReview(5*60*1000);return;}
+        try{await checkAllPartnerTiers();}
+        catch(e){console.warn('Ошибка ежесуточной проверки уровней:',e.message);}
+        finally{
+          release();
+          scheduleTierReview(24*60*60*1000);
+        }
+      },delay);
+      partnerTierReviewTimer.unref?.();
+    };
+    scheduleTierReview(24*60*60*1000);
   } else {
     console.log('Ежесуточная проверка уровней партнёров отключена; проверки по событиям сохранены.');
   }
