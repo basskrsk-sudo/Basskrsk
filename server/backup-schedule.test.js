@@ -135,6 +135,16 @@ test('backup diagnostics expose only timings and persisted schedule dates',()=>{
   const lightweight=getBackupRuntimeStatus(false);
   assert.equal(lightweight.last_success_at,null);
   assert.equal(lightweight.next_due_at,null);
+  assert.equal(lightweight.schedule_known,true);
+  assert.equal(lightweight.last_success_at_cached,'2026-11-14T10:01:00.000Z');
+  assert.equal(getBackupRuntimeStatus('cached').last_success_at,status.last_success_at);
+  // A direct test-only SQL mutation must not affect the cache until a normal
+  // schedule refresh occurs; no implicit SQL in lightweight diagnostics.
+  db.prepare('UPDATE backup_email_schedule SET last_success_at=? WHERE id=1')
+    .run('2026-11-15T10:01:00.000Z');
+  assert.equal(getBackupRuntimeStatus('cached').last_success_at,status.last_success_at);
+  assert.equal(getBackupRuntimeStatus(false).last_success_at_cached,status.last_success_at);
+  assert.equal(getBackupRuntimeStatus().last_success_at,'2026-11-15T10:01:00.000Z');
   stopBackups();
 });
 test.after(()=>{

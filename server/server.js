@@ -375,15 +375,19 @@ server.listen(PORT, () => {
       console.warn('MAX webhook startup check:', error.message));
   }
 
-  // Ежесуточная проверка уровней партнёров — ловит понижения даже у тех,
-  // у кого давно не было заказов (иначе понижение сработало бы только при
-  // следующей продаже, возможно, спустя много месяцев).
-  const { checkAllPartnerTiers } = require('./partner-tiers');
-  partnerTierReviewTimer = setInterval(() => {
-    checkAllPartnerTiers().catch((e) =>
-      console.warn('Ошибка ежесуточной проверки уровней:', e.message));
-  }, 24 * 60 * 60 * 1000);
-  partnerTierReviewTimer.unref?.();
+  // Daily bulk tier review is temporarily disabled to reduce background I/O.
+  // Sale/referral-triggered checks and pending approval delivery remain active.
+  // Opt in again explicitly when background capacity permits.
+  if (process.env.PARTNER_DAILY_TIER_REVIEW === '1') {
+    const { checkAllPartnerTiers } = require('./partner-tiers');
+    partnerTierReviewTimer = setInterval(() => {
+      checkAllPartnerTiers().catch((e) =>
+        console.warn('Ошибка ежесуточной проверки уровней:', e.message));
+    }, 24 * 60 * 60 * 1000);
+    partnerTierReviewTimer.unref?.();
+  } else {
+    console.log('Ежесуточная проверка уровней партнёров отключена; проверки по событиям сохранены.');
+  }
 
   // Win-back promotional messages are now sent only by an explicit admin action.
   // Keep the protected /api/admin/winback/run endpoint without background scans.

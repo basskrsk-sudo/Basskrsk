@@ -364,6 +364,7 @@ on:
       - server/backup-streaming.test.js
       - server/backup-schedule.test.js
       - server/site-health.js
+      - server/health-probe-runner.js
       - server/runtime-diagnostics.js
       - server/runtime-diagnostics.test.js
       - server/event-loop-stall-profiler.js
