@@ -13,6 +13,7 @@ function fakeFetch(state) {
     const text=route==='/'?'<html><title>ХвостМаркет — магазин</title></html>':
       route==='/api/health'?JSON.stringify({status:'ok',checks:{database:'ok',storage:'ok'}}):
       route==='/api/points'?JSON.stringify({points:[]}):
+      route==='/api/checkout-health'?JSON.stringify(state.checkout||{status:'ok',code:'ok'}):
       route==='/miniapp.html'?'<html><script src="/miniapp-work.js"></script></html>':
       route==='/p.html'?'<html><title>Купить за 1 минуту — ХвостМаркет</title></html>':'';
     const status=state.statuses?.[route]||200;
@@ -47,10 +48,10 @@ function issuesApi(){
 }
 const immediate=async()=>{};
 const log={log(){},warn(){}};
-test('five external endpoints validate HTML, SQLite, API, Mini App and QR page content',async()=>{
+test('six external endpoints validate HTML, SQLite, API, checkout, Mini App and QR page content',async()=>{
   const s={};
   const results=await scan({fetchImpl:fakeFetch(s)});
-  assert.equal(results.length,5);
+  assert.equal(results.length,6);
   assert.ok(results.every(x=>x.ok));
   assert.ok(results.every(x=>!x.path.includes('token')));
   const broken=await scan({fetchImpl:fakeFetch({invalid:'/api/health'})});
@@ -198,4 +199,32 @@ test('short QR downtime in adjacent scans creates one confirmed incident',async(
     wait:immediate,logger:log});
   assert.equal(result.status,'down');
   assert.deepEqual(result.failures.map(row=>row.path),['/p.html']);
+});
+
+test('checkout errors are specific, not generic HTTP failures or successful purchases',async()=>{
+  const results=await scan({fetchImpl:fakeFetch({
+    statuses:{'/api/checkout-health':503},checkout:{status:'unverified',code:'no_stock'},
+  })});
+  const checkout=results.find(r=>r.path==='/api/checkout-health');
+  assert.equal(checkout.ok,false);
+  assert.equal(checkout.code,'checkout_no_stock');
+  assert.ok(results.filter(r=>r.path!==checkout.path).every(r=>r.ok));
+  const missing=await scan({fetchImpl:fakeFetch({statuses:{'/api/checkout-health':404}})});
+  assert.equal(missing.find(r=>r.path===checkout.path).code,'checkout_endpoint_missing');
+  const unknown=await scan({fetchImpl:fakeFetch({
+    statuses:{'/api/checkout-health':503},checkout:{status:'degraded',code:'PRIVATE_DB_ERROR'},
+  })});
+  assert.equal(unknown.find(r=>r.path===checkout.path).code,'http_503');
+  assert.equal(JSON.stringify(unknown).includes('PRIVATE_DB_ERROR'),false);
+});
+test('confirmed checkout-only issue identifies failed basket control, not a confirmed site outage',async()=>{
+  const gh=issuesApi(),messages=[];
+  const result=await run({fetchImpl:fakeFetch({
+    statuses:{'/api/checkout-health':503},checkout:{status:'unverified',code:'no_stock'},
+  }),api:gh.api,notify:async msg=>{messages.push(msg);return {sent:true};},wait:immediate,logger:log});
+  assert.equal(result.status,'down');
+  assert.equal(result.failures.length,1);
+  assert.match(messages[0],/контроль корзины не пройден/i);
+  assert.match(messages[0],/checkout_no_stock/);
+  assert.doesNotMatch(messages[0],/сайт частично или полностью недоступен/);
 });

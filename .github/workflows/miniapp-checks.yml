@@ -365,6 +365,8 @@ on:
       - server/backup-schedule.test.js
       - server/site-health.js
       - server/health-probe-runner.js
+      - server/checkout-health.js
+      - server/checkout-health.test.js
       - server/runtime-diagnostics.js
       - server/runtime-diagnostics.test.js
       - server/event-loop-stall-profiler.js
@@ -482,6 +484,9 @@ jobs:
           node --check server/routes-weekly-reports.js
           node --check public/week-over-week.js
           node --check server/site-health.js
+          node --check server/health-probe-runner.js
+          node --check server/checkout-health.js
+          node --check server/checkout-health.test.js
           node --check server/backup-load-correlation.js
           node --check server/backup-load-correlation.test.js
           node --check server/runtime-diagnostics.js
@@ -794,7 +799,7 @@ jobs:
       - name: Verify scheduled first-purchase discount, legacy aliases and checkout UI
         run: node --test --test-concurrency=1 server/first-purchase-promo-policy.test.js server/first-purchase-promo-groomer.test.js server/first-purchase-promo-unpaid.test.js server/first-purchase-promo-salon.test.js server/qr-promo-point.test.js server/miniapp-promos-ui.test.js
       - name: Verify single-query live checkout pricing and receipt totals
-        run: node --test server/order-pricing-batch.test.js
+        run: node --test server/order-pricing-batch.test.js server/checkout-health.test.js
       - name: Verify indexed, unambiguous customer phone lookup
         run: node --test server/customer-phone-lookup.test.js
       - name: Verify owner registry single SQL payout summary

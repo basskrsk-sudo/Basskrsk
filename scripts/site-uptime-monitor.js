@@ -14,6 +14,16 @@ const PROBES = [
       data.checks?.database==='ok'&&data.checks?.storage==='ok';}catch(_){return false;}}},
   {name:'Каталог API',path:'/api/points',
     verify:(body)=>{try{return Array.isArray(JSON.parse(body).points);}catch(_){return false;}}},
+  {name:'Контроль корзины (без заказа)',path:'/api/checkout-health',
+    verify:(body)=>{try{const data=JSON.parse(body);return data.status==='ok'&&data.code==='ok';}catch(_){return false;}},
+    failureCode:(body,status)=>{
+      if(status===404)return 'checkout_endpoint_missing';
+      try{
+        const code=JSON.parse(body).code;
+        return ['no_stock','sample_changed','invalid_price','pricing_mismatch','receipt_mismatch',
+          'db_read_error','timeout','payment_not_configured'].includes(code)?'checkout_'+code:null;
+      }catch(_){return null;}
+    }},
   {name:'Telegram Mini App',path:'/miniapp.html',
     verify:(body)=>/<html/i.test(body) && body.includes('miniapp-work.js')},
   {name:'QR-карточка товара',path:'/p.html',
@@ -36,7 +46,7 @@ async function probe(entry,{fetchImpl=fetch,origin=BASE_URL,now=Date.now}={}) {
     try {text=(await response.text()).slice(0,150000);}catch(_){}
     const isOk=response.ok && entry.verify(text);
     return {name:entry.name,path:entry.path,ok:!!isOk,
-      code:isOk?'ok':(response.ok?'invalid_content':'http_'+status),
+      code:isOk?'ok':(entry.failureCode?.(text,status)||(response.ok?'invalid_content':'http_'+status)),
       duration_ms:Math.min(20000,Math.max(0,now()-start))};
   }catch(e){
     return {name:entry.name,path:entry.path,ok:false,code:classify(e),
@@ -69,6 +79,7 @@ function renderIssueBody(failures,checkedAt) {
     ...failures.map(r=>'| '+r.name+' ('+r.path+') | '+r.code+' |'),
     '',
     'Проверьте Amvera → Логи приложения / Мониторинг / последние деплои.',
+    'Контроль корзины проверяет один учтённый товар, цену и расчёт чека, без заказа и списаний. no_stock/sample_changed — проверка не выполнена, это не доказательство недоступности оплаты. endpoint_missing — проверьте развёртывание версии.',
     'Этот инцидент будет закрыт автоматически после трёх успешных проверок.',
     'Это внешний контроль из GitHub, а не диагностика непосредственно внутри Amvera.',
     '', PENDING_TELEGRAM,
@@ -76,9 +87,15 @@ function renderIssueBody(failures,checkedAt) {
 }
 function incidentMessage(failures,issueUrl) {
   return [
-    '🔴 ХвостМаркет: сайт частично или полностью недоступен',
+    failures.every(x=>x.path==='/api/checkout-health')
+      ?'⚠️ ХвостМаркет: контроль корзины не пройден'
+      :'🔴 ХвостМаркет: сайт частично или полностью недоступен',
     'Проверка GitHub Actions дважды обнаружила ошибку:',
     ...failures.map(x=>'• '+x.name+': '+x.code),
+    failures.some(x=>x.code==='checkout_no_stock'||x.code==='checkout_sample_changed')
+      ?'Нет стабильного учтённого остатка для теста; это не подтверждает сбой оплаты.':'',
+    failures.some(x=>x.code==='checkout_endpoint_missing')
+      ?'Проверьте, развёрнута ли версия с новым диагностическим маршрутом.':'',
     'Проверьте Amvera и последние обновления.',
     issueUrl ? 'Инцидент: '+issueUrl : '',
   ].filter(Boolean).join('\n');
@@ -86,7 +103,7 @@ function incidentMessage(failures,issueUrl) {
 function recoveredMessage(issueUrl,minutes) {
   return [
     '🟢 ХвостМаркет: сайт восстановлен',
-    'Сайт, база, каталог, QR-карточка и Mini App проходят три последовательные проверки.',
+    'Сайт, база, каталог, контроль корзины, QR-карточка и Mini App проходят три последовательные проверки.',
     Number.isFinite(minutes)?'Оценка длительности: '+minutes+' мин.':'',
     issueUrl?'История инцидента: '+issueUrl:'',
   ].filter(Boolean).join('\n');
@@ -168,7 +185,7 @@ async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeou
   const fullyHealthy=[first,second,third].every(attempt=>attempt.every(x=>x.ok));
   if(existing && fullyHealthy) {
     await api('POST','/issues/'+existing.number+'/comments',{
-      body:'✅ Сайт восстановлен: главная, SQLite, каталог, QR и Mini App проверены трижды. '+checkedAt,
+      body:'✅ Сайт восстановлен: главная, SQLite, каталог, контроль корзины, QR и Mini App проверены трижды. '+checkedAt,
     });
     await api('PATCH','/issues/'+existing.number,{state:'closed',state_reason:'completed'});
     const age=Date.parse(existing.created_at);
@@ -187,7 +204,7 @@ async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeou
     logger.warn('Transient probe errors. No incident: failure not confirmed twice.');
     return {status:'transient'};
   }
-  logger.log('All five public endpoints healthy (three consecutive sweeps)');
+  logger.log('All six public endpoints healthy (three consecutive sweeps)');
   return {status:'healthy'};
 }
 async function main() {

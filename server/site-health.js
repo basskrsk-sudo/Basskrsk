@@ -17,7 +17,12 @@ const { eventLoopStallProfiler } = require('./event-loop-stall-profiler');
 const { createHealthHistory } = require('./health-history');
 const { correlateBackupWithHealth, describeBackupStall } = require('./backup-load-correlation');
 const {snapshotSlowSqlite,selectSqliteOperation}=require('./sqlite-runtime-diagnostics');
-const {createBoundedProbe,readSqliteHealth,HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
+const {createBoundedProbe,readSqliteHealth,readCheckoutHealth,HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
+const {createCheckoutHealthProbe}=require('./checkout-health');
+const checkoutHealthProbe=createCheckoutHealthProbe({
+  run:()=>readCheckoutHealth(db.DB_PATH),
+  isPaymentConfigured:()=>require('./yookassa').isConfigured(),
+});
 // Backup module is loaded lazily to avoid initializing its scheduler during
 // lightweight public readiness checks. Sampling never reads its SQLite state.
 function backupStatus(includeSchedule=false){
@@ -512,6 +517,14 @@ function registerSiteHealthRoutes(router) {
   });
   router.get('/api/health',async(req,res)=>{
     const result=await healthProbe();
+    res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
+    sendJson(res,result.status==='ok'?200:503,result);
+  });
+  // Public synthetic quote: no caller-controlled data, orders or stock writes.
+  // Run only on request, not on an internal timer. A shared bounded probe
+  // prevents concurrent requests from multiplying read-only workers.
+  router.get('/api/checkout-health',async(req,res)=>{
+    const result=await checkoutHealthProbe();
     res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
     sendJson(res,result.status==='ok'?200:503,result);
   });

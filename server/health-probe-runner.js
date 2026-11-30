@@ -28,33 +28,43 @@ function createBoundedProbe(run, { timeoutMs = HEALTH_PROBE_TIMEOUT_MS } = {}) {
   };
 }
 
-if(!isMainThread&&workerData?.kind==='health-sqlite-read'){
-  let db,ok=false;
+if(!isMainThread&&['health-sqlite-read','health-checkout-read'].includes(workerData?.kind)){
+  let db,ok=false,value=null;
   try {
     const { DatabaseSync } = require('node:sqlite');
     db=new DatabaseSync(workerData.source,{readOnly:true});
-    // SELECT 1 alone can succeed without actually reading the database file.
-    db.prepare('SELECT name FROM sqlite_schema LIMIT 1').get();
+    if(workerData.kind==='health-checkout-read'){
+      value=require('./checkout-health').inspectCheckout(db);
+    }else{
+      // SELECT 1 alone can succeed without actually reading the database file.
+      db.prepare('SELECT name FROM sqlite_schema LIMIT 1').get();
+      value='ok';
+    }
     ok=true;
   }catch(_){}
   finally{try{db?.close();}catch(_){ok=false;}}
-  parentPort.postMessage({ok});
+  parentPort.postMessage({ok,value});
 }
 
-function readSqliteHealth(source,{WorkerClass=Worker}={}){
+function readHealthWorker(source,kind,{WorkerClass=Worker}={}){
   return new Promise((resolve,reject)=>{
     const worker=new WorkerClass(__filename,{
-      workerData:{kind:'health-sqlite-read',source},
+      workerData:{kind,source},
       resourceLimits:{maxOldGenerationSizeMb:32},
-      // Suppress only the known SQLite experimental warning in this probe.
       execArgv:['--disable-warning=ExperimentalWarning'],
     });
-    worker.unref?.();
-    let ok=false;
-    worker.once('message',message=>{ok=message?.ok===true;});
+    let ok=false,value=null;
+    worker.once('message',message=>{ok=message?.ok===true;value=message?.value;});
     worker.once('error',()=>{ok=false;});
     // Release the single-flight slot only after the actual worker has exited.
-    worker.once('exit',code=>code===0&&ok?resolve('ok'):reject(new Error('SQLITE_HEALTH_READ_FAILED')));
+    worker.once('exit',code=>code===0&&ok?resolve(value):reject(new Error('SQLITE_HEALTH_READ_FAILED')));
+    worker.unref?.();
   });
 }
-module.exports={createBoundedProbe,readSqliteHealth,HEALTH_PROBE_TIMEOUT_MS};
+function readSqliteHealth(source,options){
+  return readHealthWorker(source,'health-sqlite-read',options);
+}
+function readCheckoutHealth(source,options){
+  return readHealthWorker(source,'health-checkout-read',options);
+}
+module.exports={createBoundedProbe,readSqliteHealth,readCheckoutHealth,HEALTH_PROBE_TIMEOUT_MS};
