@@ -63,7 +63,7 @@ let lastDatabaseProbe = null;
 let lastDatabaseProbeAt = 0;
 let lastPersistentStorageProbe = null;
 let lastPersistentStorageProbeAt = 0;
-let sampleInFlight = false;
+let sampleInFlight = null;
 let healthFileCounter = 0;
 let lastSample = null;
 let previousSampleAt = BOOTED_AT;
@@ -329,10 +329,12 @@ function nextLoopState(previous,maxMs,p99Ms) {
 
 // The histogram is read before any asynchronous storage checks. Samples never
 // overlap: a stalled mount cannot queue up minute-by-minute probe work.
-async function sample() {
-  if (sampleInFlight) return;
-  sampleInFlight = true;
-  try {
+function sample() {
+  if(sampleInFlight)return sampleInFlight;
+  sampleInFlight=runSample().finally(()=>{sampleInFlight=null;});
+  return sampleInFlight;
+}
+async function runSample() {
     const now = Date.now();
     const elapsedMs = Math.max(1, now - previousSampleAt);
     const delay = Math.max(0, elapsedMs - SAMPLE_INTERVAL_MS);
@@ -483,7 +485,6 @@ async function sample() {
         : 'Медленных операций основной SQLite в этом окне не зафиксировано. ')+
       describeBackupStall(currentBackup,recentStall,{now:Date.now()})+
       describeIoSpike(lastSample.io_probe));
-  } finally { sampleInFlight = false; }
 }
 function startHealthWatcher() {
   if (watcher) return;
