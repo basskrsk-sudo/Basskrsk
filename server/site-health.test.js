@@ -15,7 +15,9 @@ const {registerSiteHealthRoutes,healthProbe,metrics,recentEvents,startHealthWatc
   TEMP_COMPARISON_FRESH_MS,isTemporaryProbeFresh,describeIoSpike,
   shouldProbeDatabase,DATABASE_PROBE_INTERVAL_MS,
   shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,PROBE_RETRY_INTERVAL_MS,
-  MAX_MEMORY_EVENTS,alertCooldownMs}=require('./site-health');
+  MAX_MEMORY_EVENTS,MAX_EVENT_DETAIL,alertCooldownMs,sample,
+  HEALTH_PROBE_TIMEOUT_MS,backupFreshness,BACKUP_OVERDUE_MS}=require('./site-health');
+const {createBoundedProbe,readSqliteHealth}=require('./health-probe-runner');
 const routes=new Map(),router={get:(name,handler)=>routes.set(name,handler)};
 registerSiteHealthRoutes(router);
 async function call(pathname,role,id){
@@ -311,4 +313,104 @@ test('capacity statfs checks share healthy cache and force fresh samples only wh
     await Promise.all([storageCapacityProbe(true),storageCapacityProbe(true)]);
     assert.equal(calls,2,'overlapping statfs checks share one in-flight request');
   }finally{fs.promises.statfs=original;}
+});
+
+test('bounded probe releases callers at deadline without starting another native operation',async()=>{
+  let calls=0,release;
+  const probe=createBoundedProbe(()=>{
+    calls++;
+    if(calls===1)return new Promise(resolve=>{release=resolve;});
+    return 'new value';
+  },{timeoutMs:25});
+  const first=probe();
+  assert.strictEqual(probe(),first);
+  const timed=await first;
+  assert.equal(timed.timedOut,true);
+  assert.equal(timed.value,null);
+  assert.strictEqual(probe(),first);
+  assert.equal(calls,1);
+  release('late success');
+  await new Promise(resolve=>setImmediate(resolve));
+  const recovered=await probe();
+  assert.equal(recovered.timedOut,false);
+  assert.equal(recovered.value,'new value');
+  assert.equal(calls,2);
+});
+test('isolated SQLite health probe reads a real database and rejects a missing one without creating it',async()=>{
+  const ready=createBoundedProbe(()=>readSqliteHealth(db.DB_PATH));
+  assert.equal((await ready()).value,'ok');
+  const missing=path.join(dir,'missing-health-probe.db');
+  const bad=createBoundedProbe(()=>readSqliteHealth(missing));
+  const failed=await bad();
+  assert.equal(failed.failed,true);
+  assert.equal(failed.value,null);
+  assert.equal(fs.existsSync(missing),false);
+});
+test('CPU and full bounded diagnostics are retained in the RAM event journal',()=>{
+  const detail='CPU: '+ 'x'.repeat(400)+' final diagnostic';
+  const originalWarn=console.warn;console.warn=()=>{};
+  try{
+    appendEvent('cpu','warning',detail);
+    assert.equal(recentEvents(1)[0].event_type,'cpu');
+    assert.equal(recentEvents(1)[0].detail,detail);
+    appendEvent('cpu','warning','x'.repeat(MAX_EVENT_DETAIL+20));
+    assert.equal(recentEvents(1)[0].detail.length,MAX_EVENT_DETAIL);
+  }finally{console.warn=originalWarn;}
+});
+test('backup freshness uses cached timestamps and flags a missed successful backup',()=>{
+  const now=Date.now();
+  const base={configured:true,schedule_known:true};
+  assert.equal(backupFreshness(null,now).status,'disabled');
+  assert.equal(backupFreshness({configured:true},now).status,'unknown');
+  assert.equal(backupFreshness({...base,last_success_at_cached:new Date(now-25*3600000).toISOString()},now).status,'ok');
+  assert.equal(backupFreshness({...base,last_success_at_cached:new Date(now-BACKUP_OVERDUE_MS-1).toISOString()},now).status,'overdue');
+  assert.equal(backupFreshness({...base,last_success_at_cached:new Date(now+10000).toISOString()},now).status,'unknown');
+  assert.equal(backupFreshness(base,now,now-1000).status,'pending');
+  assert.equal(backupFreshness({...base,result:'failed'},now,now-1000).status,'missing');
+  assert.equal(backupFreshness(base,now,now-BACKUP_OVERDUE_MS-1).status,'missing');
+});
+test('bulk daily partner tier review is opt-in while the per-sale logic is preserved',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'server.js'),'utf8');
+  assert.match(source,/if \(process\.env\.PARTNER_DAILY_TIER_REVIEW === '1'\) \{[\s\S]*?checkAllPartnerTiers/);
+  assert.match(source,/Ежесуточная проверка уровней партнёров отключена/);
+});
+test('stalled persistent probe reports readiness failure while liveness and sampling continue',async()=>{
+  stopHealthWatcher();
+  // Do not race a previous watcher sample with the deliberately stuck probe.
+  await healthProbe(true);
+  const original=fs.promises.open;
+  let calls=0,release;
+  fs.promises.open=async function(file,...args){
+    if(String(file).startsWith(dir+path.sep)&&String(file).includes('.hm-health-')){
+      calls++;
+      if(calls===1)await new Promise(resolve=>{release=resolve;});
+    }
+    return original.call(this,file,...args);
+  };
+  try{
+    const before=Date.now();
+    const failed=await healthProbe(true);
+    assert.equal(failed.status,'degraded');
+    assert.equal(failed.storage_probe_timed_out,true);
+    assert.ok(Date.now()-before<HEALTH_PROBE_TIMEOUT_MS+4000);
+    const repeated=await healthProbe(true);
+    assert.equal(repeated.storage_probe_timed_out,true);
+    assert.equal(calls,1,'must not launch a second write probe while the first is stuck');
+    assert.equal((await call('/api/live')).code,200);
+    assert.equal((await call('/api/health')).code,503);
+    await sample();
+    const data=await metrics();
+    assert.ok(data.sampled_at);
+    assert.equal(data.checks.storage,'error');
+  }finally{
+    fs.promises.open=original;
+    release?.();
+    let recovered;
+    for(let i=0;i<20;i++){
+      await new Promise(resolve=>setTimeout(resolve,25));
+      recovered=await healthProbe(true);
+      if(recovered.checks.storage==='ok')break;
+    }
+    assert.equal(recovered?.checks.storage,'ok');
+  }
 });
