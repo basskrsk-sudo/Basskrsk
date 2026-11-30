@@ -364,6 +364,10 @@ on:
       - server/backup-streaming.test.js
       - server/backup-schedule.test.js
       - server/site-health.js
+      - server/health-io-alerts.js
+      - server/health-io-alerts.test.js
+      - server/maintenance-gate.js
+      - server/maintenance-gate.test.js
       - server/health-probe-runner.js
       - server/checkout-health.js
       - server/checkout-health.test.js
@@ -484,6 +488,10 @@ jobs:
           node --check server/routes-weekly-reports.js
           node --check public/week-over-week.js
           node --check server/site-health.js
+          node --check server/health-io-alerts.js
+          node --check server/health-io-alerts.test.js
+          node --check server/maintenance-gate.js
+          node --check server/maintenance-gate.test.js
           node --check server/health-probe-runner.js
           node --check server/checkout-health.js
           node --check server/checkout-health.test.js
@@ -787,7 +795,7 @@ jobs:
       - name: Verify simplified admin business metrics
         run: node --test server/admin-essential-metrics-ui.test.js server/salon-card-scroll-ui.test.js
       - name: Compare night-time backup windows against existing monitoring without new scans
-        run: node --test server/backup-load-correlation.test.js server/site-health-ui.test.js
+        run: node --test server/backup-load-correlation.test.js server/site-health-ui.test.js server/health-io-alerts.test.js server/maintenance-gate.test.js
       - name: Verify restart-safe daily SQLite backup scheduling
         run: node --test server/backup-schedule.test.js
       - name: Verify indexed groomer phone checks for Gold loyalty
