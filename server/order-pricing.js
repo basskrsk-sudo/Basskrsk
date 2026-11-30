@@ -4,7 +4,8 @@
 // здесь по актуальным данным базы непосредственно перед созданием платежа.
 'use strict';
 
-const db = require('./db');
+// The default production connection is loaded only when needed. A read-only
+// diagnostic worker can use the same pricing logic without running migrations.
 
 const HOME_DELIVERY_FEE = 300;
 const FREE_DELIVERY_THRESHOLD = 2000;
@@ -64,7 +65,7 @@ function resolveVariant(item, variantsById, database) {
   return null;
 }
 
-function priceCatalogCart(cartItems, database = db) {
+function priceCatalogCart(cartItems, database = require('./db')) {
   if (!Array.isArray(cartItems) || cartItems.length === 0) {
     throw pricingError('Корзина пуста', 'EMPTY_CART');
   }
