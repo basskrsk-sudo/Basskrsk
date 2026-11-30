@@ -178,13 +178,14 @@ test('file comparisons never infer a zero /tmp delay from missing or stale probe
 });
 test('diagnostics expose both timer drift and measured event-loop latency',async()=>{
   startHealthWatcher();
-  const sample=await metrics();
-  assert.ok(Number.isFinite(sample.event_loop_max_ms));
-  assert.ok(Number.isFinite(sample.event_loop_p99_ms));
-  assert.ok(Number.isFinite(sample.sample_schedule_drift_ms));
-  assert.ok(sample.io_probe === null || sample.io_probe.sqlite_probe_cached || Number.isFinite(sample.io_probe.sqlite_ms));
-  assert.ok(sample.cpu_throttle===null || typeof sample.cpu_throttle.available==='boolean');
-  assert.equal(sample.event_loop_delay_ms,sample.event_loop_max_ms,'legacy field tracks actual maximum');
+  await sample();
+  const measurement=await metrics();
+  assert.ok(Number.isFinite(measurement.event_loop_max_ms));
+  assert.ok(Number.isFinite(measurement.event_loop_p99_ms));
+  assert.ok(Number.isFinite(measurement.sample_schedule_drift_ms));
+  assert.ok(measurement.io_probe === null || measurement.io_probe.sqlite_probe_cached || Number.isFinite(measurement.io_probe.sqlite_ms));
+  assert.ok(measurement.cpu_throttle===null || typeof measurement.cpu_throttle.available==='boolean');
+  assert.equal(measurement.event_loop_delay_ms,measurement.event_loop_max_ms,'legacy field tracks actual maximum');
 });
 
 test('API diagnostics use bounded samples and registered route templates',()=>{
@@ -219,6 +220,7 @@ test('two separate async file probes distinguish /data from /tmp slowdown',()=>{
 
 test('monitoring compares /data and /tmp without exposing private filesystem paths',async()=>{
   startHealthWatcher();
+  await sample();
   const m=await metrics();
   assert.ok(m.io_probe===null || m.io_probe.sqlite_probe_cached || Number.isFinite(m.io_probe.sqlite_ms));
   if(m.io_probe!==null){
@@ -450,4 +452,29 @@ test('public checkout-health route checks a real quote without creating an order
     assert.deepEqual(unavailable.data,{status:'degraded',code:'payment_not_configured'});
     assert.equal((await call('/api/live')).code,200);
   }finally{gateway.isConfigured=original;}
+});
+
+test('light sampler continues during maintenance without launching optional file probes',async()=>{
+  stopHealthWatcher();
+  const {maintenanceGate}=require('./maintenance-gate');
+  const release=maintenanceGate.tryAcquire('backup');
+  assert.equal(typeof release,'function');
+  const original=fs.promises.open;
+  let calls=0;
+  fs.promises.open=async function(file,...args){
+    if(String(file).includes('.hm-health-'))calls++;
+    return original.call(this,file,...args);
+  };
+  try{
+    await sample();
+    assert.equal(calls,0,'no optional disk writes during a backup');
+    const m=await metrics();
+    assert.equal(m.io_probe.maintenance_skipped,true);
+    assert.equal(m.io_probe.sqlite_ms,null);
+    assert.equal(m.io_probe.storage_write_ms,null);
+    assert.ok(Number.isFinite(m.cpu_percent));
+    assert.equal(m.maintenance.active.name,'backup');
+    assert.equal((await call('/api/live')).code,200);
+    assert.equal((await call('/api/health')).code,200,'public readiness remains available');
+  }finally{fs.promises.open=original;release();}
 });
