@@ -87,9 +87,15 @@ function renderIssueBody(failures,checkedAt) {
 }
 function incidentMessage(failures,issueUrl) {
   return [
-    '🔴 ХвостМаркет: сайт частично или полностью недоступен',
+    failures.every(x=>x.path==='/api/checkout-health')
+      ?'⚠️ ХвостМаркет: контроль корзины не пройден'
+      :'🔴 ХвостМаркет: сайт частично или полностью недоступен',
     'Проверка GitHub Actions дважды обнаружила ошибку:',
     ...failures.map(x=>'• '+x.name+': '+x.code),
+    failures.some(x=>x.code==='checkout_no_stock'||x.code==='checkout_sample_changed')
+      ?'Нет стабильного учтённого остатка для теста; это не подтверждает сбой оплаты.':'',
+    failures.some(x=>x.code==='checkout_endpoint_missing')
+      ?'Проверьте, развёрнута ли версия с новым диагностическим маршрутом.':'',
     'Проверьте Amvera и последние обновления.',
     issueUrl ? 'Инцидент: '+issueUrl : '',
   ].filter(Boolean).join('\n');
