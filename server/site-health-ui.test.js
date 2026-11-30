@@ -36,6 +36,12 @@ test('admin Mini App retrieves health from authenticated route without adding it
   assert.match(html,/safe\(op.source/);
   assert.match(ui,/Ограничения CPU/);
   assert.match(ui,/cpu_percent/);
+  assert.match(ui,/health\.sqlite_probe_age_ms/);
+  assert.match(ui,/health\.storage_probe_age_ms/);
+  assert.match(html,/info\.sqlite_probe_age_ms/);
+  assert.match(html,/info\.storage_probe_age_ms/);
+  assert.match(html,/Прочерк в SQLite, \/data или \/tmp/);
+  assert.match(ui,/События текущего запуска/);
 });
 test('full administration System navigation includes a reachable monitoring page',()=>{
   assert.match(html,/id="sec-system-health"/);
