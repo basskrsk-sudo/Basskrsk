@@ -417,3 +417,37 @@ test('stalled persistent probe reports readiness failure while liveness and samp
     assert.equal(recovered?.checks.storage,'ok');
   }
 });
+
+test('public checkout-health route checks a real quote without creating an order or reserving stock',async()=>{
+  stopHealthWatcher();
+  const gateway=require('./yookassa');
+  const original=gateway.isConfigured;
+  gateway.isConfigured=()=>true;
+  try{
+    db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)')
+      .run('health-checkout-shop','Private health test shop','','🐾');
+    const productId=Number(db.prepare(
+      'INSERT INTO products(slug,name,category,icon,desc,comp,active) VALUES(?,?,?,?,?,?,1)'
+    ).run('health-checkout-product','Private health test product','treats','🐾','','[]').lastInsertRowid);
+    const variantId=Number(db.prepare(
+      'INSERT INTO product_variants(product_id,weight,price,active,sort_order) VALUES(?,?,?,?,?)'
+    ).run(productId,'50 g',257,1,1).lastInsertRowid);
+    db.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(?,?,?)').run(variantId,'health-checkout-shop',3);
+    const before=db.prepare('SELECT total_changes() n').get().n;
+    const orders=db.prepare('SELECT COUNT(*) n FROM orders').get().n;
+    const replies=await Promise.all([call('/api/checkout-health'),call('/api/checkout-health')]);
+    for(const reply of replies){
+      assert.equal(reply.code,200);
+      assert.deepEqual(reply.data,{status:'ok',code:'ok'});
+      assert.match(reply.headers['Cache-Control'],/no-store/);
+    }
+    assert.equal(db.prepare('SELECT total_changes() n').get().n,before);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM orders').get().n,orders);
+    assert.equal(db.prepare('SELECT qty FROM stock WHERE variant_id=? AND point_id=?').get(variantId,'health-checkout-shop').qty,3);
+    gateway.isConfigured=()=>false;
+    const unavailable=await call('/api/checkout-health');
+    assert.equal(unavailable.code,503);
+    assert.deepEqual(unavailable.data,{status:'degraded',code:'payment_not_configured'});
+    assert.equal((await call('/api/live')).code,200);
+  }finally{gateway.isConfigured=original;}
+});
