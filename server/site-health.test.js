@@ -230,6 +230,7 @@ test('monitoring compares /data and /tmp without exposing private filesystem pat
   }
   const raw=JSON.stringify(m);
   assert.ok(!raw.includes(dir),'full data directory must never be returned to clients');
+  await sample();
   stopHealthWatcher();
 });
 
@@ -377,6 +378,7 @@ test('bulk daily partner tier review is opt-in while the per-sale logic is prese
 test('stalled persistent probe reports readiness failure while liveness and sampling continue',async()=>{
   stopHealthWatcher();
   // Do not race a previous watcher sample with the deliberately stuck probe.
+  await sample();
   await healthProbe(true);
   const original=fs.promises.open;
   let calls=0,release;
@@ -398,9 +400,10 @@ test('stalled persistent probe reports readiness failure while liveness and samp
     assert.equal(calls,1,'must not launch a second write probe while the first is stuck');
     assert.equal((await call('/api/live')).code,200);
     assert.equal((await call('/api/health')).code,503);
+    const sampleStartedAt=Date.now();
     await sample();
     const data=await metrics();
-    assert.ok(data.sampled_at);
+    assert.ok(Date.parse(data.sampled_at)>=sampleStartedAt,'sampler must complete a new iteration');
     assert.equal(data.checks.storage,'error');
   }finally{
     fs.promises.open=original;
