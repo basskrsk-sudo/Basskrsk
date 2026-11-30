@@ -17,7 +17,6 @@ const { eventLoopStallProfiler } = require('./event-loop-stall-profiler');
 const { createHealthHistory } = require('./health-history');
 const { correlateBackupWithHealth, describeBackupStall } = require('./backup-load-correlation');
 const {snapshotSlowSqlite,selectSqliteOperation}=require('./sqlite-runtime-diagnostics');
-const { createHealthWriteQueue } = require('./health-write-queue');
 // Backup module is loaded lazily to avoid initializing its scheduler during
 // lightweight public readiness checks. Sampling never reads its SQLite state.
 function backupStatus(includeSchedule=false){
@@ -29,16 +28,16 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const BOOTED_AT = Date.now();
 const HEALTH_CACHE_MS = 10000;
 const SAMPLE_INTERVAL_MS = 60000;
-// The heartbeat is for restart-gap diagnostics, NOT liveness/readiness.
-// The independent uptime monitor checks the public site every five minutes.
-// Coalesce 5 one-minute samples into one SQLite write while the server is idle.
-const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
-const RESTART_GAP_THRESHOLD_MS = HEARTBEAT_INTERVAL_MS + 3 * 60 * 1000;
-// SQLite is probed every minute; an idle healthy /data needs a real write
-// probe only once in five minutes. Errors and forced checks bypass the cache.
-const PERSISTENT_PROBE_INTERVAL_MS = 5 * 60 * 1000;
-const TEMP_PROBE_INTERVAL_MS = 15 * 60 * 1000;
-const STORAGE_CAPACITY_INTERVAL_MS = 5 * 60 * 1000;
+// Tracker.ru checks /api/live independently; the existing GitHub monitor
+// retains end-to-end checks. In-process CPU/RAM samples remain minute-based.
+// Healthy DB reads are spaced five minutes apart; actual persistent write
+// probes are spaced 30 minutes apart. Anomalies shorten the interval, but
+// never create an unbounded stream of diagnostic writes.
+const DATABASE_PROBE_INTERVAL_MS = 5 * 60 * 1000;
+const PERSISTENT_PROBE_INTERVAL_MS = 30 * 60 * 1000;
+const PROBE_RETRY_INTERVAL_MS = 5 * 60 * 1000;
+const TEMP_PROBE_INTERVAL_MS = PROBE_RETRY_INTERVAL_MS;
+const STORAGE_CAPACITY_INTERVAL_MS = 15 * 60 * 1000;
 const TEMP_COMPARISON_FRESH_MS = 2 * 60 * 1000;
 // No new timers or persistent metric writes: a bounded 5-minute snapshot is
 // added to the existing one-minute health sample, with an extra row on spikes.
@@ -49,12 +48,16 @@ function alertCooldownMs(type) {
   return type === 'event_loop' ? LOOP_ALERT_COOLDOWN_MS : ALERT_COOLDOWN_MS;
 }
 const MAX_RECENT_EVENTS = 35;
+const MAX_MEMORY_EVENTS = 100;
+const healthEvents = [];
 const WARNING_MEMORY_RATIO = 0.85;
 const {readContainerMemory,memoryMetrics}=require('./container-memory');
 const WARNING_DISK_BYTES = 100 * 1024 * 1024;
 let currentHealth = null;
 let lastHealthAt = 0;
 let healthInFlight = null;
+let lastDatabaseProbe = null;
+let lastDatabaseProbeAt = 0;
 let lastPersistentStorageProbe = null;
 let lastPersistentStorageProbeAt = 0;
 let sampleInFlight = false;
@@ -71,26 +74,11 @@ let highCpuSamples = 0;
 const loopHistogram = monitorEventLoopDelay({resolution:100});
 let loopState={slowSamples:0,healthySamples:0,warning:false};
 let watcher = null;
-let lastPruneDay = '';
-let lastHeartbeatAt = 0;
 const lastAlerts = new Map();
 const states = new Map();
 
-db.exec("CREATE TABLE IF NOT EXISTS site_health_events (" +
-  "id INTEGER PRIMARY KEY AUTOINCREMENT," +
-  "event_type TEXT NOT NULL CHECK(event_type IN (" +
-    "'startup','restart_gap','recovered','database','storage','memory','disk','cpu','event_loop'))," +
-  "severity TEXT NOT NULL CHECK(severity IN ('info','warning','critical'))," +
-  "detail TEXT NOT NULL," +
-  "created_at TEXT NOT NULL DEFAULT (datetime('now')))");
-db.exec("CREATE INDEX IF NOT EXISTS idx_site_health_events_created ON site_health_events(created_at)");
-db.exec("CREATE TABLE IF NOT EXISTS site_health_heartbeat (" +
-  "id INTEGER PRIMARY KEY CHECK(id=1)," +
-  "last_seen_at TEXT NOT NULL,boot_id TEXT NOT NULL)");
-
-const bootId = String(BOOTED_AT) + '-' + process.pid;
-const healthWriter = createHealthWriteQueue({source:db.DB_PATH});
-function flushMonitoringWrites() { return healthWriter.flush(); }
+// Historical site_health_* tables in existing installations are deliberately
+// left untouched. Monitoring no longer reads, creates or updates them.
 function limitMemory() { return readContainerMemory().limit; }
 async function storageFreeBytes() {
   try {
@@ -121,7 +109,14 @@ function appendEvent(type, severity, detail) {
   // All keys/details are server-created, bounded strings. No HTTP input is saved.
   if (!['startup','restart_gap','recovered','database','storage','memory','disk','event_loop'].includes(type)) return;
   if (!['info','warning','critical'].includes(severity)) return;
-  healthWriter.appendEvent(type,severity,String(detail).slice(0,160));
+  const event={event_type:type,severity,detail:String(detail).slice(0,160),
+    created_at:new Date().toISOString().slice(0,19).replace('T',' ')};
+  healthEvents.push(event);
+  if(healthEvents.length>MAX_MEMORY_EVENTS)healthEvents.shift();
+  // Amvera collects stdout/stderr separately from the application's SQLite.
+  // Record transitions only, never per-request metrics or customer data.
+  if(severity==='info')console.info('[health]',JSON.stringify(event));
+  else console.warn('[health]',JSON.stringify(event));
 }
 // Persistent-storage readiness is intentionally asynchronous: a slow /data
 // mount must never freeze HTTP requests, Telegram polling or payments.
@@ -146,24 +141,35 @@ async function checkStorageWritable(directory = DATA_DIR) {
   }
   return { storage, durationMs: Math.round(performance.now() - started) };
 }
-function shouldProbePersistentStorage(nowMs,lastAt,lastStatus) {
-  return !lastAt || nowMs < lastAt ||
-    nowMs - lastAt >= PERSISTENT_PROBE_INTERVAL_MS || lastStatus !== 'ok';
+function shouldProbePersistentStorage(nowMs,lastAt,lastStatus,urgent=false) {
+  const interval=urgent||lastStatus!=='ok'?PROBE_RETRY_INTERVAL_MS:PERSISTENT_PROBE_INTERVAL_MS;
+  return !lastAt || nowMs < lastAt || nowMs - lastAt >= interval;
 }
-async function healthProbe(force = false, {reuseStorage = !force} = {}) {
+function shouldProbeDatabase(nowMs,lastAt,lastStatus,urgent=false) {
+  const interval=urgent||lastStatus!=='ok'?SAMPLE_INTERVAL_MS:DATABASE_PROBE_INTERVAL_MS;
+  return !lastAt || nowMs<lastAt || nowMs-lastAt>=interval;
+}
+async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase=false,urgentStorage=false} = {}) {
   const now = Date.now();
   if (!force && currentHealth && now - lastHealthAt < HEALTH_CACHE_MS) return currentHealth;
   if (healthInFlight) return healthInFlight;
   healthInFlight = (async () => {
     const started = performance.now();
-    const sqliteStart = performance.now();
-    let database = 'ok';
-    try { db.prepare('SELECT 1 AS ok').get(); }
-    catch (_) { database = 'error'; }
-    const sqliteMs = Math.round(performance.now() - sqliteStart);
-    const cached = reuseStorage && !shouldProbePersistentStorage(
-      Date.now(),lastPersistentStorageProbeAt,lastPersistentStorageProbe?.storage) &&
-      database === 'ok' && lastPersistentStorageProbe.durationMs < 1500;
+    const sqliteCached=reuseDatabase && !!lastDatabaseProbe &&
+      !shouldProbeDatabase(now,lastDatabaseProbeAt,lastDatabaseProbe.database,urgentStorage);
+    if(!sqliteCached){
+      const sqliteStart=performance.now();
+      let database='ok';
+      try { db.prepare('SELECT 1 AS ok').get(); }
+      catch (_) { database='error'; }
+      lastDatabaseProbe={database,durationMs:Math.round(performance.now()-sqliteStart)};
+      lastDatabaseProbeAt=Date.now();
+    }
+    const database=lastDatabaseProbe.database;
+    const sqliteMs=sqliteCached?null:lastDatabaseProbe.durationMs;
+    const cached = reuseStorage && !!lastPersistentStorageProbe && !shouldProbePersistentStorage(
+      Date.now(),lastPersistentStorageProbeAt,lastPersistentStorageProbe.storage,
+      urgentStorage || database!=='ok' || lastPersistentStorageProbe.durationMs>=1500);
     const disk = cached ? lastPersistentStorageProbe : await checkStorageWritable();
     if (!cached) {
       lastPersistentStorageProbe = disk;
@@ -174,6 +180,8 @@ async function healthProbe(force = false, {reuseStorage = !force} = {}) {
       checks: { database, storage: disk.storage },
       probe_ms: Math.round(performance.now() - started),
       probe_sqlite_ms: sqliteMs,
+      sqlite_probe_cached:sqliteCached,
+      sqlite_probe_age_ms:Math.max(0,Date.now()-lastDatabaseProbeAt),
       // Cached timing is unknown: never represent a stale measurement as 0.
       probe_storage_ms: cached ? null : disk.durationMs,
       storage_probe_cached: cached,
@@ -188,10 +196,8 @@ async function healthProbe(force = false, {reuseStorage = !force} = {}) {
 }
 
 function recentEvents(limit = MAX_RECENT_EVENTS) {
-  return db.prepare(
-    'SELECT event_type,severity,detail,created_at FROM site_health_events ' +
-    'ORDER BY id DESC LIMIT ?'
-  ).all(Math.min(100,Math.max(1,Number(limit)||MAX_RECENT_EVENTS)));
+  const count=Math.min(MAX_MEMORY_EVENTS,Math.max(1,Math.floor(Number(limit)||MAX_RECENT_EVENTS)));
+  return healthEvents.slice(-count).reverse().map(event=>({...event}));
 }
 async function metrics() {
   const mem = process.memoryUsage();
@@ -202,6 +208,7 @@ async function metrics() {
     ...health,
     timestamp:new Date().toISOString(),
     uptime_seconds:Math.floor((Date.now()-BOOTED_AT)/1000),
+    events_retention:'process',
     memory,
     storage_free_mb:Number.isFinite(free)?Math.round(free/1048576):null,
     // Read once on DB startup: no per-admin-request PRAGMA or disk I/O.
@@ -228,11 +235,11 @@ async function alert(type, severity, detail) {
   if (now - (lastAlerts.get(type) || 0) < alertCooldownMs(type)) return;
   lastAlerts.set(type,now);
   const label = severity==='critical'?'🔴':'🟡';
-  // Does not work while the whole server is down. GitHub Actions is the
-  // independent source of Telegram downtime/recovery alerts.
+  // Does not work while the whole server is down. Tracker.ru and GitHub
+  // provide independent downtime/recovery checks.
   try {
     await sendTelegram(label + ' <b>ХвостМаркет · Состояние системы</b>\n' +
-      detail + '\nМониторинг внутри Amvera; полные отключения проверяет GitHub.');
+      detail + '\nМониторинг внутри Amvera; доступность проверяют Tracker.ru и GitHub.');
   } catch (_) {}
 }
 function transition(type, bad, severity, detail) {
@@ -275,8 +282,10 @@ function isTemporaryProbeFresh(nowMs,lastAt){
   return !!lastAt && nowMs>=lastAt && nowMs-lastAt<=TEMP_COMPARISON_FRESH_MS;
 }
 function shouldProbeTemporaryStorage(nowMs,lastAt,health,maxLoopDelayMs,p99LoopDelayMs,driftMs) {
-  return !lastAt || nowMs-lastAt>=TEMP_PROBE_INTERVAL_MS ||
-    health?.checks?.storage !== 'ok' ||
+  if(!lastAt || nowMs<lastAt)return true; // one baseline on startup
+  if(nowMs-lastAt<TEMP_PROBE_INTERVAL_MS)return false; // no retry storm
+  return health?.checks?.storage !== 'ok' ||
+    health?.checks?.database === 'error' ||
     Number(health?.probe_storage_ms)>=1500 ||
     Number(health?.probe_sqlite_ms)>=1500 ||
     maxLoopDelayMs>1500 || p99LoopDelayMs>750 || driftMs>1500;
@@ -319,12 +328,12 @@ async function sample() {
       event_loop_p99_ms:p99LoopDelayMs,sample_schedule_drift_ms:Math.round(delay),
       cpu_percent:cpuPercent,cpu_throttle:null,io_probe:null};
 
-    // Keep SQLite, persistent /data and CPU diagnostics every minute.
-    // Sample /tmp only every 15 minutes when healthy, but immediately after
-    // a delayed timer, stalled event-loop or slow/failing persistent disk.
+    // CPU/RAM/event-loop remain minute-based. Reuse healthy DB/disk probes
+    // and request faster, bounded checks after an anomaly.
+    const urgent=maxLoopDelayMs>=1500 || p99LoopDelayMs>=750 || delay>=1500;
     const [health, cpuThrottle] = await Promise.all([
-      healthProbe(true, {reuseStorage: maxLoopDelayMs < 1500 &&
-        p99LoopDelayMs < 750 && delay < 1500}), sampleCpuThrottling(),
+      healthProbe(true,{reuseStorage:true,reuseDatabase:true,urgentStorage:urgent}),
+      sampleCpuThrottling(),
     ]);
     let temporary=lastTemporaryStorageProbe;
     if(shouldProbeTemporaryStorage(Date.now(),lastTemporaryStorageProbeAt,
@@ -336,11 +345,14 @@ async function sample() {
     lastSample.cpu_throttle = cpuThrottle;
     const forceCapacity=health.status!=='ok'||Number(health.probe_storage_ms)>=1500||
       Number(health.probe_sqlite_ms)>=1500||maxLoopDelayMs>=1500||p99LoopDelayMs>=750||delay>=1500;
-    const capacity=await storageCapacityProbe(forceCapacity);
+    const capacity=await storageCapacityProbe(forceCapacity && (!lastCapacityProbeAt ||
+      Date.now()-lastCapacityProbeAt>=PROBE_RETRY_INTERVAL_MS));
     const free=capacity.free,statMs=capacity.durationMs;
     const freshTemp=isTemporaryProbeFresh(Date.now(),lastTemporaryStorageProbeAt);
     lastSample.io_probe = {
       sqlite_ms: health.probe_sqlite_ms,
+      sqlite_probe_cached:health.sqlite_probe_cached,
+      sqlite_probe_age_ms:health.sqlite_probe_age_ms,
       storage_write_ms: health.probe_storage_ms,
       storage_probe_cached: health.storage_probe_cached,
       storage_probe_age_ms: health.storage_probe_age_ms,
@@ -396,7 +408,7 @@ async function sample() {
       (cpuThrottle.available && cpuThrottle.throttled_periods_pct != null
         ? 'CPU cgroup throttled '+cpuThrottle.throttled_periods_pct+'% периодов, '+
           cpuThrottle.throttled_ms+' мс. ' : '')+
-      'Проверки: SQLite '+health.probe_sqlite_ms+' мс, /data '+
+      'Проверки: SQLite '+(health.probe_sqlite_ms==null?'нет свежей пробы':health.probe_sqlite_ms+' мс')+', /data '+
       (health.probe_storage_ms==null?'нет свежей пробы':health.probe_storage_ms+' мс')+', /tmp '+
       (lastSample.io_probe.temp_write_ms==null?'нет свежих данных':
         lastSample.io_probe.temp_write_ms+' мс')+', statfs '+(statMs==null?'кэш':statMs+' мс')+
@@ -416,41 +428,10 @@ async function sample() {
         : 'Медленных операций основной SQLite в этом окне не зафиксировано. ')+
       describeBackupStall(currentBackup,recentStall,{now:Date.now()})+
       describeIoSpike(lastSample.io_probe));
-    if (shouldWriteHeartbeat(now,lastHeartbeatAt)) {
-      // A stalled persistent volume must never synchronously freeze checkout
-      // just because the monitoring heartbeat is due.
-      healthWriter.updateHeartbeat(new Date(now).toISOString(),bootId);
-      lastHeartbeatAt=now;
-    }
-    // Limit history to 90 days. Pruning once per UTC day avoids churn.
-    const day = new Date(now).toISOString().slice(0,10);
-    if (day !== lastPruneDay) {
-      lastPruneDay = day;
-      healthWriter.pruneOldEvents();
-    }
   } finally { sampleInFlight = false; }
-}
-function shouldWriteHeartbeat(now,lastWrittenAt) {
-  return !lastWrittenAt || now<lastWrittenAt ||
-    now-lastWrittenAt>=HEARTBEAT_INTERVAL_MS;
-}
-function isRestartGap(now,lastSeenAt) {
-  const gap=now-Date.parse(lastSeenAt||'');
-  return Number.isFinite(gap)&&gap>RESTART_GAP_THRESHOLD_MS&&gap<30*24*3600000;
 }
 function startHealthWatcher() {
   if (watcher) return;
-  try {
-    const prev=db.prepare('SELECT last_seen_at FROM site_health_heartbeat WHERE id=1').get();
-    if (prev) {
-      if (isRestartGap(Date.now(),prev.last_seen_at)) {
-        // After a 5-minute heartbeat, the old 3-minute cutoff could falsely
-        // warn on a normal restart. Keep a 3-minute safety allowance.
-        appendEvent('restart_gap','warning','После перезапуска обнаружен перерыв наблюдения более 8 минут');
-        void alert('restart_gap','warning','Сервер перезапущен после перерыва наблюдения более 8 минут.');
-      }
-    }
-  } catch (_) {}
   appendEvent('startup','info','Процесс Node.js запущен');
   loopHistogram.enable();
   eventLoopStallProfiler.start();
@@ -467,8 +448,6 @@ function stopHealthWatcher() {
   watcher=null;
   loopHistogram.disable();
   eventLoopStallProfiler.stop();
-  void healthWriter.flush().catch(error =>
-    console.warn('[health] diagnostics flush failed:',error.code || 'unknown'));
 }
 function registerSiteHealthRoutes(router) {
   router.get('/api/live',(req,res)=>{
@@ -486,7 +465,7 @@ function registerSiteHealthRoutes(router) {
     const payload=await metrics();
     try {payload.events=recentEvents();}
     catch (_) {payload.events=[];}
-    // Correlate existing RAM history and persisted warnings with backup times.
+    // Correlate existing RAM history and warnings with backup times.
     // No new database scans, timers or writes are needed.
     payload.backup_correlation=correlateBackupWithHealth(
       payload.backup,payload.events,payload.health_history,{now:payload.timestamp});
@@ -497,6 +476,6 @@ module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,
   sample,startHealthWatcher,stopHealthWatcher,limitMemory,storageFreeBytes,
   appendEvent,nextLoopState,shouldProbeTemporaryStorage,TEMP_PROBE_INTERVAL_MS,
   TEMP_COMPARISON_FRESH_MS,isTemporaryProbeFresh,describeIoSpike,
-  shouldWriteHeartbeat,isRestartGap,HEARTBEAT_INTERVAL_MS,RESTART_GAP_THRESHOLD_MS,
-  shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,
-  flushMonitoringWrites,alertCooldownMs,storageCapacityProbe,STORAGE_CAPACITY_INTERVAL_MS};
+  shouldProbeDatabase,DATABASE_PROBE_INTERVAL_MS,
+  shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,PROBE_RETRY_INTERVAL_MS,
+  MAX_MEMORY_EVENTS,alertCooldownMs,storageCapacityProbe,STORAGE_CAPACITY_INTERVAL_MS};

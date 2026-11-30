@@ -4616,14 +4616,14 @@ async function renderSystemHealth() {
     const info=await response.json();
     if(!response.ok)throw Error(info.error||'Ошибка получения состояния');
     const safe=opsEscapeHtml;
-    const n=value=>Number.isFinite(Number(value))?Number(value).toLocaleString('ru-RU'):'—';
+    const n=value=>value!=null&&value!==''&&Number.isFinite(Number(value))?Number(value).toLocaleString('ru-RU'):'—';
     const values=[
       ['Сервер Node.js',info.status==='ok'?'🟢 Работает':'🔴 Требует внимания','Работает '+n(Math.floor((info.uptime_seconds||0)/60))+' мин.'],
-      ['База SQLite',info.checks?.database==='ok'?'✅ Работает':'❌ Ошибка',''],
+      ['База SQLite',info.checks?.database==='ok'?'✅ Работает':'❌ Ошибка',info.sqlite_probe_age_ms==null?'':'Последняя проверка: '+n(Math.floor(info.sqlite_probe_age_ms/1000))+' сек. назад'],
       ['Режим SQLite на Amvera',info.database_journal_mode==='wal'?'WAL':
         info.database_journal_mode==='delete'?'DELETE':'—',
         'Режим рабочей БД при запуске приложения, не скачанного бэкапа'],
-      ['Хранилище /data',info.checks?.storage==='ok'?'✅ Работает':'❌ Ошибка',''],
+      ['Хранилище /data',info.checks?.storage==='ok'?'✅ Работает':'❌ Ошибка',info.storage_probe_age_ms==null?'':'Последняя проба записи: '+n(Math.floor(info.storage_probe_age_ms/1000))+' сек. назад'],
       ['Память',n(info.memory?.rss_mb)+' МБ',info.memory?.limit_mb?'Лимит: '+n(info.memory.limit_mb)+' МБ':'Лимит неизвестен'],
       ['Место на диске',info.storage_free_mb==null?'—':n(info.storage_free_mb)+' МБ',''],
       ['Event loop: максимум',info.event_loop_delay_ms==null?'—':n(info.event_loop_delay_ms)+' мс','p99: '+(info.event_loop_p99_ms==null?'—':n(info.event_loop_p99_ms)+' мс')],
@@ -4677,7 +4677,7 @@ async function renderSystemHealth() {
       safe(event.detail)+'</td></tr>').join('');
     target.innerHTML='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:10px">'+
       grid+'</div><h3 style="margin:18px 0 8px">История нагрузки (снимки раз в 5 минут, до 24 часов)</h3>'+
-      '<p style="font-size:.8rem;color:var(--muted)">История хранится только в памяти процесса и обнуляется после перезапуска. События сбоев фиксируются отдельно. Прочерк в /tmp означает отсутствие свежего измерения.</p>'+
+      '<p style="font-size:.8rem;color:var(--muted)">История нагрузки и событий текущего запуска хранится в памяти и обнуляется после перезапуска. События также записываются в журнал Amvera. Прочерк в SQLite, /data или /tmp означает отсутствие свежего измерения, а не 0 мс. Внешняя доступность: Tracker.ru.</p>'+
       '<div style="overflow-x:auto;max-height:320px;overflow-y:auto"><table class="admin-table"><thead><tr>'+
       '<th>UTC</th><th>RAM, МБ</th><th>CPU, %</th><th>Пауза, мс</th>'+
       '<th>SQLite, мс</th><th>/data, мс</th><th>/tmp, мс</th><th>Бэкап</th></tr></thead>'+

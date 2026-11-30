@@ -1,9 +1,10 @@
 name: HvostMarket site uptime
 
 on:
-  # GitHub schedules may start late; five minutes is not a guaranteed SLA.
+  # Tracker.ru checks liveness every 5 minutes. Keep a deeper, independent
+  # check of SQLite, catalog and public pages every 30 minutes.
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       test_notification:
