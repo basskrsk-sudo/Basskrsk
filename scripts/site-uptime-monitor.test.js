@@ -133,9 +133,9 @@ test('Telegram notifier is optional and never sends on missing secrets',async()=
   const sent=await telegram('test',{fetchImpl:async()=>{throw Error('unreachable')}});
   assert.deepEqual(sent,{sent:false,configured:false});
 });
-test('GitHub workflow schedules checks every five minutes and limits permissions',()=>{
+test('GitHub workflow schedules deeper checks every thirty minutes and limits permissions',()=>{
   const text=fs.readFileSync(path.join(__dirname,'../.github/workflows/site-uptime.yml'),'utf8');
-  assert.match(text,/cron: '\*\/5 \* \* \* \*'/);
+  assert.match(text,/cron: '\*\/30 \* \* \* \*'/);
   assert.match(text,/issues: write/);
   assert.match(text,/cancel-in-progress: false/);
   assert.match(text,/HM_MONITOR_TELEGRAM_TOKEN/);
