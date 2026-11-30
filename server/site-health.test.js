@@ -13,9 +13,9 @@ const {createApiPerformanceTracker}=require('./api-performance');
 const {registerSiteHealthRoutes,healthProbe,metrics,recentEvents,startHealthWatcher,stopHealthWatcher,
   appendEvent,nextLoopState,shouldProbeTemporaryStorage,TEMP_PROBE_INTERVAL_MS,
   TEMP_COMPARISON_FRESH_MS,isTemporaryProbeFresh,describeIoSpike,
-  shouldWriteHeartbeat,isRestartGap,HEARTBEAT_INTERVAL_MS,RESTART_GAP_THRESHOLD_MS,
-  shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,
-  flushMonitoringWrites,alertCooldownMs}=require('./site-health');
+  shouldProbeDatabase,DATABASE_PROBE_INTERVAL_MS,
+  shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,PROBE_RETRY_INTERVAL_MS,
+  MAX_MEMORY_EVENTS,alertCooldownMs}=require('./site-health');
 const routes=new Map(),router={get:(name,handler)=>routes.set(name,handler)};
 registerSiteHealthRoutes(router);
 async function call(pathname,role,id){
@@ -71,7 +71,7 @@ test('readiness becomes HTTP 503 if disk cannot be written, while liveness survi
     await healthProbe(true);
   }
 });
-test('only active admin can inspect process metrics and persistent restart log',async()=>{
+test('only active admin can inspect process metrics and in-memory event history',async()=>{
   db.prepare('INSERT INTO admins(id,login,password_hash,role,active) VALUES(?,?,?,?,?)')
     .run(5991,'hm-monitor-admin','ignored','admin',1);
   db.prepare('INSERT INTO admins(id,login,password_hash,role,active) VALUES(?,?,?,?,?)')
@@ -83,8 +83,8 @@ test('only active admin can inspect process metrics and persistent restart log',
   }
   startHealthWatcher();
   appendEvent('restart_gap','warning','Обнаружен перерыв наблюдения');
-  await flushMonitoringWrites();
   const r=await call('/api/admin/system-health','admin',5991);
+  assert.equal(r.data.events_retention,'process');
   assert.equal(r.code,200);
   assert.ok(['ok','degraded'].includes(r.data.status));
   assert.ok(r.data.memory.rss_mb>0);
@@ -135,39 +135,33 @@ test('event-loop alerts are based on actual histogram latency and remain quiet o
   assert.equal(nextLoopState(state2,155,900).warning,true,'two high p99 readings trigger');
 });
 
-test('SQLite health heartbeat writes every five minutes, not every sample',()=>{
-  const first=Date.parse('2026-11-19T08:00:00Z');
-  assert.equal(HEARTBEAT_INTERVAL_MS,300000);
-  assert.equal(RESTART_GAP_THRESHOLD_MS,480000);
-  assert.equal(shouldWriteHeartbeat(first,0),true);
-  assert.equal(shouldWriteHeartbeat(first+60000,first),false);
-  assert.equal(shouldWriteHeartbeat(first+299999,first),false);
-  assert.equal(shouldWriteHeartbeat(first+300000,first),true);
-  assert.equal(shouldWriteHeartbeat(first,first+300000),true,
-    'time corrections permit a new heartbeat');
+test('healthy SQLite checks run every five minutes and anomalies retry after one minute',()=>{
+  const now=Date.now();
+  assert.equal(DATABASE_PROBE_INTERVAL_MS,300000);
+  assert.equal(shouldProbeDatabase(now,0,'ok'),true);
+  assert.equal(shouldProbeDatabase(now,now-60000,'ok'),false);
+  assert.equal(shouldProbeDatabase(now,now-300000,'ok'),true);
+  assert.equal(shouldProbeDatabase(now,now-60000,'error'),true);
+  assert.equal(shouldProbeDatabase(now,now-60000,'ok',true),true);
+  assert.equal(shouldProbeDatabase(now,now-30000,'error'),false);
+  assert.equal(shouldProbeDatabase(now,now+60000,'ok'),true);
 });
-test('restart gap warning accounts for stale heartbeat without hiding long outages',()=>{
-  const now=Date.parse('2026-11-19T09:00:00Z');
-  assert.equal(isRestartGap(now,new Date(now-3*60000).toISOString()),false);
-  assert.equal(isRestartGap(now,new Date(now-8*60000).toISOString()),false);
-  assert.equal(isRestartGap(now,new Date(now-8*60000-1000).toISOString()),true);
-  assert.equal(isRestartGap(now,'not-a-date'),false);
-  assert.equal(isRestartGap(now,new Date(now-35*24*3600000).toISOString()),false);
-});
-test('optional /tmp write tests back off while healthy and trigger immediately on anomalous I/O',()=>{
-  const healthy={checks:{storage:'ok'},probe_storage_ms:12};
-  const now=Date.parse('2026-11-19T15:00:00.000Z');
-  assert.equal(TEMP_PROBE_INTERVAL_MS,900000);
+test('temporary disk probe runs at startup or on anomalies, with bounded retries',()=>{
+  const healthy={checks:{storage:'ok',database:'ok'},probe_storage_ms:12};
+  const now=Date.now();
+  assert.equal(TEMP_PROBE_INTERVAL_MS,300000);
   assert.equal(shouldProbeTemporaryStorage(now,0,healthy,20,15,0),true);
   assert.equal(shouldProbeTemporaryStorage(now,now-60000,healthy,20,15,0),false);
-  assert.equal(shouldProbeTemporaryStorage(now,now-TEMP_PROBE_INTERVAL_MS,healthy,20,15,0),true);
-  assert.equal(shouldProbeTemporaryStorage(now,now-60000,
+  assert.equal(shouldProbeTemporaryStorage(now,now-86400000,healthy,20,15,0),false);
+  const old=now-TEMP_PROBE_INTERVAL_MS;
+  assert.equal(shouldProbeTemporaryStorage(now,old,
     {checks:{storage:'error'},probe_storage_ms:10},20,15,0),true);
-  assert.equal(shouldProbeTemporaryStorage(now,now-60000,
+  assert.equal(shouldProbeTemporaryStorage(now,old,
     {checks:{storage:'ok'},probe_storage_ms:2000},20,15,0),true);
-  assert.equal(shouldProbeTemporaryStorage(now,now-60000,healthy,1800,15,0),true);
-  assert.equal(shouldProbeTemporaryStorage(now,now-60000,healthy,20,850,0),true);
-  assert.equal(shouldProbeTemporaryStorage(now,now-60000,healthy,20,15,1700),true);
+  assert.equal(shouldProbeTemporaryStorage(now,old,healthy,1800,15,0),true);
+  assert.equal(shouldProbeTemporaryStorage(now,old,healthy,20,850,0),true);
+  assert.equal(shouldProbeTemporaryStorage(now,old,healthy,20,15,1700),true);
+  assert.equal(shouldProbeTemporaryStorage(now,now-60000,healthy,1800,15,0),false);
 });
 test('file comparisons never infer a zero /tmp delay from missing or stale probes',()=>{
   const t=Date.parse('2026-11-19T12:00:00Z');
@@ -177,7 +171,7 @@ test('file comparisons never infer a zero /tmp delay from missing or stale probe
   assert.equal(isTemporaryProbeFresh(t,0),false);
   assert.match(describeIoSpike({storage_write_ms:2600,temp_write_ms:null,temp_status:'stale'}),/Нет свежего измерения/);
   assert.match(describeIoSpike({storage_write_ms:2600,temp_write_ms:null,temp_status:'not_sampled'}),/Нет свежего измерения/);
-  assert.equal(shouldProbeTemporaryStorage(t,t-60000,
+  assert.equal(shouldProbeTemporaryStorage(t,t-TEMP_PROBE_INTERVAL_MS,
     {checks:{storage:'ok'},probe_storage_ms:10,probe_sqlite_ms:1600},20,15,0),true);
 });
 test('diagnostics expose both timer drift and measured event-loop latency',async()=>{
@@ -186,7 +180,7 @@ test('diagnostics expose both timer drift and measured event-loop latency',async
   assert.ok(Number.isFinite(sample.event_loop_max_ms));
   assert.ok(Number.isFinite(sample.event_loop_p99_ms));
   assert.ok(Number.isFinite(sample.sample_schedule_drift_ms));
-  assert.ok(sample.io_probe === null || Number.isFinite(sample.io_probe.sqlite_ms));
+  assert.ok(sample.io_probe === null || sample.io_probe.sqlite_probe_cached || Number.isFinite(sample.io_probe.sqlite_ms));
   assert.ok(sample.cpu_throttle===null || typeof sample.cpu_throttle.available==='boolean');
   assert.equal(sample.event_loop_delay_ms,sample.event_loop_max_ms,'legacy field tracks actual maximum');
 });
@@ -224,24 +218,28 @@ test('two separate async file probes distinguish /data from /tmp slowdown',()=>{
 test('monitoring compares /data and /tmp without exposing private filesystem paths',async()=>{
   startHealthWatcher();
   const m=await metrics();
-  assert.ok(m.io_probe===null || Number.isFinite(m.io_probe.sqlite_ms));
+  assert.ok(m.io_probe===null || m.io_probe.sqlite_probe_cached || Number.isFinite(m.io_probe.sqlite_ms));
   if(m.io_probe!==null){
     assert.ok(m.io_probe.storage_probe_cached ||
       Number.isFinite(m.io_probe.storage_write_ms));
-    assert.ok(Number.isFinite(m.io_probe.temp_write_ms));
-    assert.ok(['ok','error'].includes(m.io_probe.temp_status));
+    assert.ok(['ok','error','stale','not_sampled'].includes(m.io_probe.temp_status));
+    if(['ok','error'].includes(m.io_probe.temp_status))assert.ok(Number.isFinite(m.io_probe.temp_write_ms));
+    else assert.equal(m.io_probe.temp_write_ms,null);
   }
   const raw=JSON.stringify(m);
   assert.ok(!raw.includes(dir),'full data directory must never be returned to clients');
   stopHealthWatcher();
 });
 
-test('persistent storage write probes back off for five minutes but detect failure on force',async()=>{
+test('persistent storage write probes back off for thirty minutes but detect failure on force',async()=>{
   const now=Date.now();
   assert.equal(shouldProbePersistentStorage(now,0,'ok'),true);
   assert.equal(shouldProbePersistentStorage(now,now-60000,'ok'),false);
   assert.equal(shouldProbePersistentStorage(now,now-PERSISTENT_PROBE_INTERVAL_MS,'ok'),true);
-  assert.equal(shouldProbePersistentStorage(now,now-60000,'error'),true);
+  assert.equal(PERSISTENT_PROBE_INTERVAL_MS,1800000);
+  assert.equal(shouldProbePersistentStorage(now,now-60000,'error'),false);
+  assert.equal(shouldProbePersistentStorage(now,now-PROBE_RETRY_INTERVAL_MS,'error'),true);
+  assert.equal(shouldProbePersistentStorage(now,now-PROBE_RETRY_INTERVAL_MS,'ok',true),true);
   const original=fs.promises.open;
   let probes=0;
   fs.promises.open=async function(file,...args){
@@ -250,7 +248,9 @@ test('persistent storage write probes back off for five minutes but detect failu
   };
   try {
     const first=await healthProbe(true);
-    const second=await healthProbe(true,{reuseStorage:true});
+    const second=await healthProbe(true,{reuseStorage:true,reuseDatabase:true});
+    assert.equal(second.sqlite_probe_cached,true);
+    assert.equal(second.probe_sqlite_ms,null,'cached SQLite timing must not look like a fresh zero');
     assert.equal(first.checks.storage,'ok');
     assert.equal(second.storage_probe_cached,true);
     assert.equal(second.probe_storage_ms,null,'cached timing must not appear as a new measurement');
@@ -263,46 +263,40 @@ test('persistent storage write probes back off for five minutes but detect failu
   }
 });
 
-test('monitoring writes are delegated to a coalesced worker, not synchronous payment-thread SQL',async()=>{
-  const {EventEmitter}=require('node:events');
-  const {createHealthWriteQueue,MAX_PENDING_EVENTS}=require('./health-write-queue');
-  let workers=0,latestBatch=null;
-  class FakeWorker extends EventEmitter {
-    constructor(_path,opts){
-      super();
-      workers++;
-      latestBatch=opts.workerData;
-      setImmediate(()=>this.emit('message',{ok:true}));
-    }
-    unref(){}
-    terminate(){return Promise.resolve(0);}
-  }
-  const queue=createHealthWriteQueue({source:db.DB_PATH,WorkerClass:FakeWorker,debounceMs:1000});
-  for(let i=0;i<MAX_PENDING_EVENTS+7;i++)
-    queue.appendEvent('event_loop','warning','slow '+i);
-  queue.updateHeartbeat(new Date().toISOString(),'test-boot');
-  queue.pruneOldEvents();
-  assert.equal(workers,0,'enqueue must never synchronously access a SQLite worker');
-  await queue.flush();
-  assert.equal(workers,1,'heartbeat, pruning and events must share one diagnostic transaction');
-  assert.equal(latestBatch.events.length,MAX_PENDING_EVENTS,'queue must remain bounded during outage');
-  assert.equal(latestBatch.events[0].detail,'slow 7');
-  assert.equal(latestBatch.heartbeat.bootId,'test-boot');
-  assert.equal(latestBatch.prune,true);
-  assert.equal(alertCooldownMs('event_loop'),60*60000,'repeated stalls are grouped hourly');
-  assert.equal(alertCooldownMs('database'),20*60000,'critical faults retain urgent warnings');
+test('monitoring history is bounded in RAM and never creates or writes diagnostic SQLite tables',()=>{
+  const tables=()=>db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('site_health_events','site_health_heartbeat')").all();
+  assert.deepEqual(tables(),[],'clean DB must not create monitoring tables');
+  const before=db.prepare('SELECT total_changes() AS n').get().n;
+  const orig=console.warn;console.warn=()=>{};
+  try {
+    for(let i=0;i<MAX_MEMORY_EVENTS+7;i++)appendEvent('event_loop','warning','slow '+i);
+    appendEvent('invalid','warning','must not store');
+  } finally {console.warn=orig;}
+  const rows=recentEvents(1000);
+  assert.equal(rows.length,MAX_MEMORY_EVENTS);
+  assert.equal(rows[0].detail,'slow '+(MAX_MEMORY_EVENTS+6));
+  assert.equal(rows.at(-1).detail,'slow 7');
+  rows[0].detail='changed';
+  assert.notEqual(recentEvents(1)[0].detail,'changed','snapshot must not mutate journal');
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n,before);
+  assert.deepEqual(tables(),[]);
+  assert.equal(Object.keys(require.cache).some(file=>file.endsWith('/health-write-queue.js')),false);
+  assert.equal(alertCooldownMs('event_loop'),60*60000);
+  assert.equal(alertCooldownMs('database'),20*60000);
 });
-test('monitoring event and heartbeat actually persist via worker',async()=>{
-  appendEvent('event_loop','warning','health-worker-persist-test');
-  await flushMonitoringWrites();
-  const rows=db.prepare("SELECT event_type,detail FROM site_health_events WHERE detail=?").all('health-worker-persist-test');
-  assert.equal(rows.length,1);
-  assert.equal(rows[0].event_type,'event_loop');
+test('legacy diagnostic tables and their history remain untouched',()=>{
+  db.exec('CREATE TABLE site_health_events(id INTEGER PRIMARY KEY, detail TEXT); CREATE TABLE site_health_heartbeat(id INTEGER PRIMARY KEY,last_seen_at TEXT)');
+  db.prepare('INSERT INTO site_health_events VALUES(?,?)').run(1,'old event');
+  db.prepare('INSERT INTO site_health_heartbeat VALUES(?,?)').run(1,'2026-11-20T08:00:00Z');
+  appendEvent('startup','info','new event');
+  assert.equal(db.prepare('SELECT detail FROM site_health_events WHERE id=1').get().detail,'old event');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM site_health_events').get().n,1);
+  assert.equal(db.prepare('SELECT last_seen_at FROM site_health_heartbeat WHERE id=1').get().last_seen_at,'2026-11-20T08:00:00Z');
 });
 
 test('capacity statfs checks share healthy cache and force fresh samples only when requested',async()=>{
   const {storageCapacityProbe,STORAGE_CAPACITY_INTERVAL_MS}=require('./site-health');
-  assert.equal(STORAGE_CAPACITY_INTERVAL_MS,300000);
+  assert.equal(STORAGE_CAPACITY_INTERVAL_MS,900000);
   const original=fs.promises.statfs;
   let calls=0;
   fs.promises.statfs=async()=>{calls++;return {bavail:100000,bsize:4096}};
