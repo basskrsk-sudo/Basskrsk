@@ -1677,12 +1677,12 @@
           stat('Node.js',good?'Работает':'Требует внимания',
             'Запущен '+number(Math.floor((health.uptime_seconds||0)/60))+' мин. назад')+
           stat('SQLite',health.checks && health.checks.database==='ok'?'Работает':'Ошибка',
-            'Проверка доступности БД')+
+            health.sqlite_probe_age_ms==null?'Проверка доступности БД':'Проверка '+number(Math.floor(health.sqlite_probe_age_ms/1000))+' сек. назад')+
           stat('Журнал рабочей SQLite',health.database_journal_mode==='wal'?'WAL':
             health.database_journal_mode==='delete'?'DELETE':'—',
             'Режим на Amvera при запуске, не режим бэкапа')+
           stat('Хранилище',health.checks && health.checks.storage==='ok'?'Работает':'Ошибка',
-            'Возможность записи /data')+
+            health.storage_probe_age_ms==null?'Возможность записи /data':'Проба записи '+number(Math.floor(health.storage_probe_age_ms/1000))+' сек. назад')+
           stat('Память',health.memory ? number(health.memory.rss_mb)+' МБ':'—',
             health.memory && health.memory.limit_mb ? 'Лимит: '+number(health.memory.limit_mb)+' МБ':'Лимит не определён')+
         '</div>'+
@@ -1693,6 +1693,7 @@
           ' · CPU: '+(health.cpu_percent==null?'—':number(health.cpu_percent)+'%')+
           ' · Ограничения CPU: '+(!health.cpu_throttle || !health.cpu_throttle.available || health.cpu_throttle.throttled_periods_pct==null
             ? 'нет данных' : number(health.cpu_throttle.throttled_periods_pct)+'% периодов')+'</p>'+
+        '<p class="work-note">События текущего запуска. После перезапуска история доступна в журнале Amvera. Внешний контроль — Tracker.ru.</p>'+
         rows((health.events||[]).slice(0,7).map(function(event){
           return line(event.severity==='critical'?'🔴 '+event.event_type:
             event.severity==='warning'?'🟠 '+event.event_type:'✅ '+event.event_type,
