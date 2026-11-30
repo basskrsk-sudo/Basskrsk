@@ -52,6 +52,7 @@ const MAX_RECENT_EVENTS = 35;
 const MAX_MEMORY_EVENTS = 100;
 const healthEvents = [];
 const MAX_EVENT_DETAIL = 1500;
+const BACKUP_OVERDUE_MS=26*60*60*1000;
 const WARNING_MEMORY_RATIO = 0.85;
 const {readContainerMemory,memoryMetrics}=require('./container-memory');
 const WARNING_DISK_BYTES = 100 * 1024 * 1024;
@@ -208,6 +209,18 @@ async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase=f
   finally { healthInFlight = null; }
 }
 
+function backupFreshness(backup,now=Date.now(),bootedAt=BOOTED_AT){
+  if(!backup?.configured)return {status:'disabled',age_ms:null};
+  if(!backup.schedule_known)return {status:'unknown',age_ms:null};
+  const last=Date.parse(backup.last_success_at_cached||'');
+  if(Number.isFinite(last)){
+    if(last>now)return {status:'unknown',age_ms:null};
+    const age=now-last;
+    return {status:age>BACKUP_OVERDUE_MS?'overdue':'ok',age_ms:age};
+  }
+  // An unsuccessful first attempt should be visible without waiting another day.
+  return {status:backup.result==='failed'||now-bootedAt>BACKUP_OVERDUE_MS?'missing':'pending',age_ms:null};
+}
 function recentEvents(limit = MAX_RECENT_EVENTS) {
   const count=Math.min(MAX_MEMORY_EVENTS,Math.max(1,Math.floor(Number(limit)||MAX_RECENT_EVENTS)));
   return healthEvents.slice(-count).reverse().map(event=>({...event}));
@@ -218,6 +231,7 @@ async function metrics() {
   const capacity=health.storage_probe_timed_out?{free:null}:await storageCapacityProbe();
   const free=capacity.free;
   const memory = memoryMetrics(readContainerMemory({mem}));
+  const backup=backupStatus('cached');
   return {
     ...health,
     timestamp:new Date().toISOString(),
@@ -235,7 +249,7 @@ async function metrics() {
     sampled_at:lastSample ? lastSample.time : null,
     io_probe:lastSample ? lastSample.io_probe : null,
     health_history:healthHistory.snapshot(),
-    backup:backupStatus(true),
+    backup:backup?{...backup,freshness:backupFreshness(backup)}:null,
     api_performance:snapshotApiPerformance(),
     cpu_throttle:lastSample ? lastSample.cpu_throttle : null,
     slow_operations:snapshotOperations(),
@@ -392,6 +406,14 @@ async function sample() {
       storage_stat_skipped:capacity.skipped===true,
     };
     const currentBackup=backupStatus(false);
+    const backupFresh=backupFreshness(currentBackup,now);
+    if(['overdue','missing','ok'].includes(backupFresh.status)){
+      transition('backup',backupFresh.status!=='ok','warning',
+        backupFresh.status==='overdue'
+          ?'Успешная резервная копия не подтверждена более 26 часов ('+
+            Math.round(backupFresh.age_ms/3600000)+' ч). Проверьте копирование и доставку.'
+          :'Нет подтверждённой успешной резервной копии. Проверьте копирование и доставку.');
+    }
     const criticalSample=health.status!=='ok'||maxLoopDelayMs>=1500||
       p99LoopDelayMs>=750||cpuPercent>=90||(container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO);
     healthHistory.record({
@@ -512,4 +534,4 @@ module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,
   shouldProbeDatabase,DATABASE_PROBE_INTERVAL_MS,
   shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,PROBE_RETRY_INTERVAL_MS,
   MAX_MEMORY_EVENTS,MAX_EVENT_DETAIL,alertCooldownMs,storageCapacityProbe,STORAGE_CAPACITY_INTERVAL_MS,
-  HEALTH_PROBE_TIMEOUT_MS};
+  HEALTH_PROBE_TIMEOUT_MS,backupFreshness,BACKUP_OVERDUE_MS};
