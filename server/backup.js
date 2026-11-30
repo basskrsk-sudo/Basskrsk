@@ -32,18 +32,30 @@ db.exec(`CREATE TABLE IF NOT EXISTS backup_email_schedule (
   last_success_at TEXT
 )`);
 
+// Health diagnostics reuse the state already read or written by the backup job.
+let cachedBackupSchedule=null;
+let cachedBackupScheduleAt=null;
+function rememberBackupSchedule(schedule){
+  cachedBackupSchedule={last_attempt_at:schedule.last_attempt_at||null,
+    last_success_at:schedule.last_success_at||null};
+  cachedBackupScheduleAt=new Date().toISOString();
+}
 function backupScheduleState() {
-  return db.prepare('SELECT last_attempt_at,last_success_at FROM backup_email_schedule WHERE id=1').get() || {};
+  const schedule=db.prepare('SELECT last_attempt_at,last_success_at FROM backup_email_schedule WHERE id=1').get() || {};
+  rememberBackupSchedule(schedule);
+  return schedule;
 }
 function markBackupAttempt() {
+  const at=new Date().toISOString();
   db.prepare(`INSERT INTO backup_email_schedule(id,last_attempt_at)
-    VALUES(1,?) ON CONFLICT(id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at`)
-    .run(new Date().toISOString());
+    VALUES(1,?) ON CONFLICT(id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at`).run(at);
+  if(cachedBackupSchedule)rememberBackupSchedule({...cachedBackupSchedule,last_attempt_at:at});
 }
 function markBackupSuccess() {
+  const at=new Date().toISOString();
   db.prepare(`INSERT INTO backup_email_schedule(id,last_attempt_at,last_success_at)
-    VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET last_success_at=excluded.last_success_at`)
-    .run(new Date().toISOString(), new Date().toISOString());
+    VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,last_success_at=excluded.last_success_at`).run(at,at);
+  rememberBackupSchedule({last_attempt_at:at,last_success_at:at});
 }
 function nextNightBackupAt(earliestAt) {
   const dayMs=24*60*60*1000;
@@ -75,14 +87,17 @@ let backupDiagnostics = {phase:'idle',started_at:null,finished_at:null,
   result:null,duration_ms:null,snapshot_ms:null,email_ms:null,size_kb:null};
 function getBackupRuntimeStatus(includeSchedule=true) {
   let schedule={};
-  if(includeSchedule) {
-    try{schedule=backupScheduleState();}catch(_){}
-  }
+  if(includeSchedule===true) {
+    try{schedule=backupScheduleState();}catch(_){schedule=cachedBackupSchedule||{};}
+  } else if(includeSchedule==='cached')schedule=cachedBackupSchedule||{};
   return {configured:Boolean(BACKUP_EMAIL),running:backupDiagnostics.phase!=='idle',
     ...backupDiagnostics,
     last_attempt_at:schedule.last_attempt_at||null,
     last_success_at:schedule.last_success_at||null,
-    next_due_at:includeSchedule&&BACKUP_EMAIL
+    schedule_known:cachedBackupSchedule!==null,
+    schedule_checked_at:cachedBackupScheduleAt,
+    last_success_at_cached:cachedBackupSchedule?.last_success_at||null,
+    next_due_at:includeSchedule&&BACKUP_EMAIL&&cachedBackupSchedule!==null
       ?new Date(Date.now()+nextBackupDelay(schedule)).toISOString():null,
   };
 }
