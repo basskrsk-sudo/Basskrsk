@@ -99,7 +99,7 @@ function buildMonthPages(report,font){
     const q=page('Сеть минимаркетов','Все точки · '+(index+1)+' из '+chunks.length);
     q.text(70,287,'Известных дат регистрации к концу месяца: '+n(r.network.registered_known),26);
     q.text(70,328,'Новых: '+n(r.network.new_points)+'   ·   Дата неизвестна: '+n(r.network.unknown_dates),23,C.muted);
-    q.text(70,370,'Остатки и активность — на дату формирования, не на конец месяца.',22,C.muted);
+    q.text(70,370,'На дату отчёта: активных '+n(r.network.active_now)+', с товаром '+n(r.network.stocked_now)+'. Остатки текущие.',22,C.muted);
     const rows=chunk.map(t=>[cut(t.name+(t.active?'':' (выкл.)'),32),t.created_date?date(t.created_date):'—',
       n(t.sales),rub(t.revenue),change(t.revenue,t.previous_revenue),n(t.sku)]);
     if(index===chunks.length-1)rows.push(['Прочие / вне реестра','—',n(r.other.sales),rub(r.other.revenue),change(r.other.revenue,r.other.previous_revenue),'—']);
@@ -182,13 +182,16 @@ async function renderMonthPdf(report,outputPath,{checkpoint=()=>{}}={}){
     let binary='convert';
     try{await run(binary,['-version'],{timeout:3000});}catch(_){binary='magick';await run(binary,['-version'],{timeout:3000});}
     const pages=buildMonthPages(report,findFont()),images=[];
+    const deadline=Date.now()+180000;
     for(let i=0;i<pages.length;i++){
       checkpoint();
+      const remaining=deadline-Date.now();
+      if(remaining<1000)throw Object.assign(new Error('Превышено время формирования PDF. Повторите позднее.'),{publicMessage:true});
       const input=path.join(directory,'p'+i+'.mvg'),output=path.join(directory,'p'+i+'.jpg');
       await fs.promises.writeFile(input,pages[i],{mode:0o600});
       await run(binary,['-limit','memory','24MiB','-limit','map','24MiB','mvg:'+input,
         '-background','white','-alpha','remove','-colorspace','sRGB','-type','TrueColor','-strip','-quality','88',output],
-        {timeout:30000,maxBuffer:1048576,env:{...process.env,MAGICK_THREAD_LIMIT:'1',
+        {timeout:Math.min(30000,remaining),maxBuffer:1048576,env:{...process.env,MAGICK_THREAD_LIMIT:'1',
           MAGICK_MEMORY_LIMIT:'24MiB',MAGICK_MAP_LIMIT:'24MiB',MAGICK_DISK_LIMIT:'512MiB'}});
       images.push(output);
       await fs.promises.unlink(input);
