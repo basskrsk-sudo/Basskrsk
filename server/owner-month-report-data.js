@@ -55,7 +55,7 @@ function paidCte(){
 }
 function collectOwnerMonthReport(database,period,generatedAt=new Date()){
   const start=period.start_utc,end=period.end_utc,prev=period.previous;
-  const trendStart=period.trend[0].start_utc;
+  const trendStart=period.trend[0].start_utc<prev.start_utc?period.trend[0].start_utc:prev.start_utc;
   const monthRows=database.prepare(paidCte()+
     "SELECT strftime('%Y-%m',created_at,'+7 hours') AS month,"+totalsSql+
     " FROM paid GROUP BY month").all(trendStart,end);
