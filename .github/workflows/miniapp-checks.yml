@@ -218,6 +218,10 @@ on:
       - server/telegram-login-poller.js
       - server/owner-report-20261116.js
       - server/owner-report-20261116.test.js
+      - server/owner-month-report-data.js
+      - server/owner-month-report-pdf.js
+      - server/owner-month-report.js
+      - server/owner-month-report.test.js
       - server/bot-config-sync.js
       - server/bot-config-sync.test.js
       - server/graceful-shutdown.js
@@ -604,6 +608,10 @@ jobs:
           node --check server/telegram-login-poller.js
           node --check server/owner-report-20261116.js
           node --check server/owner-report-20261116.test.js
+          node --check server/owner-month-report-data.js
+          node --check server/owner-month-report-pdf.js
+          node --check server/owner-month-report.js
+          node --check server/owner-month-report.test.js
           node --check server/groomer-login-options.test.js
           node --check server/groomer-max-login.test.js
           node --check server/groomer-max-login-ui.test.js
@@ -858,8 +866,14 @@ jobs:
         run: node --test server/site-support-links.test.js
       - name: Verify public news empty-list caching without repeated SQLite reads
         run: node --test server/routes-news-cache.test.js
-      - name: Verify private owner PDF delivery in Telegram
-        run: node --test --test-concurrency=1 server/owner-report-20261116.test.js
+      - name: Ensure owner PDF render dependencies
+        run: |
+          if ! command -v convert >/dev/null || ! command -v pdfinfo >/dev/null || ! test -r /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; then
+            sudo apt-get update -qq
+            sudo apt-get install -y imagemagick poppler-utils fonts-dejavu-core
+          fi
+      - name: Verify private historical and live monthly owner PDF delivery
+        run: node --test --test-concurrency=1 server/owner-report-20261116.test.js server/owner-month-report.test.js
       - name: Verify shared Telegram and MAX bot customer support
         run: node --test --test-concurrency=1 server/bot-support.test.js
       - name: Verify MAX phone identity and all four staff roles

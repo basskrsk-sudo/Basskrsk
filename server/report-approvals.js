@@ -17,6 +17,7 @@ const REPORTS = Object.freeze({
   // one-use confirmation before its PDF is ever rendered.
   payoutpdf: {title:'Персональная справка к выплате · PDF',role:'admin'},
   taskpdf: {title:'Мои поручения · PDF',role:'assignee'},
+  ownerpdf: {title:'Итоги месяца для собственников · PDF',role:'super'},
   gdweek: {title:'Отчёт для планёрки ГД · PDF и Excel',role:'admin-record'},
   qrweek: {title:'QR-аналитика за неделю · CSV',role:'super'},
   clubdaily: {title:'Клуб партнёров · итоги дня',role:'club'},
@@ -32,7 +33,7 @@ const REPORT_GROUPS = Object.freeze([
   {id:'network', title:'🏪 Сеть и точки', types:['businesspoints']},
   {id:'stock', title:'📦 Остатки', types:['stock']},
   {id:'qr', title:'📱 QR и маркетинг', types:['qrweek']},
-  {id:'management', title:'🧭 Управление', types:['gdweek']},
+  {id:'management', title:'🧭 Управление', types:['gdweek','ownerpdf']},
   {id:'club', title:'🐾 Клуб партнёров', types:['clubdaily','clubweekly','clubtopweek','clubtopall']},
 ]);
 db.exec(
@@ -52,6 +53,7 @@ function canRequest(chatId,type) {
   if(spec.role==='admin')return adminCanReadSales(id);
   if(spec.role==='admin-record')return !!db.prepare(
     'SELECT 1 FROM admins WHERE telegram_chat_id=? AND active=1 LIMIT 1').get(id);
+  if(type==='ownerpdf')return require('./owner-month-report').mayReadOwnerReport(id,id);
   if(spec.role==='super')return !!require('./partner-tier-approvals').activeSuperAdmin(id);
   if(spec.role==='assignee')return !!require('./task-daily-digest').assigneeByTelegram(id);
   if(spec.role==='club')return require('./routes-partner-club').isClubModerator(id);
@@ -91,6 +93,7 @@ function details(params){
   if(params.recipientName)items.push('Получатель: '+escapeHtml(String(params.recipientName).slice(0,100)));
   if(params.expectedTotal!==undefined)items.push('К выплате: '+escapeHtml(params.expectedTotal)+' ₽');
   if(params.expectedPeriod)items.push('Окончание расчётного периода: '+escapeHtml(params.expectedPeriod));
+  if(params.month)items.push('Месяц: '+escapeHtml(params.month));
   if(params.year)items.push('Год: '+escapeHtml(params.year));
   if(params.days)items.push('Период: '+escapeHtml(params.days)+' дней');
   if(params.citySelector)items.push('Город: '+escapeHtml(params.citySelector));

@@ -95,7 +95,7 @@ test('Telegram sendDocument uses a PDF attachment and a date-specific caption',a
   assert.match(form.get('caption'),/16\.11\.2026/);
 });
 
-test('visible /ownerpdf command is routed only in private Telegram',async()=>{
+test('historic owner PDF remains available only through the private archive command',async()=>{
   assert.equal(poller.TELEGRAM_BOT_COMMANDS.some(x=>x.command==='ownerpdf'),true);
   const calls=[];
   const origFetch=global.fetch;
@@ -108,36 +108,15 @@ test('visible /ownerpdf command is routed only in private Telegram',async()=>{
     json:async()=>({ok:true,result:{message_id:902}})});
   try{
     await poller.processUpdate({message:{
-      chat:{type:'private',id:9111101},from:{id:9111101},text:'/ownerpdf'
+      chat:{type:'private',id:9111101},from:{id:9111101},text:'/ownerpdf_archive'
     }});
     assert.equal(calls.length,1);
     assert.equal(String(calls[0].chat),'9111101');
     assert.equal(String(calls[0].sender),'9111101');
     await poller.processUpdate({message:{
-      chat:{type:'group',id:-100101},from:{id:9111101},text:'/ownerpdf'
+      chat:{type:'group',id:-100101},from:{id:9111101},text:'/ownerpdf_archive'
     }});
     assert.equal(calls.length,1);
-    await poller.processUpdate({callback_query:{
-      id:'test-owner-callback-1',
-      from:{id:9111101},
-      message:{chat:{type:'private',id:9111101}},
-      data:'ownerpdf:send',
-    }});
-    assert.equal(calls.length,2,'super-admin button invokes real report sender');
-    await poller.processUpdate({callback_query:{
-      id:'test-owner-callback-2',
-      from:{id:9111102},
-      message:{chat:{type:'private',id:9111102}},
-      data:'ownerpdf:send',
-    }});
-    assert.equal(calls.length,2,'ordinary admin must not invoke report sender');
-    await poller.processUpdate({callback_query:{
-      id:'test-owner-callback-3',
-      from:{id:9111101},
-      message:{chat:{type:'group',id:-100101}},
-      data:'ownerpdf:send',
-    }});
-    assert.equal(calls.length,2,'group callbacks must not invoke report sender');
   }finally{
     report.sendOwnerReport=originalSend;
     global.fetch=origFetch;
