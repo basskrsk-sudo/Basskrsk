@@ -62,7 +62,7 @@ function buildMonthPages(report,font){
     text(70,58,'ХвостМаркет',43,C.white);text(70,107,title,28,C.white);
     text(70,197,subtitle,28,C.green);text(70,235,period+' · Красноярск (UTC+7)',21,C.muted);
     rect(70,1640,1100,2,C.line);
-    text(70,1682,'ВНУТРЕННИЙ ОТЧЁТ · '+p.key+' · СФОРМИРОВАН '+date(r.generated_at),18,C.muted);
+    text(70,1682,'ВНУТРЕННИЙ ОТЧЁТ · '+p.key+' · СФОРМИРОВАН '+date(r.generated_at)+' UTC',18,C.muted);
     pages.push({commands,text});
     return {rect,text,lines,bar,card,table};
   }
@@ -72,7 +72,7 @@ function buildMonthPages(report,font){
     q.card(625,285,545,'ОПЛАЧЕННЫЕ ЗАКАЗЫ',n(a.sales),change(a.sales,b.sales)+' к прошлому месяцу');
     q.card(70,455,535,'СРЕДНИЙ ЧЕК',rub(a.average_check),change(a.average_check,b.average_check)+' к прошлому месяцу');
     q.card(625,455,545,'ТОЧЕК С ПРОДАЖАМИ',n(r.network.selling),'Новых карточек: '+n(r.network.new_points));
-    q.text(70,681,'Сравнение с '+p.previous.label.toLowerCase(),31);
+    q.text(70,681,'Сравнение: '+p.previous.label,31);
     q.table(715,[445,225,225,205],['ПОКАЗАТЕЛЬ','ПРОШЛЫЙ','ТЕКУЩИЙ','ДИНАМИКА'],[
       ['Выручка',rub(b.revenue),rub(a.revenue),change(a.revenue,b.revenue)],
       ['Заказы',n(b.sales),n(a.sales),change(a.sales,b.sales)],
