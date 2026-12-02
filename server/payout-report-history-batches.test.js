@@ -250,3 +250,74 @@ for(const role of ['owner','partner']){
     assert.equal(revenueQueries,12,'no revenue queries for empty recipient or manager');
   });
 }
+
+test('refund corrections read each needed historical payout once in bounded batches, preserving exact debts and reviews',t=>{
+  const {db}=fixture(t);
+  const {corrections,debtByRecipient}=require('./commission-refunds');
+  insertOrders(db,270);
+  db.exec("UPDATE orders SET refund_status='refunded',refunded_amount=100;"+
+    "UPDATE orders SET refunded_amount=250 WHERE id=134;"+
+    "UPDATE orders SET refunded_amount=0 WHERE id=132");
+  const count={queries:0,snapshots:0,params:0};
+  const counted={prepare(sql){
+    const stmt=db.prepare(sql);
+    if(!/SELECT payout_id,snapshot_json FROM payout_reports/.test(sql)){
+      assert.doesNotMatch(sql,/snapshot_json/);
+      return stmt;
+    }
+    return {all(...args){
+      count.queries++;count.params=Math.max(count.params,args.length);
+      const rows=stmt.all(...args);count.snapshots+=rows.length;return rows;
+    }};
+  }};
+  const insertReport=db.prepare('INSERT INTO payout_reports(role,recipient_id,payout_id,snapshot_json) VALUES(?,1,?,?)');
+  for(const role of ['partner','owner','manager']){
+    const table=role==='manager'?'manager_commission_payouts':role+'_payouts';
+    const itemTable=role==='manager'?'manager_commission_payout_items':role+'_payout_items';
+    const idField=role+'_id';
+    const payout=db.prepare('INSERT INTO '+table+'(id,'+idField+') VALUES(?,1)');
+    const item=db.prepare('INSERT INTO '+itemTable+'(payout_id,order_id,order_code,commission_amount'+
+      (role==='manager'?',commission_rate':'')+') VALUES(?,?,?,?'+(role==='manager'?',?':'')+')');
+    const snapshots=new Map();
+    for(let i=1;i<=270;i++){
+      const payoutId=i<=135?i:1;
+      if(i<=135)payout.run(payoutId);
+      item.run(payoutId,i,'ORDER-'+i,38,...(role==='manager'?[i===1?null:0.1]:[]));
+      if(!snapshots.has(payoutId))snapshots.set(payoutId,[]);
+      snapshots.get(payoutId).push({order_code:'ORDER-'+i,amount:39,rate:0.9},
+        {order_code:'ORDER-'+i,amount:'38',rate:i===135?null:0.2},
+        {order_code:'ORDER-'+i,amount:38,rate:0.9});
+    }
+    for(const [id,items] of snapshots){
+      if(id===131||id===134)continue;
+      insertReport.run(role,id,id===133?'not JSON':JSON.stringify({items}));
+    }
+    db.prepare(`INSERT INTO commission_refund_offsets(role,recipient_id,original_item_id,
+      original_payout_id,order_code,payout_id,amount,refunded_amount)
+      VALUES(?,1,1,1,'ORDER-1',999,3,100)`).run(role);
+    count.queries=0;count.snapshots=0;count.params=0;
+    const r=corrections(counted,role,1);
+    assert.equal(count.queries,role==='manager'?1:2);
+    assert.equal(count.snapshots,role==='manager'?1:132);
+    assert.ok(count.params<=129);
+    const expectedReview=role==='manager'?[]:[131,133,135];
+    assert.deepEqual(r.review.map(x=>x.order_id),expectedReview);
+    assert.equal(r.due.length,270-expectedReview.length);
+    for(const x of r.due){
+      const full=x.order_id===132||x.order_id===134;
+      const expected=full?38:x.order_id===1?5:role==='manager'?23:8;
+      assert.equal(x.amount,expected);
+      assert.equal(x.corrected_commission,full?0:role==='manager'&&x.order_id!==1?15:30);
+    }
+    assert.deepEqual(plain(corrections(db,role,[1])),plain(r));
+    assert.deepEqual(plain(corrections(db,role)),plain(r));
+    assert.equal(debtByRecipient(db,role).get(1),r.due.reduce((s,x)=>s+x.amount,0));
+    // No persistent cache: a corrected historical snapshot is visible next time.
+    db.prepare("UPDATE payout_reports SET snapshot_json=? WHERE role=? AND payout_id=1")
+      .run(JSON.stringify({items:[{order_code:'ORDER-1',amount:38,rate:0.1}]}),role);
+    assert.equal(corrections(db,role,1).due.find(x=>x.order_id===1).amount,20);
+    count.queries=0;
+    assert.deepEqual(corrections(counted,role,999),{due:[],review:[]});
+    assert.equal(count.queries,0);
+  }
+});

@@ -108,6 +108,113 @@ test('batch uses existing order-items index and avoids per-order SQL calls', () 
   assert.match(details, /idx_order_items_order/);
 });
 
+
+test('opt-in pages cap items at 50, visit all historic orders and survive a new sale',()=>{
+  const existing=db.prepare("SELECT id FROM orders ORDER BY id DESC").all().map(row=>row.id);
+  const first=list({paged:'1',limit:'99999',status:'all'});
+  assert.equal(first.statusCode,200);
+  assert.equal(first.payload.orders.length,50);
+  assert.equal(first.payload.next_before_id,first.payload.orders.at(-1).id);
+  assert.deepEqual(first.payload.orders.map(o=>o.id),existing.slice(0,50));
+  order('AFTER-FIRST-PAGE','paid',['New']);
+  let cursor=first.payload.next_before_id;
+  const seen=first.payload.orders.map(o=>o.id);
+  while(cursor!==null){
+    const res=list({paged:'1',before_id:String(cursor)});
+    assert.equal(res.statusCode,200);
+    assert.ok(res.payload.orders.length<=50);
+    seen.push(...res.payload.orders.map(o=>o.id));
+    cursor=res.payload.next_before_id;
+  }
+  assert.deepEqual(seen,existing);
+  assert.equal(new Set(seen).size,existing.length);
+  assert.equal(list({paged:'1',limit:'-1'}).payload.orders.length,1);
+  for(const cursor of ['0','-1','1.5','9007199254740992','1 OR 1=1'])
+    assert.equal(list({paged:'1',before_id:cursor}).statusCode,400);
+  assert.equal(list({paged:'1',status:'invalid'}).statusCode,400);
+  assert.equal(list({paged:'1',q:'x'.repeat(101)}).statusCode,400);
+  assert.equal(list({paged:'1'},'').statusCode,401);
+});
+test('status filter and full order number search include matches beyond the latest 500',()=>{
+  const problem=order('OLDER-FAILED','failed',['Old']);
+  const legacy=db.prepare("SELECT id FROM orders WHERE order_code='batch-1'").get().id;
+  const number=require('./order-display-number').assignDisplayNumber(db,problem);
+  const statuses=list({paged:'1',status:'problem'}).payload.orders;
+  assert.ok(statuses.some(o=>o.order_code==='batch-2'));
+  assert.ok(statuses.some(o=>o.id===problem));
+  assert.ok(statuses.every(o=>['pending','failed'].includes(o.status)));
+  assert.deepEqual(list({paged:'1',q:'batch-1'}).payload.orders.map(o=>o.id),[legacy]);
+  for(const q of [number,number.toLowerCase(),String(problem),'XM-'+problem])
+    assert.deepEqual(list({paged:'1',q}).payload.orders.map(o=>o.id),[problem]);
+  assert.deepEqual(list({paged:'1',q:number,status:'paid'}).payload.orders,[]);
+  assert.deepEqual(list({paged:'1',q:'%'}).payload.orders,[]);
+});
+test('historical recovery reference excludes secrets and referrers, and correction narrows to active salon groomers',()=>{
+  const adminId=Number(db.prepare("INSERT INTO admins(login,password_hash,role,active) VALUES('orders-options-super','hash','super',1)").run().lastInsertRowid);
+  db.prepare("INSERT INTO points(id,name,addr,icon) VALUES('orders-ref-a','Salon A','Address','X'),('orders-ref-b','Salon B','Address','X')").run();
+  const p=db.prepare("INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_id,point_name,active,commission_rate) VALUES(?,?,?,?,?,?,?,?,?)");
+  const a=Number(p.run('ORD-A','ord-a','hash','Active','79990010001','orders-ref-a','Salon A',1,.15).lastInsertRowid);
+  const b=Number(p.run('ORD-B','ord-b','hash','Inactive','79990010002','orders-ref-a','Salon A',0,.2).lastInsertRowid);
+  const c=Number(p.run('ORD-C','ord-c','hash','Other','79990010003','orders-ref-b','Salon B',1,.15).lastInsertRowid);
+  const d=Number(p.run('ORD-D','ord-d','hash','Referrer','79990010004',null,'Referral',1,0).lastInsertRowid);
+  const token=signToken({role:'admin',id:adminId,adminRole:'super',login:'orders-options-super'});
+  function options(query={},auth=token){
+    const res={statusCode:0,payload:null,writeHead(code){this.statusCode=code;return this;},end(raw){this.payload=JSON.parse(raw);}};
+    routes.get('GET /api/orders/partner-options')({headers:auth?{authorization:'Bearer '+auth}:{}},res,{query,params:{}});
+    return res;
+  }
+  const all=options();
+  assert.equal(all.statusCode,200);
+  assert.ok([a,b,c].every(id=>all.payload.partners.some(row=>row.id===id)));
+  assert.ok(!all.payload.partners.some(row=>row.id===d));
+  for(const row of all.payload.partners)
+    assert.deepEqual(Object.keys(row).sort(),['active','commission_rate','full_name','id','point_id'].sort());
+  assert.deepEqual(options({point_id:'orders-ref-a',active_only:'1'}).payload.partners.map(row=>row.id),[a]);
+  assert.deepEqual(options({point_id:'orders-ref-a'}).payload.partners.map(row=>row.id),[b,a]);
+  assert.equal(options({point_id:''}).statusCode,400);
+  assert.equal(options({active_only:'0'}).statusCode,400);
+  assert.equal(options({},'').statusCode,401);
+  assert.equal(options({},signToken({role:'admin',id:adminId,adminRole:'admin'})).statusCode,403);
+  db.prepare('UPDATE admins SET active=0 WHERE id=?').run(adminId);
+  assert.equal(options().statusCode,403);
+});
+test('admin page requests server pages and ignores stale responses; errors hide stale order rows',async()=>{
+  const vm=require('node:vm');
+  const source=fs.readFileSync(path.join(__dirname,'../public/taiga-admin.html'),'utf8');
+  const section=source.slice(source.indexOf('let allOrders = [];'),source.indexOf('function periodDays()'));
+  const elements={'orders-status-filter':{value:'all'},'orders-search':{value:''}};
+  const calls=[];
+  const ctx=vm.createContext({URLSearchParams,document:{getElementById:id=>elements[id]},renderOrders(){},
+    authFetch(url){return new Promise(resolve=>calls.push({url,resolve}));}});
+  vm.runInContext(section+';globalThis.ui={loadOrders,reloadOrdersFilter,goOrdersPage,clearOrdersSearch,state:()=>({orderPage,allOrders,ordersLoading,ordersLoadError})};',ctx);
+  const respond=(call,ids,next,ok=true)=>call.resolve({ok,json:async()=>ok?{orders:ids.map(id=>({id})),next_before_id:next}:{error:'offline'}});
+  const plain=value=>JSON.parse(JSON.stringify(value));
+  const first=ctx.ui.loadOrders({reset:true});
+  assert.equal(calls[0].url,'/api/orders?paged=1&limit=50&status=all');
+  respond(calls[0],[100,99],99);assert.equal(await first,true);
+  const second=ctx.ui.goOrdersPage(1);
+  assert.match(calls[1].url,/before_id=99/);
+  respond(calls[1],[98,97],null);await second;
+  assert.deepEqual(plain(ctx.ui.state().orderPage.previous),[null]);
+  const back=ctx.ui.goOrdersPage(-1);
+  assert.doesNotMatch(calls[2].url,/before_id/);
+  respond(calls[2],[100,99],99);await back;
+  const stale=ctx.ui.reloadOrdersFilter();
+  elements['orders-status-filter'].value='problem';
+  elements['orders-search'].value='old code';
+  const latest=ctx.ui.reloadOrdersFilter();
+  assert.match(calls[4].url,/status=problem&q=old\+code/);
+  respond(calls[4],[1],null);await latest;
+  respond(calls[3],[100],99);assert.equal(await stale,false);
+  assert.deepEqual(plain(ctx.ui.state().allOrders),[{id:1}]);
+  assert.equal(ctx.ui.state().orderPage.status,'problem');
+  const failed=ctx.ui.clearOrdersSearch();respond(calls[5],[],null,false);await failed;
+  assert.deepEqual(plain(ctx.ui.state().allOrders),[]);
+  assert.equal(ctx.ui.state().ordersLoadError,'offline');
+  assert.match(source,/\/api\/orders\/partner-options/);
+  assert.doesNotMatch(source,/\/api\/partners\?days=365/);
+});
+
 test.after(() => {
   try { db.close(); } catch (_) {}
   fs.rmSync(dir, { recursive:true, force:true });
