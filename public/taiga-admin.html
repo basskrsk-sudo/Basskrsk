@@ -1306,15 +1306,18 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
     <div id="sec-orders" style="display:none;">
       <div class="card">
         <div class="card-title">
-          <span>Последние заказы <span id="orders-count"></span></span>
+          <span>Заказы <span id="orders-count"></span></span>
           <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
-            <select id="orders-status-filter" class="pm-select" style="width:auto;padding:.35rem .6rem;font-size:.75rem;" onchange="renderOrders()">
+            <select id="orders-status-filter" class="pm-select" style="width:auto;padding:.35rem .6rem;font-size:.75rem;" onchange="reloadOrdersFilter()">
               <option value="all">Все статусы</option>
               <option value="problem">Требуют внимания</option>
               <option value="pending">Ожидают оплату</option>
               <option value="failed">Ошибка оплаты</option>
               <option value="paid">Оплаченные</option>
             </select>
+            <input id="orders-search" class="pm-input" style="width:min(230px,100%);" maxlength="100" placeholder="Полный номер заказа" aria-label="Полный номер заказа" onkeydown="if(event.key==='Enter'){event.preventDefault();reloadOrdersFilter();}">
+            <button type="button" class="row-btn" onclick="reloadOrdersFilter()">Найти</button>
+            <button type="button" class="row-btn" onclick="clearOrdersSearch()">Сбросить поиск</button>
             <button class="row-btn danger" onclick="bulkDeleteOrders()">🗑 Удалить все неоплаченные</button>
             <button id="recover-order-open" class="row-btn" style="display:none;" onclick="openOrderRecovery()">Восстановить заказ</button>
           </div>
@@ -1336,6 +1339,11 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           </thead>
           <tbody id="orders-tbody"></tbody>
         </table>
+        <div style="display:flex;align-items:center;justify-content:center;gap:.8rem;margin-top:1rem;flex-wrap:wrap;">
+          <button type="button" id="orders-page-prev" class="row-btn" onclick="goOrdersPage(-1)" disabled>← Назад</button>
+          <span id="orders-page-label" aria-live="polite">Страница 1</span>
+          <button type="button" id="orders-page-next" class="row-btn" onclick="goOrdersPage(1)" disabled>Далее →</button>
+        </div>
       </div>
     </div>
 
@@ -2989,7 +2997,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 
 <script src="salon-photo-gallery.js?v=70"></script>
 <script src="max-connect.js?v=2"></script>
-<script src="admin-navigation.js?v=9-debts"></script>
+<script src="admin-navigation.js?v=20261203-order-pages"></script>
 <script src="admin-point.js?v=3"></script>
 <script src="/admin-point-equipment.js?v=20261119"></script>
 <!-- Загружается только после открытия архива отчётов. -->
@@ -3496,6 +3504,8 @@ async function loadPointsInfo() {
 }
 
 let allOrders = [];
+let orderPage={before:null,previous:[],next:null,status:'all',search:''};
+let ordersRequestSeq=0,ordersLoading=false,ordersLoadError='';
 let adminSalesSummary = null;
 let currentPeriod = 7;
 
@@ -3511,10 +3521,52 @@ async function loadAdminSalesSummary() {
   if (activeCount) activeCount.textContent = Number(summary.active_points_count || 0).toLocaleString('ru-RU');
 }
 
-async function loadOrders() {
-  const res = await authFetch('/api/orders?limit=500');
-  const data = await res.json();
-  allOrders = data.orders || [];
+async function loadOrders(options={}) {
+  const status=document.getElementById('orders-status-filter')?.value||'all';
+  const search=(document.getElementById('orders-search')?.value||'').trim();
+  const reset=options.reset||status!==orderPage.status||search!==orderPage.search;
+  const before=reset?null:Object.hasOwn(options,'before')?options.before:orderPage.before;
+  const previous=reset?[]:(options.previous||orderPage.previous);
+  const seq=++ordersRequestSeq;
+  ordersLoading=true;ordersLoadError='';
+  renderOrders();
+  try{
+    const params=new URLSearchParams({paged:'1',limit:'50',status});
+    if(before!==null)params.set('before_id',String(before));
+    if(search)params.set('q',search);
+    const res=await authFetch('/api/orders?'+params.toString());
+    const data=await res.json();
+    if(seq!==ordersRequestSeq)return false;
+    if(!res.ok)throw new Error(data.error||'Не удалось загрузить заказы');
+    if(!Array.isArray(data.orders)||!Object.hasOwn(data,'next_before_id'))
+      throw new Error('Обновите страницу для загрузки списка заказов');
+    // Deletion or a status change can empty a historical page. Return to the
+    // first page instead of trapping the administrator on an empty page.
+    if(!data.orders.length&&before!==null)return await loadOrders({reset:true});
+    allOrders=data.orders;
+    orderPage={before,previous:[...previous],next:data.next_before_id,status,search};
+    return true;
+  }catch(error){
+    if(seq!==ordersRequestSeq)return false;
+    allOrders=[];
+    ordersLoadError=error.message||'Не удалось загрузить заказы';
+    return false;
+  }finally{
+    if(seq===ordersRequestSeq){ordersLoading=false;renderOrders();}
+  }
+}
+function reloadOrdersFilter(){return loadOrders({reset:true});}
+function clearOrdersSearch(){
+  const input=document.getElementById('orders-search');
+  if(input)input.value='';
+  return reloadOrdersFilter();
+}
+function goOrdersPage(direction){
+  if(ordersLoading||ordersLoadError)return;
+  if(direction>0&&orderPage.next!==null)
+    return loadOrders({before:orderPage.next,previous:[...orderPage.previous,orderPage.before]});
+  if(direction<0&&orderPage.previous.length)
+    return loadOrders({before:orderPage.previous.at(-1),previous:orderPage.previous.slice(0,-1)});
 }
 
 function periodDays() { return currentPeriod; }
@@ -4758,11 +4810,13 @@ function renderOperationsCenter(data) {
 }
 
 async function openOpsTarget(section, filter) {
-  await showSection(section);
   if (section === 'orders' && filter) {
     const select = document.getElementById('orders-status-filter');
-    if (select) { select.value = filter; renderOrders(); }
+    if (select) select.value=filter;
+    const search=document.getElementById('orders-search');
+    if(search)search.value='';
   }
+  await showSection(section);
 }
 
 function renderDashboard() {
@@ -4801,16 +4855,18 @@ function escapeOrderCell(value) {
 
 function renderOrders() {
   document.getElementById('recover-order-open').style.display = currentAdminRole === 'super' ? '' : 'none';
-  const filterEl = document.getElementById('orders-status-filter');
-  const statusFilter = filterEl ? filterEl.value : 'all';
-  const visibleOrders = allOrders.filter(function(order) {
-    if (statusFilter === 'all') return true;
-    if (statusFilter === 'problem') return order.status === 'pending' || order.status === 'failed';
-    return order.status === statusFilter;
-  });
-  document.getElementById('orders-count').textContent = statusFilter === 'all'
-    ? allOrders.length + ' шт.'
-    : visibleOrders.length + ' из ' + allOrders.length;
+  const visibleOrders=allOrders;
+  document.getElementById('orders-count').textContent=ordersLoading?'· загрузка…':
+    ordersLoadError?'':'· показано '+visibleOrders.length;
+  document.getElementById('orders-page-label').textContent='Страница '+(orderPage.previous.length+1);
+  document.getElementById('orders-page-prev').disabled=ordersLoading||!!ordersLoadError||!orderPage.previous.length;
+  document.getElementById('orders-page-next').disabled=ordersLoading||!!ordersLoadError||orderPage.next===null;
+  if(ordersLoading||ordersLoadError){
+    document.getElementById('orders-tbody').innerHTML='<tr><td colspan="10" style="text-align:center;padding:2rem;">'+
+      (ordersLoading?'Загружаем заказы…':escapeOrderCell(ordersLoadError)+' <button type="button" class="row-btn" onclick="reloadOrdersFilter()">Повторить</button>')+
+      '</td></tr>';
+    return;
+  }
   const statusMap = { paid: ['✓ Оплачен', 'stock-ok'], pending: ['⏳ Ожидание', 'stock-low'], failed: ['✕ Не оплачен', 'stock-out'] };
   document.getElementById('orders-tbody').innerHTML = visibleOrders.length ? visibleOrders.map(function(o) {
     const itemsText = o.items.map(function(i) { return i.name + ' ×' + i.qty + (o.status==='paid'&&Number(i.physical_stock_added_qty)>0?' (учёт +'+Number(i.physical_stock_added_qty)+', списано)':''); }).join(', ');
@@ -4941,7 +4997,7 @@ async function openOrderRecovery() {
   document.getElementById('recovery-items').innerHTML = '';
   document.getElementById('order-recovery-modal').style.display = 'flex';
   try {
-    const responses = await Promise.all(['/api/products?all=1', '/api/points?all=1', '/api/partners?days=365'].map(url => authFetch(url)));
+    const responses = await Promise.all(['/api/products?all=1', '/api/points?all=1', '/api/orders/partner-options'].map(url => authFetch(url)));
     const data = await Promise.all(responses.map(r => r.json()));
     responses.forEach((r, i) => { if (!r.ok) throw new Error(data[i].error || 'Не удалось загрузить справочники'); });
     recoveryCatalog = (data[0].products || []).flatMap(p => p.variants.map(v => ({ id:v.id, name:p.name + ' (' + v.weight + ')', price:v.price })));
@@ -5007,7 +5063,7 @@ async function submitOrderRecovery(event) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Не удалось восстановить заказ');
     document.getElementById('order-recovery-modal').style.display = 'none';
-    await loadOrders(); renderOrders();
+    await loadOrders();
     alert('Заказ ' + (data.order.display_number || data.order.order_code) + ' восстановлен.');
   } catch (e) { error.textContent = e.message; }
   finally { button.disabled = false; }
@@ -5020,7 +5076,6 @@ async function deleteOrder(id, code) {
   const data = await res.json();
   if (res.ok) {
     await loadOrders();
-    renderOrders();
     return;
   }
   if (!data.paid) {
@@ -5044,7 +5099,6 @@ async function deleteOrder(id, code) {
     return;
   }
   await loadOrders();
-  renderOrders();
 }
 
 // Возвращённый заказ уже откатил статистику, косточки и (если это выбрали
@@ -5069,7 +5123,6 @@ async function deleteRefundedTestOrder(id, code) {
     return;
   }
   await loadOrders();
-  renderOrders();
 }
 
 async function bulkDeleteOrders() {
@@ -5101,7 +5154,6 @@ async function bulkDeleteOrders() {
   }
   alert(msg);
   await loadOrders();
-  renderOrders();
 }
 
 // ── ИСПРАВЛЕНИЕ ГРУМЕРА В ОПЛАЧЕННОМ ЗАКАЗЕ ──────────────────────
@@ -5115,6 +5167,10 @@ async function openOrderPartnerModal(orderId) {
   }
   const order = allOrders.find(function(o) { return o.id === orderId; });
   if (!order) return;
+  if(!order.point_id||order.fulfillment_type==='home_delivery'||order.needs_delivery){
+    alert('Грумера можно назначить только заказу на самовывоз из точки.');
+    return;
+  }
   editingOrderPartnerId = orderId;
   const modal = document.getElementById('order-partner-modal');
   const select = document.getElementById('order-partner-select');
@@ -5129,7 +5185,7 @@ async function openOrderPartnerModal(orderId) {
   modal.style.display = 'flex';
 
   try {
-    const res = await authFetch('/api/partners?days=365');
+    const res = await authFetch('/api/orders/partner-options?active_only=1&point_id='+encodeURIComponent(order.point_id||''));
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Не удалось загрузить грумеров');
     editingOrderPartnerOptions = (data.partners || []).filter(function(partner) {
@@ -5211,7 +5267,6 @@ async function saveOrderPartner() {
     if (!res.ok) throw new Error(data.error || 'Не удалось сохранить');
     closeOrderPartnerModal();
     await loadOrders();
-    renderOrders();
     alert('Грумер исправлен. Комиссия по заказу: ' + Number(data.commission_amount || 0).toLocaleString('ru-RU') + ' ₽.');
   } catch (saveError) {
     error.textContent = saveError.message;
@@ -5271,7 +5326,6 @@ async function submitRefund() {
   }
   closeRefundModal();
   await loadOrders();
-  renderOrders();
 }
 
 // ── КЛИЕНТЫ ────────────────────────────────────────────────────────
