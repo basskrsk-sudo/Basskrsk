@@ -21,7 +21,7 @@ function createIoAlertTracker({record,notify,now=Date.now}){
         record('recovered','info','Восстановлено измерение свободного места.');
       }
     }
-    let confirmedNow=false,hardError=false;
+    let confirmedNow=false,hardError=false,newHardError=false;
     for(const o of observations){
       const {type,status,timedOut=false,probeAt,attempted=false,detail}=o;
       if(!Object.hasOwn(LABELS,type)||!['ok','error'].includes(status)||
@@ -47,13 +47,14 @@ function createIoAlertTracker({record,notify,now=Date.now}){
         state.firstBadAt=prev.status==='error'&&prev.firstBadAt!==null?prev.firstBadAt:at;
         if(!prev.affected||prev.status!=='error'||prev.timedOut!==timedOut)
           record(type,timedOut?'warning':'critical',detail+' '+context);
-        if(!incident)incident={startedAt:at,notification:null,affected:new Set()};
+        if(!incident)incident={startedAt:at,notification:null,affected:new Set(),hardReported:false};
         incident.affected.add(type);
         // A genuine I/O error (not a timeout) is never delayed. A repeated
         // active lookup of an unresolved timed-out operation confirms that
         // it remains outstanding, without creating another native worker.
         if(!timedOut){
           hardError=true;confirmedNow=true;
+          newHardError=newHardError||prev.status!=='error'||prev.timedOut;
         }else if(at-state.firstBadAt>=IO_ALERT_AFTER_MS&&(fresh||attempted)){
           confirmedNow=true;
         }
@@ -62,7 +63,9 @@ function createIoAlertTracker({record,notify,now=Date.now}){
     }
     if(!incident)return;
     const affected=[...states.entries()].filter(([,state])=>state.affected);
+    const hardErrorWasAnnounced=hardError&&!incident.notification;
     if(confirmedNow&&!incident.notification){
+      incident.hardReported=hardError;
       const details=affected.map(([type,state])=>LABELS[type]+': '+
         (state.status==='ok'?'ожидается подтверждение восстановления':
           state.timedOut?'таймаут диагностики':'ошибка ввода-вывода'));
@@ -73,6 +76,19 @@ function createIoAlertTracker({record,notify,now=Date.now}){
         '\nЭто результаты диагностики, не подтверждение остановки всех покупок.';
       record('storage_incident','critical',message);
       incident.notification=Promise.resolve().then(()=>notify('storage_incident','critical',message)).catch(()=>false);
+    }
+    if(newHardError&&incident.notification&&!incident.hardReported&&!hardErrorWasAnnounced){
+      // Escalate once if a previously reported timeout becomes an explicit
+      // error, rather than silently hiding a new, more serious failure.
+      incident.hardReported=true;
+      const message='Задержки хранилища: обнаружена явная ошибка ввода-вывода.\n'+
+        affected.filter(([,state])=>state.status==='error'&&!state.timedOut)
+          .map(([type])=>LABELS[type]).join(', ')+(context?'\n'+context:'');
+      record('storage_incident','critical',message);
+      incident.notification=incident.notification.then(async sent=>{
+        const delivered=await notify('storage_incident','critical',message).catch(()=>false);
+        return sent||delivered;
+      });
     }
     if(affected.length===0){
       const completed=incident;incident=null;
