@@ -7067,9 +7067,6 @@ function getNetworkActions(role,id) {
 function openNetworkActions(role,id,trigger,event) {
   showNetworkActionMenu(getNetworkActions(role,id),trigger,event);
 }
-function openPartnerActions(id,trigger,event) {
-  openNetworkActions('partner',id,trigger,event);
-}
 function openCurrentPointActions(trigger,event) {
   const p=POINTS_INFO[currentPointIdx];
   if(!p)return;
