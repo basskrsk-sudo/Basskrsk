@@ -73,6 +73,28 @@ const STOCK_ALERTS_PREVIEW_SQL = `
   ORDER BY v.is_out DESC,v.qty,v.point_name,v.product_name LIMIT 5
 `;
 
+// Resolve the newest active assignment once per point, rather than once
+// per unpaid order. Keep the existing operational accrual formula unchanged.
+const MANAGER_ACCRUALS_SQL = `
+  WITH point_rates AS MATERIALIZED (
+    SELECT pt.id AS point_id,m.id AS manager_id,m.full_name,
+      COALESCE((
+        SELECT mp.commission_rate FROM manager_points mp
+        WHERE mp.manager_id=m.id AND mp.point_id=pt.id AND mp.active=1
+        ORDER BY mp.id DESC LIMIT 1
+      ),0) AS rate
+    FROM points pt JOIN managers m ON m.id=pt.manager_id
+    WHERE m.active=1
+  )
+  SELECT r.manager_id AS id,r.full_name,COUNT(o.id) AS orders_count,
+    CAST(SUM(ROUND(o.total*r.rate)) AS INTEGER) AS amount
+  FROM point_rates r
+  JOIN orders o ON o.point_id=r.point_id AND o.status='paid'
+  LEFT JOIN manager_commission_payout_items pi ON pi.order_id=o.id
+  WHERE pi.id IS NULL
+  GROUP BY r.manager_id HAVING amount>0
+`;
+
 function buildOperationsCenter() {
   const issues = [];
 
@@ -237,20 +259,7 @@ function buildOperationsCenter() {
     payoutDetails.push({ title: row.full_name, meta: 'Владелец · ' + row.orders_count + ' заказ(ов)', amount: money(row.amount), section: 'owners' });
   });
 
-  const managerAccruals = db.prepare(`
-    SELECT m.id, m.full_name, COUNT(o.id) AS orders_count,
-           CAST(SUM(ROUND(o.total * COALESCE((
-             SELECT mp.commission_rate FROM manager_points mp
-             WHERE mp.manager_id = m.id AND mp.point_id = o.point_id AND mp.active = 1
-             ORDER BY mp.id DESC LIMIT 1
-           ), 0))) AS INTEGER) AS amount
-    FROM managers m
-    JOIN points pt ON pt.manager_id = m.id
-    JOIN orders o ON o.point_id = pt.id AND o.status = 'paid'
-    LEFT JOIN manager_commission_payout_items pi ON pi.order_id = o.id
-    WHERE m.active = 1 AND pi.id IS NULL
-    GROUP BY m.id HAVING amount > 0
-  `).all();
+  const managerAccruals = db.prepare(MANAGER_ACCRUALS_SQL).all();
   managerAccruals.forEach((row) => {
     payoutAmount += money(row.amount);
     payoutDetails.push({ title: row.full_name, meta: 'Менеджер · 7% · ' + row.orders_count + ' заказ(ов)', amount: money(row.amount), section: 'managers' });
@@ -329,4 +338,4 @@ function registerOperationsRoutes(router) {
 
 module.exports = { buildOperationsCenter, getCachedOperationsCenter,
   registerOperationsRoutes, SILENT_POINTS_SQL, STOCK_ALERTS_SQL,
-  SILENT_POINTS_PREVIEW_SQL, STOCK_ALERTS_PREVIEW_SQL };
+  SILENT_POINTS_PREVIEW_SQL, STOCK_ALERTS_PREVIEW_SQL, MANAGER_ACCRUALS_SQL };

@@ -10,7 +10,7 @@ const { POINT_SALES_TAX_RATE }=require('./point-economics-rates');
 
 function collectCurrentFounderSales(database,period,assumptions,rates,{pageSize=200}={}){
   const reader=createFounderPaidSalesReader(database,period,{pageSize});
-  const payout=createPointPayoutProfitAccumulator(database,assumptions);
+  const payout=createPointPayoutProfitAccumulator(database,assumptions,{ownerRates:rates.owner});
   const totals={
     revenue:0,orders:0,partner:0,manager:0,owner:0,
     missingPartnerRates:0,tax:0,
