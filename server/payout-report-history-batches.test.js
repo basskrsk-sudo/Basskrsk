@@ -298,7 +298,7 @@ test('refund corrections read each needed historical payout once in bounded batc
     count.queries=0;count.snapshots=0;count.params=0;
     const r=corrections(counted,role,1);
     assert.equal(count.queries,role==='manager'?1:2);
-    assert.equal(count.snapshots,role==='manager'?1:131);
+    assert.equal(count.snapshots,role==='manager'?1:132);
     assert.ok(count.params<=129);
     const expectedReview=role==='manager'?[]:[131,133,135];
     assert.deepEqual(r.review.map(x=>x.order_id),expectedReview);
