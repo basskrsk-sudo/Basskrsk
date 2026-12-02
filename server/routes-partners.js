@@ -7,6 +7,7 @@ const { findDefaultGroomer } = require('./auto-groomer');
 const crypto = require('node:crypto');
 const { hashPassword } = require('./auth');
 const { parsePayoutMethod } = require('./payout-methods');
+const {readUnpaidSummaries}=require('./payout-read-batches');
 const { sendJson } = require('./http-utils');
 const { requireAuth, requireActiveAdmin, tryAuth } = require('./routes-auth');
 const { reverseAndDeleteOrdersBy } = require('./order-reversal');
@@ -350,17 +351,18 @@ function registerPartnerRoutes(router) {
       WHERE status = 'paid'
         AND partner_id IS NOT NULL
         AND created_at >= datetime('now', '-' || ? || ' days')
-    `).all(days);
+    `).iterate(days);
     const earningsByPartner = new Map();
     const orderCountByPartner = new Map();
-    paidOrders.forEach((order) => {
+    for(const order of paidOrders) {
       const partnerId = Number(order.partner_id);
       const commission = Math.round(Number(order.total || 0) * Number(order.commission_rate || 0));
       earningsByPartner.set(partnerId, (earningsByPartner.get(partnerId) || 0) + commission);
       orderCountByPartner.set(partnerId, (orderCountByPartner.get(partnerId) || 0) + 1);
-    });
+    }
+    const unpaidByPartner=readUnpaidSummaries(db,'partner',rows.map(row=>Number(row.id)));
     const partners = rows.map((row) => {
-      const unpaid = getUnpaidSummary(row.id);
+      const unpaid = unpaidByPartner.get(Number(row.id));
       return {
         ...safePartner(row),
         current_earnings: unpaid.amount,
