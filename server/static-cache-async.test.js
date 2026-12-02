@@ -96,3 +96,34 @@ test('inert Mini App module URLs are versioned without executing the script',asy
     assert.notEqual(second.body.toString(),html);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+
+test('static cache exposes only the asynchronous request interface',()=>{
+  const cache=createStaticCache(os.tmpdir());
+  assert.deepEqual(Object.keys(cache).sort(),['responseAsync','stats']);
+  const source=fs.readFileSync(path.join(__dirname,'static-cache.js'),'utf8');
+  assert.doesNotMatch(source,/\bfs\.(?:statSync|readFileSync|readSync|openSync)\s*\(/);
+  assert.doesNotMatch(source,/\bfunction (?:read|rendered|versionHtml|versionUrl|assetVersion|response)\s*\(/);
+});
+
+test('same cold asset requests share an asynchronous read without changing its validator',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-static-flight-'));
+  const asset=path.join(dir,'sample.js');
+  const original=fs.promises.readFile;
+  try{
+    fs.writeFileSync(asset,'window.Example={ready:true};');
+    let reads=0;
+    fs.promises.readFile=async function(file,...args){
+      if(file===asset)reads++;
+      return original.call(this,file,...args);
+    };
+    const cache=createStaticCache(dir);
+    const req={method:'GET',url:'/sample.js',headers:{}};
+    const results=await Promise.all(Array.from({length:16},()=>cache.responseAsync(asset,req,'application/javascript')));
+    assert.equal(reads,1);
+    assert.ok(results.every(r=>r.status===200&&r.body===results[0].body&&r.headers.ETag===results[0].headers.ETag));
+  }finally{
+    fs.promises.readFile=original;
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
