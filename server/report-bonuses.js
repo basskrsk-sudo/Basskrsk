@@ -44,30 +44,38 @@ function splitPendingBonuses(role,rows,revenueForPoint){
   }
   return {pending,held};
 }
+// Use the same grouped revenue projection for a single recipient and for
+// batched statements. Only inspect the distinct points represented by their
+// pending bonuses, and only on demand.
+function readReferralPointRevenues(db,role,rows){
+  const revenue=new Map();
+  if(role==='manager')return revenue;
+  const {RECIPIENT_BATCH_SIZE,placeholders}=require('./payout-read-batches');
+  const {NET_PAID_REVENUE_SQL}=require('./net-paid-revenue');
+  const points=[...new Set(rows.map(row=>row.point_id).filter(Boolean))];
+  for(let offset=0;offset<points.length;offset+=RECIPIENT_BATCH_SIZE){
+    const batch=points.slice(offset,offset+RECIPIENT_BATCH_SIZE);
+    const totals=db.prepare(`SELECT point_id,COALESCE(SUM(${NET_PAID_REVENUE_SQL}),0) AS revenue FROM orders
+      WHERE status='paid' AND point_id IN (${placeholders(batch)}) GROUP BY point_id`).all(...batch);
+    for(const row of totals)revenue.set(row.point_id,Number(row.revenue||0));
+  }
+  return revenue;
+}
 function getPendingBonusesBatch(db,role,ids){
-  const {checkedRecipientIds,RECIPIENT_BATCH_SIZE,placeholders}=require('./payout-read-batches');
+  const {checkedRecipientIds}=require('./payout-read-batches');
   ids=checkedRecipientIds(ids);
   const grouped=new Map(ids.map(id=>[id,[]]));
   if(!ids.length)return grouped;
   const rows=pendingBonusRows(db,role,ids,true);
   for(const {recipient_id,...item} of rows)grouped.get(Number(recipient_id)).push(item);
-  const revenue=new Map();
-  if(role!=='manager'){
-    const {NET_PAID_REVENUE_SQL}=require('./net-paid-revenue');
-    const points=[...new Set(rows.map(row=>row.point_id).filter(Boolean))];
-    for(let offset=0;offset<points.length;offset+=RECIPIENT_BATCH_SIZE){
-      const batch=points.slice(offset,offset+RECIPIENT_BATCH_SIZE);
-      const totals=db.prepare(`SELECT point_id,COALESCE(SUM(${NET_PAID_REVENUE_SQL}),0) AS revenue FROM orders
-        WHERE status='paid' AND point_id IN (${placeholders(batch)}) GROUP BY point_id`).all(...batch);
-      for(const row of totals)revenue.set(row.point_id,Number(row.revenue||0));
-    }
-  }
+  const revenue=readReferralPointRevenues(db,role,rows);
   return new Map([...grouped].map(([id,items])=>[id,splitPendingBonuses(role,items,point=>revenue.get(point)||0).pending]));
 }
 function getBonuses(db, role, recipientId) {
   const {manager,accruedAt,paidTable}=bonusColumns(role);
-  const {computeReferralRevenue}=require('./referral-policy');
-  const {pending,held}=splitPendingBonuses(role,pendingBonusRows(db,role,[recipientId],false),point=>computeReferralRevenue(db,point));
+  const rows=pendingBonusRows(db,role,[recipientId],false);
+  const revenue=readReferralPointRevenues(db,role,rows);
+  const {pending,held}=splitPendingBonuses(role,rows,point=>revenue.get(point)||0);
   const paid = db.prepare(`SELECT bp.*, ${accruedAt} AS accrued_at
     FROM ${paidTable} bp LEFT JOIN manager_points mp ON mp.id = bp.manager_point_id
     WHERE ${manager ? 'bp.manager_id = ?' : 'bp.role = ? AND bp.recipient_id = ?'} ORDER BY bp.paid_at, bp.id`)

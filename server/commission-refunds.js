@@ -24,6 +24,48 @@ function netOrder(order){
   return_amount:Math.max(0,gross-net),commission_amount:Math.round(net*Number(order.commission_rate||0))};
 }
 function isPayable(order){return !(order.return_amount>0 && order.total<=0)&&!(order.refund_status==='refunded'&&order.total<=0);}
+// Collect only the historical rates actually needed for partial refunds.
+ // A payout snapshot may contain hundreds of orders. Never copy its JSON
+ // into every refund row or parse it again for every refunded order.
+const SNAPSHOT_BATCH_SIZE=64;
+function readHistoricalRefundRates(db,role,rows){
+ const needed=new Map(),rates=new Map();
+ for(const row of rows){
+  if(row.stored_rate!=null||netPaidRevenue(row)<=0)continue;
+  const amount=Number(row.paid_commission);
+  if(Number.isNaN(amount))continue;
+  if(!needed.has(row.original_payout_id))needed.set(row.original_payout_id,new Map());
+  const byCode=needed.get(row.original_payout_id);
+  if(!byCode.has(row.order_code))byCode.set(row.order_code,new Map());
+  const byAmount=byCode.get(row.order_code);
+  if(!byAmount.has(amount))byAmount.set(amount,[]);
+  byAmount.get(amount).push(row.item_id);
+ }
+ const ids=[...needed.keys()];
+ for(let offset=0;offset<ids.length;offset+=SNAPSHOT_BATCH_SIZE){
+  const batch=ids.slice(offset,offset+SNAPSHOT_BATCH_SIZE);
+  const snapshots=db.prepare(`SELECT payout_id,snapshot_json FROM payout_reports
+   WHERE role=? AND payout_id IN (${batch.map(()=>'?').join(',')})`).iterate(role,...batch);
+  for(const snapshot of snapshots){
+   try{
+    const items=JSON.parse(snapshot.snapshot_json).items;
+    if(!Array.isArray(items))continue;
+    const byCode=needed.get(snapshot.payout_id);
+    for(const saved of items){
+     // Match the first exact historical row, even when its rate is unknown.
+     // A malformed null row would have stopped the previous Array.find.
+     if(saved==null)break;
+     const byAmount=byCode.get(saved.order_code);
+     const amount=Number(saved.amount),matches=byAmount?.get(amount);
+     if(!matches)continue;
+     byAmount.delete(amount);
+     if(saved.rate!=null)for(const itemId of matches)rates.set(itemId,Number(saved.rate));
+    }
+   }catch(_){ /* Unknown historical rate stays unknown. */ }
+  }
+ }
+ return rates;
+}
 function corrections(db,role,id=null){
  const config=CONFIG[role];if(!config)throw Error('Invalid payout role');
  const [items,payouts,recipient]=config;
@@ -38,22 +80,16 @@ function corrections(db,role,id=null){
  const rows=db.prepare(`SELECT p.${recipient} AS recipient_id,i.id AS item_id,i.payout_id AS original_payout_id,i.order_code,
   i.commission_amount AS paid_commission,${role==='manager'?'i.commission_rate':'NULL'} AS stored_rate,
   o.id AS order_id,o.total,o.refund_status,o.refunded_amount,
-  r.snapshot_json,
   COALESCE((SELECT SUM(x.amount) FROM commission_refund_offsets x
     WHERE x.role=? AND x.original_item_id=i.id),0) AS recovered
   FROM ${payouts} p JOIN ${items} i ON i.payout_id=p.id JOIN orders o ON o.id=i.order_id
-  LEFT JOIN payout_reports r ON r.role=? AND r.payout_id=p.id
   WHERE ${recipientFilter} AND (o.refund_status='refunded' OR COALESCE(o.refunded_amount,0)>0)
-  ORDER BY i.id`).all(role,role,...(id==null?[]:batch?id:[id]));
+  ORDER BY i.id`).all(role,...(id==null?[]:batch?id:[id]));
+ const historicalRates=readHistoricalRefundRates(db,role,rows);
  const due=[],review=[];
  for(const row of rows){
   const net=netPaidRevenue(row),returned=Math.max(0,Number(row.total||0)-net);
-  let rate=row.stored_rate;
-  if(rate==null&&row.snapshot_json){
-   try{const saved=JSON.parse(row.snapshot_json).items?.find(x=>x.order_code===row.order_code&&Number(x.amount)===Number(row.paid_commission));
-    if(saved?.rate!=null)rate=Number(saved.rate);
-   }catch(_){}
-  }
+  const rate=row.stored_rate??historicalRates.get(row.item_id);
   const base={recipient_id:row.recipient_id,item_id:row.item_id,original_payout_id:row.original_payout_id,order_id:row.order_id,
    order_code:row.order_code,refunded_amount:returned,paid_commission:Number(row.paid_commission),recovered:Number(row.recovered)};
   if(net>0&&(rate==null||!Number.isFinite(Number(rate))||Number(rate)<0)){

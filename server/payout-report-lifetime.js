@@ -36,12 +36,16 @@ function calculateLifetimeEarnings(db, role, recipientId) {
   if (!Object.hasOwn(PAID,role) || !Number.isSafeInteger(Number(recipientId)) || Number(recipientId)<=0) return null;
   const id=Number(recipientId);
   const paidCommission=Number(db.prepare(PAID[role]).get(id)?.amount || 0);
-  const unpaidCommission=db.prepare(UNPAID[role]).all(id)
-    .reduce((sum,o)=>sum+Math.round(netPaidRevenue(o)*Number(o.rate || 0)),0);
+  // Keep the exact existing per-order JS rounding; do not materialize all
+  // unpaid orders or change the arithmetic to a SQL ROUND of the total.
+  let unpaidCommission=0;
+  for(const o of db.prepare(UNPAID[role]).iterate(id))
+    unpaidCommission+=Math.round(netPaidRevenue(o)*Number(o.rate || 0));
   const recovered=Number(db.prepare('SELECT COALESCE(SUM(amount),0) AS amount FROM commission_refund_offsets WHERE role=? AND recipient_id=?').get(role,id)?.amount||0);
   const outstanding=corrections(db,role,id).due.reduce((s,x)=>s+x.amount,0);
   const {pending,paid}=require('./report-bonuses').getBonuses(db,role,id);
-  const bonuses=[...pending,...paid].reduce((sum,b)=>sum+Number(b.amount || 0),0);
+  let bonuses=0;
+  for(const list of [pending,paid])for(const b of list)bonuses+=Number(b.amount || 0);
   return paidCommission + unpaidCommission + bonuses - recovered - outstanding;
 }
 module.exports={calculateLifetimeEarnings};
