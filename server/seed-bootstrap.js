@@ -15,7 +15,7 @@ function seedVersion(source) {
 function runVersionedSeed({
   database = db,
   sourcePath = path.join(__dirname, 'seed.js'),
-  run = require('./seed'),
+  run,
 } = {}) {
   const version = seedVersion(fs.readFileSync(sourcePath));
   if (database.prepare('SELECT 1 FROM task_seed_versions WHERE version=?').get(version)) {
@@ -29,7 +29,7 @@ function runVersionedSeed({
       database.exec('COMMIT');
       return { skipped: true, version };
     }
-    run();
+    (run || require('./seed'))();
     database.prepare('INSERT INTO task_seed_versions(version) VALUES (?)').run(version);
     database.exec('COMMIT');
     return { skipped: false, version };

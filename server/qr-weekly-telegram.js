@@ -13,10 +13,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const REPORT_DIR = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'reports', 'qr-weekly');
 let inFlight = false;
 db.exec(`
- CREATE TABLE IF NOT EXISTS qr_weekly_telegram_schedule (
-   id INTEGER PRIMARY KEY CHECK(id=1),
-   activated_at TEXT NOT NULL
- );
  CREATE TABLE IF NOT EXISTS qr_weekly_telegram_delivery (
    week_start TEXT PRIMARY KEY,
    week_end TEXT NOT NULL,
@@ -26,17 +22,6 @@ db.exec(`
    created_at TEXT NOT NULL DEFAULT (datetime('now'))
  );
 `);
-// First new installation waits for the next scheduled Monday instead of backfilling.
-function initializeWeeklyQrSchedule(database=db,date=new Date()) {
-  // Reports are approval-only. Avoid a writable transaction on every boot
-  // when the same weekly schedule was already activated.
-  if(database.prepare('SELECT 1 FROM qr_weekly_telegram_schedule WHERE id=1').get())
-    return false;
-  return database.prepare(
-    'INSERT OR IGNORE INTO qr_weekly_telegram_schedule(id, activated_at) VALUES(1,?)'
-  ).run(date.toISOString()).changes>0;
-}
-initializeWeeklyQrSchedule();
 function sqlUtc(ms) { return new Date(ms).toISOString().slice(0,19).replace('T',' '); }
 function localDay(ms) { return new Date(ms + LOCAL_OFFSET_MS).toISOString().slice(0,10); }
 function previousCompletedWeek(now = new Date()) {
@@ -46,10 +31,6 @@ function previousCompletedWeek(now = new Date()) {
   const start = monday - 7*DAY_MS;
   return {weekStart:localDay(start), weekEnd:localDay(monday-DAY_MS),
     startUtc:sqlUtc(start), endExclusiveUtc:sqlUtc(monday), dueUtcMs:monday+9*60*60*1000};
-}
-function nextDue(now=new Date()) {
-  const due=previousCompletedWeek(now).dueUtcMs;
-  return new Date(now.getTime()<due?due:due+7*DAY_MS).toISOString();
 }
 function numeric(n) { return Number(n)||0; }
 function rubles(n) { return new Intl.NumberFormat('ru-RU',{maximumFractionDigits:0}).format(numeric(n))+' ₽'; }
@@ -173,18 +154,10 @@ async function sendWeeklyQrReport(options={}){
  if(options.approved!==true)return {ok:false,skipped:true,reason:'Подтвердите формирование отчёта в Telegram'};
  if(inFlight)return {ok:false,busy:true,error:'Отправка уже выполняется'};
  const now=options.now||new Date(), week=previousCompletedWeek(now);
- if(!options.manual){
-   if(now.getTime()<week.dueUtcMs)return {ok:false,skipped:true,reason:'Время отчёта ещё не наступило'};
-   const activated=Date.parse(db.prepare('SELECT activated_at FROM qr_weekly_telegram_schedule WHERE id=1').get().activated_at);
-   if(activated>week.dueUtcMs)return {ok:false,skipped:true,reason:'Первый отчёт будет после следующего понедельника'};
- }
  if(!process.env.TG_TOKEN||!process.env.TG_CHAT_ID)return {ok:false,error:'TG_TOKEN или TG_CHAT_ID не настроены в Amvera'};
  inFlight=true;
  try{
-   // The scheduler checks every minute for retries. Previously it rebuilt
-   // the entire weekly report BEFORE discovering that both Telegram messages
-   // were already delivered. That left several synchronous SQLite scans
-   // running every minute for the rest of the week.
+   // Keep the delivery ledger to avoid duplicate approved sends.
    let record=getDelivery(week.weekStart);
    if(record?.summary_sent_at&&record.file_sent_at)
      return {ok:true,skipped:true,week:week.weekStart,message:'Отчёт уже доставлен'};
@@ -238,10 +211,5 @@ function registerQrWeeklyTelegramRoutes(router){
  });
 
 }
-function scheduleWeeklyQrTelegramReport(){
-  // No background scheduling: user confirmation via Telegram is mandatory.
-  return {enabled:false,mode:'telegram-approval'};
-}
 module.exports={TIME_ZONE,previousCompletedWeek,readWeeklyPointStats,makeSummary,buildCsv,
- getStatus,sendWeeklyQrReport,registerQrWeeklyTelegramRoutes,scheduleWeeklyQrTelegramReport,
- initializeWeeklyQrSchedule};
+ getStatus,sendWeeklyQrReport,registerQrWeeklyTelegramRoutes};

@@ -128,24 +128,10 @@ async function sendTaskReminder(taskId, options = {}) {
   return { ok: deliveries.some((item) => item.ok), message, deliveries };
 }
 
-async function runTaskReminderCheck(now = new Date()) {
-  // Утренние напоминания больше не отправляются по одной задаче.
-  // Отчёт группируется по ответственному: один PDF в Telegram, одна сводка в MAX.
-  // Ручное напоминание по отдельному поручению сохранено через sendTaskReminder.
-  return require('./task-daily-digest').runDailyTaskDigest(now);
-}
-
-function scheduleTaskReminders() {
-  // Compatibility export; never create a timer for daily PDFs or MAX reports.
-  return { enabled: false, mode: 'telegram-approval' };
-}
-
 module.exports = {
   TIME_ZONE,
   buildTaskReminder,
   localDate,
   reminderKey,
-  runTaskReminderCheck,
-  scheduleTaskReminders,
   sendTaskReminder,
 };
