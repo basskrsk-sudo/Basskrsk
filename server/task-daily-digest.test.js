@@ -8,7 +8,7 @@ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'hvost-task-digest-test-'));
 process.env.DATA_DIR=tmp;
 const db=require('./db');
 const {
-  groupTask,buildTaskDigest,runDailyTaskDigest,sendManualTaskPdf,
+  groupTask,buildTaskDigest,sendManualTaskPdf,
   localDate,assigneeByTelegram,
 }=require('./task-daily-digest');
 const {taskDigestPdfPages}=require('./task-daily-digest-pdf');
@@ -66,45 +66,15 @@ test('PDF print layout keeps complete tasks in readable sections and paginates',
   assert.ok(sheets.join('\n').includes('задача номер 129'));
 });
 
-test('at 10AM one PDF per assignee, one MAX summary, no duplicate after rerun',async()=>{
-  const deliveries=[],max=[];
-  const deps={
-    renderPdf:async report=>{deliveries.push({step:'render',person:report.assignee.id,report});return Buffer.from('%PDF-FAKE');},
-    sendTelegram:async(id,report,pdf)=>{deliveries.push({step:'send',id,bytes:pdf.length,report});return {ok:true,message_id:887};},
-    sendMax:async(chatId,message)=>{max.push({chatId,message});return {ok:true};},
-  };
-  const early=await runDailyTaskDigest(new Date('2026-10-27T02:05:00Z'),deps);
-  assert.deepEqual(early,[]);
-  const first=await runDailyTaskDigest(now,deps);
-  for(const delivered of deliveries.filter(item=>item.step==='send')){
-    assert.ok(!delivered.report.sections.later.some(item=>item.id===disabled),
-      'disabled reminders must NOT appear in automatically delivered PDFs');
-    assert.ok(!Object.values(delivered.report.sections).flat().some(item=>item.id===disabled));
-  }
-  assert.equal(first.filter(x=>x.ok).length,3); // 2 Telegram, 1 MAX
-  assert.equal(deliveries.filter(x=>x.step==='send').length,2);
-  assert.equal(max.length,1);
-  assert.match(max[0].message,/Просрочено: 1/);
-  assert.deepEqual(
-    deliveries.filter(x=>x.step==='send').map(x=>x.report.assignee.id).sort(),
-    [aId,bId].sort()
-  );
-  const second=await runDailyTaskDigest(new Date('2026-10-27T03:15:00Z'),deps);
-  assert.equal(second.filter(x=>x.already_sent_or_attempted).length,3);
-  assert.equal(deliveries.filter(x=>x.step==='send').length,2);
-  const log=db.prepare("SELECT COUNT(*) AS n FROM task_daily_digest_log WHERE local_date='2026-10-27'").get();
-  assert.equal(log.n,3);
-  const next=await runDailyTaskDigest(new Date('2026-10-28T03:15:00Z'),deps);
-  assert.equal(next.filter(x=>x.ok).length,3);
-  assert.equal(deliveries.filter(x=>x.step==='send').length,4);
-});
-
 test('manual PDF can be requested without changing daily delivery status',async()=>{
+  const before=db.prepare('SELECT COUNT(*) AS n FROM task_daily_digest_log').get().n;
   const sent=[];
   const deps={
     renderPdf:async()=>Buffer.from('%PDF-FAKE'),
     sendTelegram:async(chatId,report)=>{
       sent.push(chatId);
+      assert.equal(report.assignee.id,aId);
+      assert.ok(!Object.values(report.sections).flat().some(item=>item.title==='Отдельная задача другого сотрудника'));
       assert.ok(report.sections.later.some(item=>item.id===disabled),
         'manually requested PDF must still show tasks without automatic reminders');
       return {ok:true};
@@ -116,6 +86,8 @@ test('manual PDF can be requested without changing daily delivery status',async(
   assert.ok(first.ok&&second.ok);
   assert.deepEqual(sent,['101','101']);
   assert.equal((await sendManualTaskPdf('unknown',now,deps)).ok,false);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM task_daily_digest_log').get().n,before);
+  assert.equal((await sendManualTaskPdf('101',now,{...deps,sendTelegram:async()=>({ok:false})})).ok,false);
 });
 
 test.after(()=>{

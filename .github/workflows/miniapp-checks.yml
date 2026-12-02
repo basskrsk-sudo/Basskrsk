@@ -277,6 +277,7 @@ on:
       - server/task-daily-digest.js
       - server/task-daily-digest.test.js
       - server/task-reminders.js
+      - server/retired-runtime-cleanup.test.js
       - server/partner-tiers.js
       - server/partner-tier-approvals.js
       - server/partner-tier-approvals.test.js
@@ -848,6 +849,8 @@ jobs:
         run: node --test server/sqlite-journal-maintenance.test.js
       - name: Verify startup catalog import is versioned and atomic
         run: node --test server/seed-bootstrap.test.js
+      - name: Verify retired runtime paths and manual reports
+        run: node --test --test-concurrency=1 server/retired-runtime-cleanup.test.js server/qr-weekly-telegram.test.js server/task-daily-digest.test.js
       - name: Verify legacy task imports are skipped after migration
         run: node --test server/task-seed-bootstrap.test.js
       - name: Verify no games remain on storefront or API
