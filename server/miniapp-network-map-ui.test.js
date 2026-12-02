@@ -152,7 +152,8 @@ test('lazy map is never loaded for unverified users, and closing an in-flight lo
   assert.equal(loads,0);
   h.status.accounts=[{role:'manager'}];
   const pending=h.api.open('manager');
-  await Promise.resolve();
+  // Flush the cross-context identity session before checking the load.
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(loads,1);
   h.api.close();
   release();
