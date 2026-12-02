@@ -1,8 +1,5 @@
 'use strict';
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 
 function workReportTarget() {
   const chatId = String(process.env.TG_CHAT_ID || '').trim();
@@ -38,43 +35,39 @@ async function sendWorkReport(db, report, admin, options, dependencies = {}) {
     db.exec('COMMIT');
   } catch(e) { db.exec('ROLLBACK'); throw e; }
 
-  let dir, providerStarted = false;
+  let providerStarted = false;
   const setFailure = (status, message) => db.prepare("UPDATE payout_report_deliveries SET status=?,error=?,updated_at=datetime('now') WHERE report_id=? AND target_chat_id=?")
     .run(status,String(message || '').slice(0,500),report.id,target.chatId);
   try {
-    const render = dependencies.renderPdf || require('./payout-report-pdf').renderPayoutPdf;
+    const {withPayoutPdfFile}=require('./payout-report-pdf');
     const send = dependencies.sendDocument || require('./telegram').sendTelegramDocument;
-    const pdf = await render(report);
-    dir = await fs.promises.mkdtemp(path.join(os.tmpdir(),'hvost-payout-telegram-'));
-    const file = path.join(dir,'HvostMarket_report_' + report.id + '.pdf');
-    await fs.promises.writeFile(file,pdf);
-    const rub = value => Number(value || 0).toLocaleString('ru-RU') + ' ₽';
-    const caption = ['Отчёт ' + (report.role === 'owner' ? 'владельца салона' : report.role === 'manager' ? 'менеджера' : 'грумера') + ' — ХвостМаркет','Отчёт № ' + report.id,
-      'Получатель: ' + report.recipient.name,
-      'Период расчёта: ' + (report.period_start || 'по составу выплаты') + ' — ' + (report.period_end || ''),
-      (report.kind==='payout'?'Фактический способ выплаты: ':'Способ выплаты: ')+require('./payout-methods').payoutMethodLabel(report.kind==='payout'?report.payout_method:report.preferred_payout_method),
-      'Заказов: ' + report.items.length,'Начислено: ' + rub(report.accrued),
-      report.kind === 'payout' ? 'Сумма выплаты: ' + rub(report.payout_amount) : 'К выплате: ' + rub(report.unpaid)].join('\n');
-    require('./payout-cancellations').assertReportActive(db,report.id);
-    providerStarted = true;
-    const result = await send(file,caption);
-    if (!(result.ok && result.data?.ok === true && result.data?.result?.message_id)) {
-      const uncertain = !result.skipped && (!result.status || result.status >= 500);
-      setFailure(uncertain ? 'unknown' : 'failed', result.error || result.data?.description || 'Telegram не подтвердил отправку');
-      throw error(uncertain ? 'Telegram не подтвердил доставку. Проверьте рабочий чат перед повторной отправкой.' : 'Не удалось отправить PDF в рабочий бот. Проверьте настройки бота и доступ к чату.',502,uncertain ? 'DELIVERY_UNCERTAIN' : 'DELIVERY_FAILED');
-    }
-    db.prepare("UPDATE payout_report_deliveries SET status='sent',message_id=?,error=NULL,sent_at=datetime('now'),updated_at=datetime('now') WHERE report_id=? AND target_chat_id=?")
-      .run(String(result.data.result.message_id),report.id,target.chatId);
-    return {already_sent:false,target_label:target.label,sent_at:db.prepare('SELECT sent_at FROM payout_report_deliveries WHERE report_id=? AND target_chat_id=?').get(report.id,target.chatId).sent_at};
+    return await withPayoutPdfFile(report,async file=>{
+      const rub = value => Number(value || 0).toLocaleString('ru-RU') + ' ₽';
+      const caption = ['Отчёт ' + (report.role === 'owner' ? 'владельца салона' : report.role === 'manager' ? 'менеджера' : 'грумера') + ' — ХвостМаркет','Отчёт № ' + report.id,
+        'Получатель: ' + report.recipient.name,
+        'Период расчёта: ' + (report.period_start || 'по составу выплаты') + ' — ' + (report.period_end || ''),
+        (report.kind==='payout'?'Фактический способ выплаты: ':'Способ выплаты: ')+require('./payout-methods').payoutMethodLabel(report.kind==='payout'?report.payout_method:report.preferred_payout_method),
+        'Заказов: ' + report.items.length,'Начислено: ' + rub(report.accrued),
+        report.kind === 'payout' ? 'Сумма выплаты: ' + rub(report.payout_amount) : 'К выплате: ' + rub(report.unpaid)].join('\n');
+      require('./payout-cancellations').assertReportActive(db,report.id);
+      providerStarted = true;
+      const result = await send(file,caption);
+      if (!(result.ok && result.data?.ok === true && result.data?.result?.message_id)) {
+        const uncertain = !result.skipped && (!result.status || result.status >= 500);
+        setFailure(uncertain ? 'unknown' : 'failed', result.error || result.data?.description || 'Telegram не подтвердил отправку');
+        throw error(uncertain ? 'Telegram не подтвердил доставку. Проверьте рабочий чат перед повторной отправкой.' : 'Не удалось отправить PDF в рабочий бот. Проверьте настройки бота и доступ к чату.',502,uncertain ? 'DELIVERY_UNCERTAIN' : 'DELIVERY_FAILED');
+      }
+      db.prepare("UPDATE payout_report_deliveries SET status='sent',message_id=?,error=NULL,sent_at=datetime('now'),updated_at=datetime('now') WHERE report_id=? AND target_chat_id=?")
+        .run(String(result.data.result.message_id),report.id,target.chatId);
+      return {already_sent:false,target_label:target.label,sent_at:db.prepare('SELECT sent_at FROM payout_report_deliveries WHERE report_id=? AND target_chat_id=?').get(report.id,target.chatId).sent_at};
+    },{
+      filename:'HvostMarket_report_' + report.id + '.pdf',
+      renderFile:dependencies.renderFile,
+      removeTemporaryDirectory:dependencies.removeTemporaryDirectory,
+    });
   } catch(e) {
     if (!e.code?.startsWith('DELIVERY_')) setFailure(providerStarted ? 'unknown' : 'failed',e.message);
     throw e;
-  } finally {
-    if(dir){
-      const remove=dependencies.removeTemporaryDirectory||fs.promises.rm;
-      try{await remove(dir,{recursive:true,force:true,maxRetries:2,retryDelay:100});}
-      catch(e){console.warn('[payout-report] temporary cleanup:',e.code||'unknown');}
-    }
   }
 }
 module.exports = { workReportTarget, deliveryStatus, sendWorkReport };

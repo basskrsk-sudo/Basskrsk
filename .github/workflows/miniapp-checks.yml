@@ -72,6 +72,7 @@ on:
       - server/manager-payouts.js
       - server/payout-statement-orders.js
       - server/payout-report-pdf.js
+      - server/payout-report-pdf.test.js
       - server/task-daily-digest-pdf.js
       - server/container-memory.js
       - server/pdf-resource-gate.js
