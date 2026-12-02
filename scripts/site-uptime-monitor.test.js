@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const {
-  probe,scan,run,telegram,INCIDENT_TITLE,confirmedFailures,renderIssueBody,
+  probe,scan,run,telegram,telegramFailureCode,INCIDENT_TITLE,confirmedFailures,renderIssueBody,
 }=require('./site-uptime-monitor');
 
 function fakeFetch(state) {
@@ -132,7 +132,7 @@ test('probe surfaces request timeouts without leaking stack trace or URLs',async
 });
 test('Telegram notifier is optional and never sends on missing secrets',async()=>{
   const sent=await telegram('test',{fetchImpl:async()=>{throw Error('unreachable')}});
-  assert.deepEqual(sent,{sent:false,configured:false});
+  assert.deepEqual(sent,{sent:false,configured:false,code:'missing_both_secrets'});
 });
 test('GitHub workflow schedules deeper checks every thirty minutes and limits permissions',()=>{
   const text=fs.readFileSync(path.join(__dirname,'../.github/workflows/site-uptime.yml'),'utf8');
@@ -227,4 +227,40 @@ test('confirmed checkout-only issue identifies failed basket control, not a conf
   assert.match(messages[0],/контроль корзины не пройден/i);
   assert.match(messages[0],/checkout_no_stock/);
   assert.doesNotMatch(messages[0],/сайт частично или полностью недоступен/);
+});
+
+test('Telegram delivery reports only safe failure categories without token, chat id or API body',async()=>{
+  let called=0;
+  const never=async()=>{called++;throw Error('must not fetch');};
+  assert.equal((await telegram('test',{fetchImpl:never,chatId:'123'})).code,'missing_bot_token');
+  assert.equal((await telegram('test',{fetchImpl:never,token:'private-token'})).code,'missing_chat_id');
+  assert.equal(called,0);
+  for(const [status,code] of [[400,'chat_or_request_invalid'],[401,'bot_token_invalid'],
+    [403,'bot_blocked_or_forbidden'],[404,'bot_token_invalid'],[429,'telegram_rate_limit'],
+    [503,'telegram_server_error']]){
+    const result=await telegram('test',{token:'private-token',chatId:'123',
+      fetchImpl:async()=>({ok:false,status,json:async()=>({ok:false,error_code:status,description:'PRIVATE API BODY'})})});
+    assert.deepEqual(result,{sent:false,configured:true,code});
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private-token|123/);
+  }
+  const timeout=await telegram('test',{token:'private-token',chatId:'123',
+    fetchImpl:async()=>{const error=Error('private-token');error.name='TimeoutError';throw error;}});
+  assert.equal(timeout.code,'telegram_timeout');
+  const network=await telegram('test',{token:'private-token',chatId:'123',
+    fetchImpl:async()=>{throw Error('private-token');}});
+  assert.equal(network.code,'telegram_network_error');
+  const success=await telegram('test',{token:'private-token',chatId:'123',
+    fetchImpl:async()=>({ok:true,status:200,json:async()=>({ok:true})})});
+  assert.deepEqual(success,{sent:true,configured:true,code:'ok'});
+  assert.equal(telegramFailureCode({code:'private-token'}),'delivery_unconfirmed');
+});
+test('failed external delivery records a safe actionable reason and preserves the incident',async()=>{
+  const gh=issuesApi(),warnings=[];
+  const result=await run({fetchImpl:fakeFetch({statuses:{'/api/health':503}}),
+    api:gh.api,wait:immediate,logger:{log(){},warn:s=>warnings.push(s)},
+    notify:async()=>({sent:false,configured:false,code:'missing_chat_id'})});
+  assert.equal(result.status,'down');
+  assert.equal(gh.issues[0].state,'open');
+  assert.match(gh.issues[0].body,/hm-telegram-alert:pending/);
+  assert.match(warnings.join(' '),/missing_chat_id/);
 });
