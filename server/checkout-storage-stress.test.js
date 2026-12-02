@@ -102,12 +102,14 @@ const server=http.createServer(async(req,res)=>{
 let port;
 test.before(async()=>{
   server.listen(0,'127.0.0.1');await once(server,'listening');port=server.address().port;
-  db.prepare('INSERT INTO products(id,slug,name,category,icon,desc,comp,active) VALUES(1,?,?,?,?,?,?,1)')
-    .run('stress-lung','Лёгкое','treats','🐾','Тест','[]');
-  db.prepare('INSERT INTO products(id,slug,name,category,icon,desc,comp,active) VALUES(2,?,?,?,?,?,?,1)')
-    .run('stress-toy','Игрушка','toys','🐾','Тест','[]');
-  db.prepare('INSERT INTO product_variants(id,product_id,weight,price) VALUES(1,1,?,250)').run('50 г');
-  db.prepare('INSERT INTO product_variants(id,product_id,weight,price) VALUES(2,2,?,300)').run('1 шт.');
+  await fixtureWrite(()=>{
+    db.prepare('INSERT INTO products(id,slug,name,category,icon,desc,comp,active) VALUES(1,?,?,?,?,?,?,1)')
+      .run('stress-lung','Лёгкое','treats','🐾','Тест','[]');
+    db.prepare('INSERT INTO products(id,slug,name,category,icon,desc,comp,active) VALUES(2,?,?,?,?,?,?,1)')
+      .run('stress-toy','Игрушка','toys','🐾','Тест','[]');
+    db.prepare('INSERT INTO product_variants(id,product_id,weight,price) VALUES(1,1,?,250)').run('50 г');
+    db.prepare('INSERT INTO product_variants(id,product_id,weight,price) VALUES(2,2,?,300)').run('1 шт.');
+  });
 });
 test.after(async()=>{
   try{await new Promise(resolve=>setImmediate(resolve));}
@@ -137,7 +139,7 @@ function request(method,route,body){
   });
 }
 let sequence=0;
-function point(id){
+function insertPoint(id){
   db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)')
     .run(id,'Тестовый салон '+id,'Тестовый адрес','🐾');
   db.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(1,?,20),(2,?,20)').run(id,id);
@@ -145,6 +147,9 @@ function point(id){
     'INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_id,point_name,commission_rate,active) VALUES(?,?,?,?,?,?,?,?,1)'
   ).run('STRESS-'+id,'stress-'+id,'test-only','Тестовый грумер','+79880000000',id,id,0.15).lastInsertRowid);
   return {id,partner};
+}
+function point(id){
+  return fixtureWrite(()=>insertPoint(id));
 }
 function orderBody(p,phone){
   const n=++sequence;
@@ -206,7 +211,7 @@ async function settlePaid(body){
 }
 
 test('checkout and retry expose one server-clock deadline without extending the same payment',async()=>{
-  const p=point('countdown-deadline'),body=orderBody(p);
+  const p=await point('countdown-deadline'),body=orderBody(p);
   const created=await post(body);
   assert.equal(created.status,201,JSON.stringify(created.body));
   assert.ok(Number.isFinite(created.body.server_now_ms));
@@ -227,7 +232,7 @@ test('a legacy demo flag cannot turn a missing YooKassa configuration into a pai
   const gateway=require('./yookassa');
   const original=gateway.isConfigured;
   const previous=process.env.DEMO_MODE;
-  const p=point('no-gateway-demo-flag'),body=orderBody(p);
+  const p=await point('no-gateway-demo-flag'),body=orderBody(p);
   const before=quantities(p),calls=postCalls.length;
   try {
     process.env.DEMO_MODE='true';
@@ -247,11 +252,11 @@ test('a legacy demo flag cannot turn a missing YooKassa configuration into a pai
 });
 
 test('checkout completes while unrelated persistent file operations take 5s, 10s and 20s',{timeout:70000},async()=>{
-  const scenarios=[
+  const scenarios=await fixtureWrite(()=>[
     {ms:5000,fault:'lost',kind:'paid'},
     {ms:10000,fault:'rate_limit',kind:'canceled'},
     {ms:20000,fault:'timeout',kind:'late-webhook'},
-  ].map(spec=>({...spec,p:point('stress-'+spec.ms),marker:path.join(directory,'slow-marker-'+spec.ms+'.json')}));
+  ].map(spec=>({...spec,p:insertPoint('stress-'+spec.ms),marker:path.join(directory,'slow-marker-'+spec.ms+'.json')})));
   const originalRename=fs.promises.rename;
   const markers=new Map(scenarios.map(s=>[s.marker,s]));
   const markerJobs=[],cases=[];
@@ -353,7 +358,7 @@ async function holdSqliteWriter(ms){
   return {worker,done};
 }
 test('real SQLite writer lock for 20s: no partial order, no duplicate charge, verified payment recovers',{timeout:50000},async()=>{
-  const paidPoint=point('stress-lock-paid'),newPoint=point('stress-lock-new');
+  const [paidPoint,newPoint]=await fixtureWrite(()=>[insertPoint('stress-lock-paid'),insertPoint('stress-lock-new')]);
   const existing=orderBody(paidPoint),fresh=orderBody(newPoint);
   assert.equal((await post(existing)).status,201);
   checkReserved(paidPoint,existing);
@@ -391,7 +396,7 @@ test('real SQLite writer lock for 20s: no partial order, no duplicate charge, ve
 });
 
 test('customer accounting failure rolls back paid transition and retry records it exactly once',async()=>{
-  const p=point('stress-customer-atomic'),body=orderBody(p);
+  const p=await point('stress-customer-atomic'),body=orderBody(p);
   await untilResponse(()=>post(body),r=>[200,201].includes(r.status)&&!!r.body.payment_id);
   const phone=body.customerPhone.replace(/\D/g,'');
   providerStatus(body.orderId,'succeeded');
@@ -414,7 +419,7 @@ test('customer accounting failure rolls back paid transition and retry records i
 
 test('paid checkout survives stopped Club worker and produces one moderated draft after storage recovers',{timeout:12000},async()=>{
   const p=await fixtureWrite(()=>{
-    const fixture=point('stress-club-outbox');
+    const fixture=insertPoint('stress-club-outbox');
     db.prepare('INSERT INTO partner_club_settings(id,config_json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json')
       .run(JSON.stringify({enabled:true,chat_id:'-100123',club_started_at:'2026-01-01 00:00:00',
         sales:true,first_sale:true,record_check:false,record_day:false}));
@@ -461,7 +466,7 @@ async function fixtureWrite(write){
 }
 async function physicalStockFixture(id){
   return fixtureWrite(()=>{
-    const p=point(id);
+    const p=insertPoint(id);
     db.prepare('UPDATE stock SET qty=1 WHERE point_id=? AND variant_id=1').run(p.id);
     db.prepare('DELETE FROM stock WHERE point_id=? AND variant_id=2').run(p.id);
     return p;
