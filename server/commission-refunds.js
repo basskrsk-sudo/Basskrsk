@@ -24,6 +24,37 @@ function netOrder(order){
   return_amount:Math.max(0,gross-net),commission_amount:Math.round(net*Number(order.commission_rate||0))};
 }
 function isPayable(order){return !(order.return_amount>0 && order.total<=0)&&!(order.refund_status==='refunded'&&order.total<=0);}
+// Fetch a historic snapshot only for a partial return with no stored rate.
+// Keep lookups request-local, bounded, and indexed by the exact original
+// order code and paid commission; never infer missing historical rates.
+function loadRefundRates(db,role,rows){
+ const ids=[...new Set(rows.filter(row=>row.stored_rate==null&&netPaidRevenue(row)>0).map(row=>row.original_payout_id))];
+ const result=new Map(),batchSize=128;
+ for(let offset=0;offset<ids.length;offset+=batchSize){
+  const batch=ids.slice(offset,offset+batchSize);
+  const snapshots=db.prepare(`SELECT payout_id,snapshot_json FROM payout_reports
+    WHERE role=? AND payout_id IN (${batch.map(()=>'?').join(',')})`).all(role,...batch);
+  for(const snapshot of snapshots){
+   const byCode=new Map();
+   result.set(snapshot.payout_id,byCode);
+   try{
+    const items=JSON.parse(snapshot.snapshot_json).items;
+    if(!Array.isArray(items))continue;
+    for(const item of items){
+     // The old find() stopped on a malformed null row; preserve prior
+     // matches but never guess a rate beyond an invalid entry.
+     if(item==null)break;
+     const paid=Number(item.amount);
+     if(Number.isNaN(paid))continue;
+     if(!byCode.has(item.order_code))byCode.set(item.order_code,new Map());
+     const amounts=byCode.get(item.order_code);
+     if(!amounts.has(paid))amounts.set(paid,item.rate);
+    }
+   }catch(_){}
+  }
+ }
+ return result;
+}
 function corrections(db,role,id=null){
  const config=CONFIG[role];if(!config)throw Error('Invalid payout role');
  const [items,payouts,recipient]=config;
@@ -38,21 +69,19 @@ function corrections(db,role,id=null){
  const rows=db.prepare(`SELECT p.${recipient} AS recipient_id,i.id AS item_id,i.payout_id AS original_payout_id,i.order_code,
   i.commission_amount AS paid_commission,${role==='manager'?'i.commission_rate':'NULL'} AS stored_rate,
   o.id AS order_id,o.total,o.refund_status,o.refunded_amount,
-  r.snapshot_json,
   COALESCE((SELECT SUM(x.amount) FROM commission_refund_offsets x
     WHERE x.role=? AND x.original_item_id=i.id),0) AS recovered
   FROM ${payouts} p JOIN ${items} i ON i.payout_id=p.id JOIN orders o ON o.id=i.order_id
-  LEFT JOIN payout_reports r ON r.role=? AND r.payout_id=p.id
   WHERE ${recipientFilter} AND (o.refund_status='refunded' OR COALESCE(o.refunded_amount,0)>0)
-  ORDER BY i.id`).all(role,role,...(id==null?[]:batch?id:[id]));
+  ORDER BY i.id`).all(role,...(id==null?[]:batch?id:[id]));
+ const rates=loadRefundRates(db,role,rows);
  const due=[],review=[];
  for(const row of rows){
   const net=netPaidRevenue(row),returned=Math.max(0,Number(row.total||0)-net);
   let rate=row.stored_rate;
-  if(rate==null&&row.snapshot_json){
-   try{const saved=JSON.parse(row.snapshot_json).items?.find(x=>x.order_code===row.order_code&&Number(x.amount)===Number(row.paid_commission));
-    if(saved?.rate!=null)rate=Number(saved.rate);
-   }catch(_){}
+  if(rate==null&&net>0){
+   const saved=rates.get(row.original_payout_id)?.get(row.order_code)?.get(Number(row.paid_commission));
+   if(saved!=null)try{rate=Number(saved);}catch(_){}
   }
   const base={recipient_id:row.recipient_id,item_id:row.item_id,original_payout_id:row.original_payout_id,order_id:row.order_id,
    order_code:row.order_code,refunded_amount:returned,paid_commission:Number(row.paid_commission),recovered:Number(row.recovered)};
