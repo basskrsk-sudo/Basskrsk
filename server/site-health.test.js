@@ -137,12 +137,13 @@ test('event-loop alerts are based on actual histogram latency and remain quiet o
   assert.equal(nextLoopState(state2,155,900).warning,true,'two high p99 readings trigger');
 });
 
-test('healthy SQLite checks run every five minutes and anomalies retry after one minute',()=>{
+test('healthy SQLite checks run every fifteen minutes and anomalies retry after one minute',()=>{
   const now=Date.now();
-  assert.equal(DATABASE_PROBE_INTERVAL_MS,300000);
+  assert.equal(DATABASE_PROBE_INTERVAL_MS,900000);
   assert.equal(shouldProbeDatabase(now,0,'ok'),true);
   assert.equal(shouldProbeDatabase(now,now-60000,'ok'),false);
-  assert.equal(shouldProbeDatabase(now,now-300000,'ok'),true);
+  assert.equal(shouldProbeDatabase(now,now-300000,'ok'),false);
+  assert.equal(shouldProbeDatabase(now,now-900000,'ok'),true);
   assert.equal(shouldProbeDatabase(now,now-60000,'error'),true);
   assert.equal(shouldProbeDatabase(now,now-60000,'ok',true),true);
   assert.equal(shouldProbeDatabase(now,now-30000,'error'),false);
@@ -236,12 +237,12 @@ test('monitoring compares /data and /tmp without exposing private filesystem pat
   stopHealthWatcher();
 });
 
-test('persistent storage write probes back off for thirty minutes but detect failure on force',async()=>{
+test('persistent storage write probes back off for sixty minutes but detect failure on force',async()=>{
   const now=Date.now();
   assert.equal(shouldProbePersistentStorage(now,0,'ok'),true);
   assert.equal(shouldProbePersistentStorage(now,now-60000,'ok'),false);
   assert.equal(shouldProbePersistentStorage(now,now-PERSISTENT_PROBE_INTERVAL_MS,'ok'),true);
-  assert.equal(PERSISTENT_PROBE_INTERVAL_MS,1800000);
+  assert.equal(PERSISTENT_PROBE_INTERVAL_MS,3600000);
   assert.equal(shouldProbePersistentStorage(now,now-60000,'error'),false);
   assert.equal(shouldProbePersistentStorage(now,now-PROBE_RETRY_INTERVAL_MS,'error'),true);
   assert.equal(shouldProbePersistentStorage(now,now-PROBE_RETRY_INTERVAL_MS,'ok',true),true);
@@ -301,7 +302,7 @@ test('legacy diagnostic tables and their history remain untouched',()=>{
 
 test('capacity statfs checks share healthy cache and force fresh samples only when requested',async()=>{
   const {storageCapacityProbe,STORAGE_CAPACITY_INTERVAL_MS}=require('./site-health');
-  assert.equal(STORAGE_CAPACITY_INTERVAL_MS,900000);
+  assert.equal(STORAGE_CAPACITY_INTERVAL_MS,3600000);
   const original=fs.promises.statfs;
   let calls=0;
   fs.promises.statfs=async()=>{calls++;return {bavail:100000,bsize:4096}};
