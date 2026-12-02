@@ -243,6 +243,11 @@ test('persistent storage write probes back off for sixty minutes but detect fail
   assert.equal(shouldProbePersistentStorage(now,now-60000,'ok'),false);
   assert.equal(shouldProbePersistentStorage(now,now-PERSISTENT_PROBE_INTERVAL_MS,'ok'),true);
   assert.equal(PERSISTENT_PROBE_INTERVAL_MS,3600000);
+  const {PUBLIC_STORAGE_PROBE_INTERVAL_MS}=require('./site-health');
+  assert.equal(PUBLIC_STORAGE_PROBE_INTERVAL_MS,1800000);
+  assert.equal(shouldProbePersistentStorage(now,now-1800000,'ok'),false);
+  assert.equal(shouldProbePersistentStorage(now,now-1800000,'ok',false,PUBLIC_STORAGE_PROBE_INTERVAL_MS),true);
+  assert.equal(shouldProbePersistentStorage(now,now-1799999,'ok',false,PUBLIC_STORAGE_PROBE_INTERVAL_MS),false);
   assert.equal(shouldProbePersistentStorage(now,now-60000,'error'),false);
   assert.equal(shouldProbePersistentStorage(now,now-PROBE_RETRY_INTERVAL_MS,'error'),true);
   assert.equal(shouldProbePersistentStorage(now,now-PROBE_RETRY_INTERVAL_MS,'ok',true),true);
