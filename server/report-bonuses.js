@@ -70,20 +70,39 @@ function getPendingBonusesBatch(db,role,ids){
   const revenue=loadReferralRevenue(db,role,rows);
   return new Map([...grouped].map(([id,items])=>[id,splitPendingBonuses(role,items,point=>revenue.get(point)||0).pending]));
 }
-function getBonuses(db, role, recipientId) {
-  const {manager,accruedAt,paidTable}=bonusColumns(role);
+function pendingBonusDetails(db,role,recipientId){
   const rows=pendingBonusRows(db,role,[recipientId],false);
   const revenue=loadReferralRevenue(db,role,rows);
-  const {pending,held}=splitPendingBonuses(role,rows,point=>revenue.get(point)||0);
-  const paid = db.prepare(`SELECT bp.*, ${accruedAt} AS accrued_at
-    FROM ${paidTable} bp LEFT JOIN manager_points mp ON mp.id = bp.manager_point_id
-    WHERE ${manager ? 'bp.manager_id = ?' : 'bp.role = ? AND bp.recipient_id = ?'} ORDER BY bp.paid_at, bp.id`)
-    .all(...(manager ? [recipientId] : [role, recipientId]));
+  return splitPendingBonuses(role,rows,point=>revenue.get(point)||0);
+}
+function paidBonusStatement(db,role,details){
+  const {manager,accruedAt,paidTable}=bonusColumns(role);
+  const projection=details?'bp.*, '+accruedAt+' AS accrued_at':'bp.amount';
+  const join=details?' LEFT JOIN manager_points mp ON mp.id = bp.manager_point_id':'';
+  return db.prepare(`SELECT ${projection} FROM ${paidTable} bp${join}
+    WHERE ${manager ? 'bp.manager_id = ?' : 'bp.role = ? AND bp.recipient_id = ?'} ORDER BY bp.paid_at, bp.id`);
+}
+function paidBonusArgs(role,id){return role==='manager'?[id]:[role,id];}
+function getBonuses(db, role, recipientId) {
+  const {pending,held}=pendingBonusDetails(db,role,recipientId);
+  const paid=paidBonusStatement(db,role,true).all(...paidBonusArgs(role,recipientId));
   return {
     pending,
     held,
     paid: paid.map(b => ({ ...b, payout_id: b.id, already_paid: true })),
   };
+}
+
+// Lifetime earnings only need amounts, not the historical documents or
+// accrued-at dates. Use the same eligibility filter as the detailed report.
+function getLifetimeBonusTotal(db,role,recipientId){
+  const {pending}=pendingBonusDetails(db,role,recipientId);
+  let total=0;
+  for(const row of pending)total+=Number(row.amount||0);
+  for(const row of paidBonusStatement(db,role,false).iterate(...paidBonusArgs(role,recipientId))){
+    total+=Number(row.amount||0);
+  }
+  return total;
 }
 
 function periodBonuses(db, role, id, start, end) {
@@ -130,4 +149,4 @@ function createReferralBonusPayout(db, role, managerPointId, recipientId, expect
   } catch(error) { try {if(!options.inTransaction) db.exec('ROLLBACK');} catch(_) {} throw error; }
 }
 
-module.exports = { initializeBonusLedger, getBonuses, getPendingBonusesBatch, periodBonuses, createReferralBonusPayout };
+module.exports = { initializeBonusLedger, getBonuses, getPendingBonusesBatch, getLifetimeBonusTotal, periodBonuses, createReferralBonusPayout };
