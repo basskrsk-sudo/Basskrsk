@@ -495,22 +495,6 @@ async function boot() {
   }
 }
 
-function findAlts(products, current, pointId) {
-  var out = [];
-  for (var i = 0; i < products.length && out.length < 2; i++) {
-    var pr = products[i];
-    if (!pr.active || pr.id === current.id || pr.category !== current.category) continue;
-    var best = null;
-    (pr.variants || []).forEach(function(v) {
-      if (!v.active) return;
-      var q = (v.stock && typeof v.stock[pointId] === 'number') ? v.stock[pointId] : 0;
-      if (q > 0 && (!best || v.price < best.price)) best = { price: v.price };
-    });
-    if (best) out.push({ slug: pr.slug, name: pr.name, icon: pr.icon, fromPrice: best.price });
-  }
-  return out;
-}
-
 /* ── Экран 1: карточка товара ── */
 function renderCard(message) {
   var pr = CTX.product, v = CTX.selVariant;

@@ -3954,12 +3954,6 @@ function updateDeliveryFeeNote() {
   renderBonesBlock(); // адрес/сумма доставки меняют лимит косточек
 }
 
-function getCartTotal() {
-  const subtotal = getCartSubtotal();
-  const afterDiscount = subtotal - getFirstPurchasePromoDiscount(subtotal);
-  return afterDiscount - getSbpDiscountAmount(afterDiscount);
-}
-
 // ── КОСТОЧКИ ТАЙГИ (внутренняя валюта, 1 косточка = 1 ₽) ────────────────
 // Списать можно только в чекауте и только вошедшему в личный кабинет
 // клиенту — сервер проверяет это ещё раз при оплате (см. routes-payment.js).
