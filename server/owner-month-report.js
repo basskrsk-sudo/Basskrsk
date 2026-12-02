@@ -110,7 +110,7 @@ function createOwnerMonthSender({
     }finally{
       try{slot?.release();}finally{
         releaseMaintenance?.();
-        try{if(directory)await fs.promises.rm(directory,{recursive:true,force:true});}
+        try{if(directory)await fs.promises.rm(directory,{recursive:true,force:true,maxRetries:2,retryDelay:100});}
         catch(error){console.warn('[ownerpdf-month] cleanup:',error.code||'unknown');}
         finally{active=false;}
       }

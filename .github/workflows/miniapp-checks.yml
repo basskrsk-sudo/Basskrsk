@@ -8,6 +8,7 @@ on:
       - server/routes-payout-reports.js
       - server/payout-reports.js
       - server/payout-report-telegram.js
+      - server/payout-report-telegram.test.js
       - server/payout-brief-confirmation.js
       - server/routes-audit.js
       - public/payout-reports.js
@@ -881,7 +882,7 @@ jobs:
             sudo apt-get install -y imagemagick poppler-utils fonts-dejavu-core
           fi
       - name: Verify private historical and live monthly owner PDF delivery
-        run: node --test --test-concurrency=1 server/owner-report-20261116.test.js server/owner-month-report.test.js
+        run: node --test --test-concurrency=1 server/owner-report-20261116.test.js server/owner-month-report.test.js server/payout-report-telegram.test.js
       - name: Verify shared Telegram and MAX bot customer support
         run: node --test --test-concurrency=1 server/bot-support.test.js
       - name: Verify MAX phone identity and all four staff roles
