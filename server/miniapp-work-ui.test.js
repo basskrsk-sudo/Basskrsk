@@ -1287,3 +1287,36 @@ test('owner Mini App surfaces their own referral invitation and 1000 RUB account
   assert.equal(calls[0].combined,false);
   assert.equal(h.calls.some(c=>c.url==='/api/salon-owners'),false);
 });
+
+
+test('admin optional warehouse script loads only on request, and cannot open after role switch',async()=>{
+  let h,release,opened=0;
+  const loads=[];
+  const modules={has:name=>name==='warehouse',load(name){
+    loads.push(name);
+    return new Promise(resolve=>{release=()=>{
+      h.window.HvostAdminWarehouse={open(){opened++;},close(){}};
+      resolve(h.window.HvostAdminWarehouse);
+    };});
+  }};
+  h=createHarness({
+    '/api/admin/me':{admin:{id:1,full_name:'Администратор',active:1,role:'admin'}},
+    '/api/points':{points:[]},'/api/orders?limit=100':{orders:[]},
+    '/api/owner/me':{owner:{id:2,full_name:'Владелец',active:1}},
+    '/api/owner/dashboard':{},
+  },{taiga_admin_token:'admin-token',taiga_owner_token:'owner-token'},null,
+    {HvostMiniAppModules:modules});
+  await h.window.HvostMiniAppWork.chooseRole('admin');
+  assert.deepEqual(loads,[]);
+  const pending=h.click('admin-wh-open','admin');
+  assert.deepEqual(loads,['warehouse']);
+  await h.window.HvostMiniAppWork.chooseRole('owner');
+  release();await pending;
+  assert.equal(opened,0);
+  await h.click('admin-wh-open','admin');
+  assert.equal(opened,0);
+  await h.window.HvostMiniAppWork.chooseRole('admin');
+  await h.click('admin-wh-open','admin');
+  assert.equal(opened,1);
+  assert.deepEqual(loads,['warehouse']);
+});

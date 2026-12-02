@@ -17,8 +17,10 @@ test('mini-app has a standalone role-gated bottom map tab using the same site ma
   assert.match(html, /miniapp-network-map\.js\?v=1/);
   assert.match(html, /miniapp-network-map\.css\?v=1/);
   assert.match(html, /partner-network-map\.js\?v=10/);
-  assert.ok(html.indexOf('src="/config.js"') < html.indexOf('src="/partner-network-map.js?v=10"'));
-  assert.ok(html.indexOf('src="/partner-network-map.js?v=10"') < html.indexOf('src="/miniapp-network-map.js?v=1"'));
+  assert.ok(html.indexOf('src="/config.js"') < html.indexOf('data-src="/partner-network-map.js?v=10"'));
+  assert.ok(html.indexOf('data-src="/partner-network-map.js?v=10"') < html.indexOf('src="/miniapp-network-map.js?v=1"'));
+  assert.match(html,/data-hm-lazy="network-map" data-src="\/partner-network-map\.js/);
+  assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/partner-network-map\.js/);
   assert.match(html, /HvostMiniAppNetworkMap\.available\(\)/);
   assert.match(html, /HvostMiniAppNetworkMap\.close\(\)/);
   assert.match(html, /HvostMiniAppNetworkMap\.open\(target\)/);

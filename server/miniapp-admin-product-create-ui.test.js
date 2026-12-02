@@ -127,7 +127,8 @@ test('product editor cannot open without valid administrator credentials',async(
   assert.equal(back,1);
 });
 test('Mini App integrates editor into administrator role, no duplicate stock API',()=>{
-  assert.match(html,/src="\/miniapp-admin-product-create\.js"/);
+  assert.match(html,/data-hm-lazy="product-create" data-src="\/miniapp-admin-product-create\.js"/);
+  assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/miniapp-admin-product-create\.js/);
   assert.match(work,/data-work-action="admin-product-create"/);
   assert.match(work,/action === 'admin-product-create' && activeRole === 'admin' && adminRegisterAuthorized\(\)/);
   assert.match(work,/HvostAdminProductCreate\.open/);

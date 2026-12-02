@@ -125,7 +125,8 @@ test('warehouse UI never opens without an authorized active-admin session',async
   assert.equal(h.calls.length,0);
 });
 test('Mini App links warehouse panel only from administrator role',()=>{
-  assert.match(html,/src="\/miniapp-admin-warehouse\.js"/);
+  assert.match(html,/data-hm-lazy="warehouse" data-src="\/miniapp-admin-warehouse\.js"/);
+  assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/miniapp-admin-warehouse\.js/);
   assert.match(work,/data-work-action="admin-wh-open"/);
   assert.match(work,/activeRole === 'admin' && adminRegisterAuthorized\(\)/);
   assert.match(work,/HvostAdminWarehouse\.open/);

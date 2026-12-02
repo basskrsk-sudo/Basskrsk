@@ -65,9 +65,11 @@ test('founder admin activation UI never prints passwords, raw phone or credentia
  assert.doesNotMatch(html,/SHOULD_NOT_BE_VISIBLE/);
  assert.doesNotMatch(html,/79135554433/);
 });
-test('Mini App loads founder modules before workspace loader',()=>{
- const a=html.indexOf('src="/miniapp-founder.js"'),b=html.indexOf('src="/miniapp-founder-admin.js"'),c=html.search(/src="\/miniapp-work\.js(?:\?v=[^"]+)?"/);
- assert.ok(a>0&&b>a&&c>b);
+test('Mini App declares founder modules without eager network requests',()=>{
+ assert.match(html,/data-hm-lazy="founder" data-src="\/miniapp-founder\.js"/);
+ assert.match(html,/data-hm-lazy="founder-admin" data-src="\/miniapp-founder-admin\.js"/);
+ assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/miniapp-founder(?:-admin)?\.js/);
+ assert.ok(html.indexOf('src="/miniapp-module-loader.js"')<html.indexOf('src="/miniapp-work.js'));
 });
 
 test('founder Mini App shows verified personal expenses with private document action',()=>{

@@ -75,6 +75,9 @@
         failure('Не загрузилась конфигурация Яндекс Карт. Обновите мини-приложение.');
         return;
       }
+      if (!window.HvostPartnerNetworkMap && window.HvostMiniAppModules)
+        await window.HvostMiniAppModules.load('network-map');
+      if (request !== serial || staffRole(requestedRole) !== requestedRole) return;
       if (!window.HvostPartnerNetworkMap) {
         failure('Модуль карты не загрузился. Попробуйте закрыть и открыть мини-приложение.');
         return;
