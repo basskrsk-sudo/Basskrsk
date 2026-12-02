@@ -10,6 +10,7 @@ const db = require('./db');
 const { sendJson } = require('./http-utils');
 const { loadSaleProfitEstimate } = require('./sale-profit-estimate');
 const { requireAuth, requireSuperAdmin } = require('./routes-auth');
+const { numberForId } = require('./order-display-number');
 const yookassa = require('./yookassa');
 const { initializeRecovery, verifyRecoveryPayment, recoverOrder } = require('./order-recovery');
 const { reverseOrderSideEffects } = require('./order-reversal');
@@ -87,25 +88,67 @@ function registerOrderRoutes(router) {
     });
   });
 
+  // Lightweight superadmin-only reference data for historical recovery and
+  // attribution correction. Never calculate commissions or transfer a ledger.
+  router.get('/api/orders/partner-options', (req,res,ctx)=>{
+    const admin=requireSuperAdmin(req,res,ctx);
+    if(!admin)return;
+    if(!db.prepare("SELECT id FROM admins WHERE id=? AND active=1 AND role='super'").get(admin.id))
+      return sendJson(res,403,{error:'Доступ отключён'});
+    const pointId=ctx.query.point_id;
+    const activeOnly=ctx.query.active_only;
+    if(pointId!==undefined&&(typeof pointId!=='string'||!pointId.trim()||pointId.length>200))
+      return sendJson(res,400,{error:'Некорректная точка'});
+    if(activeOnly!==undefined&&activeOnly!=='1')
+      return sendJson(res,400,{error:'Некорректный фильтр активности'});
+    const where=["point_id IS NOT NULL","point_id<>''"],args=[];
+    if(pointId!==undefined){where.push('point_id=?');args.push(pointId);}
+    if(activeOnly==='1')where.push('active=1');
+    const partners=db.prepare('SELECT id,full_name,point_id,active,commission_rate FROM partners WHERE '+
+      where.join(' AND ')+' ORDER BY id DESC').all(...args);
+    sendJson(res,200,{partners});
+  });
+
   // GET /api/orders — список заказов для админки (последние сверху)
   router.get('/api/orders', (req, res, ctx) => {
     const payload = requireAuth(['admin'])(req, res, ctx);
     if (!payload) return;
-    const limit = Math.min(parseInt(ctx.query.limit, 10) || 100, 500);
-    const status = ctx.query.status; // необязательный фильтр: 'paid'|'pending'|'failed'
-    const orders = status
-      ? db.prepare(`
-          SELECT o.*, COALESCE(o.partner_name, p.full_name) AS partner_name,
-            EXISTS(SELECT 1 FROM order_recovery_log r WHERE r.order_id = o.id) AS recovered
-          FROM orders o LEFT JOIN partners p ON p.id = o.partner_id
-          WHERE o.status = ? ORDER BY o.id DESC LIMIT ?
-        `).all(status, limit)
-      : db.prepare(`
-          SELECT o.*, COALESCE(o.partner_name, p.full_name) AS partner_name,
-            EXISTS(SELECT 1 FROM order_recovery_log r WHERE r.order_id = o.id) AS recovered
-          FROM orders o LEFT JOIN partners p ON p.id = o.partner_id
-          ORDER BY o.id DESC LIMIT ?
-        `).all(limit);
+    // Opt-in keyset pagination: legacy callers keep their response and 500
+    // maximum, but the admin table fetches at most 50 orders and their items.
+    const paged=ctx.query.paged==='1';
+    const limit=Math.max(1,Math.min(parseInt(ctx.query.limit,10)||(paged?50:100),paged?50:500));
+    const status=ctx.query.status;
+    const where=[],args=[];
+    if(paged&&status&&!['all','problem','pending','paid','failed','cancelled'].includes(status))
+      return sendJson(res,400,{error:'Неизвестный статус заказа'});
+    if(paged&&status==='problem')where.push("o.status IN ('pending','failed')");
+    else if(status&&(!paged||status!=='all')){where.push('o.status=?');args.push(status);}
+    if(paged&&ctx.query.before_id!==undefined){
+      const raw=String(ctx.query.before_id),before=Number(raw);
+      if(!/^[1-9]\d*$/.test(raw)||!Number.isSafeInteger(before))
+        return sendJson(res,400,{error:'Некорректная страница заказов'});
+      where.push('o.id<?');args.push(before);
+    }
+    if(paged&&ctx.query.q!==undefined){
+      const q=String(ctx.query.q).trim();
+      if(q.length>100)return sendJson(res,400,{error:'Слишком длинный номер заказа'});
+      if(q){
+        let display=q.toUpperCase();
+        const match=q.match(/^(?:(?:ХМ|XM|HM)-)?0*(\d+)$/i);
+        if(match&&Number.isSafeInteger(Number(match[1]))&&Number(match[1])>0)
+          display=numberForId(Number(match[1]));
+        // Exact full technical or human-readable order number, including
+        // historical orders without display_number; no wildcard table scan.
+        where.push('(o.order_code=? OR o.display_number=?)');args.push(q,display);
+      }
+    }
+    const selected=db.prepare("SELECT o.*, COALESCE(o.partner_name,p.full_name) AS partner_name,"+
+      " EXISTS(SELECT 1 FROM order_recovery_log r WHERE r.order_id=o.id) AS recovered"+
+      " FROM orders o LEFT JOIN partners p ON p.id=o.partner_id"+
+      (where.length?" WHERE "+where.join(' AND '):"")+" ORDER BY o.id DESC LIMIT ?")
+      .all(...args,limit+(paged?1:0));
+    const hasMore=paged&&selected.length>limit;
+    const orders=hasMore?selected.slice(0,limit):selected;
     // One indexed batch fetch replaces up to 500 per-order SELECTs. Keep
     // item order and the exact response shape expected by the admin UI.
     const itemsByOrder = new Map();
@@ -126,6 +169,7 @@ function registerOrderRoutes(router) {
     }
     sendJson(res, 200, {
       orders: orders.map((o) => ({ ...o, items: itemsByOrder.get(o.id) || [] })),
+      ...(paged?{next_before_id:hasMore?orders[orders.length-1].id:null}:{}),
     });
   });
 
