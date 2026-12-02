@@ -5,7 +5,7 @@ const db = require('./db');
 const { requireAuth, requireSuperAdmin } = require('./routes-auth');
 const {cancelPayout,assertReportActive}=require('./payout-cancellations');
 const { sendJson } = require('./http-utils');
-const { roleConfig, generatePeriodReport, saveReport, fromPayout, printableReport, enrichReportOrders } = require('./payout-reports');
+const { roleConfig, validatePeriod, metadata, generatePeriodReport, saveReport, fromPayout, printableReport, enrichReportOrders } = require('./payout-reports');
 const { getBonuses, createReferralBonusPayout } = require('./report-bonuses');
 const { calculateLifetimeEarnings } = require('./payout-report-lifetime');
 const withLifetime = report => ({...report, lifetime_earned: calculateLifetimeEarnings(db,report.role,report.recipient?.id)});
@@ -116,13 +116,37 @@ function registerPayoutReportRoutes(router) {
       FROM payout_reports WHERE role = ? ${recipientId ? 'AND recipient_id = ?' : ''} ORDER BY id DESC LIMIT 100`).all(...(recipientId ? [role, recipientId] : [role]));
     sendJson(res, 200, { reports });
   }));
-  router.post('/api/payout-reports/period', handler((req, res, ctx, admin) => {
-    const b = ctx.body || {};
-    let report = generatePeriodReport(db, b.role, positiveId(b.recipient_id), b.start, b.end, b.metadata);
-    if (b.save === true) report = saveReport(db, report, admin.id);
-    report=withLifetime(report);
-    sendJson(res, b.save === true ? 201 : 200, { report, html: printableReport(report) });
-  }));
+  router.post('/api/payout-reports/period', async (req, res, ctx) => {
+    const admin=requireAuth(['admin'])(req,res,ctx);
+    if(!admin)return;
+    res.setHeader('Cache-Control','no-store');
+    try{
+      const b=ctx.body||{};
+      const id=positiveId(b.recipient_id);
+      roleConfig(b.role);
+      validatePeriod(b.start,b.end);
+      // A concurrent read transaction in DELETE journal mode may block a
+      // checkout write. Only offload on a WAL database; never change its mode.
+      if(b.save!==true&&db.JOURNAL_MODE==='wal'){
+        const body=await require('./payout-period-preview').readPeriodPreview(db.DB_PATH,{
+          role:b.role,id,start:b.start,end:b.end,metadata:metadata(b.metadata),
+        });
+        if(res.destroyed)return;
+        if(!requireAuth(['admin'])(req,res,ctx))return;
+        // Already serialized in the worker: do not parse and stringify it again.
+        res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(body)});
+        res.end(body);
+        return;
+      }
+      let report=generatePeriodReport(db,b.role,id,b.start,b.end,b.metadata);
+      if(b.save===true)report=saveReport(db,report,admin.id);
+      report=withLifetime(report);
+      sendJson(res,b.save===true?201:200,{report,html:printableReport(report)});
+    }catch(error){
+      if(!error.statusCode)console.error('[payout-period]',error);
+      if(!res.destroyed&&!res.headersSent)sendJson(res,error.statusCode||500,{error:error.statusCode?error.message:'Не удалось сформировать отчёт'});
+    }
+  });
   router.post('/api/payout-reports/from-payout', handler((req, res, ctx, admin) => {
     const b = ctx.body || {};
     const report = withLifetime(enrichReportOrders(db,fromPayout(db, b.role, positiveId(b.payout_id), admin.id,b.payout_type || 'commission')));
