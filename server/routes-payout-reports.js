@@ -1,4 +1,6 @@
 'use strict';
+const fs=require('node:fs');
+const {pipeline}=require('node:stream/promises');
 const db = require('./db');
 const { requireAuth, requireSuperAdmin } = require('./routes-auth');
 const {cancelPayout,assertReportActive}=require('./payout-cancellations');
@@ -65,14 +67,21 @@ function registerPayoutReportRoutes(router) {
       if (!row) return sendJson(res, 404, { error:'Отчёт не найден' });
       assertReportActive(db,id);
       const report = { ...enrichReportOrders(db,JSON.parse(row.snapshot_json)), id:row.id };
-      const buffer = await require('./payout-report-pdf').renderPayoutPdf(report);
-      assertReportActive(db,id);
-      res.writeHead(200, { 'Content-Type':'application/pdf', 'Content-Length':buffer.length,
-        'Content-Disposition':'attachment; filename="HvostMarket_report_' + id + '.pdf"' });
-      res.end(buffer);
+      const filename='HvostMarket_report_' + id + '.pdf';
+      if(res.destroyed)return;
+      await require('./payout-report-pdf').withPayoutPdfFile(report,async file=>{
+        if(res.destroyed)return;
+        const stat=await fs.promises.stat(file);
+        if(res.destroyed)return;
+        assertReportActive(db,id);
+        res.writeHead(200, { 'Content-Type':'application/pdf', 'Content-Length':stat.size,
+          'Content-Disposition':'attachment; filename="' + filename + '"' });
+        await pipeline(fs.createReadStream(file),res);
+      },{filename});
     } catch (e) {
+      if(res.destroyed&&e.code==='ERR_STREAM_PREMATURE_CLOSE')return;
       if (!e.statusCode) console.error('[payout-pdf]', e);
-      if (!res.headersSent) sendJson(res, e.statusCode || 500, { error:e.statusCode ? e.message : 'Не удалось сформировать PDF. Попробуйте ещё раз или используйте печать отчёта.' });
+      if (!res.destroyed&&!res.headersSent) sendJson(res, e.statusCode || 500, { error:e.statusCode ? e.message : 'Не удалось сформировать PDF. Попробуйте ещё раз или используйте печать отчёта.' });
     }
   });
   router.get('/api/payout-reports/recipients', handler((req, res, ctx) => {

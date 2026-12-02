@@ -64,13 +64,13 @@ function payoutPdfPages(report, font) {
   write(1040,y+4,'Начислено',17);
   y+=43;
   if(!items.length) paragraph('Продаж нет');
-  for(const item of items) {
+  for(const [index,item] of items.entries()) {
     const names=itemNames(item).flatMap(name=>wrap(name,62));
     const detail=(report.role==='manager' && item.point) ? wrap('Точка: '+item.point,62) : [];
     if(item.refunded_amount>0)detail.push(...wrap('Возврат '+rub(item.refunded_amount)+' из '+rub(item.original_total),62));
     const height=Math.max(88,57+names.length*27+detail.length*24);
     if(y+height>1590) { page(); paragraph('Проданные товары (продолжение)',21); }
-    rect(58,y-25,1120,height,(items.indexOf(item)%2)?'#F5F7F5':'#FFFFFF');
+    rect(58,y-25,1120,height,(index%2)?'#F5F7F5':'#FFFFFF');
     write(70,y+3,localDateTime(item.date),18);
     write(790,y+3,rub(item.base),18);
     write(930,y+3,rate(item.rate),18);
@@ -110,7 +110,7 @@ function payoutPdfPages(report, font) {
 }
 
 const {acquirePdfSlot}=require('./pdf-resource-gate');
-async function renderPayoutPdf(report) {
+async function renderPayoutPdf(report,{outputPath}={}) {
   const slot=acquirePdfSlot('payout-report');
   let dir;
   try {
@@ -128,14 +128,41 @@ async function renderPayoutPdf(report) {
       images.push(output);
       slot.checkpoint();
     }
-    const output = path.join(dir, 'report.pdf');
+    const output = outputPath || path.join(dir, 'report.pdf');
     await writePdfFromJpegsAsync(images, output);
     slot.checkpoint();
-    return await fs.promises.readFile(output);
+    // File consumers avoid the full PDF Buffer. Existing Buffer consumers
+    // retain the same interface and the render slot remains held for that read.
+    return outputPath ? output : await fs.promises.readFile(output);
   } finally {
-    try { if (dir) await fs.promises.rm(dir, { recursive:true, force:true }); }
+    try { if (dir) await fs.promises.rm(dir, { recursive:true, force:true,maxRetries:2,retryDelay:100 }); }
+    catch(error){console.warn('[payout-pdf] render cleanup:',error.code||'unknown');}
     finally { slot.release(); }
   }
 }
 
-module.exports = { wrap, payoutPdfPages, renderPayoutPdf };
+// Own the final private file until its asynchronous consumer (download or
+// upload) has finished. The renderer releases its memory slot and removes
+// intermediate pages before the consumer starts.
+async function withPayoutPdfFile(report,consume,{
+  filename='report.pdf',
+  renderFile=(data,file)=>renderPayoutPdf(data,{outputPath:file}),
+  removeTemporaryDirectory=fs.promises.rm,
+}={}){
+  if(!filename||filename!==path.basename(filename)||filename==='.'||filename==='..')
+    throw new Error('Invalid internal PDF filename');
+  let dir;
+  try{
+    dir=await fs.promises.mkdtemp(path.join(os.tmpdir(),'hvost-payout-file-'));
+    const file=path.join(dir,filename);
+    await renderFile(report,file);
+    return await consume(file);
+  }finally{
+    if(dir){
+      try{await removeTemporaryDirectory(dir,{recursive:true,force:true,maxRetries:2,retryDelay:100});}
+      catch(error){console.warn('[payout-report] temporary cleanup:',error.code||'unknown');}
+    }
+  }
+}
+
+module.exports = { wrap, payoutPdfPages, renderPayoutPdf, withPayoutPdfFile };

@@ -14,7 +14,7 @@ function fixture() {
   ],{start:'2026-10-01',end:'2026-10-15'}),7);
   const target={configured:true,chatId:'-100000000001',key:'test-work-target',label:'Рабочий ТГ-бот'};
   const options={confirm:true,target_key:target.key};
-  const dependencies={target:()=>target,renderPdf:async()=>Buffer.from('%PDF-1.4\nTEST'),sendDocument:async()=>({ok:true,data:{ok:true,result:{message_id:123}}})};
+  const dependencies={target:()=>target,renderFile:async(_report,file)=>fs.promises.writeFile(file,'%PDF-1.4\nTEST'),sendDocument:async()=>({ok:true,data:{ok:true,result:{message_id:123}}})};
   return {db,report,target,options,dependencies};
 }
 test('sends a saved PDF and caption only to the configured work-bot sender, and records delivery', async()=>{
@@ -39,7 +39,7 @@ test('repeat clicks do not send a saved report twice',async()=>{
 });
 test('overlapping requests cannot duplicate the upload',async()=>{
   const f=fixture();let release;const pending=new Promise(resolve=>{release=resolve;});
-  f.dependencies.renderPdf=async()=>{await pending;return Buffer.from('%PDF-test');};
+  f.dependencies.renderFile=async(_report,file)=>{await pending;await fs.promises.writeFile(file,'%PDF-test');};
   const first=sendWorkReport(f.db,f.report,{id:7},f.options,f.dependencies);
   await assert.rejects(sendWorkReport(f.db,f.report,{id:7},f.options,f.dependencies),e=>e.code==='DELIVERY_PENDING');
   release();await first;f.db.close();
@@ -63,11 +63,11 @@ test('uncertain network delivery is not retried without a second explicit confir
 });
 test('PDF failure or a provider rejection does not claim that the report was sent',async()=>{
   const f=fixture();let sent=0;
-  f.dependencies.renderPdf=async()=>{throw new Error('test render failure');};
+  f.dependencies.renderFile=async(_report,file)=>{await fs.promises.writeFile(file,'partial');throw new Error('test render failure');};
   f.dependencies.sendDocument=async()=>{sent++;return {ok:false,status:403,data:{ok:false,description:'Forbidden'}};};
   await assert.rejects(sendWorkReport(f.db,f.report,{id:7},f.options,f.dependencies),/test render failure/);
   assert.equal(sent,0);assert.equal(deliveryStatus(f.db,f.report.id,f.target).status,'failed');
-  f.dependencies.renderPdf=async()=>Buffer.from('%PDF-test');
+  f.dependencies.renderFile=async(_report,file)=>fs.promises.writeFile(file,'%PDF-test');
   await assert.rejects(sendWorkReport(f.db,f.report,{id:7},f.options,f.dependencies),e=>e.code==='DELIVERY_FAILED');
   assert.equal(sent,1);assert.equal(deliveryStatus(f.db,f.report.id,f.target).status,'failed');f.db.close();
 });
@@ -104,4 +104,33 @@ test('temporary cleanup failure does not invalidate confirmed Telegram delivery'
     if(filename)await fs.promises.rm(require('node:path').dirname(filename),{recursive:true,force:true});
     f.db.close();
   }
+});
+
+
+test('Telegram uploads exactly the file written by the renderer without reading a full PDF Buffer',async t=>{
+  const f=fixture();
+  t.after(()=>f.db.close());
+  let renderedFile,uploadedFile;
+  const bytes=Buffer.from('%PDF-1.4\nexact attachment');
+  f.dependencies.renderFile=async(report,file)=>{
+    assert.equal(report.id,f.report.id);
+    renderedFile=file;
+    await fs.promises.writeFile(file,bytes);
+  };
+  const oldRead=fs.promises.readFile;
+  t.mock.method(fs.promises,'readFile',function(name,...args){
+    assert.notEqual(name,renderedFile,'do not buffer the rendered file');
+    return oldRead.call(this,name,...args);
+  });
+  f.dependencies.sendDocument=async file=>{
+    uploadedFile=file;
+    assert.equal(file,renderedFile);
+    assert.deepEqual(fs.readFileSync(file),bytes);
+    return {ok:true,data:{ok:true,result:{message_id:123}}};
+  };
+  await sendWorkReport(f.db,f.report,{id:7},f.options,f.dependencies);
+  assert.equal(uploadedFile,renderedFile);
+  assert.equal(fs.existsSync(renderedFile),false);
+  assert.equal(fs.existsSync(require('node:path').dirname(renderedFile)),false);
+  assert.equal(deliveryStatus(f.db,f.report.id,f.target).status,'sent');
 });
