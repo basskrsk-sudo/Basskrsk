@@ -317,7 +317,7 @@ async function showSection(id) {
   }
   if (id === 'weekly-reports') await renderWeeklyReports();
   if (id === 'payout-reports') await openPayoutReports('partner');
-  if (id === 'orders')      { await loadOrders(); renderOrders(); }
+  if (id === 'orders')      await loadOrders({reset:true});
   if (id === 'customers')   { await loadCustomers(); renderCustomers(); }
   if (id === 'stock')       { await loadStockTablePoints(); await loadAdminProducts(); renderStock(); }
   if (id === 'products')    { await loadStockTablePoints(); await loadAdminProducts(); renderProducts(); }
