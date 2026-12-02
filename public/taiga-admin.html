@@ -2750,7 +2750,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           <tbody id="partners-tbody"></tbody>
         </table>
       </div>
-      <details class="card network-history" style="margin-top:1rem;overflow-x:auto;">
+      <details id="partner-payout-history" class="card network-history" style="margin-top:1rem;overflow-x:auto;" ontoggle="loadNetworkPayoutHistory('partner')">
         <summary>История выплат грумерам <span id="partner-payouts-count"></span></summary>
         <table class="tbl">
           <thead><tr><th>Дата</th><th>Грумер</th><th>Менеджер</th><th class="r">Заказов</th><th class="r">Сумма</th><th>Подтвердил</th></tr></thead>
@@ -2893,7 +2893,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         </table>
       </details>
 
-      <details class="card network-history" style="margin-top:1rem;overflow-x:auto;">
+      <details id="manager-payout-history" class="card network-history" style="margin-top:1rem;overflow-x:auto;" ontoggle="loadNetworkPayoutHistory('manager')">
         <summary>История выплат менеджерам <span id="manager-payouts-count"></span></summary>
         <table class="tbl">
           <thead><tr><th>Дата</th><th>Менеджер</th><th>Вид выплаты</th><th>Точка / заказы</th><th class="r">Сумма</th><th>Подтвердил</th></tr></thead>
@@ -5752,7 +5752,8 @@ async function loadManagersIntoSelect(selectId) {
   const sel = document.getElementById(selectId);
   if (!sel) return;
   try {
-    const res = await authFetch('/api/managers');
+    const res = await authFetch('/api/managers?view=options');
+    if(!res.ok)throw new Error('Не удалось загрузить список менеджеров');
     const data = await res.json();
     const list = data.managers || [];
     sel.innerHTML = '<option value="">— Без менеджера (хаб) —</option>' +
@@ -6287,9 +6288,8 @@ async function renderManagers() {
   }
   const cityFilter = filterSel ? filterSel.value : '';
   const url = '/api/managers' + (cityFilter ? '?city=' + encodeURIComponent(cityFilter) : '');
-  const responses = await Promise.all([authFetch(url), authFetch('/api/manager-payouts?limit=100')]);
-  const data = await responses[0].json();
-  const payoutData = await responses[1].json();
+  const response = await authFetch(url);
+  const data = await response.json();
   const list = data.managers || [];
   const cityName = (id) => (ADMIN_CITIES_CACHE || []).find((c) => c.id === id)?.name || id;
 
@@ -6334,7 +6334,34 @@ async function renderManagers() {
 
   filterNetworkTable('managers-registry-search','mgr-tbody');
   renderMgrPointsTable(null);
-  renderManagerPayoutHistory(payoutData.payouts || []);
+  await loadNetworkPayoutHistory('manager');
+}
+
+// Read history only when expanded; discard late responses after closing.
+const networkPayoutHistorySeq={partner:0,manager:0};
+async function loadNetworkPayoutHistory(role){
+  if(role!=='partner'&&role!=='manager')return;
+  const details=document.getElementById(role+'-payout-history');
+  const count=document.getElementById(role+'-payouts-count');
+  const body=document.getElementById(role+'-payouts-tbody');
+  if(!details||!count||!body)return;
+  const seq=++networkPayoutHistorySeq[role];
+  if(!details.open){count.textContent='';body.innerHTML='';return;}
+  count.textContent='· загрузка…';
+  body.innerHTML='<tr><td colspan="6" style="text-align:center;padding:1.5rem;">Загружаем историю выплат…</td></tr>';
+  try{
+    const response=await authFetch('/api/'+role+'-payouts?limit=100');
+    const data=await response.json();
+    if(seq!==networkPayoutHistorySeq[role]||!details.open)return;
+    if(!response.ok||!Array.isArray(data.payouts))throw new Error('Не удалось загрузить историю выплат');
+    if(role==='partner')renderPartnerPayoutHistory(data.payouts);
+    else renderManagerPayoutHistory(data.payouts);
+  }catch(error){
+    if(seq!==networkPayoutHistorySeq[role]||!details.open)return;
+    count.textContent='· ошибка';
+    body.innerHTML='<tr><td colspan="6" style="text-align:center;padding:1.5rem;">'+
+      'Не удалось загрузить историю выплат. <button type="button" class="row-btn" onclick="loadNetworkPayoutHistory(\''+role+'\')">Повторить</button></td></tr>';
+  }
 }
 
 function renderManagerPayoutHistory(payouts) {
@@ -6938,12 +6965,10 @@ async function renderPartners() {
   const days = periodDays();
   const responses = await Promise.all([
     authFetch('/api/partners?days=' + days),
-    authFetch('/api/partner-payouts?limit=100'),
     authFetch('/api/admin/referral-control'),
   ]);
   const data = await responses[0].json();
-  const payoutData = await responses[1].json();
-  const referralData = responses[2].ok ? await responses[2].json() : null;
+  const referralData = responses[1].ok ? await responses[1].json() : null;
   adminPartners = data.partners || [];
   document.getElementById('partners-count').textContent = adminPartners.length + ' шт.';
   document.getElementById('partners-earnings-heading').textContent = 'К выплате (комиссия + бонус)';
@@ -6996,7 +7021,7 @@ async function renderPartners() {
   }).join('') : '<tr><td colspan="5" class="network-placeholder">Партнёров пока нет</td></tr>';
 
   filterNetworkTable('partners-registry-search','partners-tbody');
-  renderPartnerPayoutHistory(payoutData.payouts || []);
+  await loadNetworkPayoutHistory('partner');
 }
 
 async function copyAdminPartnerPromoCode(code, button) {
@@ -7898,7 +7923,8 @@ let currentLeadId = null;
 
 async function loadLeadManagersIntoSelect() {
   if (!leadsManagersCache) {
-    const res = await authFetch('/api/managers');
+    const res = await authFetch('/api/managers?view=options');
+    if(!res.ok)throw new Error('Не удалось загрузить список менеджеров');
     const data = await res.json();
     leadsManagersCache = data.managers || [];
   }
