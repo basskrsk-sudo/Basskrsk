@@ -82,6 +82,8 @@ on:
       - public/manifest-miniapp.json
       - server/miniapp-home-screen.test.js
       - public/miniapp-work.js
+      - public/miniapp-module-loader.js
+      - server/miniapp-module-loader.test.js
       - public/miniapp-promos.js
       - public/partner-invite.html
       - server/referral-program.js
@@ -727,6 +729,8 @@ jobs:
           node --check public/miniapp-identity.js
           node --check public/miniapp-customer.js
           node --check public/miniapp-work.js
+          node --check public/miniapp-module-loader.js
+          node --check server/miniapp-module-loader.test.js
           node --check server/charity-pause-ui.test.js
           node --check server/retired-games.test.js
           node --check public/miniapp-promos.js
@@ -884,6 +888,8 @@ jobs:
         run: node --test --test-concurrency=1 server/max-miniapp-staff.test.js server/max-miniapp-staff-ui.test.js server/max-reward-report-file.test.js
       - name: Verify durable Partner Club sale drafts and retry behavior
         run: node --test server/partner-club-sale-outbox.test.js server/partner-club-max.test.js
+      - name: Verify lazy Mini App module loading and role safety
+        run: node --test server/miniapp-module-loader.test.js server/miniapp-work-ui.test.js server/miniapp-network-map-ui.test.js server/partner-network-map-ui.test.js server/static-cache-async.test.js
       - name: Stress checkout during 5s, 10s and 20s storage delays
         run: node --test server/checkout-storage-stress.test.js server/physical-stock-confirmation-ui.test.js
       - name: Verify Telegram auth and all four staff dashboards

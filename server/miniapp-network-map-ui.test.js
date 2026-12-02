@@ -17,8 +17,10 @@ test('mini-app has a standalone role-gated bottom map tab using the same site ma
   assert.match(html, /miniapp-network-map\.js\?v=1/);
   assert.match(html, /miniapp-network-map\.css\?v=1/);
   assert.match(html, /partner-network-map\.js\?v=10/);
-  assert.ok(html.indexOf('src="/config.js"') < html.indexOf('src="/partner-network-map.js?v=10"'));
-  assert.ok(html.indexOf('src="/partner-network-map.js?v=10"') < html.indexOf('src="/miniapp-network-map.js?v=1"'));
+  assert.ok(html.indexOf('src="/config.js"') < html.indexOf('data-src="/partner-network-map.js?v=10"'));
+  assert.ok(html.indexOf('data-src="/partner-network-map.js?v=10"') < html.indexOf('src="/miniapp-network-map.js?v=1"'));
+  assert.match(html,/data-hm-lazy="network-map" data-src="\/partner-network-map\.js/);
+  assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/partner-network-map\.js/);
   assert.match(html, /HvostMiniAppNetworkMap\.available\(\)/);
   assert.match(html, /HvostMiniAppNetworkMap\.close\(\)/);
   assert.match(html, /HvostMiniAppNetworkMap\.open\(target\)/);
@@ -127,4 +129,58 @@ test('map widget supports small initial geocoding batch on mobile and full map r
   assert.match(script, /state\.limit \+= initialLimit/);
   assert.match(script, /candidate_ids/);
   assert.match(script, /colorKey/);
+});
+
+
+test('lazy map is never loaded for unverified users, and closing an in-flight load prevents mounting', async () => {
+  const h=makeHarness();
+  const map=h.window.HvostPartnerNetworkMap;
+  delete h.window.HvostPartnerNetworkMap;
+  let loads=0,release;
+  h.window.HvostMiniAppModules={load(name){
+    assert.equal(name,'network-map');
+    loads++;
+    return new Promise(resolve=>{release=()=>{
+      h.window.HvostPartnerNetworkMap=map;resolve(map);
+    };});
+  }};
+  await h.api.open('manager');
+  assert.equal(loads,0);
+  h.status.verified=true;
+  h.status.accounts=[{role:'owner'}];
+  await h.api.open();
+  assert.equal(loads,0);
+  h.status.accounts=[{role:'manager'}];
+  const pending=h.api.open('manager');
+  // Flush the cross-context identity session before checking the load.
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(loads,1);
+  h.api.close();
+  release();
+  await pending;
+  assert.equal(h.widgets.length,0);
+  assert.equal(h.root.innerHTML,'');
+  await h.api.open('manager');
+  assert.equal(loads,1);
+  assert.equal(h.widgets.length,1);
+  assert.equal(h.widgets[0].options.token(),'token-for-manager');
+});
+
+test('failed lazy map load displays a retry action and never mounts without the module', async()=>{
+  const h=makeHarness();
+  const map=h.window.HvostPartnerNetworkMap;
+  delete h.window.HvostPartnerNetworkMap;
+  h.status.verified=true;h.status.accounts=[{role:'admin'}];
+  let attempts=0;
+  h.window.HvostMiniAppModules={async load(){
+    if(++attempts===1)throw Error('Network unavailable');
+    h.window.HvostPartnerNetworkMap=map;
+  }};
+  await h.api.open('admin');
+  assert.match(h.root.innerHTML,/data-mini-map-retry/);
+  assert.equal(h.widgets.length,0);
+  await h.api.open('admin');
+  assert.equal(attempts,2);
+  assert.equal(h.widgets.length,1);
+  assert.equal(h.widgets[0].options.token(),'token-for-admin');
 });

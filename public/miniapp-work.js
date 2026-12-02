@@ -194,6 +194,34 @@
   function problem(message) {
     return '<div class="work-message" role="alert">' + esc(message) + '</div>';
   }
+  async function ensureWorkModule(name,globalName) {
+    if(window[globalName])return window[globalName];
+    if(!window.HvostMiniAppModules)throw new Error('Раздел не загрузился. Обновите мини-приложение.');
+    await window.HvostMiniAppModules.load(name);
+    if(!window[globalName])throw new Error('Не удалось загрузить раздел.');
+    return window[globalName];
+  }
+  function workStillVisible() {
+    return typeof root.closest!=='function'||!root.closest('[hidden],.hide');
+  }
+  async function openLazyAdminPanel(button,name,globalName,open) {
+    if(!adminRegisterAuthorized()||button.disabled)return;
+    var request=serial,token=getToken('admin'),label=button.textContent;
+    var failed=false;
+    button.disabled=true;
+    try{
+      await ensureWorkModule(name,globalName);
+      if(request!==serial||!adminRegisterAuthorized()||getToken('admin')!==token||
+        !workStillVisible()||(typeof root.contains==='function'&&!root.contains(button)))return;
+      return await open(token);
+    }catch(error){
+      failed=true;
+      if(request===serial&&adminRegisterAuthorized())button.textContent='Не удалось загрузить. Повторить';
+    }finally{
+      button.disabled=false;
+      if(!failed&&typeof label==='string')button.textContent=label;
+    }
+  }
   function note(message) {
     return '<div class="work-info">' + esc(message) + '</div>';
   }
@@ -773,6 +801,20 @@
   }
   async function loadDashboard(role, mySerial, token) {
     renderLoading('Получаем актуальную статистику…');
+    var optionalError='';
+    var modules=window.HvostMiniAppModules;
+    // The verified account and role are already known here.
+    if(modules){
+      try{
+        if(role==='founder'&&modules.has('founder')){
+          await Promise.all([ensureWorkModule('expense-evidence','HvostExpenseEvidence'),
+            ensureWorkModule('founder','HvostBusinessFounder')]);
+        }else if(role==='admin'&&currentUser&&currentUser.role==='super'&&modules.has('founder-admin')){
+          await ensureWorkModule('founder-admin','HvostBusinessFounderAdmin');
+        }
+      }catch(error){optionalError='Дополнительный раздел не загрузился. Повторите открытие кабинета.';}
+      if(mySerial!==serial||role!==activeRole||!phoneRoleAvailable(role))return;
+    }
     var endpoints = {
       partner: ['/api/partners/me/orders?days=30', '/api/partners/me/payouts?limit=10', '/api/partners/me/stock'],
       manager: ['/api/managers/me/orders?days=30&limit=200', '/api/managers/me/stock', '/api/managers/me/compensation?days=30'],
@@ -795,6 +837,8 @@
       var anyFailed = results.some(function(r) { return r.status === 'rejected'; });
       var data = results.map(function(r) { return dataOrWarning(r, null); });
       var html = dashboardHeader(role);
+      if(optionalError)html+=problem(optionalError)+
+        '<button type="button" class="work-secondary" data-work-action="role" data-work-role="'+esc(role)+'">↻ Повторить загрузку раздела</button>';
       if (taskData && taskPanel) {
         html += taskPanel.navigation('overview',taskData) + taskPanel.overviewCard(taskData);
       }
@@ -1204,50 +1248,54 @@
     }
   }
   // Calls belong to the same partner_leads CRM as the admin's Prozzvon tab.
-  function openManagerLeads() {
+  async function openManagerLeads(preferredId) {
     if (activeRole !== 'manager' || !currentUser || !getToken('manager') ||
         !phoneRoleAvailable('manager')) return;
+    var request=serial,token=getToken('manager');
     root.innerHTML = dashboardHeader('manager') +
       '<button type="button" class="work-back" data-work-action="manager-leads-back">← В кабинет менеджера</button>' +
       '<div id="workManagerLeads"></div>';
-    if (window.HvostManagerLeads) {
-      window.HvostManagerLeads.mount(document.getElementById('workManagerLeads'), {
-        token: function () { return getToken('manager'); }
-      });
-    } else {
-      document.getElementById('workManagerLeads').innerHTML = problem('Раздел прозвона не загрузился. Обновите страницу.');
+    var node=document.getElementById('workManagerLeads');
+    node.innerHTML=note('Загружаем раздел прозвона…');
+    function current(){return request===serial&&activeRole==='manager'&&
+      phoneStatus().verified&&phoneRoleAvailable('manager')&&getToken('manager')===token&&workStillVisible()&&
+      document.getElementById('workManagerLeads')===node;}
+    try{
+      await ensureWorkModule('manager-leads','HvostManagerLeads');
+      if(!current())return;
+      var instance=window.HvostManagerLeads.mount(node,{token:function(){return current()?token:'';}});
+      if(preferredId&&instance&&typeof instance.open==='function')return instance.open(preferredId);
+    }catch(error){
+      if(current())node.innerHTML=problem(error.message)+
+        '<button type="button" class="work-secondary" data-work-action="manager-leads-open">↻ Повторить</button>';
     }
   }
   // Both staff roles use the same read-only operational map.
-  function openNetworkMap() {
-    var role = activeRole;
-    if (!((role === 'manager' && phoneRoleAvailable('manager')) ||
+  async function openNetworkMap() {
+    var role=activeRole;
+    if (!phoneStatus().verified || !currentUser ||
+        !((role === 'manager' && phoneRoleAvailable('manager')) ||
           (role === 'admin' && adminRegisterAuthorized())) || !getToken(role)) return;
-    // Use the dedicated staff map tab in the universal Mini App. Keep the
-    // legacy embedded view as a fallback for older cached HTML builds.
-    if (typeof window.HvostMiniAppGoMap === 'function') {
-      return window.HvostMiniAppGoMap(role);
-    }
-    root.innerHTML = dashboardHeader(role) +
-      '<button class="work-back" type="button" data-work-action="network-map-back">← В кабинет</button>' +
+    if(typeof window.HvostMiniAppGoMap==='function')return window.HvostMiniAppGoMap(role);
+    var request=serial,token=getToken(role);
+    root.innerHTML=dashboardHeader(role)+
+      '<button class="work-back" type="button" data-work-action="network-map-back">← В кабинет</button>'+
       '<div id="workPartnerNetworkMap"></div>';
-    var node = document.getElementById('workPartnerNetworkMap');
-    if (!window.HvostPartnerNetworkMap) {
-      node.innerHTML = problem('Карта не загрузилась. Обновите мини-приложение.');
-      return;
+    var node=document.getElementById('workPartnerNetworkMap');
+    node.innerHTML=note('Загружаем карту…');
+    function current(){return request===serial&&activeRole===role&&phoneStatus().verified&&phoneRoleAvailable(role)&&
+      getToken(role)===token&&workStillVisible()&&document.getElementById('workPartnerNetworkMap')===node;}
+    try{
+      await ensureWorkModule('network-map','HvostPartnerNetworkMap');
+      if(!current())return;
+      window.HvostPartnerNetworkMap.mount(node,{
+        token:function(){return current()?token:'';},
+        onOpenLead:role==='manager'?function(id){if(current())return openManagerLeads(id);}:undefined
+      });
+    }catch(error){
+      if(current())node.innerHTML=problem(error.message)+
+        '<button type="button" class="work-secondary" data-work-action="network-map-open">↻ Повторить</button>';
     }
-    window.HvostPartnerNetworkMap.mount(node, {
-      token: function () { return getToken(role); },
-      onOpenLead: role === 'manager' ? function (id) {
-        openManagerLeads();
-        var panel = document.getElementById('workManagerLeads');
-        if (panel && window.HvostManagerLeads) {
-          window.HvostManagerLeads.mount(panel, {
-            token: function () { return getToken('manager'); }
-          }).open(id);
-        }
-      } : undefined
-    });
   }
   function managerDashboard(data) {
     // manager.points is a legacy payout/referral ledger, not the live network.
@@ -1918,19 +1966,21 @@
       if (activeRole) chooseRole(activeRole);
       else renderAll();
     });
-    if(action==='max-reward-reports'&&isMaxMiniApp&&adminRegisterAuthorized()&&window.HvostMaxRewardReports)
-      return window.HvostMaxRewardReports.open({root,identity,token:getToken('admin'),isValid:adminRegisterAuthorized,
-        onBack:function(){return chooseRole('admin');}});
-    if (action === 'admin-wh-open' && activeRole === 'admin' && adminRegisterAuthorized() &&
-        window.HvostAdminWarehouse) return window.HvostAdminWarehouse.open({
-          token:getToken('admin'),isValid:adminRegisterAuthorized,
-          onBack:function(){return chooseRole('admin');},
-        });
-    if (action === 'admin-product-create' && activeRole === 'admin' && adminRegisterAuthorized() &&
-        window.HvostAdminProductCreate) return window.HvostAdminProductCreate.open({
-          token:getToken('admin'),isValid:adminRegisterAuthorized,
-          onBack:function(){return chooseRole('admin');},
-        });
+    if(action==='max-reward-reports'&&isMaxMiniApp&&adminRegisterAuthorized())
+      return openLazyAdminPanel(button,'max-rewards','HvostMaxRewardReports',function(token){
+        return window.HvostMaxRewardReports.open({root,identity,token,isValid:adminRegisterAuthorized,
+          onBack:function(){return chooseRole('admin');}});
+      });
+    if (action === 'admin-wh-open' && activeRole === 'admin' && adminRegisterAuthorized())
+      return openLazyAdminPanel(button,'warehouse','HvostAdminWarehouse',function(token){
+        return window.HvostAdminWarehouse.open({token,isValid:adminRegisterAuthorized,
+          onBack:function(){return chooseRole('admin');}});
+      });
+    if (action === 'admin-product-create' && activeRole === 'admin' && adminRegisterAuthorized())
+      return openLazyAdminPanel(button,'product-create','HvostAdminProductCreate',function(token){
+        return window.HvostAdminProductCreate.open({token,isValid:adminRegisterAuthorized,
+          onBack:function(){return chooseRole('admin');}});
+      });
     if (action === 'admin-health-check' && activeRole === 'admin') return checkAdminHealth(button);
     if (action === 'admin-ops-check' && activeRole === 'admin') return checkAdminOperations(button);
     if (action === 'admin-reg-point' && activeRole === 'admin') return openAdminRegistration('point');

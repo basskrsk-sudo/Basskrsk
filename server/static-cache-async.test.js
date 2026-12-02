@@ -78,3 +78,21 @@ test('HTTP static-file handler uses the asynchronous response path',()=>{
   assert.match(s,/await staticCache\.responseAsync\(/);
   assert.doesNotMatch(s,/staticCache\.response\(/);
 });
+
+
+test('inert Mini App module URLs are versioned without executing the script',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-lazy-static-'));
+  try{
+    const page=path.join(dir,'miniapp.html'),asset=path.join(dir,'feature.js');
+    fs.writeFileSync(page,'<script type="application/json" data-hm-lazy="feature" data-src="/feature.js"></script>');
+    fs.writeFileSync(asset,'window.Feature={ready:true};');
+    const cache=createStaticCache(dir),req={method:'GET',url:'/miniapp.html',headers:{}};
+    const first=await cache.responseAsync(page,req,'text/html');
+    const html=first.body.toString();
+    assert.match(html,/data-src="\/feature\.js\?v=[0-9a-f]{20}"/);
+    assert.doesNotMatch(html,/<script\b[^>]*\ssrc=/);
+    fs.writeFileSync(asset,'window.Feature={ready:true,version:2};');
+    const second=await cache.responseAsync(page,req,'text/html');
+    assert.notEqual(second.body.toString(),html);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

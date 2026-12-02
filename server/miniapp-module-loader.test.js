@@ -1,0 +1,68 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const root=path.join(__dirname,'..','public');
+const source=fs.readFileSync(path.join(root,'miniapp-module-loader.js'),'utf8');
+function harness(manifest){
+  const window={},scripts=[];
+  const head={appendChild(script){scripts.push(script);script.parentNode=head;},
+    removeChild(script){script.parentNode=null;}};
+  const document={head,querySelector(selector){
+    const key=selector.match(/data-hm-lazy="([^"]+)"/)?.[1];
+    return manifest[key]?{getAttribute:()=>manifest[key]}:null;
+  },createElement:()=>({})};
+  vm.runInNewContext(source,{window,document});
+  return {window,scripts,loader:window.HvostMiniAppModules};
+}
+test('loader performs no initial requests; concurrent loads share a script and preserve its version',async()=>{
+  const h=harness({'warehouse':'/miniapp-admin-warehouse.js?v=0123456789abcdef0123'});
+  assert.equal(h.scripts.length,0);
+  assert.equal(h.loader.has('warehouse'),true);
+  assert.equal(h.loader.has('founder'),false);
+  await assert.rejects(h.loader.load('founder'));
+  const first=h.loader.load('warehouse'),second=h.loader.load('warehouse');
+  assert.equal(first,second);
+  assert.equal(h.scripts.length,1);
+  assert.equal(h.scripts[0].src,'/miniapp-admin-warehouse.js?v=0123456789abcdef0123');
+  h.window.HvostAdminWarehouse={open(){}};
+  h.scripts[0].onload();
+  assert.equal(await first,h.window.HvostAdminWarehouse);
+  assert.equal(await h.loader.load('warehouse'),h.window.HvostAdminWarehouse);
+  assert.equal(h.scripts.length,1);
+});
+test('failed loads may retry and an absent export is not accepted',async()=>{
+  const h=harness({'network-map':'/partner-network-map.js?v=10'});
+  let p=h.loader.load('network-map');h.scripts[0].onerror();
+  await assert.rejects(p,/Не удалось загрузить/);
+  p=h.loader.load('network-map');h.scripts[1].onload();
+  await assert.rejects(p,/Не удалось загрузить/);
+  p=h.loader.load('network-map');h.window.HvostPartnerNetworkMap={mount(){}};
+  h.scripts[2].onload();
+  assert.equal(await p,h.window.HvostPartnerNetworkMap);
+});
+test('loader rejects arbitrary URLs, unknown keys and prototype names',async()=>{
+  const h=harness({'warehouse':'https://example.test/evil.js','network-map':'/partner-network-map.js?token=bad'});
+  for(const name of ['warehouse','network-map','__proto__','constructor','unknown'])await assert.rejects(h.loader.load(name));
+  assert.equal(h.scripts.length,0);
+});
+test('both shells defer heavy role modules, keep access checks and checkout dependencies eager',()=>{
+  const tg=fs.readFileSync(path.join(root,'miniapp.html'),'utf8');
+  const max=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
+  for(const html of [tg,max]){
+    for(const file of ['miniapp-admin-warehouse.js','miniapp-admin-product-create.js','manager-leads.js','partner-network-map.js']){
+      assert.ok(html.includes('data-src="/'+file),file);
+      assert.ok(!new RegExp('<script\\b[^>]*\\ssrc="/'+file.replaceAll('.','\\.')+'(?:[?" ])').test(html),file);
+    }
+    assert.ok(html.includes('src="/miniapp-module-loader.js"'));
+    assert.ok(html.indexOf('src="/miniapp-module-loader.js"')<html.indexOf('src="/miniapp-work.js'));
+  }
+  assert.match(tg,/<script src="\/miniapp-identity\.js"/);
+  assert.match(tg,/<script src="\/android-payment\.js/);
+  assert.match(tg,/<script src="\/miniapp-customer\.js"/);
+  assert.match(tg,/data-hm-lazy="founder"/);
+  assert.match(max,/data-hm-lazy="max-rewards"/);
+  assert.match(max,/<script defer src="\/max-miniapp-identity\.js/);
+});
