@@ -19,7 +19,7 @@ function createMaintenanceGate({now=Date.now}={}){
     };
   }
   function tryAcquire(name){
-    if(!['backup','tier_review','health_io','owner_month_report'].includes(name))throw new TypeError('Unknown maintenance job');
+    if(!['backup','tier_review','health_io','owner_month_report','payout_period_preview'].includes(name))throw new TypeError('Unknown maintenance job');
     if(active||waitingBackup)return null;
     return acquire(name);
   }
