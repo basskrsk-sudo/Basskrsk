@@ -4,7 +4,7 @@
 // signals. This detects temporal coincidence, NOT evidence of causation.
 // No extra SQL reads, timers or writes: both inputs already exist in /system-health.
 const WINDOW_MS=5*60*1000;
-const EVENT_TYPES=new Set(['event_loop','storage','database','cpu','memory']);
+const EVENT_TYPES=new Set(['event_loop','storage','database','cpu','memory','storage_incident','storage_capacity']);
 function timeUtc(raw){
   if(typeof raw!=='string'||!raw.trim())return NaN;
   const value=raw.trim();
