@@ -28,6 +28,8 @@ function createIoAlertTracker({record,notify,now=Date.now}){
           !Number.isFinite(probeAt)||probeAt<=0)continue;
       const prev=states.get(type)||{probeAt:null,affected:false,healthy:0,
         firstBadAt:null,status:null,timedOut:false,detail:''};
+      // Reject older observations; only a newer success can advance recovery.
+      if(prev.probeAt!==null&&probeAt<prev.probeAt)continue;
       const fresh=prev.probeAt!==probeAt;
       if(!fresh&&!(status==='error'&&timedOut&&attempted&&prev.affected))continue;
       const state={...prev,probeAt,status,timedOut,detail};
