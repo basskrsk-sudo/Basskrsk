@@ -86,3 +86,22 @@ test('owner and manager reports go through the same work-bot sender with role-sp
     f.db.close();
   }
 });
+
+
+test('temporary cleanup failure does not invalidate confirmed Telegram delivery',async()=>{
+  const f=fixture();
+  let filename;
+  let sent=0;
+  f.dependencies.sendDocument=async file=>{filename=file;sent++;return {ok:true,data:{ok:true,result:{message_id:123}}};};
+  f.dependencies.removeTemporaryDirectory=async()=>{throw Object.assign(new Error('test cleanup failure'),{code:'EBUSY'});};
+  try{
+    const result=await sendWorkReport(f.db,f.report,{id:7},f.options,f.dependencies);
+    assert.equal(result.already_sent,false);
+    assert.equal(deliveryStatus(f.db,f.report.id,f.target).status,'sent');
+    assert.equal((await sendWorkReport(f.db,f.report,{id:7},f.options,f.dependencies)).already_sent,true);
+    assert.equal(sent,1);
+  }finally{
+    if(filename)await fs.promises.rm(require('node:path').dirname(filename),{recursive:true,force:true});
+    f.db.close();
+  }
+});

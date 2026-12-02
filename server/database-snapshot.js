@@ -38,13 +38,20 @@ function runWorker(source, destination, timeoutMs) {
   });
 }
 
-function createDatabaseSnapshot(source, destination, { timeoutMs = MAX_SNAPSHOT_TIME_MS } = {}) {
+function createDatabaseSnapshot(source, destination, { timeoutMs = MAX_SNAPSHOT_TIME_MS, signal } = {}) {
   if (!source || !destination) return Promise.reject(new Error('Не указан путь базы данных или снимка'));
   // Never launch two VACUUM INTO operations in parallel. Failed jobs must not
   // poison the queue and block all later backups.
+  if(signal?.aborted)return Promise.reject(signal.reason);
   const job = queue.then(async()=>{
+    signal?.throwIfAborted();
     const release=await maintenanceGate.acquireBackup();
-    try{return await runWorker(source,destination,timeoutMs);}
+    try{
+      // Do not start a queued native snapshot for a disconnected browser.
+      // Once started, let the worker finish before releasing its workspace.
+      signal?.throwIfAborted();
+      return await runWorker(source,destination,timeoutMs);
+    }
     finally{release();}
   });
   queue = job.catch(() => {});

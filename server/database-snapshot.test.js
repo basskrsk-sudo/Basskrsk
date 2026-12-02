@@ -66,3 +66,33 @@ test('backup waits for existing optional maintenance and has priority over the n
     assert.equal(fs.existsSync(target),true);
   }finally{release();db.close();fs.rmSync(directory,{recursive:true,force:true});}
 });
+
+
+test('a cancelled snapshot is rejected before opening SQLite',async()=>{
+  const controller=new AbortController();
+  controller.abort();
+  await assert.rejects(createDatabaseSnapshot('not-opened.db','not-created.db',{signal:controller.signal}),
+    error=>error===controller.signal.reason);
+});
+
+test('a queued snapshot cancelled while maintenance is active never creates a file',async()=>{
+  const {maintenanceGate}=require('./maintenance-gate');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-snapshot-cancel-'));
+  const source=path.join(dir,'source.db'),target=path.join(dir,'cancelled.db');
+  const database=new DatabaseSync(source);
+  database.exec('CREATE TABLE test(n INTEGER)');
+  const release=maintenanceGate.tryAcquire('health_io');
+  const controller=new AbortController();
+  try{
+    const job=createDatabaseSnapshot(source,target,{signal:controller.signal});
+    const rejected=assert.rejects(job,error=>error===controller.signal.reason);
+    await new Promise(resolve=>setImmediate(resolve));
+    controller.abort();
+    release();
+    await rejected;
+    assert.equal(fs.existsSync(target),false);
+    assert.equal(maintenanceGate.snapshot().active,null);
+    await createDatabaseSnapshot(source,target);
+    assert.equal(fs.existsSync(target),true);
+  }finally{release();database.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

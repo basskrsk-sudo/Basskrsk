@@ -413,11 +413,14 @@ test('customer accounting failure rolls back paid transition and retry records i
 });
 
 test('paid checkout survives stopped Club worker and produces one moderated draft after storage recovers',{timeout:12000},async()=>{
-  const p=point('stress-club-outbox');
+  const p=await fixtureWrite(()=>{
+    const fixture=point('stress-club-outbox');
+    db.prepare('INSERT INTO partner_club_settings(id,config_json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json')
+      .run(JSON.stringify({enabled:true,chat_id:'-100123',club_started_at:'2026-01-01 00:00:00',
+        sales:true,first_sale:true,record_check:false,record_day:false}));
+    return fixture;
+  });
   const body=orderBody(p);
-  db.prepare('INSERT INTO partner_club_settings(id,config_json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json')
-    .run(JSON.stringify({enabled:true,chat_id:'-100123',club_started_at:'2026-01-01 00:00:00',
-      sales:true,first_sale:true,record_check:false,record_day:false}));
   try{
     const created=await untilResponse(()=>post(body),r=>[200,201].includes(r.status)&&!!r.body.payment_id);
     assert.ok(created.body.payment_id);
@@ -438,28 +441,31 @@ test('paid checkout survives stopped Club worker and produces one moderated draf
     assert.equal(jobs(),0);assert.equal(drafts(),1);checkPaid(p,body);
     console.log('[checkout-stress] paid Club outbox survived writer lock and duplicate webhook');
   }finally{
-    db.prepare('DELETE FROM partner_club_settings WHERE id=1').run();
+    await fixtureWrite(()=>db.prepare('DELETE FROM partner_club_settings WHERE id=1').run());
   }
 });
 
 // A prior payment's cleanup reader can briefly hold a shared lock in
 // DELETE journal mode. Fixture setup must be atomic and retry the lock,
 // just as the real checkout requests do; never retry assertion failures.
-async function physicalStockFixture(id){
+async function fixtureWrite(write){
   const {withImmediateTransaction}=require('./reservations');
   for(let attempt=0;attempt<40;attempt++){
     try{
-      return withImmediateTransaction(()=>{
-        const p=point(id);
-        db.prepare('UPDATE stock SET qty=1 WHERE point_id=? AND variant_id=1').run(p.id);
-        db.prepare('DELETE FROM stock WHERE point_id=? AND variant_id=2').run(p.id);
-        return p;
-      });
+      return withImmediateTransaction(write);
     }catch(error){
       if(attempt===39||!/database (?:table )?is locked|database is busy/i.test(error.message))throw error;
       await sleep(50);
     }
   }
+}
+async function physicalStockFixture(id){
+  return fixtureWrite(()=>{
+    const p=point(id);
+    db.prepare('UPDATE stock SET qty=1 WHERE point_id=? AND variant_id=1').run(p.id);
+    db.prepare('DELETE FROM stock WHERE point_id=? AND variant_id=2').run(p.id);
+    return p;
+  });
 }
 test('physical shelf confirmation permits zero and partial stock without creating fake available inventory',{timeout:15000},async()=>{
   const p=await physicalStockFixture('stress-physical-stock');

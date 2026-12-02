@@ -9,7 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { createTemporaryBackupWorkspace } = require('./backup-temp-storage');
+const { createTemporaryBackupWorkspace, sendTemporaryBackup } = require('./backup-temp-storage');
 const { createDatabaseSnapshot } = require('./database-snapshot');
 const { trackAsync } = require('./runtime-diagnostics');
 const db = require('./db');
@@ -255,27 +255,16 @@ function registerBackupRoutes(router) {
     if (!payload) return;
 
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    let workspace;
     try {
-      workspace = await createTemporaryBackupWorkspace();
-      const tempPath = workspace.path;
-      await trackAsync('database_snapshot_download', () =>
-        createDatabaseSnapshot(db.DB_PATH, tempPath));
-      const stat = await fs.promises.stat(tempPath);
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': stat.size,
-        'Content-Disposition': `attachment; filename="taiga-backup-${stamp}.db"`,
+      await sendTemporaryBackup(res,{
+        stamp,
+        createSnapshot:(tempPath,signal)=>trackAsync('database_snapshot_download', () =>
+          createDatabaseSnapshot(db.DB_PATH,tempPath,{signal})),
       });
-      const stream = fs.createReadStream(tempPath);
-      stream.on('close', () => { void workspace.cleanup().catch(() => {}); });
-      stream.on('error', error => { if (!res.destroyed) res.destroy(error); });
-      res.on('close', () => { if (!stream.destroyed) stream.destroy(); });
-      stream.pipe(res);
     } catch (e) {
+      if(res.destroyed&&e.code==='ERR_STREAM_PREMATURE_CLOSE')return;
       console.error('[backup] Не удалось создать бэкап для скачивания:', e.message);
-      if (workspace) await workspace.cleanup().catch(() => {});
-      if (!res.headersSent) {
+      if (!res.destroyed&&!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Не удалось создать бэкап: ' + e.message }));
       }

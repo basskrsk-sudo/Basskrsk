@@ -274,7 +274,10 @@ async function buildOwnerSnapshotPdf(){
     await writePdfFromJpegsAsync(images,pdfPath);
     return await fs.promises.readFile(pdfPath);
   }finally{
-    if(dir)await fs.promises.rm(dir,{recursive:true,force:true});
+    if(dir){
+      try{await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:2,retryDelay:100});}
+      catch(error){console.warn('[ownerpdf] temporary cleanup:',error.code||'unknown');}
+    }
   }
 }
 function mayReadOwnerReport(chatId,senderId) {

@@ -69,6 +69,12 @@ async function sendWorkReport(db, report, admin, options, dependencies = {}) {
   } catch(e) {
     if (!e.code?.startsWith('DELIVERY_')) setFailure(providerStarted ? 'unknown' : 'failed',e.message);
     throw e;
-  } finally { if (dir) await fs.promises.rm(dir,{recursive:true,force:true}); }
+  } finally {
+    if(dir){
+      const remove=dependencies.removeTemporaryDirectory||fs.promises.rm;
+      try{await remove(dir,{recursive:true,force:true,maxRetries:2,retryDelay:100});}
+      catch(e){console.warn('[payout-report] temporary cleanup:',e.code||'unknown');}
+    }
+  }
 }
 module.exports = { workReportTarget, deliveryStatus, sendWorkReport };
