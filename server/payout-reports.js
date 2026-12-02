@@ -119,33 +119,60 @@ function buildReport(role, recipient, orders, options = {}) {
 }
 
 
+// Request-local, bounded lookups use existing order-code and order-item
+// indexes. No persistent cache: corrected orders are visible on the next read.
+const HISTORY_BATCH_SIZE=128;
+function* historyBatches(values){
+  const unique=[...new Set(values)];
+  for(let offset=0;offset<unique.length;offset+=HISTORY_BATCH_SIZE)
+    yield unique.slice(offset,offset+HISTORY_BATCH_SIZE);
+}
+const historyPlaceholders=batch=>batch.map(()=>'?').join(',');
+function orderCodes(rows){
+  return rows.map(row=>row.order_code).filter(code=>code!=null).map(String);
+}
+function loadOrderProducts(db,orders){
+  const grouped=new Map();
+  for(const batch of historyBatches(orderCodes(orders))){
+    const rows=db.prepare(`SELECT o.order_code,oi.name,oi.weight,oi.qty
+      FROM order_items oi JOIN orders o ON o.id=oi.order_id
+      WHERE o.order_code IN (${historyPlaceholders(batch)}) ORDER BY o.order_code,oi.id`).all(...batch);
+    for(const {order_code,...product} of rows){
+      if(!grouped.has(order_code))grouped.set(order_code,[]);
+      grouped.get(order_code).push(product);
+    }
+  }
+  return grouped;
+}
 function attachOrderProducts(db, orders) {
-  const find = db.prepare(`SELECT oi.name, oi.weight, oi.qty
-    FROM order_items oi JOIN orders o ON o.id = oi.order_id
-    WHERE o.order_code = ? ORDER BY oi.id`);
-  return orders.map(order => ({
+  const products=loadOrderProducts(db,orders.filter(order=>!Array.isArray(order.products)));
+  return orders.map(order=>({
     ...order,
-    products: Array.isArray(order.products) ? order.products : find.all(order.order_code),
+    products:Array.isArray(order.products)?order.products:(products.get(String(order.order_code))||[]),
   }));
 }
 
-
-// Add missing product names to saved historical reports without altering
-// frozen commission amounts, rates or payment statuses.
+// Add only missing presentation data to archived reports. In particular,
+// never replace frozen commission amounts, rates or payment statuses.
 function enrichReportOrders(db, report) {
   if (!Array.isArray(report.items) || !report.items.length) return report;
-  const findDate = db.prepare('SELECT created_at FROM orders WHERE order_code = ?');
-  const findItems = db.prepare(`SELECT oi.name, oi.weight, oi.qty FROM order_items oi
-    JOIN orders o ON o.id = oi.order_id WHERE o.order_code = ? ORDER BY oi.id`);
+  const needsProducts=item=>!Array.isArray(item.products)||!item.products.length;
+  const products=loadOrderProducts(db,report.items.filter(needsProducts));
+  const dates=new Map();
+  for(const batch of historyBatches(orderCodes(report.items.filter(item=>!item.date)))){
+    const rows=db.prepare(`SELECT order_code,created_at FROM orders
+      WHERE order_code IN (${historyPlaceholders(batch)})`).all(...batch);
+    for(const row of rows)dates.set(row.order_code,row.created_at);
+  }
   return {
     ...report,
-    items: report.items.map(item => {
-      if (Array.isArray(item.products) && item.products.length && item.date) return item;
-      const info = findDate.get(item.order_code);
+    items:report.items.map(item=>{
+      if(!needsProducts(item)&&item.date)return item;
+      const code=String(item.order_code);
       return {
         ...item,
-        date: item.date || info?.created_at || null,
-        products: Array.isArray(item.products) && item.products.length ? item.products : findItems.all(item.order_code),
+        date:item.date||dates.get(code)||null,
+        products:needsProducts(item)?(products.get(code)||[]):item.products,
       };
     }),
   };
@@ -190,15 +217,29 @@ function generatePeriodReport(db, role, id, start, end, meta) {
 // Для уже выполненной выплаты база и ставка берутся только из её снимка,
 // а сумма - из реестра выплаты. Текущие цены и тарифы не подставляются.
 function restoreSavedCalculations(db, role, orders) {
-  const snapshots = new Map();
-  return orders.map(order => {
-    if (!order.already_paid || !order.payout_id) return order;
-    if (!snapshots.has(order.payout_id)) {
-      const row = db.prepare('SELECT snapshot_json FROM payout_reports WHERE role = ? AND payout_id = ?').get(role, order.payout_id);
-      snapshots.set(order.payout_id, row ? JSON.parse(row.snapshot_json).items || [] : []);
+  // Index only payouts represented by the requested orders, parsing each
+  // saved snapshot once. Preserve the first match of the previous find().
+  const snapshots=new Map();
+  const paid=orders.filter(order=>order.already_paid&&order.payout_id);
+  for(const batch of historyBatches(paid.map(order=>order.payout_id))){
+    const rows=db.prepare(`SELECT payout_id,snapshot_json FROM payout_reports
+      WHERE role=? AND payout_id IN (${historyPlaceholders(batch)})`).all(role,...batch);
+    for(const row of rows){
+      const byCode=new Map();
+      for(const saved of JSON.parse(row.snapshot_json).items||[]){
+        const amount=Number(saved.amount);
+        if(Number.isNaN(amount))continue;
+        if(!byCode.has(saved.order_code))byCode.set(saved.order_code,new Map());
+        const amounts=byCode.get(saved.order_code);
+        if(!amounts.has(amount))amounts.set(amount,saved);
+      }
+      snapshots.set(row.payout_id,byCode);
     }
-    const saved = snapshots.get(order.payout_id).find(i => i.order_code === order.order_code && Number(i.amount) === Number(order.commission_amount));
-    if (!saved) return order;
+  }
+  return orders.map(order=>{
+    if(!order.already_paid||!order.payout_id)return order;
+    const saved=snapshots.get(order.payout_id)?.get(order.order_code)?.get(Number(order.commission_amount));
+    if(!saved)return order;
     return { ...order, total:saved.base ?? null, commission_rate:saved.rate ?? null,
       ...(saved.refunded_amount>0?{original_total:saved.original_total,return_amount:saved.refunded_amount}:{}),
       point_name:saved.point || order.point_name, point_id:saved.point_id || order.point_id };
