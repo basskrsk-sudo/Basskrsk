@@ -70,6 +70,7 @@ test('monthly report uses actual net paid sales, includes self-orders and reconc
   assert.equal(r.current.self_orders,1);
   assert.equal(r.current.self_revenue,400);
   assert.equal(r.current.average_check,370);
+  assert.equal(r.max_check,1000);
   assert.equal(r.previous.revenue,700);
   assert.deepEqual(r.trend.map(x=>x.revenue),[400,700,1850]);
   assert.equal(r.daily.length,30);
@@ -106,6 +107,10 @@ test('zero-sales and first operating month reports remain valid without inventin
     const r=collectOwnerMonthReport(db,resolveOwnerMonth('2026-09',now),now);
     assert.equal(r.current.revenue,0);
     assert.equal(r.current.average_check,0);
+    assert.equal(r.max_check,0);
+    assert.deepEqual(r.expenses,[]);
+    assert.equal(r.expense_total,0);
+    assert.equal(r.previous_expense_total,0);
     assert.equal(r.customers.unique,0);
     assert.equal(r.daily.length,30);
     assert.equal(r.other.previous_revenue,0);
@@ -217,4 +222,48 @@ test('Telegram command and existing button use the current monthly report, not t
     try{db.close();}catch(_){}
     fs.rmSync(directory,{recursive:true,force:true});
   }
+});
+
+test('monthly report avoids a separate maximum-check scan and reads both expense months in one query',()=>{
+  const db=new DatabaseSync(':memory:');seed(db);
+  try{
+    // Largest gross payments outside the month, pending, or fully returned
+    // must not enter the maximum net check of November.
+    db.exec("UPDATE orders SET total=9000 WHERE id=1;"+
+      "UPDATE orders SET total=1200.75,refund_status='refunded',refunded_amount=200.5 WHERE id=2;"+
+      "UPDATE orders SET total=11000 WHERE id=4;"+
+      "UPDATE orders SET total=8000,refunded_amount=8000 WHERE id=5;"+
+      "UPDATE orders SET total=10000 WHERE id=9;"+
+      "UPDATE orders SET total=20000 WHERE id=10;"+
+      "INSERT INTO expenses VALUES('2026-09-30','Outside',9999),('2026-10-01',NULL,55.25),"+
+      "('2026-11-03','Стойки',250),('2026-11-04',NULL,50.75),('2026-11-05','Стойки',-5)");
+    let orderQueries=0,expenseQueries=0;
+    const counted={prepare(sql){
+      if(/\bFROM orders o\b/i.test(sql))orderQueries++;
+      if(/\bFROM expenses\b/i.test(sql))expenseQueries++;
+      return db.prepare(sql);
+    }};
+    const r=collectOwnerMonthReport(counted,period,now);
+    assert.equal(orderQueries,5,'one fewer scan of paid orders');
+    assert.equal(expenseQueries,1,'both adjacent expense months in one query');
+    assert.equal(r.max_check,1000.25);
+    assert.equal(r.current.revenue,1850.25);
+    assert.equal(r.current.sales,5);
+    assert.equal(r.previous.revenue,9000);
+    assert.deepEqual(r.expenses.map(({category,amount})=>({category,amount})),[
+      {category:'Закупки',amount:350},{category:'Стойки',amount:345},{category:null,amount:50.75},
+    ]);
+    assert.equal(r.expense_total,745.75);
+    assert.equal(r.previous_expense_total,655.25);
+    // Either month may be empty; prior expenses never leak into categories.
+    db.exec("DELETE FROM expenses WHERE expense_date>='2026-11-01'");
+    const priorOnly=collectOwnerMonthReport(db,period,now);
+    assert.deepEqual(priorOnly.expenses,[]);
+    assert.equal(priorOnly.expense_total,0);
+    assert.equal(priorOnly.previous_expense_total,655.25);
+    db.exec("DELETE FROM expenses; INSERT INTO expenses VALUES('2026-11-01','Стойки',100)");
+    const currentOnly=collectOwnerMonthReport(db,period,now);
+    assert.equal(currentOnly.expense_total,100);
+    assert.equal(currentOnly.previous_expense_total,0);
+  }finally{db.close();}
 });
