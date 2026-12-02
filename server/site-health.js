@@ -43,6 +43,8 @@ const SAMPLE_INTERVAL_MS = 60000;
 // never create an unbounded stream of diagnostic writes.
 const DATABASE_PROBE_INTERVAL_MS = 15 * 60 * 1000;
 const PERSISTENT_PROBE_INTERVAL_MS = 60 * 60 * 1000;
+// Keep the previous readiness freshness limit for external requests.
+const PUBLIC_STORAGE_PROBE_INTERVAL_MS = 30 * 60 * 1000;
 const PROBE_RETRY_INTERVAL_MS = 5 * 60 * 1000;
 const TEMP_PROBE_INTERVAL_MS = PROBE_RETRY_INTERVAL_MS;
 const STORAGE_CAPACITY_INTERVAL_MS = 60 * 60 * 1000;
@@ -159,8 +161,8 @@ async function checkStorageWritable(directory = DATA_DIR) {
   }
   return { storage, durationMs: Math.round(performance.now() - started) };
 }
-function shouldProbePersistentStorage(nowMs,lastAt,lastStatus,urgent=false) {
-  const interval=urgent||lastStatus!=='ok'?PROBE_RETRY_INTERVAL_MS:PERSISTENT_PROBE_INTERVAL_MS;
+function shouldProbePersistentStorage(nowMs,lastAt,lastStatus,urgent=false,healthyIntervalMs=PERSISTENT_PROBE_INTERVAL_MS) {
+  const interval=urgent||lastStatus!=='ok'?PROBE_RETRY_INTERVAL_MS:healthyIntervalMs;
   return !lastAt || nowMs < lastAt || nowMs - lastAt >= interval;
 }
 function shouldProbeDatabase(nowMs,lastAt,lastStatus,urgent=false) {
@@ -180,7 +182,8 @@ async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase=f
     const cached = reuseStorage && !!lastPersistentStorageProbe &&
       !(confirmStorage&&now-lastPersistentStorageProbeAt>=IO_CONFIRM_INTERVAL_MS) &&
       !shouldProbePersistentStorage(now,lastPersistentStorageProbeAt,lastPersistentStorageProbe.storage,
-      urgentStorage || lastDatabaseProbe?.database==='error' || lastPersistentStorageProbe.durationMs>=1500);
+      urgentStorage || lastDatabaseProbe?.database==='error' || lastPersistentStorageProbe.durationMs>=1500,
+      force?PERSISTENT_PROBE_INTERVAL_MS:PUBLIC_STORAGE_PROBE_INTERVAL_MS);
     // Parallel independent, bounded probes. The worker performs a real read
     // of SQLite, never a synchronous query on the checkout event loop.
     const [sqliteResult,diskResult]=await Promise.all([
@@ -583,4 +586,4 @@ module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,
   shouldProbeDatabase,DATABASE_PROBE_INTERVAL_MS,
   shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,PROBE_RETRY_INTERVAL_MS,
   MAX_MEMORY_EVENTS,MAX_EVENT_DETAIL,alertCooldownMs,storageCapacityProbe,STORAGE_CAPACITY_INTERVAL_MS,
-  HEALTH_PROBE_TIMEOUT_MS,backupFreshness,BACKUP_OVERDUE_MS};
+  HEALTH_PROBE_TIMEOUT_MS,backupFreshness,BACKUP_OVERDUE_MS,PUBLIC_STORAGE_PROBE_INTERVAL_MS};
