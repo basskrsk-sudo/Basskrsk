@@ -130,3 +130,12 @@ test('startup sampling waits two minutes, starts once, repeats every minute and 
   await timers[1].fn();
   assert.equal(calls,2);
 });
+
+test('an older successful observation cannot confirm recovery',async()=>{
+  const {tracker,notifications,bad,good,advance}=fixture();
+  const old=good('storage');advance();tracker.observeBatch([bad('storage',{timedOut:false})]);
+  advance();tracker.observeBatch([good('storage')]);
+  tracker.observeBatch([old]);await flush();assert.equal(notifications.length,1);
+  assert.equal(tracker.needsConfirmation('storage'),true);
+  advance();tracker.observeBatch([good('storage')]);await flush();assert.equal(notifications.length,2);
+});
