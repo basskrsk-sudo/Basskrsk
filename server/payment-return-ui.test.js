@@ -108,7 +108,7 @@ test('QR возврат проверяет оплату даже после пр
     renderCard() { throw Error('Ожидалось подтверждение оплаты'); },
   };
   vm.createContext(context);
-  vm.runInContext(source('p.html', 'async function boot()', '\nfunction findAlts('), context);
+  vm.runInContext(source('p.html', 'async function boot()', '\nfunction renderCard('), context);
   await context.boot();
   assert.deepEqual(returned, ['TG-last']);
 });
