@@ -91,7 +91,9 @@ function collectOwnerMonthReport(database,period,generatedAt=new Date()){
     previous_revenue:amount(previous.revenue-sum(points,'previous_revenue'))};
   const dayRows=database.prepare(paidCte()+
     "SELECT strftime('%Y-%m-%d',created_at,'+7 hours') AS day,"+totalsSql+
-    " FROM paid GROUP BY day").all(start,end);
+    ",MAX(net) AS max_check FROM paid GROUP BY day").all(start,end);
+  // Reuse the unrounded daily maxima rather than scanning the month's orders again.
+  const maxCheck=dayRows.reduce((max,row)=>Math.max(max,Number(row.max_check)||0),0);
   const dayMap=new Map(dayRows.map(r=>[r.day,metrics(r)]));
   const dayStart=Date.parse(period.start_local+'T00:00:00Z');
   const daily=Array.from({length:period.days},(_,i)=>{
@@ -107,11 +109,14 @@ function collectOwnerMonthReport(database,period,generatedAt=new Date()){
   const products=database.prepare(paidCte()+
     "SELECT oi.name,oi.weight,SUM(oi.qty) AS units FROM paid JOIN order_items oi ON oi.order_id=paid.id "+
     "WHERE paid.net>0 GROUP BY oi.name,oi.weight ORDER BY units DESC,oi.name,oi.weight LIMIT 8").all(start,end);
-  const expenses=database.prepare("SELECT category,SUM(amount) AS amount FROM expenses WHERE expense_date>=? AND expense_date<? "+
-    "GROUP BY category ORDER BY amount DESC,category").all(period.start_local,period.next_local);
-  const previousExpenses=database.prepare("SELECT COALESCE(SUM(amount),0) AS amount FROM expenses WHERE expense_date>=? AND expense_date<?")
-    .get(prev.start_local,prev.next_local);
-  const maxCheck=database.prepare(paidCte()+"SELECT COALESCE(MAX(net),0) AS value FROM paid").get(start,end);
+  // Adjacent calendar months: current expenses by category, previous month
+  // as a single total. Preserve the category ordering and null-category rows.
+  const expenseRows=database.prepare("SELECT CASE WHEN expense_date>=? THEN 1 ELSE 0 END AS current_period,"+
+    "CASE WHEN expense_date>=? THEN category ELSE NULL END AS category,SUM(amount) AS amount "+
+    "FROM expenses WHERE expense_date>=? AND expense_date<? GROUP BY 1,2 ORDER BY 1 DESC,3 DESC,2")
+    .all(period.start_local,period.start_local,prev.start_local,period.next_local);
+  const expenses=expenseRows.filter(row=>row.current_period===1).map(({current_period,...row})=>row);
+  const previousExpenseTotal=amount(expenseRows.find(row=>row.current_period===0)?.amount);
   const knownRevenue=sum(registered,'revenue');
   return {period,generated_at:generatedAt.toISOString(),current,previous,trend,points,other,daily,
     network:{registered_known:registered.length,new_points:registered.filter(p=>p.created_date>=period.start_local).length,
@@ -121,8 +126,8 @@ function collectOwnerMonthReport(database,period,generatedAt=new Date()){
       top_two_share:current.revenue?Math.round(sum(points.slice(0,2),'revenue')/current.revenue*1000)/10:0},
     customers:{unique:Number(customers.unique_customers)||0,with_phone:Number(customers.orders_with_phone)||0,
       repeat:Number(customers.repeat_customers)||0,repeat_7d:Number(customers.repeat_7d)||0},
-    products,expenses,expense_total:sum(expenses,'amount'),previous_expense_total:amount(previousExpenses.amount),
-    max_check:amount(maxCheck.value),
+    products,expenses,expense_total:sum(expenses,'amount'),previous_expense_total:previousExpenseTotal,
+    max_check:amount(maxCheck),
     forecast:{base_count:registered.length,base_revenue:knownRevenue,
       per_point_30d:registered.length?amount(knownRevenue/registered.length*30/period.days):null}};
 }
