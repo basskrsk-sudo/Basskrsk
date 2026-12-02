@@ -178,3 +178,75 @@ test('new payout snapshot batches products and preserves explicitly supplied emp
   const stored=JSON.parse(db.prepare('SELECT snapshot_json FROM payout_reports WHERE id=?').get(result.id).snapshot_json);
   assert.deepEqual(stored.items,plain(result.items));
 });
+
+for(const role of ['owner','partner']){
+  test(role+' individual bonus reports batch net revenue and preserve held, pending and paid rows',t=>{
+    const {db}=fixture(t);
+    const {getBonuses,getPendingBonusesBatch,periodBonuses}=require('./report-bonuses');
+    const field=role==='owner'?'referred_owner':'referred_groomer';
+    const point=db.prepare(`INSERT INTO manager_points(manager_id,point_id,point_name,commission_rate,
+      ${field}_id,${field}_amount,referral_bonus_accrued_at)
+      VALUES(1,?,?,0.07,1,1000,'2026-11-15 12:00:00')`);
+    const order=db.prepare(`INSERT INTO orders(order_code,created_at,total,point_id,status,refund_status,refunded_amount)
+      VALUES(?,'2026-11-15 12:00:00',?,?,?,?,?)`);
+    const pending=[],held=[];
+    for(let i=1;i<=135;i++){
+      const pointId='ref-'+i;
+      const id=Number(point.run(pointId,pointId).lastInsertRowid);
+      if(i%4===1){
+        // Exactly the threshold, including a partial refund and two paid orders.
+        order.run('ref-a-'+i,700,pointId,'paid','none',0);
+        order.run('ref-b-'+i,500,pointId,'paid','refunded',200);
+        pending.push(id);
+      }else{
+        if(i%4===0)order.run('ref-a-'+i,1200,pointId,'paid','refunded',0);
+        if(i%4===2)order.run('ref-a-'+i,1200,pointId,'paid','refunded',201);
+        if(i%4===3)order.run('ref-a-'+i,2000,pointId,'pending','none',0);
+        held.push(id);
+      }
+    }
+    pending.push(Number(point.run('ref-1','Duplicate eligible').lastInsertRowid));
+    held.push(Number(point.run('ref-2','Duplicate held').lastInsertRowid));
+    pending.push(Number(point.run(null,'Legacy without point').lastInsertRowid));
+    const paidId=Number(point.run('ref-2','Already paid').lastInsertRowid);
+    db.prepare(`INSERT INTO referral_bonus_payouts(role,manager_point_id,recipient_id,recipient_name,
+      point_id,point_name,amount,paid_at) VALUES(?,?,1,'Recipient','ref-2','Already paid',1000,'2026-11-20 12:00:00')`).run(role,paidId);
+    let revenueQueries=0,maxParameters=0;
+    const counted={prepare(sql){
+      const stmt=db.prepare(sql);
+      if(!/FROM orders\b/i.test(sql))return stmt;
+      return {
+        all(...args){revenueQueries++;maxParameters=Math.max(maxParameters,args.length);return stmt.all(...args);},
+        get(...args){revenueQueries++;maxParameters=Math.max(maxParameters,args.length);return stmt.get(...args);}
+      };
+    }};
+    const individual=getBonuses(counted,role,1);
+    assert.equal(revenueQueries,3);
+    assert.ok(maxParameters<=64);
+    assert.deepEqual(individual.pending.map(x=>x.manager_point_id),pending);
+    assert.deepEqual(individual.held.map(x=>x.manager_point_id),held);
+    assert.ok(individual.held.every(x=>x.reason==='После возвратов выручка ниже 1 000 ₽'));
+    assert.equal(individual.paid.length,1);
+    assert.equal(individual.paid[0].manager_point_id,paidId);
+    assert.equal(individual.paid[0].amount,1000);
+    assert.equal(individual.paid[0].already_paid,true);
+    const bulk=getPendingBonusesBatch(counted,role,[1]);
+    assert.equal(revenueQueries,6);
+    assert.deepEqual(plain(bulk.get(1)),plain(individual.pending));
+    const period=periodBonuses(counted,role,1,'2026-11-01','2026-11-30');
+    assert.equal(revenueQueries,9);
+    assert.deepEqual(period.bonuses.map(x=>x.manager_point_id),[...pending,paidId]);
+    assert.equal(period.bonus_payments.length,1);
+    // Totals remain request-local: the next read sees a refund.
+    db.prepare("UPDATE orders SET refunded_amount=201 WHERE order_code='ref-b-1'").run();
+    const refreshed=getBonuses(counted,role,1);
+    assert.equal(revenueQueries,12);
+    assert.equal(refreshed.pending.length,pending.length-2);
+    assert.equal(refreshed.held.length,held.length+2);
+    assert.equal(refreshed.paid.length,1);
+    assert.equal(getBonuses(counted,role,999).pending.length,0);
+    db.prepare('UPDATE manager_points SET bonus_paid=1,bonus_manager_amount=2000 WHERE id=1').run();
+    assert.equal(getBonuses(counted,'manager',1).pending.length,1);
+    assert.equal(revenueQueries,12,'no revenue queries for empty recipient or manager');
+  });
+}
