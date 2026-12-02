@@ -1258,7 +1258,7 @@
     var node=document.getElementById('workManagerLeads');
     node.innerHTML=note('Загружаем раздел прозвона…');
     function current(){return request===serial&&activeRole==='manager'&&
-      phoneRoleAvailable('manager')&&getToken('manager')===token&&workStillVisible()&&
+      phoneStatus().verified&&phoneRoleAvailable('manager')&&getToken('manager')===token&&workStillVisible()&&
       document.getElementById('workManagerLeads')===node;}
     try{
       await ensureWorkModule('manager-leads','HvostManagerLeads');
@@ -1273,8 +1273,9 @@
   // Both staff roles use the same read-only operational map.
   async function openNetworkMap() {
     var role=activeRole;
-    if(!((role==='manager'&&phoneRoleAvailable('manager'))||
-       (role==='admin'&&adminRegisterAuthorized()))||!getToken(role))return;
+    if (!phoneStatus().verified || !currentUser ||
+        !((role === 'manager' && phoneRoleAvailable('manager')) ||
+          (role === 'admin' && adminRegisterAuthorized())) || !getToken(role)) return;
     if(typeof window.HvostMiniAppGoMap==='function')return window.HvostMiniAppGoMap(role);
     var request=serial,token=getToken(role);
     root.innerHTML=dashboardHeader(role)+
@@ -1282,7 +1283,7 @@
       '<div id="workPartnerNetworkMap"></div>';
     var node=document.getElementById('workPartnerNetworkMap');
     node.innerHTML=note('Загружаем карту…');
-    function current(){return request===serial&&activeRole===role&&phoneRoleAvailable(role)&&
+    function current(){return request===serial&&activeRole===role&&phoneStatus().verified&&phoneRoleAvailable(role)&&
       getToken(role)===token&&workStillVisible()&&document.getElementById('workPartnerNetworkMap')===node;}
     try{
       await ensureWorkModule('network-map','HvostPartnerNetworkMap');

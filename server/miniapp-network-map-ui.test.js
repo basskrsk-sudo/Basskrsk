@@ -130,3 +130,56 @@ test('map widget supports small initial geocoding batch on mobile and full map r
   assert.match(script, /candidate_ids/);
   assert.match(script, /colorKey/);
 });
+
+
+test('lazy map is never loaded for unverified users, and closing an in-flight load prevents mounting', async () => {
+  const h=makeHarness();
+  const map=h.window.HvostPartnerNetworkMap;
+  delete h.window.HvostPartnerNetworkMap;
+  let loads=0,release;
+  h.window.HvostMiniAppModules={load(name){
+    assert.equal(name,'network-map');
+    loads++;
+    return new Promise(resolve=>{release=()=>{
+      h.window.HvostPartnerNetworkMap=map;resolve(map);
+    };});
+  }};
+  await h.api.open('manager');
+  assert.equal(loads,0);
+  h.status.verified=true;
+  h.status.accounts=[{role:'owner'}];
+  await h.api.open();
+  assert.equal(loads,0);
+  h.status.accounts=[{role:'manager'}];
+  const pending=h.api.open('manager');
+  await Promise.resolve();
+  assert.equal(loads,1);
+  h.api.close();
+  release();
+  await pending;
+  assert.equal(h.widgets.length,0);
+  assert.equal(h.root.innerHTML,'');
+  await h.api.open('manager');
+  assert.equal(loads,1);
+  assert.equal(h.widgets.length,1);
+  assert.equal(h.widgets[0].options.token(),'token-for-manager');
+});
+
+test('failed lazy map load displays a retry action and never mounts without the module', async()=>{
+  const h=makeHarness();
+  const map=h.window.HvostPartnerNetworkMap;
+  delete h.window.HvostPartnerNetworkMap;
+  h.status.verified=true;h.status.accounts=[{role:'admin'}];
+  let attempts=0;
+  h.window.HvostMiniAppModules={async load(){
+    if(++attempts===1)throw Error('Network unavailable');
+    h.window.HvostPartnerNetworkMap=map;
+  }};
+  await h.api.open('admin');
+  assert.match(h.root.innerHTML,/data-mini-map-retry/);
+  assert.equal(h.widgets.length,0);
+  await h.api.open('admin');
+  assert.equal(attempts,2);
+  assert.equal(h.widgets.length,1);
+  assert.equal(h.widgets[0].options.token(),'token-for-admin');
+});
