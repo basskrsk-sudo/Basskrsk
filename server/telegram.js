@@ -144,11 +144,13 @@ async function sendTelegramDocument(filePath, caption) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
   try {
-    const bytes = await fs.promises.readFile(filePath);
+    // Keep the document file-backed: Undici reads it in chunks instead of
+    // retaining a full Buffer and another Blob copy in the Node process.
+    const document = await fs.openAsBlob(filePath);
     const form = new FormData();
     form.append('chat_id', TG_CHAT_ID);
     if (caption) form.append('caption', String(caption).slice(0, 1024));
-    form.append('document', new Blob([bytes]), path.basename(filePath));
+    form.append('document', document, path.basename(filePath));
     const response = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendDocument`, {
       method: 'POST', body: form, signal: controller.signal,
     });
