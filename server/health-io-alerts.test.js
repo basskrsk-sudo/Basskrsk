@@ -1,70 +1,107 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {createIoAlertTracker,createDelayedSampler,IO_CONFIRM_INTERVAL_MS,HEALTH_STARTUP_DELAY_MS}=require('./health-io-alerts');
+const {createIoAlertTracker,createDelayedSampler,IO_CONFIRM_INTERVAL_MS,IO_ALERT_AFTER_MS,HEALTH_STARTUP_DELAY_MS}=require('./health-io-alerts');
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-
-test('one timeout is logged, cached reads cannot confirm it, renewed check confirms and recovery notifies once',async()=>{
+function fixture(delivered=true){
   let t=100000;
   const records=[],notifications=[];
   const tracker=createIoAlertTracker({now:()=>t,record:(...args)=>records.push(args),
-    notify:async(...args)=>{notifications.push(args);return true;}});
-  const first={status:'error',timedOut:true,probeAt:t,attempted:true,detail:'timeout'};
-  tracker.observe('storage',first);
+    notify:async(...args)=>{notifications.push(args);return delivered;}});
+  const bad=(type,extra={})=>({type,status:'error',timedOut:true,probeAt:t,attempted:true,detail:'timeout',...extra});
+  const good=(type,extra={})=>({type,status:'ok',probeAt:t,attempted:true,...extra});
+  return {tracker,records,notifications,bad,good,advance:(ms=60000)=>{t+=ms;}};
+}
+test('correlated timeouts yield one alarm after five minutes, and one recovery after two fresh successes each',async()=>{
+  const {tracker,records,notifications,bad,good,advance}=fixture();
+  const first=bad('database');
+  tracker.observeBatch([first]);
+  advance();
+  tracker.observeBatch([first,bad('storage')]);
+  advance(4*60000);
+  tracker.observeBatch([{...first,attempted:false}]);
   await flush();
-  assert.equal(records.length,1);
-  assert.equal(records[0][1],'warning');
-  assert.equal(notifications.length,0);
-  assert.equal(tracker.needsConfirmation('storage'),true);
-  t+=60000;
-  tracker.observe('storage',{...first,attempted:false});
-  assert.equal(records.length,1,'stale cached result is not a second check');
-  tracker.observe('storage',first);
+  assert.equal(notifications.length,0,'cached errors cannot confirm');
+  tracker.observeBatch([first,bad('storage')],{capacity:{timed_out:true,cached:false},context:'CPU 5%; бэкап idle'});
   await flush();
-  assert.equal(records.length,2);
-  assert.equal(records[1][1],'critical');
+  assert.equal(IO_ALERT_AFTER_MS,300000);
   assert.equal(notifications.length,1);
-  assert.equal(tracker.needsConfirmation('storage'),false);
-  t+=60000;
-  tracker.observe('storage',first);
+  assert.equal(notifications[0][0],'storage_incident');
+  assert.match(notifications[0][2],/SQLite/);
+  assert.match(notifications[0][2],/\/data/);
+  assert.match(notifications[0][2],/Свободное место/);
+  assert.match(notifications[0][2],/CPU 5%/);
+  advance();
+  const d=good('database'),s=good('storage');
+  tracker.observeBatch([d,s]);
+  tracker.observeBatch([d,s]);
   await flush();
-  assert.equal(notifications.length,1,'no repeated alert for same incident');
-  tracker.observe('storage',{status:'ok',probeAt:t,attempted:true});
+  assert.equal(notifications.length,1);
+  assert.equal(tracker.needsConfirmation('database'),true);
+  advance();
+  tracker.observeBatch([good('database'),s]);
+  assert.equal(tracker.needsConfirmation('database'),false);
+  assert.equal(tracker.needsConfirmation('storage'),true);
   await flush();
-  assert.equal(records.at(-1)[0],'recovered');
+  assert.equal(notifications.length,1);
+  advance();
+  tracker.observeBatch([good('storage')]);
+  await flush();
   assert.equal(notifications.length,2);
   assert.equal(notifications[1][3].recovery,true);
-  tracker.observe('storage',{status:'ok',probeAt:t,attempted:false});
-  await flush();
-  assert.equal(notifications.length,2);
+  assert.match(notifications[1][2],/Хранилище восстановлено/);
+  assert.equal(records.filter(x=>x[0]==='storage_incident').length,1);
 });
-test('a quick recovery from a single timeout is logged but not sent to Telegram',async()=>{
-  let t=100000;
-  const records=[],notifications=[];
-  const tracker=createIoAlertTracker({now:()=>t,record:(...args)=>records.push(args),
-    notify:async(...args)=>{notifications.push(args);return true;}});
-  tracker.observe('database',{status:'error',timedOut:true,probeAt:t,attempted:true,detail:'timeout'});
-  t+=60000;
-  tracker.observe('database',{status:'ok',probeAt:t,attempted:true});
+test('short delays and isolated statfs timeout remain in logs and cause no Telegram messages',async()=>{
+  const {tracker,records,notifications,bad,good,advance}=fixture();
+  tracker.observeBatch([],{capacity:{timed_out:true,cached:false}});
+  tracker.observeBatch([],{capacity:{timed_out:true,cached:true}});
+  tracker.observeBatch([bad('database'),bad('storage')]);
+  advance(240000);
+  tracker.observeBatch([good('database'),good('storage')]);
+  advance();
+  tracker.observeBatch([good('database'),good('storage')],{capacity:{free:1000,cached:false}});
   await flush();
-  assert.equal(tracker.needsConfirmation('database'),false);
-  assert.deepEqual(records.map(x=>x[0]),['database','recovered']);
   assert.equal(notifications.length,0);
+  assert.equal(records.filter(x=>x[0]==='storage_capacity').length,1);
+  assert.equal(tracker.needsConfirmation('storage'),false);
 });
-test('explicit I/O errors are not delayed, failed alert delivery does not cause a misleading recovery',async()=>{
-  let t=100000;
-  const records=[],notifications=[];
-  const tracker=createIoAlertTracker({now:()=>t,record:(...args)=>records.push(args),
-    notify:async(...args)=>{notifications.push(args);return false;}});
-  tracker.observe('storage',{status:'error',probeAt:t,attempted:true,detail:'read only'});
+test('explicit errors escalate immediately, unsuccessful delivery never causes green Telegram notice',async()=>{
+  const {tracker,records,notifications,bad,good,advance}=fixture(false);
+  tracker.observeBatch([bad('storage',{timedOut:false,detail:'read only'})]);
   await flush();
+  assert.equal(notifications.length,1);
   assert.equal(records[0][1],'critical');
-  assert.equal(notifications.length,1);
-  t+=60000;
-  tracker.observe('storage',{status:'ok',probeAt:t,attempted:true});
+  advance();tracker.observeBatch([good('storage')]);
+  advance();tracker.observeBatch([good('storage')]);
   await flush();
-  assert.equal(records.at(-1)[0],'recovered');
   assert.equal(notifications.length,1);
+  assert.equal(records.at(-1)[0],'recovered');
+});
+test('explicit error after timeout alarm escalates once; no duplicate alerts on repeated failures',async()=>{
+  const {tracker,notifications,bad,advance}=fixture();
+  tracker.observeBatch([bad('database')]);
+  advance(300000);tracker.observeBatch([bad('database')]);
+  await flush();assert.equal(notifications.length,1);
+  advance();tracker.observeBatch([bad('database',{timedOut:false})]);
+  await flush();assert.equal(notifications.length,2);
+  advance();tracker.observeBatch([bad('database',{timedOut:false}),bad('storage',{timedOut:false})]);
+  await flush();assert.equal(notifications.length,2);
+});
+test('one successful probe resets continuous-timeout duration, and stale results do not confirm recovery',async()=>{
+  const {tracker,notifications,bad,good,advance}=fixture();
+  tracker.observeBatch([bad('storage')]);
+  advance(240000);tracker.observeBatch([good('storage')]);
+  advance(60000);tracker.observeBatch([bad('storage')]);
+  await flush();assert.equal(notifications.length,0);
+  advance(300000);tracker.observeBatch([bad('storage')]);
+  await flush();assert.equal(notifications.length,1);
+  advance();const success=good('storage');tracker.observeBatch([success]);
+  advance();tracker.observeBatch([bad('storage')]);
+  advance();tracker.observeBatch([good('storage')]);
+  await flush();assert.equal(notifications.length,1);
+  advance();tracker.observeBatch([good('storage')]);
+  await flush();assert.equal(notifications.length,2);
 });
 test('startup sampling waits two minutes, starts once, repeats every minute and cancels cleanly',async()=>{
   const timers=[],repeats=[];
@@ -92,4 +129,13 @@ test('startup sampling waits two minutes, starts once, repeats every minute and 
   assert.equal(timers[1].cancelled,true);
   await timers[1].fn();
   assert.equal(calls,2);
+});
+
+test('an older successful observation cannot confirm recovery',async()=>{
+  const {tracker,notifications,bad,good,advance}=fixture();
+  const old=good('storage');advance();tracker.observeBatch([bad('storage',{timedOut:false})]);
+  advance();tracker.observeBatch([good('storage')]);
+  tracker.observeBatch([old]);await flush();assert.equal(notifications.length,1);
+  assert.equal(tracker.needsConfirmation('storage'),true);
+  advance();tracker.observeBatch([good('storage')]);await flush();assert.equal(notifications.length,2);
 });

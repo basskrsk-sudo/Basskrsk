@@ -35,13 +35,13 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_notification }}
         run: |
           node - <<'NODE'
-          const { telegram } = require('./scripts/site-uptime-monitor');
+          const { telegram, telegramFailureCode } = require('./scripts/site-uptime-monitor');
           telegram('🧪 ХвостМаркет: тест уведомлений мониторинга GitHub Actions. Сайт не отключался.', {
             token: process.env.HM_MONITOR_TELEGRAM_TOKEN,
             chatId: process.env.HM_MONITOR_CHAT_ID,
           }).then(result => {
             if (!result.sent) {
-              console.error('Тест Telegram не пройден: проверьте HM_MONITOR_TELEGRAM_TOKEN и HM_MONITOR_CHAT_ID в GitHub Actions Secrets.');
+              console.error('Тест Telegram не пройден: '+telegramFailureCode(result)+'. Проверьте HM_MONITOR_TELEGRAM_TOKEN и HM_MONITOR_CHAT_ID в GitHub Actions Secrets.');
               process.exitCode = 1;
             } else console.log('Проверочное Telegram-сообщение доставлено.');
           }).catch(() => {

@@ -130,7 +130,8 @@ async function findOpenIncident(api) {
   return items.find(x=>x.title===INCIDENT_TITLE && !x.pull_request) || null;
 }
 async function telegram(text,{fetchImpl=fetch,token='',chatId=''}={}) {
-  if(!token||!chatId)return {sent:false,configured:false};
+  if(!token||!chatId)return {sent:false,configured:false,
+    code:!token&&!chatId?'missing_both_secrets':!token?'missing_bot_token':'missing_chat_id'};
   try {
     const response=await fetchImpl('https://api.telegram.org/bot'+token+'/sendMessage',{
       method:'POST',headers:{'Content-Type':'application/json'},
@@ -138,8 +139,25 @@ async function telegram(text,{fetchImpl=fetch,token='',chatId=''}={}) {
       signal:AbortSignal.timeout(10000),
     });
     const result=await response.json().catch(()=>({}));
-    return {sent:!!(response.ok&&result.ok),configured:true};
-  }catch(_) {return {sent:false,configured:true};}
+    if(response.ok&&result.ok)return {sent:true,configured:true,code:'ok'};
+    // Fixed codes only: never print token, destination ID, URL or API body.
+    const status=Number(result.error_code||response.status);
+    const code=status===401||status===404?'bot_token_invalid':
+      status===403?'bot_blocked_or_forbidden':
+      status===400?'chat_or_request_invalid':
+      status===429?'telegram_rate_limit':
+      status>=500&&status<600?'telegram_server_error':'telegram_rejected';
+    return {sent:false,configured:true,code};
+  }catch(error) {
+    return {sent:false,configured:true,code:
+      error?.name==='TimeoutError'||error?.name==='AbortError'?'telegram_timeout':'telegram_network_error'};
+  }
+}
+function telegramFailureCode(result){
+  const safe=['missing_both_secrets','missing_bot_token','missing_chat_id','bot_token_invalid',
+    'bot_blocked_or_forbidden','chat_or_request_invalid','telegram_rate_limit',
+    'telegram_server_error','telegram_rejected','telegram_timeout','telegram_network_error'];
+  return safe.includes(result?.code)?result.code:'delivery_unconfirmed';
 }
 async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeout(r,ms)),
   logger=console,now=()=>new Date(),origin=BASE_URL}={}) {
@@ -162,7 +180,7 @@ async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeou
         const notification=await notify(incidentMessage(failures,existing.html_url));
         if(notification.sent)await api('PATCH','/issues/'+existing.number,{
           body:String(existing.body).replace(PENDING_TELEGRAM,SENT_TELEGRAM)});
-        else logger.warn('Open incident is awaiting optional Telegram credentials.');
+        else logger.warn('Telegram delivery pending: '+telegramFailureCode(notification));
       }
       logger.log('Site remains unavailable. Open incident #'+existing.number+
         '; checks failed: '+failures.map(x=>x.name).join(', '));
@@ -176,7 +194,7 @@ async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeou
     const notification=await notify(incidentMessage(failures,incident.html_url));
     if(notification.sent)await api('PATCH','/issues/'+incident.number,{
       body:String(incident.body||'').replace(PENDING_TELEGRAM,SENT_TELEGRAM)});
-    else logger.warn('Telegram not configured; GitHub incident remains recorded and will be retried.');
+    else logger.warn('Telegram delivery pending: '+telegramFailureCode(notification)+'; incident remains recorded.');
     return {status:'down',incident:incident.number,failures,notified:notification.sent};
   }
   // A single successful scan cannot override an open incident; both need
@@ -193,7 +211,8 @@ async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeou
     logger.log('Closed recovered incident #'+existing.number);
     const notification=String(existing.body||'').includes(PENDING_TELEGRAM)
       ? {sent:false} : await notify(recoveredMessage(existing.html_url,minutes));
-    if(!notification.sent)logger.warn('Recovery Telegram notification was not sent; incident is closed in GitHub.');
+    if(!notification.sent)logger.warn('Recovery Telegram notification was not sent: '+
+      (String(existing.body||'').includes(PENDING_TELEGRAM)?'original_alert_not_delivered':telegramFailureCode(notification)));
     return {status:'recovered',incident:existing.number,notified:notification.sent};
   }
   if(existing) {
@@ -226,4 +245,4 @@ if(require.main===module)main().catch(e=>{
   process.exitCode=1;
 });
 module.exports={PROBES,INCIDENT_TITLE,probe,scan,confirmedFailures,createApi,findOpenIncident,
-  run,telegram,renderIssueBody,incidentMessage,recoveredMessage};
+  run,telegram,telegramFailureCode,renderIssueBody,incidentMessage,recoveredMessage};

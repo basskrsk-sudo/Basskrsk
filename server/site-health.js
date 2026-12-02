@@ -38,14 +38,16 @@ const HEALTH_CACHE_MS = 10000;
 const SAMPLE_INTERVAL_MS = 60000;
 // Tracker.ru checks /api/live independently; the existing GitHub monitor
 // retains end-to-end checks. In-process CPU/RAM samples remain minute-based.
-// Healthy DB reads are spaced five minutes apart; actual persistent write
-// probes are spaced 30 minutes apart. Anomalies shorten the interval, but
+// Healthy DB reads are spaced 15 minutes apart; persistent write and
+// capacity probes are spaced 60 minutes apart. Anomalies shorten the interval, but
 // never create an unbounded stream of diagnostic writes.
-const DATABASE_PROBE_INTERVAL_MS = 5 * 60 * 1000;
-const PERSISTENT_PROBE_INTERVAL_MS = 30 * 60 * 1000;
+const DATABASE_PROBE_INTERVAL_MS = 15 * 60 * 1000;
+const PERSISTENT_PROBE_INTERVAL_MS = 60 * 60 * 1000;
+// Keep the previous readiness freshness limit for external requests.
+const PUBLIC_STORAGE_PROBE_INTERVAL_MS = 30 * 60 * 1000;
 const PROBE_RETRY_INTERVAL_MS = 5 * 60 * 1000;
 const TEMP_PROBE_INTERVAL_MS = PROBE_RETRY_INTERVAL_MS;
-const STORAGE_CAPACITY_INTERVAL_MS = 15 * 60 * 1000;
+const STORAGE_CAPACITY_INTERVAL_MS = 60 * 60 * 1000;
 const TEMP_COMPARISON_FRESH_MS = 2 * 60 * 1000;
 // No new timers or persistent metric writes: a bounded 5-minute snapshot is
 // added to the existing one-minute health sample, with an extra row on spikes.
@@ -116,7 +118,7 @@ async function storageCapacityProbe(force=false){
   capacityInFlight=(async()=>{
     const result=await boundedCapacity();
     lastCapacityProbe={free:result.value,durationMs:result.durationMs,
-      cached:false,timed_out:result.timedOut};
+      cached:false,timed_out:result.timedOut,probe_at_ms:result.at};
     lastCapacityProbeAt=result.at;
     return lastCapacityProbe;
   })();
@@ -125,7 +127,7 @@ async function storageCapacityProbe(force=false){
 }
 function appendEvent(type, severity, detail) {
   // All keys/details are server-created, bounded strings. No HTTP input is saved.
-  if (!['startup','restart_gap','recovered','database','storage','memory','disk','cpu','event_loop','backup','storage_capacity'].includes(type)) return;
+  if (!['startup','restart_gap','recovered','database','storage','memory','disk','cpu','event_loop','backup','storage_capacity','storage_incident'].includes(type)) return;
   if (!['info','warning','critical'].includes(severity)) return;
   const event={event_type:type,severity,detail:String(detail).slice(0,MAX_EVENT_DETAIL),
     created_at:new Date().toISOString().slice(0,19).replace('T',' ')};
@@ -159,8 +161,8 @@ async function checkStorageWritable(directory = DATA_DIR) {
   }
   return { storage, durationMs: Math.round(performance.now() - started) };
 }
-function shouldProbePersistentStorage(nowMs,lastAt,lastStatus,urgent=false) {
-  const interval=urgent||lastStatus!=='ok'?PROBE_RETRY_INTERVAL_MS:PERSISTENT_PROBE_INTERVAL_MS;
+function shouldProbePersistentStorage(nowMs,lastAt,lastStatus,urgent=false,healthyIntervalMs=PERSISTENT_PROBE_INTERVAL_MS) {
+  const interval=urgent||lastStatus!=='ok'?PROBE_RETRY_INTERVAL_MS:healthyIntervalMs;
   return !lastAt || nowMs < lastAt || nowMs - lastAt >= interval;
 }
 function shouldProbeDatabase(nowMs,lastAt,lastStatus,urgent=false) {
@@ -180,7 +182,8 @@ async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase=f
     const cached = reuseStorage && !!lastPersistentStorageProbe &&
       !(confirmStorage&&now-lastPersistentStorageProbeAt>=IO_CONFIRM_INTERVAL_MS) &&
       !shouldProbePersistentStorage(now,lastPersistentStorageProbeAt,lastPersistentStorageProbe.storage,
-      urgentStorage || lastDatabaseProbe?.database==='error' || lastPersistentStorageProbe.durationMs>=1500);
+      urgentStorage || lastDatabaseProbe?.database==='error' || lastPersistentStorageProbe.durationMs>=1500,
+      force?PERSISTENT_PROBE_INTERVAL_MS:PUBLIC_STORAGE_PROBE_INTERVAL_MS);
     // Parallel independent, bounded probes. The worker performs a real read
     // of SQLite, never a synchronous query on the checkout event loop.
     const [sqliteResult,diskResult]=await Promise.all([
@@ -276,7 +279,9 @@ async function metrics() {
 }
 async function alert(type, severity, detail,{recovery=false}={}) {
   const now = Date.now();
-  if (!recovery && now - (lastAlerts.get(type) || 0) < alertCooldownMs(type)) return false;
+  // The grouped storage state machine already deduplicates incidents.
+  // Do not suppress a new explicit I/O failure after a prior recovery.
+  if (!recovery && type!=='storage_incident' && now - (lastAlerts.get(type) || 0) < alertCooldownMs(type)) return false;
   if(!recovery)lastAlerts.set(type,now);
   const label = recovery?'🟢':severity==='critical'?'🔴':'🟡';
   // Does not work while the whole server is down. Tracker.ru and GitHub
@@ -475,26 +480,27 @@ async function runSample() {
       now - Date.parse(entry.at) >= 0 &&
       now - Date.parse(entry.at) <= SAMPLE_INTERVAL_MS + 10000);
     const recentSqlite=selectSqliteOperation(snapshotSlowSqlite(),recentStall,now,SAMPLE_INTERVAL_MS+10000);
-    if(health){
-      ioAlerts.observe('database',{status:health.checks.database,timedOut:health.sqlite_probe_timed_out,
+    const ioContext='CPU Node.js '+cpuPercent+'%; CPU throttling '+
+      (cpuThrottle.throttled_periods_pct==null?'нет данных':cpuThrottle.throttled_periods_pct+'%')+
+      '; event loop max '+maxLoopDelayMs+' мс; /tmp '+(lastSample.io_probe.temp_write_ms==null?
+        'нет свежих данных':lastSample.io_probe.temp_write_ms+' мс')+
+      '; бэкап: '+(currentBackup?.phase||'unknown')+'.';
+    ioAlerts.observeBatch(health?[
+      {type:'database',status:health.checks.database,timedOut:health.sqlite_probe_timed_out,
         probeAt:health.sqlite_probe_at_ms,attempted:!health.sqlite_probe_cached,
         detail:health.sqlite_probe_timed_out?
-          'SQLite: чтение не завершилось за '+HEALTH_PROBE_TIMEOUT_MS+' мс; новый поток не запускается до завершения предыдущего.':
-          'SQLite не отвечает на проверку'});
-      ioAlerts.observe('storage',{status:health.checks.storage,timedOut:health.storage_probe_timed_out,
+          'SQLite: чтение не завершилось за '+HEALTH_PROBE_TIMEOUT_MS+' мс.':
+          'SQLite не отвечает на проверку'},
+      {type:'storage',status:health.checks.storage,timedOut:health.storage_probe_timed_out,
         probeAt:health.storage_probe_at_ms,attempted:!health.storage_probe_cached,
         detail:health.storage_probe_timed_out?
-          '/data: проба записи не завершилась за '+HEALTH_PROBE_TIMEOUT_MS+' мс; повтор не запускается до завершения предыдущей.':
-          'Постоянное хранилище недоступно для записи'});
-    }
+          '/data: проба записи не завершилась за '+HEALTH_PROBE_TIMEOUT_MS+' мс.':
+          'Постоянное хранилище недоступно для записи'},
+    ]:[],{capacity,context:ioContext});
     transition('memory',container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO,'warning',
       (container.source==='node_rss'?'Память Node.js (RSS, весь контейнер недоступен)':'Рабочая память контейнера')+
       ': '+ram.usage_percent+'% лимита ('+Math.round(container.working/1048576)+' из '+ram.limit_mb+
       ' МБ); Node.js RSS '+rssMb+' МБ, heap '+ram.heap_used_mb+' МБ.');
-    if(!capacity.skipped){
-      transition('storage_capacity',capacity.timed_out===true,'warning',
-        'Не удалось получить сведения о свободном месте: превышен таймаут statfs.');
-    }
     if(Number.isFinite(free))transition('disk',free<WARNING_DISK_BYTES,'warning',
       'В постоянном хранилище осталось менее 100 МБ');
     transition('cpu',highCpuSamples>=2,'warning',
@@ -580,4 +586,4 @@ module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,
   shouldProbeDatabase,DATABASE_PROBE_INTERVAL_MS,
   shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,PROBE_RETRY_INTERVAL_MS,
   MAX_MEMORY_EVENTS,MAX_EVENT_DETAIL,alertCooldownMs,storageCapacityProbe,STORAGE_CAPACITY_INTERVAL_MS,
-  HEALTH_PROBE_TIMEOUT_MS,backupFreshness,BACKUP_OVERDUE_MS};
+  HEALTH_PROBE_TIMEOUT_MS,backupFreshness,BACKUP_OVERDUE_MS,PUBLIC_STORAGE_PROBE_INTERVAL_MS};
