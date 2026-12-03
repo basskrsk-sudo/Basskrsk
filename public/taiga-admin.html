@@ -4686,7 +4686,7 @@ async function renderSystemHealth() {
         : 'Нет данных','cgroup: '+(info.cpu_throttle?.throttled_ms==null?'—':n(info.cpu_throttle.throttled_ms)+' мс задержки')],
     ];
     const maintenance=info.maintenance||{};
-    const maintenanceNames={backup:'Создание снимка базы',tier_review:'Пересчёт уровней',health_io:'Диагностика диска',owner_month_report:'Месячный отчёт собственникам'};
+    const maintenanceNames={backup:'Создание снимка базы',tier_review:'Пересчёт уровней',health_io:'Диагностика диска',owner_month_report:'Месячный отчёт собственникам',payout_period_preview:'Предварительный расчёт вознаграждений'};
     values.push(['Фоновые операции',maintenanceNames[maintenance.active?.name]||'Свободно',
       maintenance.backup_waiting?'Резервная копия ожидает завершения операции':
       info.io_probe?.maintenance_skipped?'Последние фоновые файловые пробы отложены из-за обслуживания':
