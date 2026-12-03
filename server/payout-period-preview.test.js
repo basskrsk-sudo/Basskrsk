@@ -63,7 +63,13 @@ test('real read-only worker preserves report, lifetime totals and printable HTML
     const args={...input,role};
     const expected=generatePeriodReport(db,role,1,args.start,args.end,args.metadata);
     expected.lifetime_earned=calculateLifetimeEarnings(db,role,1);
+    const started=Date.now();
     const result=JSON.parse(await startWorker(filename,args).done);
+    // The independently generated preview has its own generation timestamp.
+    // Verify its validity and compare every remaining report field and HTML.
+    const generatedAt=Date.parse(result.report.generated_at);
+    assert.ok(generatedAt>=started&&generatedAt<=Date.now());
+    expected.generated_at=result.report.generated_at;
     assert.deepEqual(result,JSON.parse(JSON.stringify({report:expected,html:printableReport(expected)})));
     assert.ok(result.report.items.some(row=>row.order_code==='PREVIEW-PARTIAL'));
   }
