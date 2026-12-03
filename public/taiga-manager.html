@@ -366,7 +366,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
   <button class="nav-item" data-group="income" onclick="showSec('earnings')"><span class="nav-dot"></span> Доход</button>
   <button class="nav-item" data-group="growth" onclick="showSec('recruit')"><span class="nav-dot"></span> Развитие сети</button>
   <button class="nav-item" data-group="leads" onclick="showSec('leads')"><span class="nav-dot"></span> 📞 Прозвон</button>
-        <button class="nav-item" data-group="map" onclick="showSec('network-map')"><span class="nav-dot"></span> 🗺️ Карта сети</button>
+        <button class="nav-item" data-group="map" onclick="showSec('network-map')"><span class="nav-dot"></span> 🗺️ Карта развития сети</button>
   <button class="nav-item" data-group="profile" onclick="showSec('profile')"><span class="nav-dot"></span> Профиль</button>
   <div class="sidebar-footer">
     <span>v1.0</span>
@@ -919,7 +919,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 
 <script src="salon-photo-gallery.js?v=70"></script>
 <script src="manager-leads.js?v=2"></script>
-<script src="partner-network-map.js?v=10"></script>
+<script src="manager-network-map.js?v=1"></script>
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
 <script>
 // ── DATA ─────────────────────────────────────────────────────────────
@@ -1444,6 +1444,7 @@ function showLoginError(msg){
   if(err){ err.textContent = msg; err.style.display='block'; }
 }
 function doLogout(){
+  window.HvostManagerNetworkMap?.close();
   clearMgrToken();
   document.getElementById('app').style.display='none';
   document.getElementById('login-screen').style.display='flex';
@@ -1452,10 +1453,11 @@ document.getElementById('l-login').addEventListener('keydown',e=>{if(e.key==='En
 document.getElementById('l-pass').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
 
 // ── NAV ──────────────────────────────────────────────────────────────
-const SECS={home:'Главная',points:'Мои точки',orders:'Заказы',stock:'Остатки на точках',partners:'Партнёры на точках',restock:'Пополнение',earnings:'Доход',recruit:'Привлечение точек',leads:'Прозвон партнёров','network-map':'Карта сети',calculator:'Калькулятор дохода',qr:'QR-коды для точек',profile:'Профиль'};
+const SECS={home:'Главная',points:'Мои точки',orders:'Заказы',stock:'Остатки на точках',partners:'Партнёры на точках',restock:'Пополнение',earnings:'Доход',recruit:'Привлечение точек',leads:'Прозвон партнёров','network-map':'Карта развития партнёрской сети',calculator:'Калькулятор дохода',qr:'QR-коды для точек',profile:'Профиль'};
 const MANAGER_SECTION_GROUPS={home:'home',points:'points',orders:'points',stock:'points',partners:'points',restock:'points',qr:'points',earnings:'income',calculator:'income',recruit:'growth',leads:'leads','network-map':'map',profile:'profile'};
-HvostCabinetNavigation.init({sidebarId:'manager-sidebar',overlayId:'manager-sidebar-overlay',tabsId:'manager-context-tabs',initialSection:'home',sectionGroups:MANAGER_SECTION_GROUPS,tabs:{points:[['points','Точки'],['orders','Заказы'],['stock','Остатки'],['partners','Партнёры'],['restock','Пополнение'],['qr','QR-коды']],income:[['earnings','Начисления'],['calculator','Калькулятор']]}});
+HvostCabinetNavigation.init({sidebarId:'manager-sidebar',overlayId:'manager-sidebar-overlay',tabsId:'manager-context-tabs',initialSection:'home',sectionGroups:MANAGER_SECTION_GROUPS,tabs:{points:[['points','Точки'],['orders','Заказы'],['stock','Остатки'],['partners','Партнёры'],['restock','Пополнение'],['qr','QR-коды']],income:[['earnings','Начисления'],['calculator','Калькулятор']],growth:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],leads:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],map:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']]}});
 function showSec(id){
+  if(id!=='network-map')window.HvostManagerNetworkMap?.close();
   currentSec=id;
   document.querySelectorAll('.page-sec').forEach(s=>s.classList.remove('active'));
   document.getElementById('sec-'+id).classList.add('active');
@@ -1474,7 +1476,7 @@ function renderSec(id){
   if(id==='restock') { renderRestock(); renderManagerCustomerRestock(); }
   if(id==='recruit') loadPointsForRegistrationForms();
   if(id==='leads' && window.HvostManagerLeads) window.HvostManagerLeads.mount(document.getElementById('manager-leads-panel'), { token:getMgrToken });
-  if(id==='network-map' && window.HvostPartnerNetworkMap) window.HvostPartnerNetworkMap.mount(
+  if(id==='network-map') window.HvostManagerNetworkMap.open(
     document.getElementById('manager-network-map'), { token:getMgrToken,
       onOpenLead:function(id){ showSec('leads'); var panel=document.getElementById('manager-leads-panel');
         if(panel && window.HvostManagerLeads) window.HvostManagerLeads.mount(panel,{token:getMgrToken}).open(id); } });
