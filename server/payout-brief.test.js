@@ -383,3 +383,115 @@ test('order items are read once in bounded batches, not once per order or recipi
     assert.match(buildPayoutBriefCsv(detailed.report),/Товар 259/);
   }finally{db.exec('ROLLBACK');}
 });
+
+
+test('registry balances stream in batches and exactly match individual summaries across roles',()=>{
+  const {readUnpaidSummaries}=require('./payout-read-batches');
+  const {getUnpaidSummary,getUnpaidOrders}=require('./partner-payouts');
+  const {getManagerUnpaidSummary}=require('./manager-payouts');
+  const {isPayable,planCommission}=require('./commission-refunds');
+  const {getOwnerUnpaidOrders}=require('./owner-payouts');
+  const roles=[
+    ['partner','partners',id=>{
+      const s=getUnpaidSummary(id);
+      const orders=getUnpaidOrders(id).filter(isPayable);
+      return {...s,revenue:orders.reduce((sum,row)=>sum+Number(row.total||0),0)};
+    }],
+    ['manager','managers',getManagerUnpaidSummary],
+    ['owner','salon_owners',id=>{
+      const orders=getOwnerUnpaidOrders(id).filter(isPayable);
+      return {amount:planCommission(db,'owner',id,orders).amount,revenue:orders.reduce((sum,row)=>sum+Number(row.total||0),0),orders_count:orders.length};
+    }],
+  ];
+  for(const [role,table,individual] of roles){
+    const ids=db.prepare('SELECT id FROM '+table+' ORDER BY id').all().map(row=>row.id);
+    const all=[...ids,...Array.from({length:135},(_,i)=>100000+i),ids[0]];
+    const stats={queries:0,iterators:0,params:0};
+    const counted={prepare(sql){
+      stats.queries++;
+      const stmt=db.prepare(sql);
+      if(!/AS recipient_id,\s*o.id/.test(sql))return stmt;
+      return {all(){assert.fail('Unpaid order history must stream');},
+        *iterate(...args){
+          stats.iterators++;
+          stats.params=Math.max(stats.params,args.length);
+          yield*stmt.iterate(...args);
+        }};
+    }};
+    const result=readUnpaidSummaries(counted,role,all);
+    assert.equal(result.size,all.length-1);
+    assert.equal(stats.iterators,Math.ceil(result.size/64));
+    assert.ok(stats.params<=64);
+    assert.ok(stats.queries<=stats.iterators*3);
+    for(const id of ids)assert.deepEqual(result.get(id),individual(id));
+    assert.deepEqual(result.get(100000),{amount:0,revenue:0,orders_count:0});
+    assert.equal(readUnpaidSummaries(counted,role,[]).size,0);
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    db.prepare("UPDATE orders SET refunded_amount=500 WHERE id=?").run(order2);
+    assert.equal(readUnpaidSummaries(db,'partner',[groomer1]).get(groomer1).amount,getUnpaidSummary(groomer1).amount);
+  }finally{db.exec('ROLLBACK');}
+});
+test('manager assignment directory avoids financial queries and does not expose private profile data',()=>{
+  const {signToken}=require('./auth');
+  const {registerManagerRoutes}=require('./routes-managers');
+  const routes=new Map();
+  registerManagerRoutes({get(path,handler){routes.set(path,handler);},post(){},put(){},delete(){}});
+  function list(query,token){
+    const res={statusCode:0,payload:null,writeHead(code){this.statusCode=code;return this;},
+      end(raw){this.payload=JSON.parse(raw);}};
+    routes.get('/api/managers')({headers:token?{authorization:'Bearer '+token}:{}},res,{query});
+    return res;
+  }
+  const token=signToken({role:'admin',id:1,login:'registry-test',adminRole:'super'});
+  const prepare=db.prepare,sqls=[];
+  db.prepare=function(sql){sqls.push(sql);return prepare.call(this,sql);};
+  try{
+    const res=list({view:'options'},token);
+    assert.equal(res.statusCode,200);
+    assert.ok(res.payload.managers.some(row=>row.id===managerId));
+    assert.equal(sqls.length,1);
+    assert.match(sqls[0],/SELECT id,full_name,mgr_code FROM managers/);
+    for(const row of res.payload.managers)assert.deepEqual(Object.keys(row).sort(),['full_name','id','mgr_code']);
+    assert.equal(list({view:'options',city:'does-not-exist'},token).payload.managers.length,0);
+    assert.equal(list({view:'options'},null).statusCode,401);
+  }finally{db.prepare=prepare;}
+  const full=list({},token);
+  assert.equal(full.statusCode,200);
+  assert.ok(full.payload.managers.some(row=>row.id===managerId&&Array.isArray(row.points)));
+});
+test('closed network payout histories make no request; reopening reads fresh data and ignores stale responses',async()=>{
+  const vm=require('node:vm');
+  const source=fs.readFileSync(path.join(__dirname,'../public/taiga-admin.html'),'utf8');
+  const code=source.slice(source.indexOf('const networkPayoutHistorySeq='),source.indexOf('function renderManagerPayoutHistory(payouts)'));
+  const elements={},calls=[],renders=[];
+  for(const role of ['partner','manager']){
+    elements[role+'-payout-history']={open:false};
+    elements[role+'-payouts-count']={textContent:''};
+    elements[role+'-payouts-tbody']={innerHTML:''};
+  }
+  const ctx=vm.createContext({document:{getElementById:id=>elements[id]},
+    authFetch(url){return new Promise(resolve=>calls.push({url,resolve}));},
+    renderPartnerPayoutHistory(rows){renders.push(['partner',rows]);},
+    renderManagerPayoutHistory(rows){renders.push(['manager',rows]);}});
+  vm.runInContext(code+';globalThis.load=loadNetworkPayoutHistory;',ctx);
+  await ctx.load('partner');await ctx.load('manager');
+  assert.equal(calls.length,0);
+  elements['partner-payout-history'].open=true;
+  const stale=ctx.load('partner');
+  assert.equal(calls[0].url,'/api/partner-payouts?limit=100');
+  elements['partner-payout-history'].open=false;await ctx.load('partner');
+  elements['partner-payout-history'].open=true;
+  const fresh=ctx.load('partner');
+  calls[1].resolve({ok:true,json:async()=>({payouts:[{id:2}]})});await fresh;
+  calls[0].resolve({ok:true,json:async()=>({payouts:[{id:1}]})});await stale;
+  assert.deepEqual(JSON.parse(JSON.stringify(renders)),[['partner',[{id:2}]]]);
+  elements['manager-payout-history'].open=true;
+  const failed=ctx.load('manager');
+  calls[2].resolve({ok:false,json:async()=>({error:'offline'})});await failed;
+  assert.match(elements['manager-payouts-tbody'].innerHTML,/Повторить/);
+  const retry=ctx.load('manager');
+  calls[3].resolve({ok:true,json:async()=>({payouts:[]})});await retry;
+  assert.equal(renders.length,2);
+});

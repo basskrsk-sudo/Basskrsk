@@ -56,7 +56,7 @@ leadInsert.run('Свободный Красноярск','Красноярск, 
 leadInsert.run('Свободный Петербург','Санкт-Петербург, Мира, 8','79000000004','spb','meeting_held',null,null);
 leadInsert.run('Привязан к действующей','Красноярск, пр. Мира, 1','79000000005','krsk','signed',a,'map-active-a');
 
-async function mapCall(identity) {
+async function mapCall(identity, query = {}) {
   const handler = handlers.get('GET /api/partner-leads/network-map');
   assert.ok(handler, 'map route exists');
   const req = {headers: {authorization: identity ? 'Bearer ' + signToken(identity) : ''}};
@@ -64,7 +64,7 @@ async function mapCall(identity) {
     writeHead(code) { this.status = code; return this; },
     end(body) { this.body = JSON.parse(body); }
   };
-  await handler(req, res, {query: {}});
+  await handler(req, res, {query});
   return res;
 }
 test('network map only accepts active manager or admin', async () => {
@@ -104,7 +104,7 @@ test('network map is read-only', async () => {
   assert.equal(after,before);
 });
 
-async function coordinateCall(identity, leadIds, candidateIds) {
+async function coordinateCall(identity, leadIds, candidateIds, scope) {
   const handler = handlers.get('POST /api/partner-leads/network-map/coordinates');
   assert.ok(handler, 'read-only coordinate route exists');
   const req = {headers: {authorization: identity ? 'Bearer ' + signToken(identity) : ''}};
@@ -112,7 +112,7 @@ async function coordinateCall(identity, leadIds, candidateIds) {
     writeHead(code) { this.status = code; return this; },
     end(body) { this.body = JSON.parse(body); }
   };
-  await handler(req, res, {body: {lead_ids: leadIds, candidate_ids: candidateIds || []}});
+  await handler(req, res, {body: {lead_ids: leadIds, candidate_ids: candidateIds || [],scope}});
   return res;
 }
 test('coordinates are resolved for accessible CRM IDs without writing to database', async () => {
@@ -436,4 +436,51 @@ test('candidate status updates work for administrator and do not unhide a review
   const log=db.prepare('SELECT contact_status,contact_channel,actor_role FROM partner_map_candidate_contact_log WHERE candidate_id=?').all(id);
   assert.equal(log.length,1);
   assert.equal(log[0].actor_role,'admin');
+});
+
+
+test('full manager map shows every operational point and lead status without foreign CRM contacts',async()=>{
+  const identity={role:'manager',id:a};
+  const query={scope:'network'};
+  const admin=(await mapCall({role:'admin',id:995},query)).body;
+  const response=await mapCall(identity,query);
+  assert.equal(response.status,200);
+  assert.deepEqual(response.body.points.map(x=>x.id),admin.points.map(x=>x.id));
+  assert.deepEqual(response.body.leads.map(x=>[x.id,x.status]),admin.leads.map(x=>[x.id,x.status]));
+  const own=response.body.leads.find(x=>x.name==='Звонить А');
+  const available=response.body.leads.find(x=>x.name==='Свободный Красноярск');
+  const foreign=response.body.leads.find(x=>x.name==='Отказ B');
+  assert.equal(own.can_open,true);assert.equal(own.phone,'79000000001');
+  assert.equal(available.can_open,true);
+  assert.equal(foreign.can_open,false);assert.equal(foreign.phone,null);
+  assert.equal(foreign.next_contact_date,null);
+  assert.ok(!response.body.leads.some(x=>x.name==='Привязан к действующей'));
+  assert.ok(response.body.candidates.every(x=>x.can_edit===true));
+  const cross=(await mapCall({role:'manager',id:b},query)).body;
+  assert.equal(cross.candidates.length,114);
+  assert.ok(cross.candidates.every(x=>x.can_edit===false&&x.phone===null&&x.contact_note===null&&x.review_note===null));
+  assert.ok(!JSON.stringify(cross).includes('Написали в соцсетях'));
+  assert.equal((await mapCall({role:'manager',id:inactive},query)).status,401);
+  assert.equal((await mapCall({role:'partner',id:a},query)).status,401);
+  const old=(await mapCall(identity)).body;
+  assert.ok(!old.points.some(x=>x.id==='map-active-b'));
+  assert.ok(!old.leads.some(x=>x.name==='Отказ B'));
+});
+test('network overview geocodes foreign venues but never grants foreign CRM edits or candidate mutations',async()=>{
+  const identity={role:'manager',id:b};
+  const foreign=db.prepare("SELECT id FROM partner_leads WHERE salon_name='Звонить А'").get().id;
+  const before=db.prepare('SELECT total_changes() n').get().n;
+  assert.equal((await coordinateCall(identity,[foreign],[1],'network')).status,200);
+  assert.equal((await coordinateCall(identity,[foreign],[1])).status,403);
+  assert.equal((await coordinateCall({role:'manager',id:inactive},[foreign],[1],'network')).status,401);
+  assert.equal((await coordinateCall(identity,[999999],[],'network')).status,403);
+  assert.equal((await candidateContact(identity,47,{status:'declined',scope:'network'})).status,403);
+  assert.equal((await reviewCandidate(identity,47,{action:'hide',reason:'closed',scope:'network'})).status,403);
+  const req={headers:{authorization:'Bearer '+signToken(identity)}};
+  for(const [method,url,body] of [['GET','/api/partner-leads/:id',{}],['PUT','/api/partner-leads/:id',{status:'declined',scope:'network'}],['POST','/api/partner-leads/:id/claim',{}]]){
+    const res={status:0,writeHead(code){this.status=code;return this;},end(){}};
+    await handlers.get(method+' '+url)(req,res,{params:{id:foreign},query:{scope:'network'},body});
+    assert.equal(res.status,403);
+  }
+  assert.equal(db.prepare('SELECT total_changes() n').get().n,before);
 });

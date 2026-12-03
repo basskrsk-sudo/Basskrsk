@@ -1,7 +1,7 @@
 'use strict';
 // Small, bounded, on-demand projections. The single-recipient payout queries
 // and reporting batches share the same SQL and commission formula.
-const {netOrder,corrections}=require('./commission-refunds');
+const {netOrder,isPayable,corrections}=require('./commission-refunds');
 const RECIPIENT_BATCH_SIZE=64;
 function checkedRecipientIds(ids){
   if(!Array.isArray(ids)||ids.length>RECIPIENT_BATCH_SIZE||ids.some(id=>!Number.isSafeInteger(id)||id<=0))
@@ -78,4 +78,31 @@ function readCorrectionBatch(db,role,ids){
   for(const row of review)result.get(Number(row.recipient_id)).review.push(row);
   return result;
 }
-module.exports={RECIPIENT_BATCH_SIZE,checkedRecipientIds,placeholders,unpaidOrderQuery,readUnpaidOrderBatch,readCorrectionBatch};
+// Administrative registries need only totals. Keep at most one unpaid order
+// row in JS at a time; calculate the same per-order rounded commission and
+// subtract the same refund debts as planCommissionFromCorrections.
+function readUnpaidSummaries(db,role,ids){
+  if(!Object.hasOwn(ORDER_QUERIES,role)||!Array.isArray(ids)||ids.some(id=>!Number.isSafeInteger(id)||id<=0))
+    throw new Error('Invalid payout recipients');
+  const unique=[...new Set(ids)],result=new Map();
+  for(let offset=0;offset<unique.length;offset+=RECIPIENT_BATCH_SIZE){
+    const group=unique.slice(offset,offset+RECIPIENT_BATCH_SIZE);
+    for(const id of group)result.set(id,{amount:0,revenue:0,orders_count:0});
+    for(const {recipient_id,...raw} of db.prepare(unpaidOrderQuery(role,group.length)).iterate(...group)){
+      const order=netOrder(raw);
+      if(!isPayable(order))continue;
+      const summary=result.get(Number(recipient_id));
+      summary.amount+=Number(order.commission_amount||0);
+      summary.revenue+=Number(order.total||0);
+      summary.orders_count++;
+    }
+    const adjustments=readCorrectionBatch(db,role,group);
+    for(const id of group){
+      const summary=result.get(id);
+      const debt=adjustments.get(id).due.reduce((sum,row)=>sum+row.amount,0);
+      summary.amount=Math.max(0,summary.amount-debt);
+    }
+  }
+  return result;
+}
+module.exports={RECIPIENT_BATCH_SIZE,checkedRecipientIds,placeholders,unpaidOrderQuery,readUnpaidOrderBatch,readCorrectionBatch,readUnpaidSummaries};

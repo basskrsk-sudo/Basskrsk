@@ -1,4 +1,4 @@
-/* Shared, read-only partnership map for admin and manager (desktop + Mini App).
+/* Shared partnership map for admin and manager (desktop + Mini App).
  * Source: authenticated /api/partner-leads/network-map, not demo or external candidates. */
 (function () {
   'use strict';
@@ -125,6 +125,7 @@
     if (!node || !options || typeof options.token !== 'function') return null;
     if (current && current.node === node) { current.refresh(); return current; }
     if (current) current.destroy();
+    var networkWide = options.scope === 'network';
     var initialLimit = Number(options.maxInitialGeocode);
     initialLimit = Number.isFinite(initialLimit) && initialLimit >= 5
       ? Math.min(160, Math.floor(initialLimit)) : 160;
@@ -208,8 +209,10 @@
               escapeHtml(item.address || 'Адрес отсутствует') + ' · ' +
               escapeHtml(reasonName(item.review_reason)) +
               (item.review_note ? ' · ' + escapeHtml(item.review_note) : '') +
-              '</small></span><button type="button" data-map-review-restore="' +
-              escapeHtml(item.id) + '">Вернуть</button></div>';
+              '</small></span>' + (item.can_edit !== false ?
+              '<button type="button" data-map-review-restore="' +
+              escapeHtml(item.id) + '">Вернуть</button>' :
+              '<small>Только просмотр</small>') + '</div>';
           }).join('') + '</div>' : '') + '</div>';
     }
     function unplacedReason(item) {
@@ -266,11 +269,11 @@
           (i.next_contact_date ? ' · Следующий контакт: ' +
             escapeHtml(i.next_contact_date) : '') + '</p>' +
           (i.contact_note ? '<p>Комментарий: ' + escapeHtml(i.contact_note) + '</p>' : '') : '') +
-        (i.type === 'candidate' && !i.hidden ?
+        (i.type === 'candidate' && !i.hidden && i.can_edit !== false ?
           '<button type="button" class="hm-map-action hm-map-contact-start" ' +
           'data-map-contact-start="' + escapeHtml(i.id) +
           '">📝 Статус и канал связи</button>' : '') +
-        (i.type === 'candidate' && !i.hidden ?
+        (i.type === 'candidate' && !i.hidden && i.can_edit !== false ?
           '<button type="button" class="hm-map-action hm-map-review-start" ' +
           'data-map-review-start="' + escapeHtml(i.id) +
           '">✅ Отработано — скрыть с карты</button>' : '') +
@@ -282,7 +285,9 @@
         '">' + (yandex.direct ? 'Открыть карточку в Яндекс Картах' :
           'Найти организацию в Яндекс Картах') + '</a>' +
 
-        (!inBalloon && i.type === 'lead' && typeof options.onOpenLead === 'function' ?
+        ((i.type === 'lead' && i.can_open === false) || (i.type === 'candidate' && i.can_edit === false) ?
+          '<p class="hm-map-muted">Только просмотр · вне вашей зоны ответственности.</p>' : '') +
+        (!inBalloon && i.type === 'lead' && i.can_open !== false && typeof options.onOpenLead === 'function' ?
           '<button type="button" class="hm-map-action" data-map-open-lead="' +
           escapeHtml(i.id) + '">Открыть в базе обзвона</button>' : '') +
         '</div>';
@@ -340,7 +345,7 @@
         '</div></form>';
     }
     function startContact(item) {
-      if (!item || item.type !== 'candidate' || item.hidden) return;
+      if (!item || item.type !== 'candidate' || item.hidden || item.can_edit === false) return;
       var detail = root.querySelector('[data-map-detail]');
       if (!detail) return;
       detail.innerHTML = details(item, false) + contactForm(item);
@@ -348,7 +353,7 @@
         detail.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
     async function saveContact(item, form) {
-      if (state.contactBusy || !item || item.type !== 'candidate' || item.hidden) return;
+      if (state.contactBusy || !item || item.type !== 'candidate' || item.hidden || item.can_edit === false) return;
       var statusEl = form.querySelector('[data-map-contact-status]');
       var channelEl = form.querySelector('[data-map-contact-channel]');
       var dateEl = form.querySelector('[data-map-contact-date]');
@@ -406,7 +411,7 @@
       }
     }
     function startReview(item) {
-      if (!item || item.type !== 'candidate' || item.hidden) return;
+      if (!item || item.type !== 'candidate' || item.hidden || item.can_edit === false) return;
       var detail = root.querySelector('[data-map-detail]');
       if (!detail) return;
       detail.innerHTML = details(item, false) +
@@ -457,7 +462,7 @@
       draw();
     }
     async function saveReview(item, action, form) {
-      if (state.reviewBusy || !item || item.type !== 'candidate') return;
+      if (state.reviewBusy || !item || item.type !== 'candidate' || item.can_edit === false) return;
       var reason = action === 'hide' ? String(
         form && form.querySelector('[data-map-review-reason]') &&
         form.querySelector('[data-map-review-reason]').value || ''
@@ -540,7 +545,8 @@
     function renderShell() {
       root.innerHTML = '<div class="hm-map-top"><div><h2>🗺️ Карта партнёрской сети</h2>' +
         '<p>CRM со статусами и отдельный реестр 114 найденных салонов. ' +
-        'Фиолетовые кандидаты не внесены в CRM и требуют сверки перед прозвоном.</p></div>' +
+        'Фиолетовые кандидаты не внесены в CRM и требуют сверки перед прозвоном.</p>' +
+        (networkWide ? '<p>Обзор всей сети. Карточки вне вашей зоны ответственности доступны только для просмотра.</p>' : '') + '</div>' +
         '<button type="button" class="hm-map-reload" data-map-refresh>↻ Обновить</button></div>' +
         '<p class="hm-map-review-notice" data-map-review-notice role="status">' +
         escapeHtml(state.notice) + '</p>' +
@@ -671,7 +677,7 @@
         fit();
 
         // IDs are resolved on the server: the browser never passes arbitrary
-        // untrusted addresses to a geocoder or exposes other managers' CRM.
+        // untrusted addresses to a geocoder. The server enforces map scope.
         var pending = filtered.filter(function(item) {
           return (item.type === 'lead' || item.type === 'candidate') &&
             !itemPosition(item) && !state.geocodeStates[itemId(item)];
@@ -691,6 +697,7 @@
                 'Content-Type': 'application/json'
               },
               body: JSON.stringify({
+                ...(networkWide ? {scope:'network'} : {}),
                 lead_ids: page.filter(function(item) { return item.type === 'lead'; })
                   .map(function(item) { return Number(item.id); }),
                 candidate_ids: page.filter(function(item) { return item.type === 'candidate'; })
@@ -750,7 +757,7 @@
     }
     async function refresh() {
       if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
-      ++state.generation;
+      var refreshGeneration = ++state.generation;
       state.error = '';
       state.geocodeStates = Object.create(null);
       state.cache = Object.create(null);
@@ -758,12 +765,13 @@
       root.innerHTML = '<p class="hm-map-muted">Загружаем актуальные записи CRM…</p>';
       try {
         if (!token()) throw new Error('Нужен вход в кабинет сотрудника');
-        var response = await fetch('/api/partner-leads/network-map', {
+        var response = await fetch('/api/partner-leads/network-map' + (networkWide ? '?scope=network' : ''), {
+          cache: 'no-store',
           headers: { 'Authorization': 'Bearer ' + token() }
         });
         var data = await response.json().catch(function () { return {}; });
         if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
-        if (!isAlive()) return;
+        if (!isAlive() || refreshGeneration !== state.generation) return;
         var candidates = data.candidates || [];
         state.candidateTotal = Number(data.candidate_source_total || candidates.length);
         state.matchedCandidates = candidates.filter(function(item) {
@@ -780,7 +788,7 @@
         renderShell();
         await draw();
       } catch (error) {
-        if (isAlive()) root.innerHTML = '<p class="hm-map-muted">' +
+        if (isAlive() && refreshGeneration === state.generation) root.innerHTML = '<p class="hm-map-muted">' +
           escapeHtml(error.message) + '</p><button class="hm-map-reload" ' +
           'data-map-refresh>Повторить</button>';
       }
@@ -908,6 +916,7 @@
         ++state.generation;
         resetMap();
         if (current === instance) current = null;
+        root.remove();
       }
     };
     current = instance;

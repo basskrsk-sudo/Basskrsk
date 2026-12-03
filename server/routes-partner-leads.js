@@ -223,8 +223,9 @@ function registerPartnerLeadRoutes(router, options = {}) {
     return sendJson(res,200,{leads:referralProgram.referralLeadOptions(null,null)});
   });
   // GET /api/partner-leads/network-map — compact, read-only markers for
-  // both cabinets and their Mini Apps. Managers see only their operational
-  // points and the same scoped lead list they can access in the CRM.
+  // both cabinets and their Mini Apps. The explicit network overview exposes
+  // venue markers/statuses across cities, not another manager's CRM contacts.
+  // Default scope and every mutation retain the original permissions.
   router.get('/api/partner-leads/network-map', (req, res, ctx) => {
     const payload = requireAuth(['admin', 'manager'])(req, res, ctx);
     if (!payload) return;
@@ -235,6 +236,8 @@ function registerPartnerLeadRoutes(router, options = {}) {
     const manager = payload.role === 'manager' ? activeManager(payload, res) : null;
     if (payload.role === 'manager' && !manager) return;
 
+    const networkWide = ctx.query?.scope === 'network';
+    const scopedManager = networkWide ? null : manager;
     const pointSql = [
       'SELECT p.id, p.name, p.addr AS address, p.city_id,',
       'c.name AS city_name, p.lat, p.lng,',
@@ -246,10 +249,10 @@ function registerPartnerLeadRoutes(router, options = {}) {
       'ORDER BY l.id DESC LIMIT 1) AS yandex_url',
       'FROM points p LEFT JOIN cities c ON c.id=p.city_id',
       'WHERE p.active=1 AND COALESCE(p.is_hub,0)=0',
-      manager ? 'AND p.manager_id=?' : '',
+      scopedManager ? 'AND p.manager_id=?' : '',
       'ORDER BY p.name COLLATE NOCASE'
     ].join(' ');
-    const points = db.prepare(pointSql).all(...(manager ? [payload.id] : []))
+    const points = db.prepare(pointSql).all(...(scopedManager ? [payload.id] : []))
       .map(p => ({
         type: 'point', id: p.id, name: p.name, address: p.address,
         city_id: p.city_id, city_name: p.city_name, lat: p.lat, lng: p.lng,
@@ -270,12 +273,12 @@ function registerPartnerLeadRoutes(router, options = {}) {
       'FROM partner_leads l LEFT JOIN cities c ON c.id=l.city_id',
       'LEFT JOIN managers m ON m.id=l.assigned_manager_id',
       'LEFT JOIN cities mc ON mc.id=m.city_id',
-      manager
+      scopedManager
         ? 'WHERE (l.assigned_manager_id=? OR (l.assigned_manager_id IS NULL AND l.city_id=?))'
         : '',
       'ORDER BY l.id DESC'
     ].join(' ');
-    const args = manager ? [payload.id, manager.city_id] : [];
+    const args = scopedManager ? [payload.id, scopedManager.city_id] : [];
     const leads = db.prepare(leadsSql).all(...args)
       // When a CRM card is attached to an operating point, show only green
       // operational marker instead of two contradictory markers at one address.
@@ -289,10 +292,12 @@ function registerPartnerLeadRoutes(router, options = {}) {
         city_name: lead.city_name, next_contact_date: lead.next_contact_date,
         // Leads have no persistent coordinates. They are requested on demand
         // by ID through the authenticated read-only coordinates route.
-        lat: null, lng: null
+        lat: null, lng: null,
+        ...(networkWide?{can_open:canReadLead(payload,manager,lead)}:{})
       }));
     // External 114-card Excel registry is deliberately kept OUT of partner_leads.
-    // Only overlay it on the map. Manager city scoping still applies.
+    // Match against the entire overview before removing private CRM fields
+    // so duplicates never reappear in another city.
     const candidateReviewRows = db.prepare([
       'SELECT candidate_id, hidden, reason, note, reviewed_at,',
       'contact_status, contact_channel, contact_note, next_contact_date,',
@@ -301,11 +306,13 @@ function registerPartnerLeadRoutes(router, options = {}) {
     ].join(' ')).all();
     const reviewsById = new Map(candidateReviewRows.map(row => [row.candidate_id, row]));
     const mappedVenues = points.concat(leads);
-    const candidates = (!manager || manager.city_id === 'krsk')
+    const canWorkCandidates = !manager || manager.city_id === 'krsk';
+    const candidates = (networkWide || canWorkCandidates)
       ? mapCandidates.map(candidate => {
           const match = mappedVenues.find(row => mapDuplicate(candidate, row));
           const review = reviewsById.get(candidate.id);
           return { ...candidate, matched: match ? { type: match.type, id: match.id } : null,
+            ...(networkWide?{can_edit:canWorkCandidates}:{}),
             hidden: !!(review && review.hidden),
             review_reason: review ? review.reason : null,
             review_note: review ? review.note : null,
@@ -321,9 +328,13 @@ function registerPartnerLeadRoutes(router, options = {}) {
         })
       : [];
     sendJson(res, 200, {
-      points, leads, candidates,
+      points,
+      leads: networkWide?leads.map(lead=>lead.can_open?lead:{...lead,phone:null,next_contact_date:null}):leads,
+      candidates: networkWide&&!canWorkCandidates?candidates.map(candidate=>({...candidate,
+        phone:null,review_note:null,contact_note:null,next_contact_date:null,
+        contact_updated_by_role:null,contact_updated_by_id:null})):candidates,
       candidate_hidden_total: candidates.filter(candidate => candidate.hidden).length,
-      candidate_source_total: (!manager || manager.city_id === 'krsk') ? mapCandidates.length : 0,
+      candidate_source_total: (networkWide || canWorkCandidates) ? mapCandidates.length : 0,
       default_city_id: manager ? manager.city_id : 'krsk'
     });
   });
@@ -519,7 +530,9 @@ function registerPartnerLeadRoutes(router, options = {}) {
         ids.length + candidateIds.length < 1 || ids.length + candidateIds.length > 10) {
       return sendJson(res, 400, { error: 'Передайте от 1 до 10 уникальных ID объектов' });
     }
-    if (candidateIds.length && manager && manager.city_id !== 'krsk') {
+    // Network overview coordinates contain venue locations only, no contacts.
+    const networkWide = ctx.body?.scope === 'network';
+    if (candidateIds.length && manager && manager.city_id !== 'krsk' && !networkWide) {
       return sendJson(res, 403, { error: 'Нет доступа к кандидатам этого города' });
     }
     const rows = ids.map(id => db.prepare([
@@ -530,8 +543,8 @@ function registerPartnerLeadRoutes(router, options = {}) {
       'LEFT JOIN cities mc ON mc.id=m.city_id',
       'WHERE l.id=?'
     ].join(' ')).get(id));
-    // Never leak whether a foreign lead exists, or send its address to Yandex.
-    if (rows.some(row => !row || !canReadLead(payload, manager, row))) {
+    // Only the explicit overview can resolve the venues outside the CRM scope.
+    if (rows.some(row => !row || (!networkWide && !canReadLead(payload, manager, row)))) {
       return sendJson(res, 403, { error: 'Нет доступа к одному или нескольким заведениям' });
     }
     const external = candidateIds.map(id => mapCandidates.find(candidate => candidate.id === id));

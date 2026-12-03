@@ -11,7 +11,9 @@ test('network map is available in admin, manager and both staff Mini App dashboa
   const adminNav = read('admin-navigation.js');
   const mini = read('miniapp.html');
   const miniWork = read('miniapp-work.js');
-  for (const file of [manager, mini]) assert.match(file, /partner-network-map\.js/);
+  assert.match(manager, /manager-network-map\.js/);
+  assert.match(read('manager-network-map.js'), /partner-network-map\.js/);
+  assert.match(mini, /partner-network-map\.js/);
   for (const file of [admin, manager, mini]) assert.match(file, /partner-network-map\.css/);
   assert.doesNotMatch(admin, /<script[^>]+src="[^"]*partner-network-map\.js/);
   assert.match(adminNav, /'network-map':\{src:'\/partner-network-map\.js/);
@@ -187,4 +189,42 @@ test('shared map name search matches visible organization names, ignoring case, 
   assert.match(script, /setTimeout\(function \(\) \{/);
   assert.match(script, /if \(searchTimer\) \{ clearTimeout\(searchTimer\); searchTimer = null; \}/);
   assert.match(css, /hm-map-name-search input/);
+});
+
+
+test('manager cabinet opens the shared full map on demand and destroys it when leaving or logging out',async()=>{
+  const vm=require('node:vm');
+  const html=read('taiga-manager.html');
+  assert.match(html,/Карта развития партнёрской сети/);
+  assert.match(html,/HvostManagerNetworkMap\?\.close\(\)/);
+  assert.match(html,/HvostManagerNetworkMap\.open\(/);
+  assert.doesNotMatch(html,/<script[^>]+src="[^"]*partner-network-map\.js/);
+  const scripts=[],mounts=[],opened=[];
+  const root={textContent:'',replaceChildren(){this.textContent='';},appendChild(){}};
+  const window={};
+  const document={head:{appendChild(s){scripts.push(s);}},createElement(){return {remove(){}};}};
+  vm.runInNewContext(read('manager-network-map.js'),{window,document});
+  const options={token:()=> 'manager-token',onOpenLead:id=>opened.push(id)};
+  const stale=window.HvostManagerNetworkMap.open(root,options);
+  assert.equal(scripts.length,1);
+  window.HvostManagerNetworkMap.close();
+  window.HvostPartnerNetworkMap={mount(node,options){
+    const widget={node,options,destroyed:false,refresh(){},destroy(){this.destroyed=true;}};
+    mounts.push(widget);return widget;
+  }};
+  scripts[0].onload();await stale;
+  assert.equal(mounts.length,0);
+  await window.HvostManagerNetworkMap.open(root,options);
+  assert.equal(mounts.length,1);
+  assert.equal(mounts[0].options.scope,'network');
+  assert.equal(mounts[0].options.token(),'manager-token');
+  assert.equal(mounts[0].options.maxInitialGeocode,40);
+  mounts[0].options.onOpenLead(12);assert.deepEqual(opened,[12]);
+  window.HvostManagerNetworkMap.close();assert.equal(mounts[0].destroyed,true);
+  assert.equal(root.textContent,'');
+  const map=read('partner-network-map.js');
+  assert.match(map,/i\.can_open !== false/);
+  assert.match(map,/item\.can_edit === false/);
+  assert.match(map,/\?scope=network/);
+  assert.match(map,/scope:'network'/);
 });

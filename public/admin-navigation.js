@@ -214,7 +214,7 @@ function loadAdminFinanceModule(){
 
 // These optional tools must not be downloaded or parsed during admin login.
 const adminSectionScripts=Object.freeze({
-  'network-map':{src:'/partner-network-map.js?v=10',ready:()=>!!window.HvostPartnerNetworkMap},
+  'network-map':{src:'/partner-network-map.js?v=11-manager-overview',ready:()=>!!window.HvostPartnerNetworkMap},
   'max':{src:'/max-admin.js?v=3',ready:()=>typeof loadMaxAdmin==='function'},
   'telegram-connections':{src:'/telegram-connections.js?v=1',ready:()=>typeof loadTelegramConnections==='function'},
   'referrals':{src:'/admin-referral-control.js?v=3',ready:()=>!!window.HvostAdminReferralControl},

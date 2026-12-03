@@ -9,6 +9,7 @@ const { requireAuth, requireActiveAdmin } = require('./routes-auth');
 const { sendTelegram } = require('./telegram');
 const { logManagerAction } = require('./audit-log');
 const { getUnpaidSummary, listManagerPartnerPayouts } = require('./partner-payouts');
+const {readUnpaidSummaries}=require('./payout-read-batches');
 const {
   createManagerCommissionPayout,
   createManagerLaunchBonusPayout,
@@ -62,7 +63,7 @@ function listCurrentManagerPoints(managerId, database = db) {
   `).all(managerId).map(row => ({ ...row, revenue: row.live_revenue }));
 }
 
-function mgrWithPoints(a) {
+function mgrWithPoints(a, commission = getManagerUnpaidSummary(a.id)) {
   // revenue у manager_points — это исторически хранимая колонка, которая
   // нигде не увеличивается при реальных продажах (заводится нулём при
   // создании точки/назначении менеджера и так и остаётся). Раньше кабинет
@@ -81,7 +82,6 @@ function mgrWithPoints(a) {
     LEFT JOIN manager_launch_bonus_payouts lbp ON lbp.manager_point_id = ap.id
     WHERE ap.manager_id = ?
   `).all(a.id).map((row) => ({ ...row, revenue: row.live_revenue }));
-  const commission = getManagerUnpaidSummary(a.id);
   const paidCommission = db.prepare('SELECT COALESCE(SUM(amount), 0) AS amount FROM manager_commission_payouts WHERE manager_id = ?').get(a.id);
   const unpaidLaunch = points.reduce((sum, point) => sum + (point.bonus_paid && !point.launch_bonus_payout_id ? Number(point.bonus_manager_amount ?? 2000) : 0), 0);
   const paidLaunch = db.prepare('SELECT COALESCE(SUM(amount), 0) AS amount FROM manager_launch_bonus_payouts WHERE manager_id = ?').get(a.id);
@@ -139,10 +139,18 @@ function registerManagerRoutes(router) {
     const payload = requireAuth(['admin'])(req, res, ctx);
     if (!payload) return;
     const cityFilter = ctx.query.city || null;
+    // Assignment forms need names and identifiers, not sales or payout data.
+    if(ctx.query.view==='options'){
+      const rows=cityFilter
+        ?db.prepare('SELECT id,full_name,mgr_code FROM managers WHERE city_id=? ORDER BY id DESC').all(cityFilter)
+        :db.prepare('SELECT id,full_name,mgr_code FROM managers ORDER BY id DESC').all();
+      return sendJson(res,200,{managers:rows});
+    }
     const rows = cityFilter
       ? db.prepare('SELECT * FROM managers WHERE city_id = ? ORDER BY id DESC').all(cityFilter)
       : db.prepare('SELECT * FROM managers ORDER BY id DESC').all();
-    sendJson(res, 200, { managers: rows.map(mgrWithPoints) });
+    const unpaid=readUnpaidSummaries(db,'manager',rows.map(row=>Number(row.id)));
+    sendJson(res, 200, { managers: rows.map(row=>mgrWithPoints(row,unpaid.get(Number(row.id)))) });
   });
 
   // Единая история фактических выплат менеджерам: 7% и бонусы за запуск.

@@ -10,6 +10,8 @@ on:
       - server/payout-report-history-batches.test.js
       - server/payout-report-lifetime.js
       - server/payout-report-lifetime.test.js
+      - server/payout-period-preview.js
+      - server/payout-period-preview.test.js
       - server/payout-report-telegram.js
       - server/payout-report-telegram.test.js
       - server/payout-brief-confirmation.js
@@ -100,6 +102,7 @@ on:
       - server/partner-network-map.test.js
       - server/partner-network-map-ui.test.js
       - public/partner-network-map.js
+      - public/manager-network-map.js
       - public/partner-network-map.css
       - public/miniapp-network-map.js
       - public/miniapp-network-map.css
@@ -752,6 +755,7 @@ jobs:
           node --check server/routes-partner-leads.js
           node --check public/manager-leads.js
           node --check public/partner-network-map.js
+          node --check public/manager-network-map.js
           node --check public/miniapp-network-map.js
           node --check server/miniapp-network-map-ui.test.js
           node --check server/partner-map-candidates.js
@@ -804,7 +808,7 @@ jobs:
       - name: Verify batched warehouse lists
         run: node --test server/warehouse-list-query.test.js
       - name: Verify batched payout reports and exact recipient balances
-        run: node --test server/payout-brief.test.js server/commission-refunds.test.js server/payout-brief-on-demand.test.js server/payout-report-history-batches.test.js server/payout-report-lifetime.test.js
+        run: node --test server/payout-brief.test.js server/commission-refunds.test.js server/payout-brief-on-demand.test.js server/payout-report-history-batches.test.js server/payout-report-lifetime.test.js server/payout-period-preview.test.js
       - name: Verify audited payout cancellation and re-payment
         run: node --test server/payout-cancellations.test.js
       - name: Verify compact financial overview, payouts and expense pagination
