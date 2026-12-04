@@ -58,3 +58,25 @@ test('unknown probes cannot create state; entries are bounded',()=>{
   p.observeMain({method:'GET'},res,new URL('https://example.test/miniapp.html?probe='+code));
   assert.equal(res.listenerCount('finish'),0);
 });
+
+test('alternate Amvera probe uses the same isolated page but records independent stages',()=>{
+  const p=createLaunchProbe({generate:()=>code});
+  const buttons=p.issue().reply_markup.inline_keyboard;
+  assert.equal(buttons.length,3);
+  const a=new URL(buttons[0][0].web_app.url),c=new URL(buttons[2][0].web_app.url);
+  assert.equal(c.origin,'https://tajga-basskrsk.msk1.amvera.tech');
+  assert.equal(c.pathname,a.pathname+'/alternate');
+  const doc=request(p,c.href);
+  assert.equal(doc.statusCode,200);
+  assert.equal(doc.headers['Cache-Control'],'no-store');
+  assert.match(doc.body,/Тест C \(Amvera\): HTML загружен/);
+  assert.match(doc.body,/prefix="alternate"/);
+  assert.doesNotMatch(doc.body,/<script[^>]+src=|<link\b/);
+  assert.match(p.status(code),/✅ Amvera HTML: запрос дошёл/);
+  assert.match(p.status(code),/✅ Amvera HTML: сервер отправил ответ/);
+  assert.match(p.status(code),/▫️ Тестовый HTML: запрос дошёл/);
+  assert.equal(request(p,c.origin+a.pathname+'/event/alternate_inline').statusCode,204);
+  assert.match(p.status(code),/✅ Amvera HTML: JavaScript выполнился/);
+  assert.match(p.status(code),/▫️ Тестовый HTML: JavaScript выполнился/);
+  assert.equal(request(p,c.origin+a.pathname+'/event/alternate_response').statusCode,404);
+});
