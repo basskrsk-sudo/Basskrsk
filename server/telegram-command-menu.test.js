@@ -118,7 +118,11 @@ test('public /start app link opens Telegram Mini App, not website login token pr
   assert.equal(replies.length, 1);
   const action = replies[0].body.reply_markup.inline_keyboard[0][0];
   assert.equal(action.text, '🐾 Открыть ХвостМаркет');
-  assert.match(action.web_app.url, /^https:\/\/хвостмаркет\.рф\/miniapp\.html(?:\?|$)/);
+  const launch = new URL(action.web_app.url);
+  assert.equal(launch.origin, new URL('https://хвостмаркет.рф').origin);
+  assert.equal(launch.pathname, '/miniapp.html');
+  assert.match(launch.searchParams.get('launch'), /^[0-9a-f]{24}$/);
+  assert.equal(action.web_app.url.startsWith('https://xn--80adktilqfjfx.xn--p1ai/'), true);
   assert.match(replies[0].body.text, /кабинет грумера/);
 });
 

@@ -195,7 +195,8 @@
     return '<div class="work-message" role="alert">' + esc(message) + '</div>';
   }
   async function ensureWorkModule(name,globalName) {
-    if(window[globalName])return window[globalName];
+    // Key stock also has a lazily loaded stylesheet; retry via loader if CSS failed.
+    if(window[globalName]&&name!=='key-stock')return window[globalName];
     if(!window.HvostMiniAppModules)throw new Error('Раздел не загрузился. Обновите мини-приложение.');
     await window.HvostMiniAppModules.load(name);
     if(!window[globalName])throw new Error('Не удалось загрузить раздел.');

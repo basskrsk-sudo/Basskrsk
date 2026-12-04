@@ -12,7 +12,7 @@ function harness(manifest){
     removeChild(script){script.parentNode=null;}};
   const document={head,querySelector(selector){
     const key=selector.match(/data-hm-lazy="([^"]+)"/)?.[1];
-    return manifest[key]?{getAttribute:()=>manifest[key]}:null;
+    return manifest[key]?{getAttribute:(attr)=>typeof manifest[key]==='string'?manifest[key]:manifest[key][attr]}:null;
   },createElement:()=>({})};
   vm.runInNewContext(source,{window,document});
   return {window,scripts,loader:window.HvostMiniAppModules};
@@ -65,4 +65,32 @@ test('both shells defer heavy role modules, keep access checks and checkout depe
   assert.match(tg,/data-hm-lazy="founder"/);
   assert.match(max,/data-hm-lazy="max-rewards"/);
   assert.match(max,/<script defer src="\/max-miniapp-identity\.js/);
+});
+
+test('key stock requests neither its script nor styles at startup, and waits for both on open',async()=>{
+  const h=harness({'key-stock':{'data-src':'/key-treat-stock.js?v=1','data-css':'/key-treat-stock.css?v=1'}});
+  assert.equal(h.scripts.length,0);
+  const a=h.loader.load('key-stock'),b=h.loader.load('key-stock');
+  assert.equal(a,b);
+  assert.equal(h.scripts.length,2);
+  const [script,link]=h.scripts;
+  assert.equal(script.src,'/key-treat-stock.js?v=1');
+  assert.equal(link.href,'/key-treat-stock.css?v=1');
+  assert.equal(link.rel,'stylesheet');
+  h.window.HvostKeyStock={mount(){}};
+  script.onload();
+  let resolved=false;a.then(()=>resolved=true);
+  await Promise.resolve();
+  assert.equal(resolved,false);
+  link.onload();
+  assert.equal(await a,h.window.HvostKeyStock);
+  assert.equal(await h.loader.load('key-stock'),h.window.HvostKeyStock);
+  assert.equal(h.scripts.length,2);
+});
+test('both mini app shells declare key stock styles lazily, not in the initial document head',()=>{
+  for(const file of ['miniapp.html','max-miniapp.html']){
+    const html=fs.readFileSync(path.join(root,file),'utf8');
+    assert.match(html,/data-hm-lazy="key-stock"[^>]+data-css="\/key-treat-stock\.css\?v=1"/);
+    assert.doesNotMatch(html,/<link\b[^>]+href="\/key-treat-stock\.css/);
+  }
 });
