@@ -67,7 +67,7 @@ function createLaunchProbe({now=Date.now,generate=()=>randomBytes(12).toString('
     if(!e)return 'Диагностика не найдена или истекла. Отправьте /appdiag заново.';
     return '🔎 Диагностика запуска\n\n'+Object.keys(STAGES).map(stage=>
       (e.events.has(stage)?'✅ ':'▫️ ')+STAGES[stage]).join('\n')+
-      '\n\n▫️ — событие ещё не получено сервером. Вызов ready не гарантирует, что Telegram убрал заставку.\nПосле отката Telegram до версии 03.12 тест B фиксирует только HTTP-запрос и ответ; JavaScript/ready/DOM в B временно не отслеживаются. Тесты A и C без изменений.';
+      '\n\n▫️ — событие ещё не получено сервером. Вызов ready не гарантирует, что Telegram убрал заставку.\nПосле отката Telegram до версии 27.11 тест B фиксирует только HTTP-запрос и ответ; JavaScript/ready/DOM в B временно не отслеживаются. Тесты A и C без изменений.';
   }
   function html(code,alternate=false){
     const endpoint=JSON.stringify('/miniapp-probe/'+code+'/event/');
