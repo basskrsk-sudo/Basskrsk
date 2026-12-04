@@ -43,7 +43,8 @@ function callMiniAppAuth(body) {
 }
 
 test('same existing bot exposes one universal app launcher, with legacy command aliases', () => {
-  assert.equal(SHOP_URL, 'https://хвостмаркет.рф/miniapp.html');
+  assert.equal(SHOP_URL, 'https://xn--80adktilqfjfx.xn--p1ai/miniapp.html');
+  assert.equal(new URL(SHOP_URL).origin, new URL('https://хвостмаркет.рф').origin);
   assert.equal(WORK_URL, SHOP_URL + '?view=work');
   assert.equal(SHOP_LAUNCH_URL, SHOP_URL + '?view=shop');
   assert.deepEqual(commandsMenuButton(), { type: 'commands' });
