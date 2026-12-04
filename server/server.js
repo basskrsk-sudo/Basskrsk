@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 const { createStaticCache } = require('./static-cache');
+const {launchProbe}=require('./miniapp-launch-probe');
 const { installGracefulShutdown } = require('./graceful-shutdown');
 
 const { Router, readBinaryBody, parseJsonBody, sendJson } = require('./http-utils');
@@ -259,6 +260,8 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, `http://${req.headers.host}`);
   const pathname = url.pathname;
+  if(launchProbe.handleHttp(req,res,url))return;
+  launchProbe.observeMain(req,res,url);
   const query = Object.fromEntries(url.searchParams.entries());
 
   // CORS — на случай если фронтенд когда-нибудь будет обращаться с другого домена

@@ -39,6 +39,7 @@ const { createBotConfigSync } = require('./bot-config-sync');
 const { recordVerifiedTelegramContact } = require('./miniapp-phone-identity');
 const { bindTelegramAccount } = require('./telegram-connection-alerts');
 const { commandsMenuButton, miniAppInlineKeyboard, miniAppDirectLinkMarkup } = require('./miniapp-bot-links');
+const {launchProbe}=require('./miniapp-launch-probe');
 // Report engines are approval-only. Parsing every SQL/CSV renderer at bot
 // startup costs RAM even on days when nobody requests a report.
 const lazyReport = (file, name) => (...args) => require(file)[name](...args);
@@ -1434,6 +1435,24 @@ async function processUpdate(update) {
       await sendSupportResultToTelegram(msg.chat.id,r);
       return;
     }
+  }
+  // Opt-in launch diagnostics, restricted to linked active administrators.
+  const appdiag=text.match(/^\/appdiag(?:@\w+)?(?:\s+([a-f0-9]{24}))?$/i);
+  if(msg.chat.type==='private'&&appdiag){
+    const admin=String(msg.from?.id)===String(msg.chat.id)&&db.prepare(
+      "SELECT id FROM admins WHERE active=1 AND role IN ('super','admin') AND CAST(telegram_chat_id AS TEXT)=?"
+    ).get(String(msg.chat.id));
+    if(!admin){
+      await replyToChat(msg.chat.id,'🔒 Диагностика доступна только привязанному администратору.');
+      return;
+    }
+    if(appdiag[1]){
+      await replyToChat(msg.chat.id,launchProbe.status(appdiag[1].toLowerCase()));
+      return;
+    }
+    const result=launchProbe.issue();
+    await replyToChat(msg.chat.id,result.message,result.reply_markup);
+    return;
   }
   // Hidden diagnostics for an actively linked administrator: resync the
   // Telegram command menu without changing permissions or touching CRM data.
