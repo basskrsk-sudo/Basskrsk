@@ -3,15 +3,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>ХвостМаркет — независимый тест D</title>
-</head><body style="font:18px system-ui,sans-serif;padding:24px;color:#0b4b39;background:#fff">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' https://xn--80adktilqfjfx.xn--p1ai https://tajga-basskrsk.msk1.amvera.tech; base-uri 'none'; form-action 'none'">
+<title>ХвостМаркет — независимый тест D/E</title>
+<style>body{font:17px system-ui,sans-serif;padding:20px;color:#0b4b39;background:#fff;margin:0}h1{font-size:26px;margin:12px 0}p{line-height:1.45}button{font:inherit;font-weight:600;background:#0b4b39;color:white;border:0;border-radius:10px;padding:14px;width:100%;margin:12px 0}button:disabled{opacity:.55}pre{font:14px/1.5 system-ui,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;background:#f3f5f4;border-radius:10px}small{color:#64736c}</style>
+</head><body>
 <h1>Тест D: HTML загружен</h1>
 <p>Хостинг: GitHub Pages (не Amvera).</p>
 <p id="state">Проверяем мост Telegram…</p>
-<p>Это независимый экран без входа, оплаты и сетевых запросов из JavaScript. Закройте окно после проверки.</p>
+<h1>Тест E: соединение с Amvera</h1>
+<p>Проверяем только общедоступный /api/health. Без входа, оплаты, cookies и данных авторизации Telegram.</p>
+<button id="run" type="button">Проверить соединение</button>
+<pre id="result" aria-live="polite">Нажмите кнопку. Результат появится здесь.</pre>
+<p><small>Диагностика E1 · 04.12.2026. Сохраните скриншот результата. Ничего не отправляется автоматически.</small></p>
 <script>
 (function(){
+  'use strict';
   var label=document.getElementById("state");
   try{
     var p=window.TelegramWebviewProxy;
@@ -22,5 +28,39 @@
       label.textContent="Нативный мост Telegram не обнаружен.";
     }
   }catch(_){label.textContent="Ошибка отправки сигнала Telegram.";}
+  var button=document.getElementById('run'),output=document.getElementById('result');
+  var targets=[
+    ['GitHub (контроль)','https://basskrsk-sudo.github.io/Basskrsk/index.html'],
+    ['Основной домен','https://xn--80adktilqfjfx.xn--p1ai/api/health'],
+    ['Домен Amvera','https://tajga-basskrsk.msk1.amvera.tech/api/health']
+  ];
+  async function probe(url,mode){
+    var controller=new AbortController(),start=performance.now(),expired=false;
+    var timer=setTimeout(function(){expired=true;controller.abort();},8000);
+    try{
+      var res=await fetch(url,{method:'GET',mode:mode,credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',signal:controller.signal});
+      var elapsed=Math.round(performance.now()-start);
+      if(res.type==='opaque')return {ok:true,text:'Получен непрозрачный ответ ('+elapsed+' мс). HTTP-статус неизвестен.'};
+      return {ok:true,text:'HTTP '+res.status+' ('+elapsed+' мс)'};
+    }catch(e){return {ok:false,text:expired?'Тайм-аут 8 с':'Ошибка '+(e&&e.name||'fetch')};}
+    finally{clearTimeout(timer);}
+  }
+  async function check(target,i){
+    var first=await probe(target[1],'cors');
+    var text=target[0]+': '+first.text;
+    if(!first.ok&&i!==0){
+      var second=await probe(target[1],'no-cors');
+      text+='\n  Повтор без CORS: '+second.text;
+    }
+    return text;
+  }
+  button.addEventListener('click',async function(){
+    button.disabled=true;output.textContent='Проверяем три адреса…';
+    try{
+      var lines=await Promise.all(targets.map(check));
+      output.textContent=lines.join('\n\n')+'\n\nГотово. Если fetch не прошёл, точная причина (DNS/TLS/сеть/CORS/политика браузера) этим тестом не определяется.';
+    }catch(_){output.textContent='Не удалось выполнить проверку. Попробуйте ещё раз.';}
+    finally{button.disabled=false;}
+  });
 })();
 </script></body></html>
