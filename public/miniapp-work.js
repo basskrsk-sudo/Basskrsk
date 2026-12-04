@@ -1297,6 +1297,71 @@
         '<button type="button" class="work-secondary" data-work-action="network-map-open">↻ Повторить</button>';
     }
   }
+  // One shared, read-only key assortment view for Telegram and MAX.
+  // Load on demand, using the current role's authenticated session only.
+  function keyStockSurface(role) {
+    return surface('📦 Ключевые лакомства',
+      '<button type="button" class="work-primary" data-work-action="key-stock-open">Открыть остатки →</button>' +
+      '<p class="work-note">6 фасовок · что закончилось, сколько довезти до 5 упаковок. ' +
+      (role==='manager'?'Ваши точки.':'Все активные точки сети.')+'</p>');
+  }
+  async function openKeyStock() {
+    var role=activeRole,token=getToken(role);
+    if(!['manager','admin'].includes(role)||!token||!currentUser||
+      !phoneStatus().verified||!phoneRoleAvailable(role)||!workStillVisible())return;
+    var request=serial;
+    root.innerHTML=dashboardHeader(role)+
+      '<button type="button" class="work-back" data-work-action="key-stock-back">← В кабинет</button>'+
+      '<div id="workKeyStock" aria-live="polite"></div>';
+    var node=document.getElementById('workKeyStock');
+    function current(){
+      return request===serial&&activeRole===role&&!!currentUser&&
+        phoneStatus().verified&&phoneRoleAvailable(role)&&getToken(role)===token&&workStillVisible()&&
+        root.innerHTML.includes('id="workKeyStock"')&&document.getElementById('workKeyStock')===node;
+    }
+    function failed(error){
+      if(!current())return;
+      if(error.status===401||error.status===403){
+        clearToken(role);currentUser=null;serial++;
+        renderLogin('Сессия истекла. Войдите ещё раз.');
+        return;
+      }
+      node.innerHTML=problem(error.message||'Не удалось получить остатки.')+
+        '<button type="button" class="work-secondary" data-work-action="key-stock-open">↻ Повторить</button>';
+    }
+    async function refresh(){
+      if(!current())return;
+      try{
+        var summary;
+        if(role==='manager'){
+          var stock=await fetchJSON('/api/managers/me/stock',token);
+          if(!current())return;
+          if(!Array.isArray(stock.points)||!Array.isArray(stock.key_catalog))
+            throw new Error('Данные остатков пока недоступны. Обновите приложение.');
+          summary=window.HvostKeyStock.fromManager(stock);
+        }else{
+          // Active public catalog and point directory contain the same live
+          // stock quantities used in the full admin cabinet. No cost prices
+          // are displayed, no writes or inventory jobs are started.
+          var data=await Promise.all([
+            fetchJSON('/api/points',token),
+            fetchJSON('/api/products',token),
+            fetchJSON('/api/cities',token)
+          ]);
+          if(!current())return;
+          if(!Array.isArray(data[0].points)||!Array.isArray(data[1].products)||!Array.isArray(data[2].cities))
+            throw new Error('Данные остатков пока недоступны.');
+          summary=window.HvostKeyStock.fromAdmin(data[0].points,data[1].products,data[2].cities);
+        }
+        if(current())window.HvostKeyStock.mount(node,summary,refresh);
+      }catch(error){failed(error);}
+    }
+    node.innerHTML=note('Загружаем ключевые остатки…');
+    try{
+      await ensureWorkModule('key-stock','HvostKeyStock');
+      if(current())await refresh();
+    }catch(error){failed(error);}
+  }
   function managerDashboard(data) {
     // manager.points is a legacy payout/referral ledger, not the live network.
     // Only the server-verified canonical points directory may drive this panel.
@@ -1316,6 +1381,7 @@
       stat('Бонусы к выплате', compensation ? rub(compensation.launch_bonus_unpaid) : '—', 'Начислены, но не перечислены') +
       stat('Начислено за 30 дней', compensation ? rub(compensation.period_residual) : '—',
         'За период, включая уже оплаченные начисления') + '</div>';
+    html += keyStockSurface('manager');
     html += surface('📍 Новые минимаркеты',
       '<button type="button" class="work-primary" data-work-action="manager-point-new">➕ Добавить минимаркет</button>' +
       '<p class="work-note">Точка автоматически закрепится за вами, появится на карте и будет доступна для регистрации сотрудников.</p>');
@@ -1779,6 +1845,7 @@
     if(isMaxMiniApp&&adminRegisterAuthorized())html += surface('💸 Отчёты вознаграждений',
       '<button class="work-primary" type="button" data-work-action="max-reward-reports">📄 Получить PDF в MAX</button>'+
       '<p class="work-note">Только в ваш личный чат с ботом. Пересылку партнёру выполняете самостоятельно.</p>');
+    html += keyStockSurface('admin');
     html += surface('🏷️ Каталог товаров',
       '<button class="work-primary" type="button" data-work-action="admin-product-create">' +
       '➕ Создать новый товар</button>' +
@@ -1993,6 +2060,8 @@
     if (action === 'admin-reg-retry' && activeRole === 'admin' && adminRegistrationKind)
       return openAdminRegistration(adminRegistrationKind);
     if (action === 'admin-reg-back' && activeRole === 'admin') return closeAdminRegistration();
+    if (action === 'key-stock-open' && (activeRole === 'manager' || activeRole === 'admin')) return openKeyStock();
+    if (action === 'key-stock-back' && (activeRole === 'manager' || activeRole === 'admin')) return chooseRole(activeRole);
     if (action === 'network-map-open' && (activeRole === 'manager' || activeRole === 'admin')) return openNetworkMap();
     if (action === 'network-map-back' && (activeRole === 'manager' || activeRole === 'admin')) return chooseRole(activeRole);
     if (action === 'manager-leads-open' && activeRole === 'manager') return openManagerLeads();

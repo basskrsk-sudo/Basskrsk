@@ -10,6 +10,7 @@
     'product-create':['miniapp-admin-product-create.js','HvostAdminProductCreate'],
     'manager-leads':['manager-leads.js','HvostManagerLeads'],
     'network-map':['partner-network-map.js','HvostPartnerNetworkMap'],
+    'key-stock':['key-treat-stock.js','HvostKeyStock'],
     'max-rewards':['max-admin-reward-reports.js','HvostMaxRewardReports']
   });
   var flights=Object.create(null);

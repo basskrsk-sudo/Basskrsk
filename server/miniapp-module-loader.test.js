@@ -52,7 +52,7 @@ test('both shells defer heavy role modules, keep access checks and checkout depe
   const tg=fs.readFileSync(path.join(root,'miniapp.html'),'utf8');
   const max=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
   for(const html of [tg,max]){
-    for(const file of ['miniapp-admin-warehouse.js','miniapp-admin-product-create.js','manager-leads.js','partner-network-map.js']){
+    for(const file of ['miniapp-admin-warehouse.js','miniapp-admin-product-create.js','manager-leads.js','partner-network-map.js','key-treat-stock.js']){
       assert.ok(html.includes('data-src="/'+file),file);
       assert.ok(!new RegExp('<script\\b[^>]*\\ssrc="/'+file.replaceAll('.','\\.')+'(?:[?" ])').test(html),file);
     }
