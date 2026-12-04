@@ -126,4 +126,23 @@ test('public /start app link opens Telegram Mini App, not website login token pr
   assert.match(replies[0].body.text, /кабинет грумера/);
 });
 
+test('linked admin can issue and inspect launch diagnostics; unknown users cannot',async()=>{
+  for(const chat of [9188811,9188801]){
+    await poller.processUpdate({message:{chat:{type:'private',id:chat},from:{id:chat},text:'/appdiag'}});
+    const reply=requests.findLast(x=>x.method==='sendMessage');
+    if(chat===9188811){
+      assert.match(reply.body.text,/только привязанному администратору/);
+      assert.equal(reply.body.reply_markup,undefined);
+    }else{
+      const buttons=reply.body.reply_markup.inline_keyboard;
+      const a=new URL(buttons[0][0].web_app.url);
+      const b=new URL(buttons[1][0].web_app.url);
+      assert.match(a.pathname,/^\/miniapp-probe\/[a-f0-9]{24}$/);
+      const code=a.pathname.split('/').pop();
+      assert.equal(b.searchParams.get('probe'),code);
+      await poller.processUpdate({message:{chat:{type:'private',id:chat},from:{id:chat},text:'/appdiag '+code}});
+      assert.match(requests.findLast(x=>x.method==='sendMessage').body.text,/▫️ Тестовый HTML: запрос дошёл/);
+    }
+  }
+});
 test.after(()=>{global.fetch=originalFetch});

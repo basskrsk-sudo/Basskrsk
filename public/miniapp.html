@@ -10,14 +10,29 @@
 <meta name="hm-network-map-rollout" content="20261111-social-contact-repush-r4">
 <!-- Release the native Telegram loader without waiting for any external CSS or SDK.
      Use only Telegram's injected native bridge, never third-party transport. -->
+<script data-hm-launch-probe>
+(function(){
+  try{
+    var match=window.location.search.match(/(?:^|[?&])probe=([a-f0-9]{24})(?:&|$)/);
+    if(!match)return;
+    var endpoint='/miniapp-probe/'+match[1]+'/event/';
+    window.hmLaunchProbe=function(stage){
+      try{fetch(endpoint+stage,{cache:'no-store',keepalive:true}).catch(function(){});}catch(_){}
+    };
+    window.hmLaunchProbe('main_inline');
+    document.addEventListener('DOMContentLoaded',function(){window.hmLaunchProbe('main_dom');},{once:true});
+  }catch(_){}
+})();
+</script>
 <script data-hm-native-ready>
 (function () {
   try {
     var proxy = window.TelegramWebviewProxy;
     if (proxy && typeof proxy.postEvent === 'function') {
       proxy.postEvent('web_app_ready', JSON.stringify(''));
-    }
-  } catch (_) {}
+      if(window.hmLaunchProbe)window.hmLaunchProbe('main_native_ready');
+    }else if(window.hmLaunchProbe)window.hmLaunchProbe('main_native_missing');
+  } catch (_) {if(window.hmLaunchProbe)window.hmLaunchProbe('main_native_error');}
 })();
 </script>
 <!-- Remote Telegram SDK must NOT block HTML parsing. When telegram.org hangs
@@ -32,7 +47,10 @@
 (function () {
   try {
     var telegram = window.Telegram && window.Telegram.WebApp;
-    if (telegram && typeof telegram.ready === 'function') telegram.ready();
+    if (telegram && typeof telegram.ready === 'function') {
+      telegram.ready();
+      if(window.hmLaunchProbe)window.hmLaunchProbe('main_sdk_ready');
+    }
   } catch (_) {}
 })();
 </script>
