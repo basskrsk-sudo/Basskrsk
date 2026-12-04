@@ -6,7 +6,6 @@ const path=require('node:path');
 const vm=require('node:vm');
 const root=path.join(__dirname,'..','public');
 const source=fs.readFileSync(path.join(root,'miniapp-module-loader.js'),'utf8');
-const telegramSource=fs.readFileSync(path.join(root,'telegram-20261203','miniapp-module-loader.js'),'utf8');
 function harness(manifest,moduleSource=source){
   const window={},scripts=[];
   const head={appendChild(script){scripts.push(script);script.parentNode=head;},
@@ -49,27 +48,25 @@ test('loader rejects arbitrary URLs, unknown keys and prototype names',async()=>
   for(const name of ['warehouse','network-map','__proto__','constructor','unknown'])await assert.rejects(h.loader.load(name));
   assert.equal(h.scripts.length,0);
 });
-test('both shells defer heavy role modules, keep access checks and checkout dependencies eager',()=>{
+test('MAX retains lazy role modules; Telegram restores eager November 27 modules',()=>{
   const tg=fs.readFileSync(path.join(root,'miniapp.html'),'utf8');
   const max=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
-  for(const html of [tg,max]){
-    for(const file of ['miniapp-admin-warehouse.js','miniapp-admin-product-create.js','manager-leads.js','partner-network-map.js']){
-      assert.ok(html.includes('data-src="/'+file),file);
-      assert.ok(!new RegExp('<script\\b[^>]*\\ssrc="/'+file.replaceAll('.','\\.')+'(?:[?" ])').test(html),file);
-    }
-    const prefix=html===tg?'/telegram-20261203/':'/';
-    const loaderTag='src="'+prefix+'miniapp-module-loader.js"';
-    assert.ok(html.includes(loaderTag));
-    assert.ok(html.indexOf(loaderTag)<html.indexOf('src="'+prefix+'miniapp-work.js'));
-    assert.ok(html.includes('data-hm-lazy="key-stock"')===(html===max));
-    assert.equal(/data-hm-lazy="key-stock"/.test(html),html===max);
+  for(const file of ['miniapp-admin-warehouse.js','miniapp-admin-product-create.js','manager-leads.js','partner-network-map.js']){
+    assert.ok(max.includes('data-src="/'+file),file);
+    assert.ok(!new RegExp('<script\\b[^>]*\\ssrc="/'+file.replaceAll('.','\\.')+'(?:[?" ])').test(max),file);
+    const prefix=file==='partner-network-map.js'?'/telegram-20261127/':'/';
+    assert.ok(tg.includes('src="'+prefix+file),file);
   }
+  assert.ok(max.includes('src="/miniapp-module-loader.js"'));
+  assert.ok(max.indexOf('src="/miniapp-module-loader.js"')<max.indexOf('src="/miniapp-work.js'));
+  assert.match(max,/data-hm-lazy="key-stock"/);
+  assert.match(max,/data-hm-lazy="max-rewards"/);
+  assert.match(max,/<script defer src="\/max-miniapp-identity\.js/);
   assert.match(tg,/<script src="\/miniapp-identity\.js"/);
   assert.match(tg,/<script src="\/android-payment\.js/);
   assert.match(tg,/<script src="\/miniapp-customer\.js"/);
-  assert.match(tg,/data-hm-lazy="founder"/);
-  assert.match(max,/data-hm-lazy="max-rewards"/);
-  assert.match(max,/<script defer src="\/max-miniapp-identity\.js/);
+  assert.match(tg,/<script src="\/miniapp-founder\.js"/);
+  assert.doesNotMatch(tg,/data-hm-lazy=|miniapp-module-loader\.js/);
 });
 
 test('key stock requests neither its script nor styles at startup, and waits for both on open',async()=>{
@@ -101,13 +98,3 @@ test('MAX retains lazy key stock styles; Telegram rollback omits the new stock s
   }
 });
 
-test('restored Telegram loader is independent from MAX and still lazily loads authorized modules',async()=>{
-  const h=harness({'warehouse':'/miniapp-admin-warehouse.js','key-stock':'/key-treat-stock.js'},telegramSource);
-  assert.equal(h.scripts.length,0);
-  assert.equal(h.loader.has('key-stock'),false);
-  await assert.rejects(h.loader.load('key-stock'));
-  const load=h.loader.load('warehouse');
-  h.window.HvostAdminWarehouse={open(){}};
-  h.scripts[0].onload();
-  assert.equal(await load,h.window.HvostAdminWarehouse);
-});

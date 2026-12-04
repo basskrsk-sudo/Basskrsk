@@ -6,7 +6,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 
 const code=fs.readFileSync(path.join(__dirname,'../public/miniapp-admin-product-create.js'),'utf8');
-const work=fs.readFileSync(path.join(__dirname,'../public/miniapp-work.js'),'utf8');
+const work=fs.readFileSync(path.join(__dirname,'../public/telegram-20261127/miniapp-work.js'),'utf8');
 const html=fs.readFileSync(path.join(__dirname,'../public/miniapp.html'),'utf8');
 const productRoutes=fs.readFileSync(path.join(__dirname,'routes-products.js'),'utf8');
 
@@ -127,8 +127,8 @@ test('product editor cannot open without valid administrator credentials',async(
   assert.equal(back,1);
 });
 test('Mini App integrates editor into administrator role, no duplicate stock API',()=>{
-  assert.match(html,/data-hm-lazy="product-create" data-src="\/miniapp-admin-product-create\.js"/);
-  assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/miniapp-admin-product-create\.js/);
+  assert.match(html,/<script src="\/miniapp-admin-product-create\.js"/);
+  assert.doesNotMatch(html,/data-hm-lazy="product-create"/);
   assert.match(work,/data-work-action="admin-product-create"/);
   assert.match(work,/action === 'admin-product-create' && activeRole === 'admin' && adminRegisterAuthorized\(\)/);
   assert.match(work,/HvostAdminProductCreate\.open/);

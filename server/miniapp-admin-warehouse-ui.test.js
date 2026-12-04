@@ -7,7 +7,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 
 const code=fs.readFileSync(path.join(__dirname,'../public/miniapp-admin-warehouse.js'),'utf8');
-const work=fs.readFileSync(path.join(__dirname,'../public/miniapp-work.js'),'utf8');
+const work=fs.readFileSync(path.join(__dirname,'../public/telegram-20261127/miniapp-work.js'),'utf8');
 const html=fs.readFileSync(path.join(__dirname,'../public/miniapp.html'),'utf8');
 function harness(){
   const events={},elements={},calls=[];
@@ -125,8 +125,8 @@ test('warehouse UI never opens without an authorized active-admin session',async
   assert.equal(h.calls.length,0);
 });
 test('Mini App links warehouse panel only from administrator role',()=>{
-  assert.match(html,/data-hm-lazy="warehouse" data-src="\/miniapp-admin-warehouse\.js"/);
-  assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/miniapp-admin-warehouse\.js/);
+  assert.match(html,/<script src="\/miniapp-admin-warehouse\.js"/);
+  assert.doesNotMatch(html,/data-hm-lazy="warehouse"/);
   assert.match(work,/data-work-action="admin-wh-open"/);
   assert.match(work,/activeRole === 'admin' && adminRegisterAuthorized\(\)/);
   assert.match(work,/HvostAdminWarehouse\.open/);

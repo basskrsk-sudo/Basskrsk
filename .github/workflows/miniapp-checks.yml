@@ -91,7 +91,7 @@ on:
       - public/manifest-miniapp.json
       - server/miniapp-home-screen.test.js
       - public/miniapp-work.js
-      - public/telegram-20261203/**
+      - public/telegram-20261127/**
       - server/miniapp-telegram-rollback.test.js
       - public/miniapp-module-loader.js
       - server/miniapp-module-loader.test.js
@@ -748,8 +748,9 @@ jobs:
           node --check public/miniapp-identity.js
           node --check public/miniapp-customer.js
           node --check public/miniapp-work.js
-          node --check public/telegram-20261203/miniapp-work.js
-          node --check public/telegram-20261203/miniapp-module-loader.js
+          node --check public/telegram-20261127/miniapp-work.js
+          node --check public/telegram-20261127/miniapp-network-map.js
+          node --check public/telegram-20261127/partner-network-map.js
           node --check public/miniapp-module-loader.js
           node --check server/miniapp-module-loader.test.js
           node --check server/charity-pause-ui.test.js

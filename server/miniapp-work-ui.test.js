@@ -9,7 +9,7 @@ const vm = require('node:vm');
 // Dependency-free UI regression tests. No Telegram account, DB or external
 // payments are needed: every API response is explicitly mocked per scenario.
 const maxSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'miniapp-work.js'), 'utf8');
-const telegramSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'telegram-20261203', 'miniapp-work.js'), 'utf8');
+const telegramSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'telegram-20261127', 'miniapp-work.js'), 'utf8');
 
 function createHarness(fixtures = {}, initialStorage = {}, phoneIdentity = null, extras = {}) {
   const values = { ...initialStorage };
@@ -1306,7 +1306,7 @@ test('admin optional warehouse script loads only on request, and cannot open aft
     '/api/owner/me':{owner:{id:2,full_name:'Владелец',active:1}},
     '/api/owner/dashboard':{},
   },{taiga_admin_token:'admin-token',taiga_owner_token:'owner-token'},null,
-    {HvostMiniAppModules:modules});
+    {HvostMiniAppPlatform:'max',HvostMiniAppModules:modules});
   await h.window.HvostMiniAppWork.chooseRole('admin');
   assert.deepEqual(loads,[]);
   const pending=h.click('admin-wh-open','admin');
