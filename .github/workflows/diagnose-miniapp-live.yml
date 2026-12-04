@@ -1,0 +1,52 @@
+name: Temporary production Mini App diagnosis
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/diagnose-miniapp-live.yml'
+permissions:
+  contents: read
+jobs:
+  public-http:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe public production HTML, readiness markers, asset versions and DNS
+        run: |
+          node <<'NODE'
+          const dns=require('node:dns').promises;
+          const fs=require('node:fs');
+          const crypto=require('node:crypto');
+          const origin='https://xn--80adktilqfjfx.xn--p1ai';
+          const hash=b=>crypto.createHash('sha256').update(b).digest('hex').slice(0,20);
+          const safeErr=e=>({code:e.cause?.code||e.code||e.name,message:e.message});
+          async function get(path){
+            const start=Date.now();
+            try{
+              const response=await fetch(new URL(path,origin),{redirect:'follow',cache:'no-store',signal:AbortSignal.timeout(9000),headers:{'Cache-Control':'no-cache','User-Agent':'HvostMarket read-only deployment diagnostic'}});
+              const body=Buffer.from(await response.arrayBuffer());
+              console.log(JSON.stringify({path,status:response.status,ms:Date.now()-start,bytes:body.length,type:response.headers.get('content-type'),cache:response.headers.get('cache-control'),etag:response.headers.get('etag'),sha:hash(body),host:new URL(response.url).hostname}));
+              return {body,ok:response.ok};
+            }catch(e){console.log(JSON.stringify({path,ms:Date.now()-start,error:safeErr(e)}));return null;}
+          }
+          (async()=>{
+            const dnsResult=await Promise.allSettled([dns.resolve4(new URL(origin).hostname),dns.resolve6(new URL(origin).hostname)]);
+            console.log('DNS '+JSON.stringify(dnsResult.map(r=>r.status==='fulfilled'?r.value:safeErr(r.reason))));
+            const results=await Promise.all(['/api/health','/','/miniapp.html','/miniapp.html?launch=diagnostic-20261204','/max-miniapp.html'].map(get));
+            if(results[0]?.ok){try{let h=JSON.parse(results[0].body);console.log('HEALTH '+JSON.stringify({status:h.status,checks:h.checks}));}catch{}}
+            const mini=results[2];
+            if(!mini?.ok){console.log('PRODUCTION HTML unavailable; no asset requests made');return;}
+            const html=mini.body.toString('utf8');
+            console.log('RELEASE '+JSON.stringify({nativeReady:html.includes('data-hm-native-ready'),keyStock:html.includes('data-hm-lazy="key-stock"'),loader:html.includes('miniapp-module-loader.js'),miniApp:html.includes('workPage'),queryLaunchMatches:!!results[3]?.body.equals(mini.body)}));
+            const urls=[...new Set([...html.matchAll(/<script\b[^>]*\ssrc=["']([^"']+)["']/gi),...html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["']/gi)].map(m=>m[1]).filter(x=>x.startsWith('/')&&!x.startsWith('//')))];
+            for(let i=0;i<urls.length;i+=4){
+              await Promise.all(urls.slice(i,i+4).map(async url=>{
+                const r=await get(url);
+                if(!r?.ok)return;
+                const p=new URL(url,origin);
+                const local='public'+p.pathname;
+                if(p.pathname.endsWith('.js')&&fs.existsSync(local))console.log('JS_VERSION '+JSON.stringify({path:p.pathname,matchesGit:r.body.equals(fs.readFileSync(local)),requestedVersion:p.searchParams.get('v'),actualVersion:hash(r.body)}));
+              }));
+            }
+          })().catch(e=>{console.error(safeErr(e));process.exitCode=1;});
+          NODE
