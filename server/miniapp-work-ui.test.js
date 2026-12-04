@@ -1305,7 +1305,7 @@ test('admin optional warehouse script loads only on request, and cannot open aft
     '/api/points':{points:[]},'/api/orders?limit=100':{orders:[]},
     '/api/owner/me':{owner:{id:2,full_name:'Владелец',active:1}},
     '/api/owner/dashboard':{},
-  },{taiga_admin_token:'admin-token',taiga_owner_token:'owner-token'},null,
+  },{hm_max_taiga_admin_token:'admin-token',hm_max_taiga_owner_token:'owner-token'},null,
     {HvostMiniAppPlatform:'max',HvostMiniAppModules:modules});
   await h.window.HvostMiniAppWork.chooseRole('admin');
   assert.deepEqual(loads,[]);
