@@ -1423,11 +1423,13 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
     <div id="sec-stock" style="display:none;">
       <div class="card">
         <div class="card-title">
-          <span>Остатки по точкам <span style="font-weight:400;color:var(--muted);font-size:.75rem;">обновлено только что</span></span>
+          <span>Остатки по точкам</span>
           <select id="stock-city-filter" onchange="onStockCityFilterChange('stock-city-filter')" class="pm-select" style="max-width:200px;">
             <option value="">Все города</option>
           </select>
         </div>
+        <div id="admin-key-stock"></div>
+        <details><summary class="ks-detail-toggle">Все товары — подробные остатки</summary><div class="ks-table-scroll">
         <table class="tbl">
           <thead>
             <tr id="stock-thead-row">
@@ -1437,7 +1439,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
             </tr>
           </thead>
           <tbody id="stock-tbody"></tbody>
-        </table>
+        </table></div></details>
       </div>
     </div>
 
@@ -2997,6 +2999,8 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 
 <script src="salon-photo-gallery.js?v=70"></script>
 <script src="max-connect.js?v=2"></script>
+<link rel="stylesheet" href="/key-treat-stock.css?v=1">
+<script src="/key-treat-stock.js?v=1"></script>
 <script src="admin-navigation.js?v=20261203-manager-map"></script>
 <script src="admin-point.js?v=3"></script>
 <script src="/admin-point-equipment.js?v=20261119"></script>
@@ -5478,6 +5482,9 @@ async function submitBones() {
 }
 
 function renderStock() {
+  window.HvostKeyStock.mount(document.getElementById('admin-key-stock'),
+    window.HvostKeyStock.fromAdmin(STOCK_TABLE_POINTS, adminProducts, ADMIN_CITIES_CACHE),
+    async function(){ await loadStockTablePoints(); await loadAdminProducts(); renderStock(); });
   const theadRow = document.getElementById('stock-thead-row');
   theadRow.innerHTML = '<th>Товар</th>' +
     STOCK_TABLE_POINTS.map((p) => '<th class="r">' + pointColumnLabel(p) + '</th>').join('') +

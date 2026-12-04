@@ -397,6 +397,9 @@ on:
       - server/stock-movement-batch.test.js
       - server/stock-inventory-transactions.js
       - server/stock-inventory-transactions.test.js
+      - public/key-treat-stock.js
+      - public/key-treat-stock.css
+      - server/key-treat-stock.test.js
       - server/routes-stock-movements.js
       - server/site-health.test.js
       - server/sqlite-idle-bootstrap.test.js
@@ -805,6 +808,8 @@ jobs:
         run: node --test server/stock-movement-batch.test.js
       - name: Verify atomic receipt and stock movement operations
         run: node --test server/stock-inventory-transactions.test.js
+      - name: Verify key treat stock dashboard
+        run: node --test server/key-treat-stock.test.js
       - name: Verify batched warehouse lists
         run: node --test server/warehouse-list-query.test.js
       - name: Verify batched payout reports and exact recipient balances
