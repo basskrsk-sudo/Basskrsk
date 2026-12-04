@@ -62,7 +62,7 @@ test('unknown probes cannot create state; entries are bounded',()=>{
 test('alternate Amvera probe uses the same isolated page but records independent stages',()=>{
   const p=createLaunchProbe({generate:()=>code});
   const buttons=p.issue().reply_markup.inline_keyboard;
-  assert.equal(buttons.length,3);
+  assert.equal(buttons.length,5);
   const a=new URL(buttons[0][0].web_app.url),c=new URL(buttons[2][0].web_app.url);
   assert.equal(c.origin,'https://tajga-basskrsk.msk1.amvera.tech');
   assert.equal(c.pathname,a.pathname+'/alternate');
@@ -79,4 +79,20 @@ test('alternate Amvera probe uses the same isolated page but records independent
   assert.match(p.status(code),/✅ Amvera HTML: JavaScript выполнился/);
   assert.match(p.status(code),/▫️ Тестовый HTML: JavaScript выполнился/);
   assert.equal(request(p,c.origin+a.pathname+'/event/alternate_response').statusCode,404);
+});
+
+test('independent GitHub Pages control uses identical fixed URLs for Mini App and normal navigation, without passing probe state',()=>{
+  const p=createLaunchProbe({generate:()=>code});
+  const issued=p.issue();
+  const buttons=issued.reply_markup.inline_keyboard;
+  const d=buttons[3][0],normal=buttons[4][0];
+  const target='https://basskrsk-sudo.github.io/Basskrsk/';
+  assert.equal(d.web_app.url,target);
+  assert.equal(normal.url,target);
+  assert.equal(normal.web_app,undefined);
+  assert.equal(new URL(d.web_app.url).search,'');
+  assert.equal(new URL(d.web_app.url).hash,'');
+  assert.doesNotMatch(d.web_app.url,new RegExp(code));
+  assert.match(issued.message,/D не отправляет отчёт на сервер/);
+  assert.match(p.status(code),/D проверяется по экрану/);
 });
