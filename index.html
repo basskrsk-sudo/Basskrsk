@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ХвостМаркет — независимый тест D</title>
+</head><body style="font:18px system-ui,sans-serif;padding:24px;color:#0b4b39;background:#fff">
+<h1>Тест D: HTML загружен</h1>
+<p>Хостинг: GitHub Pages (не Amvera).</p>
+<p id="state">Проверяем мост Telegram…</p>
+<p>Это независимый экран без входа, оплаты и сетевых запросов из JavaScript. Закройте окно после проверки.</p>
+<script>
+(function(){
+  var label=document.getElementById("state");
+  try{
+    var p=window.TelegramWebviewProxy;
+    if(p&&typeof p.postEvent==="function"){
+      p.postEvent("web_app_ready",JSON.stringify(""));
+      label.textContent="Сигнал готовности отправлен.";
+    }else{
+      label.textContent="Нативный мост Telegram не обнаружен.";
+    }
+  }catch(_){label.textContent="Ошибка отправки сигнала Telegram.";}
+})();
+</script></body></html>
