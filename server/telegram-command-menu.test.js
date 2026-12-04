@@ -143,6 +143,10 @@ test('linked admin can issue and inspect launch diagnostics; unknown users canno
       const c=new URL(buttons[2][0].web_app.url);
       assert.equal(c.origin,'https://tajga-basskrsk.msk1.amvera.tech');
       assert.equal(c.pathname,a.pathname+'/alternate');
+      assert.equal(buttons.length,5);
+      assert.equal(buttons[3][0].web_app.url,'https://basskrsk-sudo.github.io/Basskrsk/');
+      assert.equal(buttons[4][0].url,buttons[3][0].web_app.url);
+      assert.equal(buttons[4][0].web_app,undefined);
       await poller.processUpdate({message:{chat:{type:'private',id:chat},from:{id:chat},text:'/appdiag '+code}});
       assert.match(requests.findLast(x=>x.method==='sendMessage').body.text,/▫️ Тестовый HTML: запрос дошёл/);
     }

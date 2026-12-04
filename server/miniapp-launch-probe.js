@@ -7,6 +7,8 @@ const {randomBytes}=require('node:crypto');
 const ORIGIN=new URL('https://хвостмаркет.рф').origin;
 // Fixed HTTPS address of the existing Amvera project, for an isolated diagnostic only.
 const ALT_ORIGIN='https://tajga-basskrsk.msk1.amvera.tech';
+// Static control page on a separate provider. Never put probe codes, auth tokens or user identifiers in this URL.
+const INDEPENDENT_URL='https://basskrsk-sudo.github.io/Basskrsk/';
 const TTL=20*60*1000;
 const LIMIT=32;
 const STAGES=Object.freeze({
@@ -54,11 +56,13 @@ function createLaunchProbe({now=Date.now,generate=()=>randomBytes(12).toString('
     const main=ORIGIN+'/miniapp.html?launch='+code+'&probe='+code;
     const alternate=ALT_ORIGIN+'/miniapp-probe/'+code+'/alternate';
     return {
-      message:'🔎 Диагностика запуска на телефоне (20 минут).\n1. Откройте «Тест A», подождите 10 секунд и закройте окно.\n2. Откройте «Тест C», подождите 10 секунд и закройте окно. Сравните с A: это тот же экран через домен Amvera.\n3. При необходимости проверьте B — обычное приложение.\n4. Отправьте команду ниже, чтобы увидеть этапы, которые прошли.\n\n/appdiag '+code,
+      message:'🔎 Диагностика запуска на телефоне (20 минут).\n1. Сначала откройте D — независимый мини-экран на GitHub Pages. Подождите 10 секунд, сделайте скриншот и закройте окно.\n2. Откройте D — обычная ссылка. Сравните, загружается ли тот же экран вне режима Mini App.\n3. При необходимости повторите A (основной домен), C (Amvera) и B (обычное приложение).\n4. Для A/B/C отправьте команду ниже. D не отправляет отчёт на сервер: нужен скриншот экрана.\n\n/appdiag '+code,
       reply_markup:{inline_keyboard:[
         [{text:'A — минимальный экран',web_app:{url:minimal}}],
         [{text:'B — обычное приложение',web_app:{url:main}}],
-        [{text:'C — тест через домен Amvera',web_app:{url:alternate}}]
+        [{text:'C — тест через домен Amvera',web_app:{url:alternate}}],
+        [{text:'D — независимый Mini App (GitHub)',web_app:{url:INDEPENDENT_URL}}],
+        [{text:'D — обычная ссылка (GitHub)',url:INDEPENDENT_URL}]
       ]}
     };
   }
@@ -67,7 +71,7 @@ function createLaunchProbe({now=Date.now,generate=()=>randomBytes(12).toString('
     if(!e)return 'Диагностика не найдена или истекла. Отправьте /appdiag заново.';
     return '🔎 Диагностика запуска\n\n'+Object.keys(STAGES).map(stage=>
       (e.events.has(stage)?'✅ ':'▫️ ')+STAGES[stage]).join('\n')+
-      '\n\n▫️ — событие ещё не получено сервером. Вызов ready не гарантирует, что Telegram убрал заставку.\nПосле отката Telegram до версии 27.11 тест B фиксирует только HTTP-запрос и ответ; JavaScript/ready/DOM в B временно не отслеживаются. Тесты A и C без изменений.';
+      '\n\n▫️ — событие ещё не получено сервером. Вызов ready не гарантирует, что Telegram убрал заставку.\nПосле отката Telegram до версии 27.11 тест B фиксирует только HTTP-запрос и ответ; JavaScript/ready/DOM в B временно не отслеживаются. Тесты A и C без изменений. D проверяется по экрану: его события не поступают в этот отчёт.';
   }
   function html(code,alternate=false){
     const endpoint=JSON.stringify('/miniapp-probe/'+code+'/event/');
