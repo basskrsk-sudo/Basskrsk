@@ -69,7 +69,7 @@ test('Mini App declares founder modules without eager network requests',()=>{
  assert.match(html,/data-hm-lazy="founder" data-src="\/miniapp-founder\.js"/);
  assert.match(html,/data-hm-lazy="founder-admin" data-src="\/miniapp-founder-admin\.js"/);
  assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/miniapp-founder(?:-admin)?\.js/);
- assert.ok(html.indexOf('src="/miniapp-module-loader.js"')<html.indexOf('src="/miniapp-work.js'));
+ assert.ok(html.indexOf('src="/telegram-20261203/miniapp-module-loader.js"')>0&&html.indexOf('src="/telegram-20261203/miniapp-module-loader.js"')<html.indexOf('src="/telegram-20261203/miniapp-work.js'));
 });
 
 test('founder Mini App shows verified personal expenses with private document action',()=>{

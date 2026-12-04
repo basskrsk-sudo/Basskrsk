@@ -10,7 +10,7 @@ const source=fs.readFileSync(path.join(__dirname,'../public/miniapp-promos.js'),
 const policySource=fs.readFileSync(path.join(__dirname,'../public/first-purchase-promo-display.js'),'utf8');
 const html=fs.readFileSync(path.join(__dirname,'../public/miniapp.html'),'utf8');
 const css=fs.readFileSync(path.join(__dirname,'../public/miniapp-work.css'),'utf8');
-const work=fs.readFileSync(path.join(__dirname,'../public/miniapp-work.js'),'utf8');
+const work=fs.readFileSync(path.join(__dirname,'../public/telegram-20261203/miniapp-work.js'),'utf8');
 const personalPartner={
   id:53,point_id:'bark-lay',active:1,partner_code:'GR-053',
   first_purchase_promo_code:'HV20-G-053',
@@ -148,7 +148,7 @@ test('denied WebView clipboard offers user-visible manual copying fallback',asyn
 
 test('promo script is loaded before role dashboards and resets on account switch',()=>{
   assert.ok(html.indexOf('/miniapp-promos.js')>0);
-  assert.ok(html.indexOf('/miniapp-promos.js')<html.indexOf('/miniapp-work.js'));
+  assert.ok(html.indexOf('/miniapp-promos.js')<html.indexOf('/telegram-20261203/miniapp-work.js'));
   assert.match(css,/\.work-promo-value/);
   assert.match(work,/function groomerPromoSection/);
   assert.match(work,/groomerPromoSection\(partner\)/);

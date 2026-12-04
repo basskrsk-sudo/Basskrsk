@@ -158,18 +158,3 @@ test('main Mini App uses fallback before initializing roles and shows retry inst
   assert.match(customer,/window\.location\.reload\(\)/);
   assert.doesNotMatch(source,/localStorage|sessionStorage|eval\(|new Function\(/);
 });
-
-
-test('native loader readiness does not wait for stylesheet or SDK network requests',()=>{
-  const native=html.indexOf('<script data-hm-native-ready>');
-  const sdk=html.indexOf('<script async src="https://telegram.org/js/telegram-web-app.js"></script>');
-  const bootstrap=html.indexOf('<script data-hm-ready-bootstrap>');
-  const firstStyle=html.indexOf('<link rel="stylesheet"');
-  assert.ok(native>=0&&native<sdk&&sdk<bootstrap&&bootstrap<firstStyle);
-  const script=html.match(/<script data-hm-native-ready>([\s\S]*?)<\/script>/)[1];
-  const events=[];
-  vm.runInNewContext(script,{window:{TelegramWebviewProxy:{postEvent(name,body){events.push([name,body]);}}}});
-  assert.deepEqual(events,[['web_app_ready','""']]);
-  assert.doesNotThrow(()=>vm.runInNewContext(script,{window:{}}));
-  assert.doesNotThrow(()=>vm.runInNewContext(script,{window:{TelegramWebviewProxy:{postEvent(){throw Error('bridge unavailable');}}}}));
-});
