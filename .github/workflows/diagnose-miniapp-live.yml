@@ -52,7 +52,7 @@ jobs:
           NODE
 
   webkit-comparison:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -62,7 +62,9 @@ jobs:
           "$RUNNER_TEMP/hm-browser/node_modules/.bin/playwright" install --with-deps webkit
       - name: Compare old and current startup in mobile WebKit
         run: |
-          mkdir -p "$RUNNER_TEMP/hm-old" "$RUNNER_TEMP/hm-before-stock"
+          mkdir -p "$RUNNER_TEMP/hm-known-working" "$RUNNER_TEMP/hm-old" "$RUNNER_TEMP/hm-before-stock"
+          git fetch --no-tags --depth=1 origin 5e9f64648f700630de00be888f4164ab2cafeed0
+          git archive FETCH_HEAD public | tar -x -C "$RUNNER_TEMP/hm-known-working"
           git fetch --no-tags --depth=1 origin a1ecb765339cad1d14333977ff7504ddeb89f936
           git archive FETCH_HEAD public | tar -x -C "$RUNNER_TEMP/hm-old"
           git fetch --no-tags --depth=1 origin 1c3a81ffffb12fdd5e0a74bbf16c9a33e5ab7716
@@ -71,6 +73,7 @@ jobs:
           const {webkit,devices}=require(process.env.RUNNER_TEMP+'/hm-browser/node_modules/playwright');
           const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
           const roots={
+            nov4Reference:process.env.RUNNER_TEMP+'/hm-known-working/public',
             nov27:process.env.RUNNER_TEMP+'/hm-old/public',
             dec3:process.env.RUNNER_TEMP+'/hm-before-stock/public',
             current:path.resolve('public')
