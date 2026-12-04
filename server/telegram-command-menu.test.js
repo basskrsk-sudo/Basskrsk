@@ -140,6 +140,9 @@ test('linked admin can issue and inspect launch diagnostics; unknown users canno
       assert.match(a.pathname,/^\/miniapp-probe\/[a-f0-9]{24}$/);
       const code=a.pathname.split('/').pop();
       assert.equal(b.searchParams.get('probe'),code);
+      const c=new URL(buttons[2][0].web_app.url);
+      assert.equal(c.origin,'https://tajga-basskrsk.msk1.amvera.tech');
+      assert.equal(c.pathname,a.pathname+'/alternate');
       await poller.processUpdate({message:{chat:{type:'private',id:chat},from:{id:chat},text:'/appdiag '+code}});
       assert.match(requests.findLast(x=>x.method==='sendMessage').body.text,/▫️ Тестовый HTML: запрос дошёл/);
     }

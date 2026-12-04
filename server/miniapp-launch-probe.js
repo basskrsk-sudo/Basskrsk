@@ -5,6 +5,8 @@
 // can be used. The HTTP endpoints disclose no stored status.
 const {randomBytes}=require('node:crypto');
 const ORIGIN=new URL('https://хвостмаркет.рф').origin;
+// Fixed HTTPS address of the existing Amvera project, for an isolated diagnostic only.
+const ALT_ORIGIN='https://tajga-basskrsk.msk1.amvera.tech';
 const TTL=20*60*1000;
 const LIMIT=32;
 const STAGES=Object.freeze({
@@ -22,9 +24,15 @@ const STAGES=Object.freeze({
   main_native_missing:'Основной HTML: нативного моста нет',
   main_native_error:'Основной HTML: ошибка нативного моста',
   main_sdk_ready:'Основной HTML: SDK ready вызван',
-  main_dom:'Основной HTML: DOM загружен'
+  main_dom:'Основной HTML: DOM загружен',
+  alternate_request:'Amvera HTML: запрос дошёл',
+  alternate_response:'Amvera HTML: сервер отправил ответ',
+  alternate_inline:'Amvera HTML: JavaScript выполнился',
+  alternate_native_ready:'Amvera HTML: нативный ready вызван',
+  alternate_native_missing:'Amvera HTML: нативного моста нет',
+  alternate_native_error:'Amvera HTML: ошибка нативного моста'
 });
-const CLIENT_STAGES=new Set(['minimal_inline','minimal_native_ready','minimal_native_missing','minimal_native_error','main_inline','main_native_ready','main_native_missing','main_native_error','main_sdk_ready','main_dom']);
+const CLIENT_STAGES=new Set(['minimal_inline','minimal_native_ready','minimal_native_missing','minimal_native_error','main_inline','main_native_ready','main_native_missing','main_native_error','main_sdk_ready','main_dom','alternate_inline','alternate_native_ready','alternate_native_missing','alternate_native_error']);
 function createLaunchProbe({now=Date.now,generate=()=>randomBytes(12).toString('hex')}={}){
   const entries=new Map();
   function prune(){
@@ -44,11 +52,13 @@ function createLaunchProbe({now=Date.now,generate=()=>randomBytes(12).toString('
     entries.set(code,{expires:now()+TTL,events:new Set()});
     const minimal=ORIGIN+'/miniapp-probe/'+code;
     const main=ORIGIN+'/miniapp.html?launch='+code+'&probe='+code;
+    const alternate=ALT_ORIGIN+'/miniapp-probe/'+code+'/alternate';
     return {
-      message:'🔎 Диагностика запуска на телефоне (20 минут).\n1. Откройте «Тест A», подождите 10 секунд и закройте окно.\n2. Откройте «Тест B», подождите 10 секунд и закройте окно.\n3. Отправьте команду ниже, чтобы увидеть этапы, которые прошли.\n\n/appdiag '+code,
+      message:'🔎 Диагностика запуска на телефоне (20 минут).\n1. Откройте «Тест A», подождите 10 секунд и закройте окно.\n2. Откройте «Тест C», подождите 10 секунд и закройте окно. Сравните с A: это тот же экран через домен Amvera.\n3. При необходимости проверьте B — обычное приложение.\n4. Отправьте команду ниже, чтобы увидеть этапы, которые прошли.\n\n/appdiag '+code,
       reply_markup:{inline_keyboard:[
         [{text:'A — минимальный экран',web_app:{url:minimal}}],
-        [{text:'B — обычное приложение',web_app:{url:main}}]
+        [{text:'B — обычное приложение',web_app:{url:main}}],
+        [{text:'C — тест через домен Amvera',web_app:{url:alternate}}]
       ]}
     };
   }
@@ -59,40 +69,44 @@ function createLaunchProbe({now=Date.now,generate=()=>randomBytes(12).toString('
       (e.events.has(stage)?'✅ ':'▫️ ')+STAGES[stage]).join('\n')+
       '\n\n▫️ — событие ещё не получено сервером. Вызов ready не гарантирует, что Telegram убрал заставку.';
   }
-  function html(code){
+  function html(code,alternate=false){
     const endpoint=JSON.stringify('/miniapp-probe/'+code+'/event/');
+    const prefix=alternate?'alternate':'minimal';
+    const title=alternate?'Тест C (Amvera)':'Тест A';
     return '<!doctype html><html lang="ru"><head><meta charset="utf-8">'+
       '<meta name="viewport" content="width=device-width,initial-scale=1">'+
       '<title>ХвостМаркет — тест запуска</title></head>'+
       '<body style="font:18px system-ui,sans-serif;padding:24px;color:#0b4b39;background:#fff">'+
-      '<h1>Тест A: HTML загружен</h1><p id="state">Проверяем мост Telegram…</p>'+
-      '<p>Закройте окно и откройте тест B из сообщения бота.</p><script>'+
-      '(function(){var base='+endpoint+';function mark(s){try{fetch(base+s,{cache:"no-store",keepalive:true}).catch(function(){});}catch(_){};}'+
-      'mark("minimal_inline");var label=document.getElementById("state");try{var p=window.TelegramWebviewProxy;'+
-      'if(p&&typeof p.postEvent==="function"){p.postEvent("web_app_ready",JSON.stringify(""));mark("minimal_native_ready");label.textContent="Сигнал готовности отправлен.";}'+
-      'else{mark("minimal_native_missing");label.textContent="Нативный мост Telegram не обнаружен.";}}'+
-      'catch(_){mark("minimal_native_error");label.textContent="Ошибка отправки сигнала Telegram.";}})();'+
+      '<h1>'+title+': HTML загружен</h1><p id="state">Проверяем мост Telegram…</p>'+
+      '<p>Закройте окно и вернитесь к сообщению бота с диагностикой.</p><script>'+
+      '(function(){var base='+endpoint+',prefix='+JSON.stringify(prefix)+';function mark(s){try{fetch(base+prefix+"_"+s,{cache:"no-store",keepalive:true}).catch(function(){});}catch(_){};}'+
+      'mark("inline");var label=document.getElementById("state");try{var p=window.TelegramWebviewProxy;'+
+      'if(p&&typeof p.postEvent==="function"){p.postEvent("web_app_ready",JSON.stringify(""));mark("native_ready");label.textContent="Сигнал готовности отправлен.";}'+
+      'else{mark("native_missing");label.textContent="Нативный мост Telegram не обнаружен.";}}'+
+      'catch(_){mark("native_error");label.textContent="Ошибка отправки сигнала Telegram.";}})();'+
       '</script></body></html>';
   }
   function handleHttp(req,res,url){
     if(!url.pathname.startsWith('/miniapp-probe/'))return false;
-    const route=url.pathname.match(/^\/miniapp-probe\/([a-f0-9]{24})(?:\/event\/([a-z_]+))?$/);
+    const route=url.pathname.match(/^\/miniapp-probe\/([a-f0-9]{24})(?:\/(alternate)|\/event\/([a-z_]+))?$/);
     const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
-    if(!route||!['GET','HEAD'].includes(req.method)||!lookup(route[1])||(route[2]&&!CLIENT_STAGES.has(route[2]))){
+    if(!route||!['GET','HEAD'].includes(req.method)||!lookup(route[1])||(route[3]&&!CLIENT_STAGES.has(route[3]))){
       res.writeHead(404,headers);res.end();return true;
     }
     const code=route[1];
-    if(route[2]){
-      if(req.method==='GET')mark(code,route[2]);
+    if(route[3]){
+      if(req.method==='GET')mark(code,route[3]);
       res.writeHead(204,headers);res.end();return true;
     }
+    const alternate=route[2]==='alternate';
+    const prefix=alternate?'alternate':'minimal';
     if(req.method==='GET'){
-      mark(code,'minimal_request');
-      res.once('finish',()=>mark(code,'minimal_response'));
+      mark(code,prefix+'_request');
+      res.once('finish',()=>mark(code,prefix+'_response'));
     }
     res.writeHead(200,{...headers,'Content-Type':'text/html; charset=utf-8',
       'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"});
-    res.end(req.method==='GET'?html(code):undefined);return true;
+    res.end(req.method==='GET'?html(code,alternate):undefined);return true;
   }
   function observeMain(req,res,url){
     if(req.method!=='GET'||url.pathname!=='/miniapp.html')return;
