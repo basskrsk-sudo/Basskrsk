@@ -8,7 +8,8 @@ const vm = require('node:vm');
 
 // Dependency-free UI regression tests. No Telegram account, DB or external
 // payments are needed: every API response is explicitly mocked per scenario.
-const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'miniapp-work.js'), 'utf8');
+const maxSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'miniapp-work.js'), 'utf8');
+const telegramSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'telegram-20261203', 'miniapp-work.js'), 'utf8');
 
 function createHarness(fixtures = {}, initialStorage = {}, phoneIdentity = null, extras = {}) {
   const values = { ...initialStorage };
@@ -53,7 +54,7 @@ function createHarness(fixtures = {}, initialStorage = {}, phoneIdentity = null,
   const window = { location: { assign(url) { navigation.push(url); } },
     HvostMiniAppIdentity: postCheck, ...extras };
   const context = vm.createContext({ document, window, localStorage, sessionStorage, fetch });
-  vm.runInContext(source, context, { filename: 'miniapp-work.js', timeout: 3000 });
+  vm.runInContext(extras.HvostMiniAppPlatform==='max'?maxSource:telegramSource, context, { filename: 'miniapp-work.js', timeout: 3000 });
   return {
     root, document, elements, events, values, calls, navigation, window,
     submit(id) { return events.submit({ target: { id }, preventDefault() {} }); },
@@ -1322,11 +1323,11 @@ test('admin optional warehouse script loads only on request, and cannot open aft
 });
 
 
-test('key treat stock is lazy, role scoped and refreshable in Telegram and MAX',async()=>{
+test('key treat stock is lazy, role scoped and refreshable in MAX',async()=>{
   const api=require('../public/key-treat-stock');
   const key=api.KEYS[0];
   const catalog=[{variant_id:1,slug:key.slug,name:key.name,weight:key.weight}];
-  for(const platform of ['telegram','max']){
+  for(const platform of ['max']){
     for(const role of ['manager','admin']){
       const mounts=[],loads=[];
       const fixtures={
@@ -1389,4 +1390,20 @@ test('groomer cannot open key stock network panel',async()=>{
   const count=h.calls.length;
   await h.click('key-stock-open');
   assert.equal(h.calls.length,count);
+});
+
+test('restored Telegram staff dashboards do not expose the new key stock module',async()=>{
+  for(const role of ['manager','admin']){
+    const h=createHarness({
+      '/api/managers/me':{manager:{id:5,active:1,full_name:'Manager',current_points:[]}},
+      '/api/managers/me/orders?days=30&limit=200':{orders:[]},
+      '/api/managers/me/compensation?days=30':{},
+      '/api/managers/me/stock':{key_catalog:[],points:[]},
+      '/api/admin/me':{admin:{id:1,active:1,role:'admin',full_name:'Admin'}},
+      '/api/points':{points:[]},
+      '/api/orders?limit=100':{orders:[]}
+    },{['taiga_'+role+'_token']:'telegram-old-session'});
+    await h.window.HvostMiniAppWork.chooseRole(role);
+    assert.doesNotMatch(h.root.innerHTML,/data-work-action="key-stock-open"/);
+  }
 });
