@@ -526,19 +526,33 @@ function registerManagerRoutes(router) {
   router.get('/api/managers/me/stock', (req, res, ctx) => {
     const payload = requireAuth(['manager'])(req, res, ctx);
     if (!payload) return;
-    const points = db.prepare('SELECT id, name, icon, first_purchase_promo_code FROM points WHERE manager_id = ? ORDER BY name').all(payload.id);
-    const result = points.map((point) => {
-      const rows = db.prepare(`
-        SELECT s.variant_id, s.qty, v.weight, p.name AS product_name
-        FROM stock s
-        JOIN product_variants v ON v.id = s.variant_id
-        JOIN products p ON p.id = v.product_id
-        WHERE s.point_id = ?
-        ORDER BY p.name, v.sort_order
-      `).all(point.id);
-      return { point_id: point.id, point_name: point.name, point_icon: point.icon, first_purchase_promo_code: point.first_purchase_promo_code, items: rows };
-    });
-    sendJson(res, 200, { points: result });
+    const points = db.prepare('SELECT id, name, icon, first_purchase_promo_code, active, is_hub FROM points WHERE manager_id = ? ORDER BY name').all(payload.id);
+    // Fixed number of reads even when a manager has many points.
+    const rows = db.prepare(`
+      SELECT s.point_id, s.variant_id, s.qty, v.weight, p.name AS product_name
+      FROM stock s
+      JOIN points pt ON pt.id = s.point_id
+      JOIN product_variants v ON v.id = s.variant_id
+      JOIN products p ON p.id = v.product_id
+      WHERE pt.manager_id = ?
+      ORDER BY p.name, v.sort_order
+    `).all(payload.id);
+    const byPoint = new Map(points.map(point => [point.id, []]));
+    for (const row of rows) {
+      const { point_id, ...item } = row;
+      byPoint.get(point_id)?.push(item);
+    }
+    const keyCatalog = db.prepare(`
+      SELECT v.id AS variant_id, v.weight, p.slug, p.name
+      FROM product_variants v JOIN products p ON p.id = v.product_id
+      WHERE p.category = 'treats' AND p.active = 1 AND p.archived_at IS NULL AND v.active = 1
+    `).all();
+    const result = points.map(point => ({
+      point_id: point.id, point_name: point.name, point_icon: point.icon,
+      first_purchase_promo_code: point.first_purchase_promo_code, active: point.active, is_hub: point.is_hub,
+      items: byPoint.get(point.id)
+    }));
+    sendJson(res, 200, { points: result, key_catalog: keyCatalog });
   });
   // GET /api/managers/me/partners — партнёры на ВСЕХ точках менеджера, с
   // реальными результатами продаж за период. Показывает менеджеру, кто

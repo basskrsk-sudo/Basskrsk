@@ -920,6 +920,8 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 <script src="salon-photo-gallery.js?v=70"></script>
 <script src="manager-leads.js?v=2"></script>
 <script src="manager-network-map.js?v=1"></script>
+<link rel="stylesheet" href="/key-treat-stock.css?v=1">
+<script src="/key-treat-stock.js?v=1"></script>
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
 <script>
 // ── DATA ─────────────────────────────────────────────────────────────
@@ -2150,6 +2152,7 @@ async function renderStockSection() {
   let data;
   try {
     const res = await authFetch('/api/managers/me/stock');
+    if (!res.ok) throw new Error('Stock request failed');
     data = await res.json();
   } catch (e) {
     container.innerHTML = '<div class="card"><p style="color:#9B2335;">Не удалось загрузить остатки.</p></div>';
@@ -2157,8 +2160,8 @@ async function renderStockSection() {
   }
   const points = data.points || [];
   if (points.length === 0) {
-    container.innerHTML = '<div class="card"><p style="color:var(--muted);">У вас пока нет своих точек — сначала добавьте точку в разделе «Привлечение точек».</p></div>' +
-      renderManagerPartnerPayoutHistory((payoutData && payoutData.payouts) || []);
+    container.innerHTML = '<div id="manager-key-stock"></div>';
+    window.HvostKeyStock.mount(document.getElementById('manager-key-stock'), window.HvostKeyStock.fromManager(data), renderStockSection);
     return;
   }
   const promoListHtml = '<div class="card" style="margin-bottom:1rem;">' +
@@ -2172,24 +2175,25 @@ async function renderStockSection() {
         '<button type="button" class="copy-btn" data-promo="' + escapeManagerPayoutCell(code) + '" onclick="copyPartnerPromoCode(this.dataset.promo,this)"' +
         (!code ? ' disabled' : '') + '>' + escapeManagerPayoutCell(code || '—') + '</button></div>';
     }).join('') + '</div></div>';
-  container.innerHTML = promoListHtml + points.map(function(pt) {
+  container.innerHTML = '<div id="manager-key-stock"></div><details><summary class="ks-detail-toggle">Все товары и промокоды точек</summary>' + promoListHtml + points.map(function(pt) {
     const outCount = pt.items.filter(function(i) { return i.qty === 0; }).length;
     const rows = pt.items.map(function(i) {
       const color = i.qty === 0 ? '#9B2335' : i.qty <= 3 ? '#7A4A00' : 'var(--text)';
       const badge = i.qty === 0 ? '<span class="pill pill-red" style="margin-left:.5rem;">✕ Нет</span>'
         : i.qty <= 3 ? '<span class="pill pill-amber" style="margin-left:.5rem;">⚠ Мало</span>' : '';
       return '<tr>' +
-        '<td>' + i.product_name + ' (' + i.weight + ')' + badge + '</td>' +
+        '<td>' + escapeManagerPayoutCell(i.product_name) + ' (' + escapeManagerPayoutCell(i.weight) + ')' + badge + '</td>' +
         '<td class="r" style="font-weight:600;color:' + color + ';">' + i.qty + ' шт.</td>' +
         '</tr>';
     }).join('');
     return '<div class="card" style="margin-bottom:1rem;">' +
-      '<div class="card-title">' + (pt.point_icon || '📍') + ' ' + pt.point_name +
+      '<div class="card-title">' + escapeManagerPayoutCell(pt.point_icon || '📍') + ' ' + escapeManagerPayoutCell(pt.point_name) +
         (outCount > 0 ? ' <span style="font-size:.78rem;font-weight:400;color:#9B2335;">— ' + outCount + ' позиций закончилось</span>' : '') +
       '</div>' +
       '<table class="tbl"><tbody>' + rows + '</tbody></table>' +
       '</div>';
-  }).join('');
+  }).join('') + '</details>';
+  window.HvostKeyStock.mount(document.getElementById('manager-key-stock'), window.HvostKeyStock.fromManager(data), renderStockSection);
 }
 
 // ── ПАРТНЁРЫ НА ТОЧКАХ ───────────────────────────────────────────────
