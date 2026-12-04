@@ -1320,3 +1320,73 @@ test('admin optional warehouse script loads only on request, and cannot open aft
   assert.equal(opened,1);
   assert.deepEqual(loads,['warehouse']);
 });
+
+
+test('key treat stock is lazy, role scoped and refreshable in Telegram and MAX',async()=>{
+  const api=require('../public/key-treat-stock');
+  const key=api.KEYS[0];
+  const catalog=[{variant_id:1,slug:key.slug,name:key.name,weight:key.weight}];
+  for(const platform of ['telegram','max']){
+    for(const role of ['manager','admin']){
+      const mounts=[],loads=[];
+      const fixtures={
+        '/api/managers/me':{manager:{id:5,active:1,full_name:'Manager',current_points:[]}},
+        '/api/managers/me/orders?days=30&limit=200':{orders:[]},
+        '/api/managers/me/compensation?days=30':{},
+        '/api/managers/me/stock':{key_catalog:catalog,points:[
+          {point_id:'mine',point_name:'Моя точка',active:1,items:[{variant_id:1,qty:2}]},
+          {point_id:'off',point_name:'Старая точка',active:0,items:[]}
+        ]},
+        '/api/admin/me':{admin:{id:1,active:1,role:'admin',full_name:'Admin'}},
+        '/api/points':{points:[{id:'mine',name:'Моя точка',city_id:'krsk',active:1},{id:'other',name:'Другая точка',city_id:'krsk',active:1}]},
+        '/api/orders?limit=100':{orders:[]},
+        '/api/products':{products:[{active:true,category:'treats',slug:key.slug,name:key.name,variants:[{id:1,active:true,weight:key.weight,stock:{mine:2,other:0}}]}]},
+        '/api/cities':{cities:[{id:'krsk',name:'Красноярск'}]}
+      };
+      const token='session-'+platform+'-'+role;
+      const keyName=(platform==='max'?'hm_max_':'')+'taiga_'+role+'_token';
+      let h;
+      const mod={...api,mount(node,summary,refresh){mounts.push({node,summary,refresh});}};
+      h=createHarness(fixtures,{[keyName]:token},null,{
+        HvostMiniAppPlatform:platform,
+        HvostMiniAppModules:{has(){return false;},async load(name){loads.push(name);h.window.HvostKeyStock=mod;return mod;}}
+      });
+      await h.window.HvostMiniAppWork.chooseRole(role);
+      assert.match(h.root.innerHTML,/data-work-action="key-stock-open"/);
+      assert.equal(loads.length,0);
+      assert.equal(h.calls.some(c=>c.url==='/api/products'),false);
+      const before=h.calls.length;
+      await h.click('key-stock-open');
+      assert.deepEqual(loads,['key-stock']);
+      assert.equal(mounts.length,1);
+      const requests=h.calls.slice(before);
+      assert.deepEqual(requests.map(c=>c.url),role==='manager'?['/api/managers/me/stock']:['/api/points','/api/products','/api/cities']);
+      for(const call of requests)assert.equal(call.opts.headers.Authorization,'Bearer '+token);
+      const summary=mounts[0].summary;
+      assert.equal(summary.rows.length,role==='manager'?1:2);
+      assert.equal(summary.rows.find(r=>r.id==='mine').cells[0].need,3);
+      if(role==='admin')assert.equal(summary.rows[0].id,'other');
+      await mounts[0].refresh();
+      assert.equal(mounts.length,2);
+      await h.click('key-stock-back');
+      assert.match(h.root.innerHTML,/data-work-action="key-stock-open"/);
+      const backCount=h.calls.length;
+      await mounts[0].refresh();
+      assert.equal(h.calls.length,backCount,'detached panel cannot make requests after navigating back');
+    }
+  }
+});
+
+test('groomer cannot open key stock network panel',async()=>{
+  const h=createHarness({
+    '/api/partners/me':{partner:{id:1,active:1,full_name:'Groomer'}},
+    '/api/partners/me/orders?days=30':{orders:[]},
+    '/api/partners/me/payouts?limit=10':{payouts:[]},
+    '/api/partners/me/stock':{stock:[]}
+  },{taiga_partner_token:'groomer-session'});
+  await h.window.HvostMiniAppWork.chooseRole('partner');
+  assert.doesNotMatch(h.root.innerHTML,/data-work-action="key-stock-open"/);
+  const count=h.calls.length;
+  await h.click('key-stock-open');
+  assert.equal(h.calls.length,count);
+});
