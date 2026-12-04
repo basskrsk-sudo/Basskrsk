@@ -50,3 +50,91 @@ jobs:
             }
           })().catch(e=>{console.error(safeErr(e));process.exitCode=1;});
           NODE
+
+  webkit-comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install isolated WebKit test browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/hm-browser" --no-audit --no-fund playwright@1.51.1
+          "$RUNNER_TEMP/hm-browser/node_modules/.bin/playwright" install --with-deps webkit
+      - name: Compare old and current startup in mobile WebKit
+        run: |
+          mkdir -p "$RUNNER_TEMP/hm-old" "$RUNNER_TEMP/hm-before-stock"
+          git fetch --no-tags --depth=1 origin a1ecb765339cad1d14333977ff7504ddeb89f936
+          git archive FETCH_HEAD public | tar -x -C "$RUNNER_TEMP/hm-old"
+          git fetch --no-tags --depth=1 origin 1c3a81ffffb12fdd5e0a74bbf16c9a33e5ab7716
+          git archive FETCH_HEAD public | tar -x -C "$RUNNER_TEMP/hm-before-stock"
+          node <<'NODE'
+          const {webkit,devices}=require(process.env.RUNNER_TEMP+'/hm-browser/node_modules/playwright');
+          const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
+          const roots={
+            nov27:process.env.RUNNER_TEMP+'/hm-old/public',
+            dec3:process.env.RUNNER_TEMP+'/hm-before-stock/public',
+            current:path.resolve('public')
+          };
+          const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.webp':'image/webp','.png':'image/png','.svg':'image/svg+xml','.woff2':'font/woff2'};
+          function serve(root){
+            return new Promise(resolve=>{
+              const server=http.createServer((req,res)=>{
+                const url=new URL(req.url,'http://127.0.0.1');
+                if(url.pathname.startsWith('/api/')){
+                  const data=url.pathname==='/api/products'?{products:[]}:url.pathname==='/api/points'?{points:[]}:url.pathname==='/api/cities'?{cities:[]}:{ok:false,error:'Synthetic browser test: no Telegram session'};
+                  res.writeHead(Array.isArray(data.points)||Array.isArray(data.products)||Array.isArray(data.cities)?200:401,{'Content-Type':'application/json'});return res.end(JSON.stringify(data));
+                }
+                const file=path.resolve(root,'.'+url.pathname);
+                if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);return res.end('Not found');}
+                res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream'});fs.createReadStream(file).pipe(res);
+              });
+              server.listen(0,'127.0.0.1',()=>resolve({server,origin:'http://127.0.0.1:'+server.address().port}));
+            });
+          }
+          async function check(browser,label,origin,{mock=false,blockSDK=false,delayCSS=false}={}){
+            const ctx=await browser.newContext({...devices['iPhone 13'],ignoreHTTPSErrors:false});
+            const page=await ctx.newPage(),errors=[],failed=[],bad=[];
+            if(mock)await page.addInitScript(()=>{
+              window.__hmNativeEvents=[];
+              window.TelegramWebviewProxy={postEvent(type){window.__hmNativeEvents.push({type,ms:performance.now()});}};
+            });
+            page.on('pageerror',e=>errors.push(String(e.message).slice(0,200)));
+            page.on('requestfailed',r=>failed.push({path:new URL(r.url()).pathname,error:r.failure()?.errorText}));
+            page.on('response',r=>{if(r.status()>=400)bad.push({path:new URL(r.url()).pathname,status:r.status()});});
+            await page.route('**/*',async route=>{
+              const req=route.request(),u=new URL(req.url());
+              if(!['GET','HEAD'].includes(req.method()))return route.fulfill({status:200,contentType:'application/json',body:'{}'});
+              if(blockSDK&&u.hostname==='telegram.org')return route.abort();
+              if(delayCSS&&u.pathname.endsWith('.css'))await new Promise(r=>setTimeout(r,2200));
+              return route.continue();
+            });
+            const launch=mock?'#tgWebAppVersion=8.0&tgWebAppPlatform=ios&tgWebAppThemeParams=%7B%7D':'';
+            try{
+              const response=await page.goto(origin+'/miniapp.html'+launch,{waitUntil:'domcontentloaded',timeout:30000});
+              await page.waitForTimeout(1000);
+              const state=await page.evaluate(()=>({
+                readyState:document.readyState,
+                nativeReady:(window.__hmNativeEvents||[]).filter(x=>x.type==='web_app_ready'),
+                sdk:!!window.Telegram?.WebApp,context:!!window.HvostTelegramContext,
+                loader:!!window.HvostMiniAppModules,work:!!window.HvostMiniAppWork,
+                navigation:!!document.querySelector('#navigation'),
+                products:document.querySelector('#products')?.innerText?.slice(0,100),
+                bodyVisible:!!document.body&&document.body.getBoundingClientRect().height>0
+              }));
+              console.log('WEBKIT '+JSON.stringify({label,status:response?.status(),...state,errors,failed,bad}));
+            }catch(e){console.log('WEBKIT '+JSON.stringify({label,error:e.message.slice(0,300),errors,failed,bad}));}
+            await ctx.close();
+          }
+          (async()=>{
+            const browser=await webkit.launch({headless:true});
+            try{
+              for(const [label,root] of Object.entries(roots)){
+                const {server,origin}=await serve(root);
+                try{await check(browser,label+'-blocked-sdk',origin,{mock:true,blockSDK:true,delayCSS:true});}
+                finally{await new Promise(r=>server.close(r));}
+              }
+              await check(browser,'production-iphone-browser','https://xn--80adktilqfjfx.xn--p1ai');
+              await check(browser,'production-iphone-mock-bridge','https://xn--80adktilqfjfx.xn--p1ai',{mock:true,blockSDK:true});
+            }finally{await browser.close();}
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          NODE
