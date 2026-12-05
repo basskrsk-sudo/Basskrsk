@@ -1,104 +1,325 @@
 #!/usr/bin/env node
 "use strict";
-// Independent static emergency payment pages for Yandex API Gateway.
-// No changes to Amvera, the production server, or normal checkout.
-// Run: node scripts/build-emergency-payment.cjs --self-test
-// Run: node scripts/build-emergency-payment.cjs /private/invoices.json > /private/gateway.json
-// Input: [{"pointId":"pt-1","pointName":"Salon","productId":"sku-1","productName":"Product","invoiceUrl":"https://yookassa.ru/REPLACE-WITH-REAL-INVOICE"}]
-// The example URL is NOT payable. Obtain each distinct reusable, free-amount
-// invoice from the actual YooKassa merchant dashboard; verify issuer, shop,
-// product, receipt settings, amount and settlement before publishing.
-// Never commit the live invoice mapping or generated specification to this
-// public repository. Keep them outside it. No credentials are needed here.
-// Use the JSON as the API Gateway specification. Attach pay subdomain using
-// CNAME and Certificate Manager. Free tier is not a hard spending cap.
-// Existing QR codes target /p/{pointId}/{productId} on the MAIN domain:
-// deploy a separate emergency QR per stand (/point/{pointId});
-// do not claim automatic failover. Do not change the main DNS for this pilot.
-// Verify live checkout with a real controlled payment, receipt, refund and
-// reconciliation before releasing QR codes. Free amount supports one item;
-// use a distinct invoice per point/product to preserve reconciliation.
-// Record successful emergency sales manually and reconcile rewards/stock.
-// A successful invoice must never be treated as a normal website order twice.
-// Sources: https://yookassa.ru/docs/support/merchant/invoices-to-clients/invoicing
-// https://yandex.cloud/ru/docs/api-gateway/concepts/extensions/dummy
-// https://yandex.cloud/ru/docs/api-gateway/pricing
-// https://yandex.cloud/ru/docs/api-gateway/concepts/limits
-function buildGateway(rows) {
-  if (!Array.isArray(rows) || !rows.length) throw Error("Provide non-empty invoice records");
-  const esc = v => String(v).replace(/[&<>"'{}]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','{':'&#123;','}':'&#125;'}[c]));
-  const id = v => { if(typeof v !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(v)) throw Error("Invalid QR identifier"); return v; };
-  const label = v => { if(typeof v !== "string" || !v.trim() || v.length > 200) throw Error("Invalid display name"); return esc(v.trim()); };
-  const invoice = v => {
-    if(typeof v !== "string" || v.length > 2048 || !/^https:\/\/(?:[a-z0-9-]+\.)*yookassa\.ru\/[^\s\\#{}"'<>]+$/.test(v) || /[\u0000-\u001f\u007f]/.test(v)) throw Error("Use a specific HTTPS YooKassa invoice URL");
-    return v;
-  };
-  const page = (heading, body) => '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>ХвостМаркет — резервная оплата</title></head><body style="font:18px system-ui,sans-serif;max-width:560px;margin:32px auto;padding:0 20px;color:#18392c;background:#fafbf8"><h1>ХвостМаркет</h1><h2>'+heading+'</h2>'+body+'<p>Если платёж уже прошёл, повторно не оплачивайте. Сохраните чек и покажите его сотруднику салона.</p><p><a href="/">Все точки</a></p></body></html>';
-  const op = (html,code=200) => ({get:{responses:{[String(code)]:{description:"Static emergency payment page",content:{"text/html":{schema:{type:"string"}}}}},"x-yc-apigateway-integration":{type:"dummy",http_code:code,http_headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"},"content":{"*":html}}}});
-  const paths=Object.create(null), groups=new Map(), seenInvoices=new Set();
-  for(const row of rows) {
-    if (!row || typeof row !== "object") throw Error("Invalid record");
-    const p=id(row.pointId), q=id(row.productId), pn=label(row.pointName), qn=label(row.productName), link=invoice(row.invoiceUrl);
-    const route="/p/"+p+"/"+q;
-    if(paths[route]) throw Error("Duplicate point/product QR: "+route);
-    if(seenInvoices.has(link)) throw Error("Each point/product needs a distinct invoice URL");
-    seenInvoices.add(link);
-    if(!groups.has(p)) groups.set(p,{name:pn,items:[]});
-    const group=groups.get(p);
-    if(group.name!==pn) throw Error("Conflicting point names: "+p);
-    group.items.push('<li><a href="'+route+'">'+qn+'</a></li>');
-    paths[route]=op(page(qn,'<p>Точка: <strong>'+pn+'</strong></p><p>Резервная оплата одного товара. Сверьте название и цену на упаковке. На странице ЮKassa введите стоимость этого товара.</p><p><a rel="noreferrer" style="display:block;text-align:center;padding:16px;background:#1c3a2f;color:white;border-radius:10px;text-decoration:none" href="'+esc(link)+'">Перейти к оплате в ЮKassa</a></p><p>Скидки и бонусы основного сайта здесь не рассчитываются. Если необходима скидка, обратитесь к сотруднику до оплаты.</p><p><a href="/point/'+p+'">Другой товар этой точки</a></p>'));
-  }
-  for(const [p,g] of groups) paths["/point/"+p]=op(page(g.name,'<p>Выберите товар. Оплачивайте товары по одному.</p><ul>'+g.items.join("")+'</ul>'));
-  paths["/"]=op(page("Резервная оплата",'<p>Выберите салон:</p><ul>'+Array.from(groups,([p,g])=>'<li><a href="/point/'+p+'">'+g.name+'</a></li>').join("")+'</ul>'));
-  paths["/{unknown+}"]=op(page("Страница не найдена","<p>Не удалось определить точку или товар. Выберите точку из списка либо обратитесь к сотруднику.</p>"),404);
-  paths["/{unknown+}"].get.parameters=[{name:"unknown",in:"path",required:true,schema:{type:"string"}}];
-  const spec={openapi:"3.0.0",info:{title:"HvostMarket Emergency Payment",version:"1.0.0"},paths};
-  // Conservative UTF-8 upper bound; official maximum specification size 3.5 MB.
-  if(JSON.stringify(spec,null,2).length * 3 > 3500000) throw Error("Conservative API Gateway specification size limit exceeded");
-  return spec;
+/*
+HVOSTMARKET: emergency checkout v2 (Yandex Cloud Functions, Node.js 22).
+Supersedes static reusable invoice generator. No production server changes.
+DEPLOYMENT (pilot only):
+  1. node scripts/build-emergency-payment.cjs --self-test
+  2. In a PRIVATE local folder, run --snapshot > catalog.json while main site is up.
+     Review points/variants, packaging prices, and VAT/receipt settings. Refresh
+     at every assortment/price change and at least every 14 days. No stock promise.
+  3. Copy this script as index.js beside catalog.json, zip both files.
+     Create PRIVATE Node.js 22 function, entrypoint index.handler, 256 MB,
+     timeout 20s, no provisioned instances. Keep secrets in function environment
+     (or Lockbox if its separate tariff is accepted), never in this public repo.
+     Set YOOKASSA_SHOP_ID, YOOKASSA_SECRET_KEY, EMERGENCY_SIGNING_KEY
+     (32+ random bytes encoded hex), EMERGENCY_BASE_URL=https://pay.хвостмаркет.рф
+     (or pilot gateway HTTPS URL), EMERGENCY_EXPECT_TEST=1 for TEST shop,
+     EMERGENCY_ENABLED=1 only for deliberate testing. Use 0 for disabled.
+     No paid VPC/NAT/storage or separate server required. Test egress to API.
+  4. --gateway FUNCTION_ID INVOKER_SERVICE_ACCOUNT_ID > gateway.json
+     Create API Gateway from spec; service account must have functions.functionInvoker
+     on the private function. Attach only pay subdomain using CNAME and TLS certificate.
+     No main-domain DNS modification. Do not expose function publicly.
+     Free quotas are not a hard cost cap; review billing/abuse controls before launch.
+  5. Real controlled payment + receipt + refund + retry + QR + status tests.
+     Only then use live store with EMERGENCY_EXPECT_TEST=0 and live credentials.
+     Confirm receipt VAT=1, commodity/full_payment matches current store
+     and applicable requirements. Check merchant settings/receipt delivery.
+     The main store's webhook may respond 404 for these payments; source and
+     emergency_order are deliberately separate from order_code. Do not switch
+     or overwrite existing webhook configuration. Reconcile independently.
+     Manual emergency QR /point/{pointId} on each stand; automatic failover
+     for old QR codes is NOT implemented. /p/{pointId}/{productId} preselects
+     product (variant must be checked). No discount, loyalty, stock reservation
+     or automatic partner attribution; record physical pickup before handing out goods.
+  6. After outage, disable new payments (EMERGENCY_ENABLED=0); leave status
+     route working. --export START_ISO END_ISO uses merchant credentials in
+     environment and lists paid emergency payments without customer PII.
+     Verify refunds, receipts, and use payment_id as unique reconciliation key.
+     No automatic stock deduction/reward accrual/import in this pilot.
+     Retain old signing key through all in-flight payment checks.
+Sources: https://yandex.cloud/ru/docs/api-gateway/concepts/extensions/cloud-functions
+ https://yandex.cloud/ru/docs/functions/pricing
+ https://yookassa.ru/developers/payment-acceptance/getting-started/payment-process
+*/
+function fail(message) { throw new Error(message); }
+
+function money(value) {
+  const s=String(value).trim().replace(",",".");
+  if(!/^\d{1,5}(?:\.\d{1,2})?$/.test(s)) fail("Введите корректную сумму.");
+  const parts=s.split(".");
+  return Number(parts[0])*100+Number((parts[1]||"").padEnd(2,"0"));
 }
-function selfTest(){
-  const a={pointId:"pt-1",pointName:"Салон & <test>",productId:"sku_1",productName:"Лакомство {name}",invoiceUrl:"https://yookassa.ru/test-invoice-a"};
-  const b={...a,pointId:"pt-2",pointName:"Другой салон",invoiceUrl:"https://yookassa.ru/test-invoice-b"};
-  let n=0;
-  const check=(v)=>{if(!v)throw Error("Self-test failed: "+(n+1));n++;};
-  const rejects=(fn)=>{try{fn();}catch(e){return true;}return false;};
-  const s=buildGateway([a,b]);
-  const integration=path=>s.paths[path].get["x-yc-apigateway-integration"];
-  const html=integration("/p/pt-1/sku_1").content["*"];
-  check(s.openapi==="3.0.0");check(Object.keys(s.paths).length===6);
-  check(html.includes("https://yookassa.ru/test-invoice-a")&&!html.includes("test-invoice-b"));
-  check(html.includes("&lt;test&gt;")&&!html.includes("<test>"));
-  check(!html.includes("{name}")&&html.includes("&#123;name&#125;"));
-  check(integration("/point/pt-1").content["*"].includes("/p/pt-1/sku_1")&&!integration("/point/pt-1").content["*"].includes("/p/pt-2/sku_1"));
-  check(integration("/").content["*"].includes("/point/pt-2"));
-  check(integration("/{unknown+}").http_code===404);
-  check(!integration("/{unknown+}").content["*"].includes("test-invoice"));
-  check(rejects(()=>buildGateway([])));
-  check(rejects(()=>buildGateway([a,a])));
-  check(rejects(()=>buildGateway([a,{...b,invoiceUrl:a.invoiceUrl}])));
-  check(rejects(()=>buildGateway([{...a,invoiceUrl:"https://yookassa.ru.evil.example/pay"}])));
-  check(rejects(()=>buildGateway([{...a,invoiceUrl:"http://yookassa.ru/pay"}])));
-  check(rejects(()=>buildGateway([{...a,invoiceUrl:"https://user@yookassa.ru/pay"}])));
-  check(rejects(()=>buildGateway([{...a,pointId:"../admin"}])));
-  check(rejects(()=>buildGateway([{...a,productName:""}])));
-  check(rejects(()=>buildGateway([a,{...b,pointId:a.pointId,productId:"sku2"}])));
-  check(JSON.parse(JSON.stringify(s)).paths["/"].get["x-yc-apigateway-integration"].type==="dummy");
-  check(rejects(()=>buildGateway([{...a,invoiceUrl:"https://yookassa.ru/\\evil.example"}])));
-  check(rejects(()=>buildGateway([{...a,invoiceUrl:"https://yookassa.ru/abc\u0000def"}])));
-  check(buildGateway([{...a,invoiceUrl:"https://yookassa.ru/invoice?id=abc&foo=2"}]).paths["/p/pt-1/sku_1"].get["x-yc-apigateway-integration"].content["*"].includes("id=abc&amp;foo=2"));
+
+function rub(cents){return (cents/100).toFixed(2);}
+
+function makeSnapshot(points,products,createdAt){
+  const validId=s=>/^[A-Za-z0-9_-]{1,80}$/.test(s);
+  const title=s=>typeof s==="string"&&s.trim().length>0&&s.length<=128;
+  if(!Array.isArray(points)||!Array.isArray(products)||!Number.isFinite(Date.parse(createdAt))) fail("Invalid catalog response");
+  const pp=points.filter(p=>p.active!==false&&p.active!==0&&!p.is_hub).map(p=>({id:String(p.id),name:String(p.name||"").trim(),address:String(p.addr||"").slice(0,200)}));
+  const vv=[];
+  for(const p of products){
+    if(p.active===false||p.active===0||p.archived_at)continue;
+    for(const v of p.variants||[]){
+      if(v.active===false||v.active===0)continue;
+      const name=[p.name,v.weight].filter(Boolean).join(" ").trim();
+      if(!Number.isSafeInteger(v.price)||v.price<=0||v.price>20000||!title(name))fail("Invalid price or receipt name");
+      vv.push({id:String(v.id),productId:String(p.id),name,price:v.price*100});
+    }
+  }
+  if(!pp.length||!vv.length||pp.length>10000||vv.length>1000||pp.some(p=>!validId(p.id)||!title(p.name))||vv.some(v=>!validId(v.id)||!validId(v.productId))||new Set(pp.map(p=>p.id)).size!==pp.length||new Set(vv.map(v=>v.id)).size!==vv.length)fail("Invalid or duplicate catalog IDs");
+  return {createdAt,points:pp,variants:vv};
+}
+
+function priceCart(catalog,pointId,lines,amount,email){
+  const point=catalog.points.find(p=>p.id===pointId);
+  if(!point)fail("Выберите действующую точку.");
+  if(!Array.isArray(lines)||lines.length<1||lines.length>5)fail("Выберите от одного до пяти разных товаров.");
+  const items=[],seen=new Set();
+  for(const line of lines){
+    const v=catalog.variants.find(x=>x.id===line.id);
+    const qty=Number(line.qty);
+    if(!v||!Number.isSafeInteger(qty)||qty<1||qty>20||seen.has(v.id))fail("Проверьте товары и количество. Один товар выбирайте только один раз.");
+    seen.add(v.id);items.push({...v,qty});
+  }
+  const total=items.reduce((sum,v)=>sum+v.price*v.qty,0);
+  if(total<100||total>2000000)fail("Сумма вне разрешённого диапазона: 1–20 000 ₽.");
+  if(money(amount)!==total)fail("Сумма не совпадает с резервным каталогом. Проверьте цену и количество; при расхождении обратитесь к сотруднику.");
+  if(typeof email!=="string"||email.length>254||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email))fail("Укажите email для кассового чека.");
+  return {point,items,total,email};
+}
+
+function paymentPayload(cart,code,returnUrl,version){
+  const encoded=cart.items.map(v=>[v.id,v.qty,v.price]);
+  const items=JSON.stringify(encoded);
+  if(items.length>512)fail("Слишком много данных о товарах.");
+  return {amount:{value:rub(cart.total),currency:"RUB"},capture:true,description:("Резерв ХвостМаркет "+code+" "+cart.point.name).slice(0,128),
+    confirmation:{type:"redirect",return_url:returnUrl,enforce:true},
+    metadata:{source:"hvostmarket_emergency_v2",emergency_order:code,point_id:cart.point.id,items,catalog_version:version},
+    receipt:{customer:{email:cart.email},items:cart.items.map(v=>({description:v.name,quantity:String(v.qty)+".000",amount:{value:rub(v.price),currency:"RUB"},vat_code:1,payment_subject:"commodity",payment_mode:"full_payment"}))}};
+}
+
+function isMatchingPayment(p,code,cents,test){
+  return !!p&&p.metadata?.source==="hvostmarket_emergency_v2"&&p.metadata.emergency_order===code&&p.amount?.currency==="RUB"&&p.amount.value===rub(cents)&&p.test===test;
+}
+
+function coreTests(){
+  let n=0;const check=x=>{if(!x)throw Error("Test "+(n+1)+" failed");n++;};
+  const rejects=f=>{try{f();return false;}catch{return true;}};
+  const c=makeSnapshot([{id:"a",name:"Салон",active:1},{id:"b",name:"Склад",is_hub:1}],[{id:1,name:"Лёгкое",variants:[{id:10,weight:"50 г",price:250,active:1},{id:11,weight:"30 г",price:100,active:0}]},{id:2,name:"Сердце",variants:[{id:20,weight:"50 г",price:360}]}],"2026-12-05T00:00:00Z");
+  const l=[{id:"10",qty:"2"},{id:"20",qty:"1"}],email="buyer@example.com";
+  const cart=priceCart(c,"a",l,"860",email);
+  const p=paymentPayload(cart,"EM-abc","https://example.com/return","v1");
+  check(c.points.length===1);check(c.variants.length===2);check(cart.total===86000);
+  check(money("250,50")===25050);check(rub(25050)==="250.50");
+  check(p.amount.value==="860.00");check(p.receipt.items.length===2);
+  check(p.receipt.items[0].quantity==="2.000"&&p.receipt.items[0].amount.value==="250.00");
+  check(p.receipt.items[0].description==="Лёгкое 50 г");
+  check(p.receipt.items[0].vat_code===1&&p.receipt.items[0].payment_subject==="commodity");
+  check(p.metadata.point_id==="a");check(JSON.parse(p.metadata.items)[1][0]==="20");
+  check(!JSON.stringify(p.metadata).includes(email));
+  check(rejects(()=>priceCart(c,"a",l,"1",email)));
+  check(rejects(()=>priceCart(c,"b",l,"860",email)));
+  check(rejects(()=>priceCart(c,"a",[{id:"11",qty:1}],"100",email)));
+  check(rejects(()=>priceCart(c,"a",[{id:"10",qty:0}],"0",email)));
+  check(rejects(()=>priceCart(c,"a",[{id:"10",qty:1},{id:"10",qty:1}],"500",email)));
+  check(rejects(()=>priceCart(c,"a",l,"860","bad")));
+  check(rejects(()=>priceCart(c,"a",[],"0",email)));
+  check(rejects(()=>money("1e3")));check(rejects(()=>money("-1")));
+  check(isMatchingPayment({...p,test:true},"EM-abc",86000,true));
+  check(!isMatchingPayment({...p,test:true},"EM-abc",86000,false));
+  check(!isMatchingPayment({...p,test:true},"EM-other",86000,true));
+  check(!isMatchingPayment({...p,test:true},"EM-abc",1,true));
   return n;
 }
-module.exports={buildGateway,selfTest};
-if(require.main===module){
-  try{
-    if(process.argv[2]==="--self-test"){console.log("Passed "+selfTest()+" checks");}
-    else{
-      if(process.argv.length!==3)throw Error("Usage: node scripts/build-emergency-payment.cjs /private/invoices.json");
-      const fs=require("node:fs");
-      const records=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
-      process.stdout.write(JSON.stringify(buildGateway(records),null,2)+"\n");
-    }
-  }catch(error){console.error(error.message);process.exitCode=1;}
+
+const crypto=require("node:crypto");
+const fs=require("node:fs");
+const API="https://api.yookassa.ru/v3";
+const SOURCE="hvostmarket_emergency_v2";
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const hidden=(name,value)=>'<input type="hidden" name="'+esc(name)+'" value="'+esc(value)+'">';
+const html=(title,body)=>'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>ХвостМаркет — '+esc(title)+'</title><style>body{font:16px system-ui;max-width:560px;margin:24px auto;padding:0 16px;color:#18392c;background:#fafbf8}label{display:block;margin:12px 0 4px}select,input,button{box-sizing:border-box;font:inherit;width:100%;padding:12px;border:1px solid #80968b;border-radius:8px;background:white}button{background:#1c3a2f;color:white;margin-top:16px}fieldset{border:1px solid #cbd8cf;border-radius:10px;margin:12px 0}a{color:#1c3a2f}small{display:block;margin:12px 0}</style></head><body><h1>ХвостМаркет</h1><h2>'+esc(title)+'</h2>'+body+'</body></html>';
+const respond=(statusCode,body,extra={})=>({statusCode,isBase64Encoded:false,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, private","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",...extra},body});
+function config(env=process.env){
+  const origin=new URL(env.EMERGENCY_BASE_URL||"");
+  if(origin.protocol!=="https:"||origin.username||origin.password||origin.pathname!=="/"||origin.search||origin.hash||!env.YOOKASSA_SHOP_ID||!env.YOOKASSA_SECRET_KEY||!/^[0-9a-f]{64,}$/i.test(env.EMERGENCY_SIGNING_KEY||"")||!["0","1"].includes(env.EMERGENCY_EXPECT_TEST))fail("Incomplete deployment configuration");
+  return {origin:origin.origin,key:env.EMERGENCY_SIGNING_KEY,shop:env.YOOKASSA_SHOP_ID,secret:env.YOOKASSA_SECRET_KEY,test:env.EMERGENCY_EXPECT_TEST==="1",enabled:env.EMERGENCY_ENABLED==="1"};
 }
+function sign(c,obj){
+  const data=Buffer.from(JSON.stringify(obj)).toString("base64url");
+  return data+"."+crypto.createHmac("sha256",c.key).update(data).digest("base64url");
+}
+function verify(c,token,kind,maxAge){
+  if(typeof token!=="string"||token.length>2048||!/^[\w-]+\.[\w-]{43}$/.test(token))fail("Некорректная сессия оплаты.");
+  const [data,mac]=token.split(".");
+  const expected=crypto.createHmac("sha256",c.key).update(data).digest();
+  const actual=Buffer.from(mac,"base64url");
+  if(actual.length!==expected.length||!crypto.timingSafeEqual(actual,expected))fail("Некорректная сессия оплаты.");
+  const obj=JSON.parse(Buffer.from(data,"base64url").toString("utf8"));
+  if(obj.kind!==kind||!Number.isSafeInteger(obj.iat)||Date.now()-obj.iat>maxAge||obj.iat>Date.now()+60000||!/^[a-f0-9]{32}$/.test(obj.nonce||""))fail("Сессия истекла. Если оплата начата, не платите повторно; обратитесь к сотруднику.");
+  return obj;
+}
+function catalogVersion(cat){return crypto.createHash("sha256").update(JSON.stringify(cat)).digest("hex").slice(0,24);}
+function currentCatalog(){
+  const cat=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"catalog.json"),"utf8"));
+  const age=Date.now()-Date.parse(cat.createdAt);
+  if(!Number.isFinite(age)||age< -60000||age>14*86400000||!Array.isArray(cat.points)||!cat.points.length||!Array.isArray(cat.variants)||!cat.variants.length)fail("Резервный каталог требует обновления. Обратитесь к сотруднику.");
+  return cat;
+}
+const cookieName=n=>"ep_"+n;
+const codeFor=n=>"EM-"+n;
+function header(event,name){
+  return Object.entries(event.headers||{}).find(([k])=>k.toLowerCase()===name.toLowerCase())?.[1]||"";
+}
+function cookie(event,name){
+  for(const pair of header(event,"cookie").split(";")){
+    const i=pair.indexOf("=");
+    if(i>0&&pair.slice(0,i).trim()===name)return pair.slice(i+1).trim();
+  }
+  return "";
+}
+async function provider(c,path,body,key){
+  const h={Authorization:"Basic "+Buffer.from(c.shop+":"+c.secret).toString("base64"),Accept:"application/json"};
+  if(body){h["Content-Type"]="application/json";h["Idempotence-Key"]=key;}
+  const res=await fetch(API+path,{method:body?"POST":"GET",headers:h,body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(8000),redirect:"error"});
+  const data=await res.json();
+  if(!res.ok)fail("Provider HTTP "+res.status);
+  return data;
+}
+function confirmationUrl(p){
+  const u=new URL(p.confirmation?.confirmation_url||"");
+  if(u.protocol!=="https:"||u.username||u.password||u.port||!["yoomoney.ru","yookassa.ru"].some(h=>u.hostname===h||u.hostname.endsWith("."+h)))fail("Invalid confirmation URL");
+  return u.href;
+}
+function form(cat,c,point,product){
+  const a=sign(c,{kind:"attempt",nonce:crypto.randomBytes(16).toString("hex"),iat:Date.now(),version:catalogVersion(cat)});
+  const points='<option value="">Выберите салон</option>'+cat.points.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===point?" selected":"")+'>'+esc(p.name+(p.address?" — "+p.address:""))+'</option>').join("");
+  const pick=cat.variants.filter(v=>v.productId===product);
+  const rows=Array.from({length:5},(_,i)=>'<fieldset><legend>Товар '+(i+1)+(i?" (необязательно)":"")+'</legend><select name="item" aria-label="Товар '+(i+1)+'"><option value="">Выберите товар</option>'+cat.variants.map(v=>'<option value="'+esc(v.id)+'"'+(i===0&&pick.length===1&&v.id===pick[0].id?" selected":"")+'>'+esc(v.name+" — "+rub(v.price)+" ₽")+'</option>').join("")+'</select><label>Количество</label><input name="qty" type="number" min="1" max="20" value="1" required></fieldset>').join("");
+  return html("Резервная оплата", (c.test?"<p><strong>ТЕСТОВЫЙ МАГАЗИН — не оплачивайте реальные покупки.</strong></p>":"")+'<p>Используйте только при недоступности основной оплаты. Если уже начали платёж на основном сайте, сначала уточните его статус.</p><form method="post" action="/pay">'+hidden("a",a)+'<label>Салон</label><select required name="point">'+points+'</select>'+rows+'<label>Общая сумма с упаковок, ₽</label><input name="amount" inputmode="decimal" required maxlength="8"><label>Email для кассового чека</label><input name="email" type="email" maxlength="254" required autocomplete="email"><small>Сумма сверяется с резервным каталогом. Скидки, бонусы и остатки не рассчитываются; уточните наличие у сотрудника.</small><button>Перейти к оплате через ЮKassa</button></form>');
+}
+function retryPage(params,code,message){
+  return html("Проверка оплаты",'<p>'+esc(message)+'</p><p>Номер: '+esc(code)+'</p><p>Не создавайте новый заказ и не меняйте параметры, пока не проверен предыдущий.</p><form method="post" action="/pay">'+Array.from(params,([k,v])=>hidden(k,v)).join("")+'<button>Повторить запрос того же платежа</button></form>');
+}
+function checkPage(title,msg,code,url){
+  return html(title,'<p>'+esc(msg)+'</p><p>Номер: '+esc(code)+'</p>'+(url?'<p><a href="'+esc(url)+'">Проверить статус ещё раз</a></p>':""));
+}
+async function handler(event){
+  let c;
+  try{c=config();}catch{return respond(503,html("Оплата недоступна","<p>Резервная система ещё не настроена.</p>"));}
+  const method=event.httpMethod||event.requestContext?.http?.method;
+  const path=event.path||event.rawPath||"/";
+  if(method==="GET"&&path==="/return"){
+    let a,ref;
+    try{
+      const token=event.queryStringParameters?.a;
+      a=verify(c,token,"attempt",2*86400000);
+      ref=verify(c,cookie(event,cookieName(a.nonce)),"payment",2*86400000);
+      if(ref.nonce!==a.nonce||!/^[a-zA-Z0-9-]{10,100}$/.test(ref.id)||!Number.isSafeInteger(ref.total))fail("Mismatch");
+      const code=codeFor(a.nonce),url="/return?a="+encodeURIComponent(token);
+      const p=await provider(c,"/payments/"+encodeURIComponent(ref.id));
+      if(p.id!==ref.id||!isMatchingPayment(p,code,ref.total,c.test))fail("Mismatch");
+      if(p.status==="succeeded"&&p.paid===true)return respond(200,checkPage(c.test?"Тестовый платёж подтверждён":"Оплата подтверждена","Сумма "+rub(ref.total)+" ₽. Покажите подтверждение сотруднику. Не платите повторно.",code));
+      if(p.status==="canceled")return respond(200,checkPage("Платёж отменён","ЮKassa подтвердила отмену. Обратитесь к сотруднику перед новой оплатой.",code));
+      return respond(200,checkPage("Платёж проверяется","Оплата пока не подтверждена. Не платите повторно.",code,url));
+    }catch{
+      return respond(503,checkPage("Статус не подтверждён","Не оплачивайте повторно. Проверьте чек, банк и номер заказа у сотрудника.",a?codeFor(a.nonce):"не определён",a?"/return?a="+encodeURIComponent(event.queryStringParameters.a):null));
+    }
+  }
+  if(!c.enabled)return respond(503,html("Резервная оплата выключена","<p>Обратитесь к сотруднику салона.</p>"));
+  if(method==="GET"){
+    try{
+      const cat=currentCatalog();
+      const parts=path.split("/").filter(Boolean).map(decodeURIComponent);
+      let point="",product="";
+      if(parts.length===2&&parts[0]==="point")point=parts[1];
+      else if(parts.length===3&&parts[0]==="p"){point=parts[1];product=parts[2];}
+      else if(parts.length) return respond(404,html("Страница не найдена",'<p><a href="/">Выбрать точку и товар</a></p>'));
+      if(point&&!cat.points.some(p=>p.id===point))return respond(404,html("Точка не найдена",'<p><a href="/">Выбрать точку вручную</a></p>'));
+      if(product&&!cat.variants.some(v=>v.productId===product))return respond(404,html("Товар не найден",'<p><a href="/">Выбрать товар вручную</a></p>'));
+      return respond(200,form(cat,c,point,product));
+    }catch{return respond(503,html("Каталог недоступен","<p>Обратитесь к сотруднику; не оплачивайте товар через неизвестные ссылки.</p>"));}
+  }
+  if(method!=="POST"||path!=="/pay")return respond(405,html("Метод не поддерживается",""));
+  let params,a,payload,cart;
+  try{
+    if(header(event,"origin")!==c.origin||!header(event,"content-type").toLowerCase().startsWith("application/x-www-form-urlencoded"))fail("Недопустимый запрос.");
+    const body=event.isBase64Encoded?Buffer.from(event.body||"","base64").toString("utf8"):event.body||"";
+    if(typeof body!=="string"||Buffer.byteLength(body)>8192)fail("Слишком большой запрос.");
+    params=new URLSearchParams(body);
+    const allowed=new Set(["a","point","item","qty","amount","email"]);
+    for(const k of params.keys())if(!allowed.has(k))fail("Некорректные данные.");
+    for(const k of ["a","point","amount","email"])if(params.getAll(k).length!==1)fail("Некорректные данные.");
+    a=verify(c,params.get("a"),"attempt",20*60000);
+    const cat=currentCatalog();
+    if(a.version!==catalogVersion(cat))fail("Каталог изменился. Если платёж начат, обратитесь к сотруднику.");
+    const ids=params.getAll("item"),qty=params.getAll("qty");
+    if(ids.length!==qty.length||ids.length>5)fail("Некорректный список.");
+    cart=priceCart(cat,params.get("point"),ids.map((id,i)=>({id,qty:qty[i]})).filter(v=>v.id),params.get("amount"),params.get("email").trim());
+    payload=paymentPayload(cart,codeFor(a.nonce),c.origin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
+  }catch(e){return respond(400,html("Проверьте данные",'<p>'+esc(e.message)+'</p><p>Если ранее нажимали оплату, уточните её статус у сотрудника. Не платите повторно.</p>'));}
+  const code=codeFor(a.nonce);
+  try{
+    // SAME nonce -> SAME provider idempotence key. Never generate a new key on retry.
+    const p=await provider(c,"/payments",payload,crypto.createHash("sha256").update("emergency-v2:"+a.nonce).digest("hex"));
+    if(!/^[a-zA-Z0-9-]{10,100}$/.test(p.id||"")||!isMatchingPayment(p,code,cart.total,c.test))fail("Provider mismatch");
+    const ref=sign(c,{kind:"payment",nonce:a.nonce,iat:Date.now(),id:p.id,total:cart.total});
+    const location=p.status==="pending"?confirmationUrl(p):"/return?a="+encodeURIComponent(params.get("a"));
+    return respond(303,"",{"Location":location,"Set-Cookie":cookieName(a.nonce)+"="+ref+"; Path=/return; Secure; HttpOnly; SameSite=Lax; Max-Age=172800"});
+  }catch{
+    // Do not leak provider response or customer email in logs. A timeout is uncertain.
+    return respond(503,retryPage(params,code,"Не удалось получить ответ ЮKassa. Возможно, платёж уже создан."));
+  }
+}
+function gateway(functionId,serviceAccount){
+  if(!/^[a-z0-9]{10,40}$/.test(functionId||"")||!/^[a-z0-9]{10,40}$/.test(serviceAccount||""))fail("Provide real cloud resource IDs");
+  const paths={};
+  for(const [path,method,parameters] of [["/","get",[]],["/point/{point}","get",["point"]],["/p/{point}/{product}","get",["point","product"]],["/pay","post",[]],["/return","get",[]]]){
+    paths[path]={[method]:{parameters:parameters.map(name=>({name,in:"path",required:true,schema:{type:"string"}})),responses:{"200":{description:"Response"},"303":{description:"Redirect"},"400":{description:"Invalid request"},"503":{description:"Unavailable"}},"x-yc-apigateway-integration":{type:"cloud_functions",function_id:functionId,service_account_id:serviceAccount,payload_format_version:"1.0"}}};
+  }
+  return {openapi:"3.0.0",info:{title:"HvostMarket Emergency Checkout v2",version:"2.0.0"},paths};
+}
+async function exportPayments(c,start,end){
+  if(!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end))||Date.parse(start)>=Date.parse(end))fail("Specify valid START_ISO END_ISO");
+  const q=new URLSearchParams({"created_at.gte":new Date(start).toISOString(),"created_at.lt":new Date(end).toISOString(),status:"succeeded",limit:"100"});
+  const rows=[],seen=new Set();
+  do{
+    const page=await provider(c,"/payments?"+q.toString());
+    if(!Array.isArray(page.items))fail("Unexpected payment list");
+    for(const p of page.items)if(p.paid===true&&p.test===c.test&&p.metadata?.source===SOURCE&&!seen.has(p.id)){
+      seen.add(p.id);
+      rows.push({payment_id:p.id,order:p.metadata.emergency_order,created_at:p.created_at,point_id:p.metadata.point_id,items:JSON.parse(p.metadata.items),amount:p.amount,refunded_amount:p.refunded_amount||null,receipt_registration:p.receipt_registration||null,catalog_version:p.metadata.catalog_version});
+    }
+    if(!page.next_cursor)break;
+    if(q.get("cursor")===page.next_cursor)fail("Repeated cursor");
+    q.set("cursor",page.next_cursor);
+  }while(true);
+  return rows;
+}
+async function cli(){
+  if(process.argv[2]==="--self-test"){
+    const assert=require("node:assert/strict");const c={key:"a".repeat(64),origin:"https://example.com"};
+    const token=sign(c,{kind:"attempt",nonce:"b".repeat(32),iat:Date.now()});
+    assert.equal(verify(c,token,"attempt",1000).nonce,"b".repeat(32));
+    assert.throws(()=>verify(c,token.slice(0,-4)+"AAAA","attempt",1000));
+    assert.throws(()=>verify(c,token,"payment",1000));
+    assert.equal(Object.keys(gateway("a".repeat(20),"b".repeat(20)).paths).length,5);
+    assert.throws(()=>confirmationUrl({confirmation:{confirmation_url:"https://yookassa.ru.evil.example/pay"}}));
+    assert.equal(confirmationUrl({confirmation:{confirmation_url:"https://yoomoney.ru/checkout/pay"}}),"https://yoomoney.ru/checkout/pay");
+    console.log("Passed "+(coreTests()+6)+" checks");return;
+  }
+  let out;
+  if(process.argv[2]==="--snapshot"){
+    const get=async path=>{const r=await fetch("https://хвостмаркет.рф"+path,{signal:AbortSignal.timeout(10000),redirect:"error"});if(!r.ok)fail("Site HTTP "+r.status);return r.json();};
+    const [p,v]=await Promise.all([get("/api/points"),get("/api/products")]);
+    out=makeSnapshot(p.points,v.products,new Date().toISOString());
+  }else if(process.argv[2]==="--gateway")out=gateway(process.argv[3],process.argv[4]);
+  else if(process.argv[2]==="--export")out=await exportPayments(config(),process.argv[3],process.argv[4]);
+  else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
+  process.stdout.write(JSON.stringify(out,null,2)+"\n");
+}
+module.exports={handler,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway};
+if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});
