@@ -1,0 +1,97 @@
+name: Emergency checkout isolated tests
+on:
+  pull_request:
+    paths:
+      - scripts/build-emergency-payment.cjs
+      - .github/workflows/emergency-checkout.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax and self-tests
+        run: |
+          node --check scripts/build-emergency-payment.cjs
+          node scripts/build-emergency-payment.cjs --self-test
+      - name: Mock end-to-end payment without real credentials or network
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(),'emergency-test-'));
+          fs.copyFileSync('scripts/build-emergency-payment.cjs',path.join(dir,'index.cjs'));
+          const m = require(path.join(dir,'index.cjs'));
+          const origin = 'https://example.com';
+          Object.assign(process.env,{EMERGENCY_BASE_URL:origin,EMERGENCY_ENABLED:'1',EMERGENCY_EXPECT_TEST:'1',EMERGENCY_SIGNING_KEY:'a'.repeat(64),YOOKASSA_SHOP_ID:'fake',YOOKASSA_SECRET_KEY:'fake'});
+          fs.writeFileSync(path.join(dir,'catalog.json'),JSON.stringify(m.makeSnapshot([{id:'salon',name:'Salon',active:1}],[{id:1,name:'Treat',variants:[{id:10,weight:'50g',price:250}]}],new Date().toISOString())));
+          const payments = new Map();
+          let calls=0, timeoutOnce=false;
+          global.fetch=async (url,opt)=>{
+            assert.ok(url.startsWith('https://api.yookassa.ru/v3/payments'));
+            calls++;
+            if(opt.method==='POST'){
+              const key=opt.headers['Idempotence-Key'];
+              const data=JSON.parse(opt.body);
+              if(payments.has(key)){
+                const old=payments.get(key);
+                if(JSON.stringify(old.payload)!==JSON.stringify(data))return {ok:false,status:409,json:async()=>({})};
+                return {ok:true,json:async()=>old.payment};
+              }
+              const payment={id:'payment-id-12345',status:'pending',paid:false,amount:data.amount,metadata:data.metadata,test:true,confirmation:{confirmation_url:'https://yoomoney.ru/checkout/pay'}};
+              payments.set(key,{payload:data,payment});
+              if(timeoutOnce){timeoutOnce=false;throw new Error('simulated timeout after creation');}
+              return {ok:true,json:async()=>payment};
+            }
+            return {ok:true,json:async()=>[...payments.values()].at(-1).payment};
+          };
+          const get=(p)=>m.handler({httpMethod:'GET',path:p,headers:{}});
+          const post=(p,headers={})=>m.handler({httpMethod:'POST',path:'/pay',headers:{origin,'content-type':'application/x-www-form-urlencoded',...headers},body:p.toString()});
+          (async()=>{
+            const page=await get('/p/salon/1');
+            assert.equal(page.statusCode,200);
+            assert.ok(page.body.includes('value="10" selected'));
+            const a=page.body.match(/name="a" value="([^"]+)"/)[1];
+            const params=new URLSearchParams({a,point:'salon',item:'10',qty:'2',amount:'500',email:'buyer@example.com'});
+            const bad=new URLSearchParams(params);bad.set('amount','1');
+            assert.equal((await post(bad)).statusCode,400);
+            assert.equal((await post(params,{origin:'https://evil.example'})).statusCode,400);
+            assert.equal(calls,0);
+            timeoutOnce=true;
+            const lost=await post(params);
+            assert.equal(lost.statusCode,503);
+            assert.ok(lost.body.includes('Повторить запрос того же платежа'));
+            const first=await post(params);
+            assert.equal(first.statusCode,303);
+            assert.equal(first.headers.Location,'https://yoomoney.ru/checkout/pay');
+            const again=await post(params);
+            assert.equal(again.statusCode,303);
+            assert.equal(payments.size,1);
+            const changed=new URLSearchParams(params);changed.set('qty','1');changed.set('amount','250');
+            assert.equal((await post(changed)).statusCode,503);
+            assert.equal(payments.size,1);
+            const entry=[...payments.values()][0];
+            assert.equal(entry.payload.receipt.items[0].quantity,'2.000');
+            assert.equal(entry.payload.metadata.point_id,'salon');
+            const cookie=first.headers['Set-Cookie'].split(';')[0];
+            const status=()=>m.handler({httpMethod:'GET',path:'/return',headers:{cookie},queryStringParameters:{a}});
+            assert.ok((await status()).body.includes('Платёж проверяется'));
+            entry.payment.status='succeeded';entry.payment.paid=true;
+            assert.ok((await status()).body.includes('Тестовый платёж подтверждён'));
+            entry.payment.refunded_amount={value:'500.00',currency:'RUB'};
+            assert.ok((await status()).body.includes('Платёж возвращён'));
+            assert.equal((await m.handler({httpMethod:'GET',path:'/return',queryStringParameters:{a},headers:{}})).statusCode,503);
+            process.env.EMERGENCY_ENABLED='0';
+            assert.equal((await get('/')).statusCode,503);
+            assert.equal((await post(params)).statusCode,503);
+            assert.equal((await status()).statusCode,200);
+            console.log('Mock checkout, timeout, retry, receipt, status, refund and disabled mode passed');
+          })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true}));
+          NODE
