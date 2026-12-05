@@ -1,0 +1,24 @@
+name: Reserve checkout tests
+on:
+  push:
+    branches: [feat/reserve-qr-checkout]
+  pull_request:
+    paths:
+      - 'scripts/reserve-*.cjs'
+      - 'scripts/build-emergency-payment.cjs'
+      - '.github/workflows/reserve-checkout-tests.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check scripts/reserve-cloud-entry.cjs
+          node scripts/build-emergency-payment.cjs --self-test
+          node --test scripts/reserve-*.test.cjs
