@@ -66,7 +66,7 @@ function makeSnapshot(points,products,createdAt){
       if(v.active===false||v.active===0)continue;
       const name=[p.name,v.weight].filter(Boolean).join(" ").trim();
       if(!Number.isSafeInteger(v.price)||v.price<=0||v.price>20000||!title(name))fail("Invalid price or receipt name");
-      vv.push({id:String(v.id),productId:String(p.id),name,price:v.price*100});
+      vv.push({id:String(v.id),productId:String(p.id),slug:String(p.slug||p.id),name,price:v.price*100});
     }
   }
   if(!pp.length||!vv.length||pp.length>10000||vv.length>1000||pp.some(p=>!validId(p.id)||!title(p.name))||vv.some(v=>!validId(v.id)||!validId(v.productId))||new Set(pp.map(p=>p.id)).size!==pp.length||new Set(vv.map(v=>v.id)).size!==vv.length)fail("Invalid or duplicate catalog IDs");
@@ -86,7 +86,7 @@ function priceCart(catalog,pointId,lines,amount,email){
   }
   const total=items.reduce((sum,v)=>sum+v.price*v.qty,0);
   if(total<100||total>2000000)fail("Сумма вне разрешённого диапазона: 1–20 000 ₽.");
-  if(money(amount)!==total)fail("Сумма не совпадает с резервным каталогом. Проверьте цену и количество; при расхождении обратитесь к сотруднику.");
+  if(amount!=null&&amount!==""&&money(amount)!==total)fail("Сумма не совпадает с резервным каталогом. Проверьте цену и количество; при расхождении обратитесь к сотруднику.");
   if(typeof email!=="string"||email.length>254||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email))fail("Укажите email для кассового чека.");
   return {point,items,total,email};
 }
@@ -111,6 +111,8 @@ function coreTests(){
   const c=makeSnapshot([{id:"a",name:"Салон",active:1},{id:"b",name:"Склад",is_hub:1}],[{id:1,name:"Лёгкое",variants:[{id:10,weight:"50 г",price:250,active:1},{id:11,weight:"30 г",price:100,active:0}]},{id:2,name:"Сердце",variants:[{id:20,weight:"50 г",price:360}]}],"2026-12-05T00:00:00Z");
   const l=[{id:"10",qty:"2"},{id:"20",qty:"1"}],email="buyer@example.com";
   const cart=priceCart(c,"a",l,"860",email);
+  check(priceCart(c,"a",l,"",email).total===86000);
+  check(c.variants[0].slug==='1');
   const p=paymentPayload(cart,"EM-abc","https://example.com/return","v1");
   check(c.points.length===1);check(c.variants.length===2);check(cart.total===86000);
   check(money("250,50")===25050);check(rub(25050)==="250.50");
@@ -197,9 +199,9 @@ function confirmationUrl(p){
 function form(cat,c,point,product){
   const a=sign(c,{kind:"attempt",nonce:crypto.randomBytes(16).toString("hex"),iat:Date.now(),version:catalogVersion(cat)});
   const points='<option value="">Выберите салон</option>'+cat.points.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===point?" selected":"")+'>'+esc(p.name+(p.address?" — "+p.address:""))+'</option>').join("");
-  const pick=cat.variants.filter(v=>v.productId===product);
+  const pick=cat.variants.filter(v=>v.productId===product||v.slug===product);
   const rows=Array.from({length:5},(_,i)=>'<fieldset><legend>Товар '+(i+1)+(i?" (необязательно)":"")+'</legend><select name="item" aria-label="Товар '+(i+1)+'"><option value="">Выберите товар</option>'+cat.variants.map(v=>'<option value="'+esc(v.id)+'"'+(i===0&&pick.length===1&&v.id===pick[0].id?" selected":"")+'>'+esc(v.name+" — "+rub(v.price)+" ₽")+'</option>').join("")+'</select><label>Количество</label><input name="qty" type="number" min="1" max="20" value="1" required></fieldset>').join("");
-  return html("Резервная оплата", (c.test?"<p><strong>ТЕСТОВЫЙ МАГАЗИН — не оплачивайте реальные покупки.</strong></p>":"")+'<p>Используйте только при недоступности основной оплаты. Если уже начали платёж на основном сайте, сначала уточните его статус.</p><form method="post" action="/pay">'+hidden("a",a)+'<label>Салон</label><select required name="point">'+points+'</select>'+rows+'<label>Общая сумма с упаковок, ₽</label><input name="amount" inputmode="decimal" required maxlength="8"><label>Email для кассового чека</label><input name="email" type="email" maxlength="254" required autocomplete="email"><small>Сумма сверяется с резервным каталогом. Скидки, бонусы и остатки не рассчитываются; уточните наличие у сотрудника.</small><button>Перейти к оплате через ЮKassa</button></form>');
+  return html("Резервная оплата", (c.test?"<p><strong>ТЕСТОВЫЙ МАГАЗИН — не оплачивайте реальные покупки.</strong></p>":"")+'<p>Используйте только при недоступности основной оплаты. Если уже начали платёж на основном сайте, сначала уточните его статус.</p><form method="post" action="/pay">'+hidden("a",a)+'<label>Салон</label><select required name="point">'+points+'</select>'+rows+'<p>Стоимость рассчитывается автоматически по выбранным товарам.</p>'+hidden("amount","")+'<label>Email для кассового чека</label><input name="email" type="email" maxlength="254" required autocomplete="email"><small>Сумма рассчитывается по резервному каталогу. Скидки, бонусы и остатки не рассчитываются; уточните наличие у сотрудника.</small><button>Перейти к оплате через ЮKassa</button></form>');
 }
 function retryPage(params,code,message){
   return html("Проверка оплаты",'<p>'+esc(message)+'</p><p>Номер: '+esc(code)+'</p><p>Не создавайте новый заказ и не меняйте параметры, пока не проверен предыдущий.</p><form method="post" action="/pay">'+Array.from(params,([k,v])=>hidden(k,v)).join("")+'<button>Повторить запрос того же платежа</button></form>');
@@ -240,7 +242,7 @@ async function handler(event){
       else if(parts.length===3&&parts[0]==="p"){point=parts[1];product=parts[2];}
       else if(parts.length) return respond(404,html("Страница не найдена",'<p><a href="/">Выбрать точку и товар</a></p>'));
       if(point&&!cat.points.some(p=>p.id===point))return respond(404,html("Точка не найдена",'<p><a href="/">Выбрать точку вручную</a></p>'));
-      if(product&&!cat.variants.some(v=>v.productId===product))return respond(404,html("Товар не найден",'<p><a href="/">Выбрать товар вручную</a></p>'));
+      if(product&&!cat.variants.some(v=>v.productId===product||v.slug===product))return respond(404,html("Товар не найден",'<p><a href="/">Выбрать товар вручную</a></p>'));
       return respond(200,form(cat,c,point,product));
     }catch{return respond(503,html("Каталог недоступен","<p>Обратитесь к сотруднику; не оплачивайте товар через неизвестные ссылки.</p>"));}
   }
