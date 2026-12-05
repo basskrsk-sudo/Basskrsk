@@ -82,6 +82,7 @@ function buildReport(role, recipient, orders, options = {}) {
   const knownBase = items.every((item) => item.base != null);
   const bonuses = (options.bonuses || []).map(b => ({
     manager_point_id: b.manager_point_id, point: b.point_name, amount: Number(b.amount),
+    ...(b.bonus_type==='manual_bonus'?{bonus_type:'manual_bonus',manual_bonus_id:b.manual_bonus_id,reason:b.reason}:{}),
     accrued_at: b.accrued_at || null, paid_at: b.paid_at || null,
     already_paid: !!b.already_paid, payout_id: b.payout_id || null,
   }));
@@ -275,7 +276,8 @@ function snapshotBonusPayout(db,role,person,payout,adminId,type='launch_bonus',a
   return saveReport(db,buildReport(role,person,[],{
     kind:'payout',source_key:role+':'+type+':'+payout.id,payout_type:type,bonus_payout_id:payout.id,
     start:String(payout.paid_at).slice(0,10),end:String(payout.paid_at).slice(0,10),paid_at:payout.paid_at,payout_amount:payout.amount,payout_method:payout.payout_method,
-    bonuses:[{manager_point_id:payout.manager_point_id,point_name:payout.point_name,amount:payout.amount,accrued_at:accruedAt,paid_at:payout.paid_at}],
+    bonuses:[{manager_point_id:payout.manager_point_id,point_name:payout.point_name,amount:payout.amount,accrued_at:accruedAt,paid_at:payout.paid_at,
+      ...(type==='manual_bonus'?{bonus_type:type,manual_bonus_id:payout.manual_bonus_id,reason:payout.reason}:{})}],
   }),adminId);
 }
 
@@ -283,17 +285,19 @@ function fromPayout(db, role, payoutId, adminId, type='commission') {
   const c = roleConfig(role);
   require('./payout-cancellations').assertPaymentActive(db,role,type,payoutId);
   if (type !== 'commission') {
-    if (type !== (role === 'manager' ? 'launch_bonus' : 'referral_bonus')) throw Object.assign(new Error('Неизвестный вид выплаты'),{statusCode:400});
+    if (type !== (role === 'manager' ? 'launch_bonus' : 'referral_bonus') && !(type==='manual_bonus'&&role!=='manager')) throw Object.assign(new Error('Неизвестный вид выплаты'),{statusCode:400});
     const source = role+':'+type+':'+payoutId;
     const savedBonus = db.prepare('SELECT id,snapshot_json FROM payout_reports WHERE source_key = ?').get(source);
     if (savedBonus) return {...JSON.parse(savedBonus.snapshot_json),id:savedBonus.id};
-    const payout = role === 'manager'
+    const payout = type==='manual_bonus'
+      ? db.prepare('SELECT * FROM manual_bonus_payouts WHERE id=? AND role=?').get(payoutId,role)
+      : role === 'manager'
       ? db.prepare('SELECT * FROM manager_launch_bonus_payouts WHERE id = ?').get(payoutId)
       : db.prepare('SELECT * FROM referral_bonus_payouts WHERE id = ? AND role = ?').get(payoutId,role);
     if (!payout) throw Object.assign(new Error('Выплата не найдена'),{statusCode:404});
     return snapshotBonusPayout(db,role,{id:role==='manager'?payout.manager_id:payout.recipient_id,
       full_name:role==='manager'?payout.manager_name:payout.recipient_name,
-      code:role==='manager'?payout.manager_code:payout.recipient_code},payout,adminId,type);
+      code:role==='manager'?payout.manager_code:payout.recipient_code},payout,adminId,type,type==='manual_bonus'?payout.accrued_at:null);
   }
   const saved = db.prepare('SELECT id, snapshot_json FROM payout_reports WHERE role = ? AND payout_id = ?').get(role, payoutId);
   if (saved) return { ...JSON.parse(saved.snapshot_json), id: saved.id };
