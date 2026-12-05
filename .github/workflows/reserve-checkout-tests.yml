@@ -7,6 +7,7 @@ on:
       - 'scripts/reserve-*.cjs'
       - 'scripts/build-emergency-payment.cjs'
       - '.github/workflows/reserve-checkout-tests.yml'
+      - '.github/workflows/reserve-cloud-bootstrap.yml'
 permissions:
   contents: read
 jobs:
@@ -20,6 +21,9 @@ jobs:
           node-version: '22'
       - run: |
           node --check scripts/reserve-cloud-entry.cjs
+          node --check scripts/reserve-ydb-probe.cjs
+          node -e 'const p=require("./scripts/reserve-ydb-probe.cjs"); p.handler().then(r=>{const b=JSON.parse(r.body);if(r.statusCode!==500||b.stage!=="configuration"||b.insert)process.exit(1)})'
+          python3 -c 'import pathlib,textwrap; s=pathlib.Path(".github/workflows/reserve-cloud-bootstrap.yml").read_text(); compile(textwrap.dedent(s.split("python3 - <<\x27PY\x27\n",1)[1].split("\n          PY",1)[0]),"reserve-cloud-bootstrap.py","exec")'
           node scripts/build-emergency-payment.cjs --self-test
           node --test scripts/reserve-*.test.cjs
       - name: Assemble staging source bundle
@@ -41,7 +45,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/reserve-source"
           npm init -y >/dev/null
-          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
           node -e 'const y=require("ydb-sdk"); for(const k of ["Driver","TokenAuthService","TypedValues"]) if(!y[k]) throw Error("Missing SDK export: "+k); if(typeof y.TypedValues.utf8!=="function") throw Error("Missing Utf8 encoder"); const auth=new y.TokenAuthService("staging-placeholder"); if(!auth) throw Error("Missing token auth"); console.log("SDK exports verified; live session test requires staging YDB")'
           npm ls ydb-sdk
       - uses: actions/upload-artifact@v4
