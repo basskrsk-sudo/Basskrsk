@@ -28,6 +28,7 @@ function payoutConfig(role,type){
   if(typeof role!=='string'||!Object.hasOwn(config,role))throw failure('Неизвестная роль',400);
   if(type==='commission')return config[role];
   if(type==='launch_bonus'&&role==='manager')return {table:'manager_launch_bonus_payouts',id:'manager_id',name:'manager_name'};
+  if(type==='manual_bonus'&&role!=='manager')return {table:'manual_bonus_payouts',id:'recipient_id',name:'recipient_name',filterRole:true};
   if(type==='referral_bonus'&&role!=='manager')return {table:'referral_bonus_payouts',id:'recipient_id',name:'recipient_name',filterRole:true};
   throw failure('Неизвестный вид выплаты',400);
 }
@@ -99,6 +100,9 @@ function cancelPayout(db,body,adminId){
       // payout after a refund. Never silently undo another cash operation.
       if(db.prepare('SELECT 1 FROM commission_refund_offsets WHERE role=? AND original_payout_id=? LIMIT 1').get(role,id))
         throw failure('Есть связанные удержания в других выплатах. Сначала сверяйте эти выплаты.');
+    }else if(type==='manual_bonus'){
+      const accrual=db.prepare('SELECT * FROM manual_bonus_accruals WHERE id=? AND role=? AND recipient_id=? AND voided_at IS NULL').get(payout.manual_bonus_id,role,recipientId);
+      if(!accrual||Number(accrual.amount)!==expected)throw failure('Ручное начисление изменилось. Нужна ручная сверка.');
     }else{
       const point=db.prepare('SELECT * FROM manager_points WHERE id=?').get(payout.manager_point_id);
       const field=role==='manager'?'manager_id':role==='owner'?'referred_owner_id':'referred_groomer_id';
