@@ -102,7 +102,7 @@ function registerPayoutReportRoutes(router) {
   }));
   router.get('/api/payout-reports/manual-bonuses',handler((req,res,ctx)=>{
     const role=ctx.query.role,id=positiveId(ctx.query.recipient_id);
-    sendJson(res,200,{history:manual.history(db,role,id)});
+    sendJson(res,200,{history:manual.history(db,role,id),pending_total:manual.manualBonusTotals(db,role).get(id)?.pending||0});
   }));
   router.post('/api/payout-reports/manual-bonuses',handler((req,res,ctx,admin)=>{
     sendJson(res,201,{ok:true,bonus:manual.createManualBonus(db,ctx.body,admin)});
