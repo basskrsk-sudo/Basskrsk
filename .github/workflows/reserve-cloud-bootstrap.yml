@@ -1,0 +1,165 @@
+name: Yandex Cloud — reserve checkout setup
+on:
+  workflow_dispatch:
+    inputs:
+      folder_id:
+        description: 'Folder ID (hvostmarket-reserve)'
+        required: true
+        type: string
+      service_account_id:
+        description: 'Service account ID (hvostmarket-github-deploy)'
+        required: true
+        type: string
+      mode:
+        description: 'Verify access or create the first disabled version'
+        type: choice
+        default: bootstrap
+        options:
+          - bootstrap
+          - verify
+permissions: {}
+concurrency:
+  group: reserve-checkout-bootstrap
+  cancel-in-progress: false
+jobs:
+  bootstrap:
+    if: github.ref == 'refs/heads/main' && github.repository == 'basskrsk-sudo/Basskrsk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check reserve checkout and assemble a fresh catalog
+        if: inputs.mode == 'bootstrap'
+        run: |
+          set -euo pipefail
+          node --check scripts/build-emergency-payment.cjs
+          node scripts/build-emergency-payment.cjs --self-test
+          mkdir -p "$RUNNER_TEMP/reserve-bundle"
+          cp scripts/build-emergency-payment.cjs "$RUNNER_TEMP/reserve-bundle/index.js"
+          node scripts/build-emergency-payment.cjs --snapshot > "$RUNNER_TEMP/reserve-bundle/catalog.json"
+          cd "$RUNNER_TEMP/reserve-bundle"
+          zip -q "$RUNNER_TEMP/reserve-function.zip" index.js catalog.json
+      - name: OIDC authentication and first private disabled function version
+        env:
+          YC_FOLDER_ID: ${{ inputs.folder_id }}
+          YC_SERVICE_ACCOUNT_ID: ${{ inputs.service_account_id }}
+          SETUP_MODE: ${{ inputs.mode }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, base64, urllib.request, urllib.parse, urllib.error, time
+          from pathlib import Path
+          
+          def request(url, token=None, data=None, form=False, label="API"):
+              headers={"Accept":"application/json"}
+              if token: headers["Authorization"]="Bearer "+token
+              body=None
+              if data is not None:
+                  headers["Content-Type"]="application/x-www-form-urlencoded" if form else "application/json"
+                  body=(urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url,data=body,headers=headers),timeout=30) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as e:
+                  # Never output provider response bodies: they may contain credentials.
+                  raise SystemExit(f"{label}: HTTP {e.code}") from None
+              except Exception as e:
+                  raise SystemExit(f"{label}: {type(e).__name__}") from None
+          
+          folder=os.environ["YC_FOLDER_ID"].strip()
+          account=os.environ["YC_SERVICE_ACCOUNT_ID"].strip()
+          mode=os.environ["SETUP_MODE"]
+          if not all(re.fullmatch(r"[a-z0-9]{20}", x) for x in (folder,account)):
+              raise SystemExit("Check the two Yandex Cloud resource IDs")
+          if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
+              raise SystemExit("IDs do not match the approved reserve folder and deployment account")
+          if mode not in ("bootstrap","verify") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+              raise SystemExit("Refusing to authenticate outside the approved main branch")
+          audience="https://github.com/basskrsk-sudo"
+          url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          url+=("&" if "?" in url else "?")+urllib.parse.urlencode({"audience":audience})
+          jwt=request(url,os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],label="GitHub OIDC")["value"]
+          print("::add-mask::"+jwt,flush=True)
+          part=jwt.split(".")[1]
+          claims=json.loads(base64.urlsafe_b64decode(part+"="*(-len(part)%4)))
+          if claims.get("iss")!="https://token.actions.githubusercontent.com" or claims.get("sub")!="repo:basskrsk-sudo/Basskrsk:ref:refs/heads/main" or claims.get("aud")!=audience:
+              raise SystemExit("Unexpected OIDC claims; inspect federation configuration")
+          iam=request("https://auth.yandex.cloud/oauth/token",data={
+              "grant_type":"urn:ietf:params:oauth:grant-type:token-exchange",
+              "requested_token_type":"urn:ietf:params:oauth:token-type:access_token",
+              "audience":account,
+              "subject_token":jwt,
+              "subject_token_type":"urn:ietf:params:oauth:token-type:id_token"
+          },form=True,label="Yandex OIDC exchange")["access_token"]
+          print("::add-mask::"+iam,flush=True)
+          print("OIDC authentication successful")
+          api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
+          name="hvostmarket-emergency-payment"
+          
+          def yc(path,data=None,label="Cloud Functions"):
+              return request(api+path,iam,data,label=label)
+          
+          def wait(operation):
+              deadline=time.monotonic()+180
+              while not operation.get("done"):
+                  if time.monotonic()>deadline: raise SystemExit("Cloud operation not confirmed; inspect console before retry")
+                  op_id=operation.get("id","")
+                  if not re.fullmatch(r"[a-z0-9-]+",op_id): raise SystemExit("Invalid operation ID")
+                  time.sleep(3)
+                  operation=request("https://operation.api.cloud.yandex.net/operations/"+op_id,iam,label="Cloud operation status")
+              if operation.get("error"):
+                  raise SystemExit("Cloud operation failed; inspect operation in console")
+              return operation.get("response",{})
+          
+          functions=[]
+          page=""
+          while True:
+              args={"folderId":folder,"pageSize":"100"}
+              if page: args["pageToken"]=page
+              r=yc("/functions?"+urllib.parse.urlencode(args))
+              functions.extend(r.get("functions",[]))
+              nxt=r.get("nextPageToken","")
+              if not nxt: break
+              if nxt==page: raise SystemExit("Repeated page token")
+              page=nxt
+          print("Reserve folder access confirmed")
+          matches=[f for f in functions if f.get("name")==name]
+          if len(matches)>1: raise SystemExit("Unexpected duplicate functions")
+          if mode=="verify":
+              print("Read-only verification complete; no resources changed.")
+              raise SystemExit(0)
+          
+          bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-function.zip"
+          if not bundle.is_file() or bundle.stat().st_size>5_000_000: raise SystemExit("Missing or oversized function bundle")
+          if matches:
+              f=matches[0]
+          else:
+              f=wait(yc("/functions",{"folderId":folder,"name":name,"description":"HvostMarket reserve checkout; first private disabled deployment","labels":{"project":"hvostmarket","purpose":"reserve-checkout"}},label="Create function"))
+          if f.get("folderId")!=folder or f.get("name")!=name or not re.fullmatch(r"[a-z0-9]{20}",f.get("id","")):
+              raise SystemExit("Function identity mismatch; no version created")
+          fid=f["id"]
+          versions=yc("/versions?"+urllib.parse.urlencode({"functionId":fid,"pageSize":"1"}))
+          if versions.get("versions") or versions.get("nextPageToken"):
+              print("Existing version detected. Bootstrap will not overwrite it. Function ID:",fid)
+              raise SystemExit(0)
+          v=wait(yc("/versions",{
+              "functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler",
+              "description":"Disabled bootstrap "+os.environ["GITHUB_SHA"][:12],
+              "resources":{"memory":"268435456"},"executionTimeout":"20s",
+              "content":base64.b64encode(bundle.read_bytes()).decode(),
+              "environment":{"EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1"},
+              "logOptions":{"disabled":True},
+              "tag":["bootstrap"]
+          },label="Create disabled version"))
+          if v.get("functionId")!=fid or not v.get("id"): raise SystemExit("Version creation not confirmed")
+          print("Private disabled version created. Function ID:",fid)
+          print("Version ID:",v["id"])
+          print("No payment credentials, public access, gateway, DNS or paid provisioned instances were configured.")
+          PY
