@@ -66,14 +66,32 @@ function makeSnapshot(points,products,createdAt){
       if(v.active===false||v.active===0)continue;
       const name=[p.name,v.weight].filter(Boolean).join(" ").trim();
       if(!Number.isSafeInteger(v.price)||v.price<=0||v.price>20000||!title(name))fail("Invalid price or receipt name");
-      vv.push({id:String(v.id),productId:String(p.id),name,price:v.price*100});
+      vv.push({id:String(v.id),productId:String(p.id),slug:String(p.slug||p.id),name,price:v.price*100});
     }
   }
   if(!pp.length||!vv.length||pp.length>10000||vv.length>1000||pp.some(p=>!validId(p.id)||!title(p.name))||vv.some(v=>!validId(v.id)||!validId(v.productId))||new Set(pp.map(p=>p.id)).size!==pp.length||new Set(vv.map(v=>v.id)).size!==vv.length)fail("Invalid or duplicate catalog IDs");
   return {createdAt,points:pp,variants:vv};
 }
 
-function priceCart(catalog,pointId,lines,amount,email){
+function attachAdvisors(point,preview){
+  if(String(preview.point?.id)!==point.id||!Array.isArray(preview.partners))fail("Invalid advisor snapshot");
+  point.partners=preview.partners.map(p=>({id:String(p.id),name:String(p.full_name||"").trim()}));
+  if(point.partners.some(p=>!/^\d+$/.test(p.id)||!p.name||p.name.length>128)||new Set(point.partners.map(p=>p.id)).size!==point.partners.length)fail("Invalid advisors");
+  point.defaultPartner=preview.default_partner_id==null?null:String(preview.default_partner_id);
+  if(point.defaultPartner&&!point.partners.some(p=>p.id===point.defaultPartner))fail("Invalid default advisor");
+  point.defaultSource=preview.default_source||null;
+}
+function resolveAdvisor(point,selection){
+  if(selection==="self")return {id:null,source:"self"};
+  if(selection&&selection!=="auto"){
+    if(!(point.partners||[]).some(p=>p.id===selection))fail("Грумер не работает на этой точке.");
+    return {id:selection,source:"selected"};
+  }
+  if(point.defaultPartner)return {id:point.defaultPartner,source:point.defaultSource||"auto"};
+  if((point.partners||[]).length)fail("Выберите грумера или «Выбрал всё сам».");
+  return {id:null,source:"none"};
+}
+function priceCart(catalog,pointId,lines,amount,email,selection){
   const point=catalog.points.find(p=>p.id===pointId);
   if(!point)fail("Выберите действующую точку.");
   if(!Array.isArray(lines)||lines.length<1||lines.length>5)fail("Выберите от одного до пяти разных товаров.");
@@ -86,9 +104,9 @@ function priceCart(catalog,pointId,lines,amount,email){
   }
   const total=items.reduce((sum,v)=>sum+v.price*v.qty,0);
   if(total<100||total>2000000)fail("Сумма вне разрешённого диапазона: 1–20 000 ₽.");
-  if(money(amount)!==total)fail("Сумма не совпадает с резервным каталогом. Проверьте цену и количество; при расхождении обратитесь к сотруднику.");
+  if(amount!=null&&amount!==""&&money(amount)!==total)fail("Сумма не совпадает с резервным каталогом. Проверьте цену и количество; при расхождении обратитесь к сотруднику.");
   if(typeof email!=="string"||email.length>254||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email))fail("Укажите email для кассового чека.");
-  return {point,items,total,email};
+  return {point,items,total,email,advisor:resolveAdvisor(point,selection)};
 }
 
 function paymentPayload(cart,code,returnUrl,version){
@@ -97,7 +115,7 @@ function paymentPayload(cart,code,returnUrl,version){
   if(items.length>512)fail("Слишком много данных о товарах.");
   return {amount:{value:rub(cart.total),currency:"RUB"},capture:true,description:("Резерв ХвостМаркет "+code+" "+cart.point.name).slice(0,128),
     confirmation:{type:"redirect",return_url:returnUrl,enforce:true},
-    metadata:{source:"hvostmarket_emergency_v2",emergency_order:code,point_id:cart.point.id,items,catalog_version:version},
+    metadata:{source:"hvostmarket_emergency_v2",emergency_order:code,point_id:cart.point.id,partner_id:cart.advisor.id||'',advisor_source:cart.advisor.source,items,catalog_version:version},
     receipt:{customer:{email:cart.email},items:cart.items.map(v=>({description:v.name,quantity:String(v.qty)+".000",amount:{value:rub(v.price),currency:"RUB"},vat_code:1,payment_subject:"commodity",payment_mode:"full_payment"}))}};
 }
 
@@ -111,6 +129,13 @@ function coreTests(){
   const c=makeSnapshot([{id:"a",name:"Салон",active:1},{id:"b",name:"Склад",is_hub:1}],[{id:1,name:"Лёгкое",variants:[{id:10,weight:"50 г",price:250,active:1},{id:11,weight:"30 г",price:100,active:0}]},{id:2,name:"Сердце",variants:[{id:20,weight:"50 г",price:360}]}],"2026-12-05T00:00:00Z");
   const l=[{id:"10",qty:"2"},{id:"20",qty:"1"}],email="buyer@example.com";
   const cart=priceCart(c,"a",l,"860",email);
+  check(priceCart(c,"a",l,"",email).total===86000);
+  check(c.variants[0].slug==='1');
+  attachAdvisors(c.points[0],{point:{id:"a"},partners:[{id:7,full_name:"Грумер"}],default_partner_id:7,default_source:"auto_single"});
+  check(resolveAdvisor(c.points[0],"auto").id==="7");
+  check(resolveAdvisor(c.points[0],"self").id===null);
+  check(rejects(()=>resolveAdvisor(c.points[0],"8")));
+  check(paymentPayload(priceCart(c,"a",l,"",email,"auto"),"EM-abc","https://example.com/return","v1").metadata.partner_id==="7");
   const p=paymentPayload(cart,"EM-abc","https://example.com/return","v1");
   check(c.points.length===1);check(c.variants.length===2);check(cart.total===86000);
   check(money("250,50")===25050);check(rub(25050)==="250.50");
@@ -181,6 +206,23 @@ function cookie(event,name){
   }
   return "";
 }
+// Notification transport only. Durable deduplication belongs to the reserve outbox.
+function notificationText(kind,order){
+  const title=kind==="paid"?"🟢 Успешная продажа | Резерв":"🟡 Попытка покупки | Резерв";
+  return [title,"Точка: "+order.point,"Грумер: "+(order.advisor||"Не назначен"),"Товары: "+order.items,"Сумма: "+order.amount+" ₽","Заказ: "+order.code,"Yandex Cloud",kind==="paid"?"Ожидает восстановления учёта":""].filter(Boolean).join("\n").slice(0,3900);
+}
+async function sendReserveNotification(kind,order,env=process.env,transport=fetch){
+  const token=env.EMERGENCY_TELEGRAM_BOT_TOKEN,chat=env.EMERGENCY_TELEGRAM_CHAT_ID;
+  if(!token||!chat)return false;
+  if(!/^\d+:[A-Za-z0-9_-]+$/.test(token)||! /^-?\d+$/.test(chat))return false;
+  try{
+    const res=await transport("https://api.telegram.org/bot"+token+"/sendMessage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({chat_id:chat,text:notificationText(kind,order)}),signal:AbortSignal.timeout(2500),redirect:"error"});
+    return res.ok&&(await res.json()).ok===true;
+  }catch{return false;}
+}
+function notificationOrder(cart,code){
+  return {point:cart.point.name,advisor:cart.point.partners?.find(p=>p.id===cart.advisor.id)?.name|| (cart.advisor.source==="self"?"Выбрал всё сам":null),items:cart.items.map(v=>v.name+" × "+v.qty).join(", "),amount:rub(cart.total),code};
+}
 async function provider(c,path,body,key){
   const h={Authorization:"Basic "+Buffer.from(c.shop+":"+c.secret).toString("base64"),Accept:"application/json"};
   if(body){h["Content-Type"]="application/json";h["Idempotence-Key"]=key;}
@@ -197,9 +239,11 @@ function confirmationUrl(p){
 function form(cat,c,point,product){
   const a=sign(c,{kind:"attempt",nonce:crypto.randomBytes(16).toString("hex"),iat:Date.now(),version:catalogVersion(cat)});
   const points='<option value="">Выберите салон</option>'+cat.points.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===point?" selected":"")+'>'+esc(p.name+(p.address?" — "+p.address:""))+'</option>').join("");
-  const pick=cat.variants.filter(v=>v.productId===product);
+  const selectedPoint=cat.points.find(p=>p.id===point);
+  const advisorOptions='<option value="auto">Автоматически</option><option value="self">Выбрал всё сам</option>'+ (selectedPoint?.partners||[]).map(p=>'<option value="'+esc(p.id)+'"'+(p.id===selectedPoint.defaultPartner?' selected':'')+'>'+esc(p.name)+'</option>').join("");
+  const pick=cat.variants.filter(v=>v.productId===product||v.slug===product);
   const rows=Array.from({length:5},(_,i)=>'<fieldset><legend>Товар '+(i+1)+(i?" (необязательно)":"")+'</legend><select name="item" aria-label="Товар '+(i+1)+'"><option value="">Выберите товар</option>'+cat.variants.map(v=>'<option value="'+esc(v.id)+'"'+(i===0&&pick.length===1&&v.id===pick[0].id?" selected":"")+'>'+esc(v.name+" — "+rub(v.price)+" ₽")+'</option>').join("")+'</select><label>Количество</label><input name="qty" type="number" min="1" max="20" value="1" required></fieldset>').join("");
-  return html("Резервная оплата", (c.test?"<p><strong>ТЕСТОВЫЙ МАГАЗИН — не оплачивайте реальные покупки.</strong></p>":"")+'<p>Используйте только при недоступности основной оплаты. Если уже начали платёж на основном сайте, сначала уточните его статус.</p><form method="post" action="/pay">'+hidden("a",a)+'<label>Салон</label><select required name="point">'+points+'</select>'+rows+'<label>Общая сумма с упаковок, ₽</label><input name="amount" inputmode="decimal" required maxlength="8"><label>Email для кассового чека</label><input name="email" type="email" maxlength="254" required autocomplete="email"><small>Сумма сверяется с резервным каталогом. Скидки, бонусы и остатки не рассчитываются; уточните наличие у сотрудника.</small><button>Перейти к оплате через ЮKassa</button></form>');
+  return html("Резервная оплата", (c.test?"<p><strong>ТЕСТОВЫЙ МАГАЗИН — не оплачивайте реальные покупки.</strong></p>":"")+'<p>Используйте только при недоступности основной оплаты. Если уже начали платёж на основном сайте, сначала уточните его статус.</p><form method="post" action="/pay">'+hidden("a",a)+'<label>Салон</label><select required name="point">'+points+'</select><label>Грумер</label><select name="advisor">'+advisorOptions+'</select>'+rows+'<p>Стоимость рассчитывается автоматически по выбранным товарам.</p>'+hidden("amount","")+'<label>Email для кассового чека</label><input name="email" type="email" maxlength="254" required autocomplete="email"><small>Сумма рассчитывается по резервному каталогу. Скидки, бонусы и остатки не рассчитываются; уточните наличие у сотрудника.</small><button>Перейти к оплате через ЮKassa</button></form>');
 }
 function retryPage(params,code,message){
   return html("Проверка оплаты",'<p>'+esc(message)+'</p><p>Номер: '+esc(code)+'</p><p>Не создавайте новый заказ и не меняйте параметры, пока не проверен предыдущий.</p><form method="post" action="/pay">'+Array.from(params,([k,v])=>hidden(k,v)).join("")+'<button>Повторить запрос того же платежа</button></form>');
@@ -207,11 +251,31 @@ function retryPage(params,code,message){
 function checkPage(title,msg,code,url){
   return html(title,'<p>'+esc(msg)+'</p><p>Номер: '+esc(code)+'</p>'+(url?'<p><a href="'+esc(url)+'">Проверить статус ещё раз</a></p>':""));
 }
-async function handler(event){
+// Inject the durable flow at deployment; never use an in-memory production journal.
+function createHandler(flowFactory){
+  return event=>handler(event,flowFactory);
+}
+async function handler(event,flowFactory){
+  let flow;
+  async function observe(method,...args){
+    try{if(flow)await flow[method](...args);}catch{console.warn("reserve_event_failed");}
+  }
   let c;
   try{c=config();}catch{return respond(503,html("Оплата недоступна","<p>Резервная система ещё не настроена.</p>"));}
   const method=event.httpMethod||event.requestContext?.http?.method;
   const path=event.path||event.rawPath||"/";
+  try{if(flowFactory)flow=await flowFactory(c);}catch{console.warn("reserve_journal_unavailable");}
+  if(method==="POST"&&path==="/payment-notify"){
+    if(!flow)return respond(503,"");
+    try{
+      const raw=event.isBase64Encoded?Buffer.from(event.body||"","base64").toString("utf8"):event.body||"";
+      if(Buffer.byteLength(raw)>16384)return respond(400,"");
+      const notice=JSON.parse(raw);
+      if(notice.event!=="payment.succeeded")return respond(200,"");
+      const result=await flow.confirm(notice.object?.id);
+      return respond(result.confirmed&&(result.recorded||result.duplicate)?200:503,"");
+    }catch{return respond(503,"");}
+  }
   if(method==="GET"&&path==="/return"){
     let a,ref;
     try{
@@ -222,7 +286,7 @@ async function handler(event){
       const code=codeFor(a.nonce),url="/return?a="+encodeURIComponent(token);
       const p=await provider(c,"/payments/"+encodeURIComponent(ref.id));
       if(p.id!==ref.id||!isMatchingPayment(p,code,ref.total,c.test))fail("Mismatch");
-      if(p.status==="succeeded"&&p.paid===true&&(!p.refunded_amount||Number(p.refunded_amount.value)===0))return respond(200,checkPage(c.test?"Тестовый платёж подтверждён":"Оплата подтверждена","Сумма "+rub(ref.total)+" ₽. Покажите подтверждение сотруднику. Не платите повторно.",code));
+      if(p.status==="succeeded"&&p.paid===true&&(!p.refunded_amount||Number(p.refunded_amount.value)===0)){await observe("confirm",p.id);return respond(200,checkPage(c.test?"Тестовый платёж подтверждён":"Оплата подтверждена","Сумма "+rub(ref.total)+" ₽. Покажите подтверждение сотруднику. Не платите повторно.",code));}
       if(p.status==="succeeded"&&p.refunded_amount&&Number(p.refunded_amount.value)>0)return respond(200,checkPage("Платёж возвращён полностью или частично","Уточните статус у сотрудника.",code));
       if(p.status==="canceled")return respond(200,checkPage("Платёж отменён","ЮKassa подтвердила отмену. Обратитесь к сотруднику перед новой оплатой.",code));
       return respond(200,checkPage("Платёж проверяется","Оплата пока не подтверждена. Не платите повторно.",code,url));
@@ -240,7 +304,7 @@ async function handler(event){
       else if(parts.length===3&&parts[0]==="p"){point=parts[1];product=parts[2];}
       else if(parts.length) return respond(404,html("Страница не найдена",'<p><a href="/">Выбрать точку и товар</a></p>'));
       if(point&&!cat.points.some(p=>p.id===point))return respond(404,html("Точка не найдена",'<p><a href="/">Выбрать точку вручную</a></p>'));
-      if(product&&!cat.variants.some(v=>v.productId===product))return respond(404,html("Товар не найден",'<p><a href="/">Выбрать товар вручную</a></p>'));
+      if(product&&!cat.variants.some(v=>v.productId===product||v.slug===product))return respond(404,html("Товар не найден",'<p><a href="/">Выбрать товар вручную</a></p>'));
       return respond(200,form(cat,c,point,product));
     }catch{return respond(503,html("Каталог недоступен","<p>Обратитесь к сотруднику; не оплачивайте товар через неизвестные ссылки.</p>"));}
   }
@@ -251,22 +315,24 @@ async function handler(event){
     const body=event.isBase64Encoded?Buffer.from(event.body||"","base64").toString("utf8"):event.body||"";
     if(typeof body!=="string"||Buffer.byteLength(body)>8192)fail("Слишком большой запрос.");
     params=new URLSearchParams(body);
-    const allowed=new Set(["a","point","item","qty","amount","email"]);
+    const allowed=new Set(["a","point","item","qty","amount","email","advisor"]);
     for(const k of params.keys())if(!allowed.has(k))fail("Некорректные данные.");
-    for(const k of ["a","point","amount","email"])if(params.getAll(k).length!==1)fail("Некорректные данные.");
+    for(const k of ["a","point","amount","email","advisor"])if(params.getAll(k).length!==1)fail("Некорректные данные.");
     a=verify(c,params.get("a"),"attempt",20*60000);
     const cat=currentCatalog();
     if(a.version!==catalogVersion(cat))fail("Каталог изменился. Если платёж начат, обратитесь к сотруднику.");
     const ids=params.getAll("item"),qty=params.getAll("qty");
     if(ids.length!==qty.length||ids.length>5)fail("Некорректный список.");
-    cart=priceCart(cat,params.get("point"),ids.map((id,i)=>({id,qty:qty[i]})).filter(v=>v.id),params.get("amount"),params.get("email").trim());
+    cart=priceCart(cat,params.get("point"),ids.map((id,i)=>({id,qty:qty[i]})).filter(v=>v.id),params.get("amount"),params.get("email").trim(),params.get("advisor"));
     payload=paymentPayload(cart,codeFor(a.nonce),c.origin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
   }catch(e){return respond(400,html("Проверьте данные",'<p>'+esc(e.message)+'</p><p>Если ранее нажимали оплату, уточните её статус у сотрудника. Не платите повторно.</p>'));}
   const code=codeFor(a.nonce);
+  await observe("attempt",code,notificationOrder(cart,code));
   try{
     // SAME nonce -> SAME provider idempotence key. Never generate a new key on retry.
     const p=await provider(c,"/payments",payload,crypto.createHash("sha256").update("emergency-v2:"+a.nonce).digest("hex"));
-    if(!/^[a-zA-Z0-9-]{10,100}$/.test(p.id||"")||!isMatchingPayment(p,code,cart.total,c.test)||["point_id","items","catalog_version"].some(k=>p.metadata[k]!==payload.metadata[k]))fail("Provider mismatch");
+    if(!/^[a-zA-Z0-9-]{10,100}$/.test(p.id||"")||!isMatchingPayment(p,code,cart.total,c.test)||["point_id","partner_id","advisor_source","items","catalog_version"].some(k=>p.metadata[k]!==payload.metadata[k]))fail("Provider mismatch");
+    if(p.status==="succeeded"&&p.paid===true)await observe("confirm",p.id);
     const ref=sign(c,{kind:"payment",nonce:a.nonce,iat:Date.now(),id:p.id,total:cart.total});
     const location=p.status==="pending"?confirmationUrl(p):"/return?a="+encodeURIComponent(params.get("a"));
     return respond(303,"",{"Location":location,"Set-Cookie":cookieName(a.nonce)+"="+ref+"; Path=/return; Secure; HttpOnly; SameSite=Lax; Max-Age=172800"});
@@ -278,7 +344,7 @@ async function handler(event){
 function gateway(functionId,serviceAccount){
   if(!/^[a-z0-9]{10,40}$/.test(functionId||"")||!/^[a-z0-9]{10,40}$/.test(serviceAccount||""))fail("Provide real cloud resource IDs");
   const paths={};
-  for(const [path,method,parameters] of [["/","get",[]],["/point/{point}","get",["point"]],["/p/{point}/{product}","get",["point","product"]],["/pay","post",[]],["/return","get",[]]]){
+  for(const [path,method,parameters] of [["/","get",[]],["/point/{point}","get",["point"]],["/p/{point}/{product}","get",["point","product"]],["/pay","post",[]],["/return","get",[]],["/payment-notify","post",[]]]){
     paths[path]={[method]:{parameters:parameters.map(name=>({name,in:"path",required:true,schema:{type:"string"}})),responses:{"200":{description:"Response"},"303":{description:"Redirect"},"400":{description:"Invalid request"},"503":{description:"Unavailable"}},"x-yc-apigateway-integration":{type:"cloud_functions",function_id:functionId,service_account_id:serviceAccount,payload_format_version:"1.0"}}};
   }
   return {openapi:"3.0.0",info:{title:"HvostMarket Emergency Checkout v2",version:"2.0.0"},paths};
@@ -292,7 +358,7 @@ async function exportPayments(c,start,end){
     if(!Array.isArray(page.items))fail("Unexpected payment list");
     for(const p of page.items)if(p.paid===true&&p.test===c.test&&p.metadata?.source===SOURCE&&!seen.has(p.id)){
       seen.add(p.id);
-      rows.push({payment_id:p.id,order:p.metadata.emergency_order,created_at:p.created_at,point_id:p.metadata.point_id,items:JSON.parse(p.metadata.items),amount:p.amount,refunded_amount:p.refunded_amount||null,receipt_registration:p.receipt_registration||null,catalog_version:p.metadata.catalog_version});
+      rows.push({payment_id:p.id,order:p.metadata.emergency_order,created_at:p.created_at,point_id:p.metadata.point_id,partner_id:p.metadata.partner_id||null,advisor_source:p.metadata.advisor_source||null,items:JSON.parse(p.metadata.items),amount:p.amount,refunded_amount:p.refunded_amount||null,receipt_registration:p.receipt_registration||null,catalog_version:p.metadata.catalog_version});
     }
     if(!page.next_cursor)break;
     if(q.get("cursor")===page.next_cursor)fail("Repeated cursor");
@@ -307,20 +373,30 @@ async function cli(){
     assert.equal(verify(c,token,"attempt",1000).nonce,"b".repeat(32));
     assert.throws(()=>verify(c,token.slice(0,-4)+"AAAA","attempt",1000));
     assert.throws(()=>verify(c,token,"payment",1000));
-    assert.equal(Object.keys(gateway("a".repeat(20),"b".repeat(20)).paths).length,5);
+    assert.equal(Object.keys(gateway("a".repeat(20),"b".repeat(20)).paths).length,6);
     assert.throws(()=>confirmationUrl({confirmation:{confirmation_url:"https://yookassa.ru.evil.example/pay"}}));
     assert.equal(confirmationUrl({confirmation:{confirmation_url:"https://yoomoney.ru/checkout/pay"}}),"https://yoomoney.ru/checkout/pay");
-    console.log("Passed "+(coreTests()+6)+" checks");return;
+    const order={point:"Салон",advisor:"Грумер",items:"Лёгкое × 1",amount:"250.00",code:"EM-test"};
+    assert.match(notificationText("paid",order),/Успешная продажа/);
+    assert.match(notificationText("attempt",order),/Попытка покупки/);
+    const env={EMERGENCY_TELEGRAM_BOT_TOKEN:"123:test",EMERGENCY_TELEGRAM_CHAT_ID:"-123"};
+    assert.equal(await sendReserveNotification("paid",order,env,async(url,opts)=>{assert.equal(JSON.parse(opts.body).chat_id,"-123");return {ok:true,json:async()=>({ok:true})};}),true);
+    assert.equal(await sendReserveNotification("attempt",order,env,async()=>{throw Error("offline");}),false);
+    assert.equal(await sendReserveNotification("attempt",order,{},async()=>{throw Error("unexpected");}),false);
+    console.log("Passed "+(coreTests()+11)+" checks");return;
   }
   let out;
   if(process.argv[2]==="--snapshot"){
     const get=async path=>{const r=await fetch("https://хвостмаркет.рф"+path,{signal:AbortSignal.timeout(10000),redirect:"error"});if(!r.ok)fail("Site HTTP "+r.status);return r.json();};
     const [p,v]=await Promise.all([get("/api/points"),get("/api/products")]);
     out=makeSnapshot(p.points,v.products,new Date().toISOString());
+    const variant=out.variants[0];
+    for(const point of out.points){const preview=await get("/api/qr-preview/"+encodeURIComponent(point.id)+"/"+encodeURIComponent(variant.slug));attachAdvisors(point,preview);}
+    out.createdAt=new Date().toISOString();
   }else if(process.argv[2]==="--gateway")out=gateway(process.argv[3],process.argv[4]);
   else if(process.argv[2]==="--export")out=await exportPayments(config(),process.argv[3],process.argv[4]);
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway};
+module.exports={handler,createHandler,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});

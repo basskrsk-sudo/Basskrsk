@@ -19,6 +19,7 @@ on:
         options:
           - bootstrap
           - verify
+          - verify-ydb
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -93,7 +94,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -121,6 +122,15 @@ jobs:
           },form=True,label="Yandex OIDC exchange")["access_token"]
           print("::add-mask::"+iam,flush=True)
           print("OIDC authentication successful")
+          if mode=="verify-ydb":
+              endpoint="https://ydb.api.cloud.yandex.net/ydb/v1/databases"
+              result=request(endpoint+"?"+urllib.parse.urlencode({"folderId":folder,"pageSize":"100"}),iam,label="YDB database list")
+              matches=[d for d in result.get("databases",[]) if d.get("name")=="hvostmarket-reserve-events"]
+              if result.get("nextPageToken"): raise SystemExit("Additional database pages require inspection")
+              if len(matches)>1: raise SystemExit("Unexpected duplicate databases")
+              print("YDB read access confirmed; reserve database "+("exists" if matches else "not found"))
+              print("No database created or modified.")
+              raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
           name="hvostmarket-emergency-payment"
           
