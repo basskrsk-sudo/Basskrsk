@@ -4,8 +4,7 @@
 'use strict';
 
 const { randomBytes } = require('node:crypto');
-// Send the canonical ASCII IDN to Telegram clients; this is the same HTTPS origin.
-const PUBLIC_SITE = new URL('https://хвостмаркет.рф').origin;
+const PUBLIC_SITE = 'https://хвостмаркет.рф';
 const SHOP_URL = PUBLIC_SITE + '/miniapp.html';
 const WORK_URL = SHOP_URL + '?view=work';
 const SHOP_LAUNCH_URL = SHOP_URL + '?view=shop';
