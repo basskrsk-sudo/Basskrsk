@@ -19,7 +19,8 @@ function createStore(pool,typed){
       }).then(()=>true).catch(error=>{
         // YDB PRECONDITION_FAILED is not sufficient to infer a duplicate.
         // Confirm existence with a separate read before suppressing the error.
-        if(error?.code!==400120 && error?.status!==400120)throw error;
+        // ydb-sdk v5 uses a static status on the YdbError subclass.
+        if(error?.constructor?.status!==400120 && error?.code!==400120 && error?.status!==400120)throw error;
         return pool.withSessionRetry(async session=>{
           const result=await session.executeQuery('DECLARE $key AS Utf8; SELECT event_key FROM reserve_events WHERE event_key=$key;',{'$key':typed.utf8(key)});
           if(result?.resultSets?.[0]?.rows?.length===1)return false;
