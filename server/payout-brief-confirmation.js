@@ -25,6 +25,7 @@ function activeAdmin(chatId){
 const rub=value=>Number(value).toLocaleString('ru-RU')+' ₽';
 const sum=(rows,field)=>rows.reduce((total,row)=>total+Number(row[field]),0);
 const integer=x=>Number.isSafeInteger(Number(x))&&Number(x)>=0;
+const bonusKey=b=>b.type==='manual_bonus'||b.bonus_type==='manual_bonus'?'manual:'+Number(b.manual_bonus_id):'point:'+Number(b.manager_point_id);
 function snapshotPerson(person){
   const statements=[],keys=new Set();
   for(const section of person.statements||[]){
@@ -34,12 +35,13 @@ function snapshotPerson(person){
     keys.add(key);
     const sales=(section.sales||[]).map(s=>({order_id:s.order_id,created_at:s.created_at,
       sale_total:s.sale_total,refunded_amount:Number(s.refunded_amount||0),commission_rate:s.commission_rate,commission_amount:s.commission_amount}));
-    const bonuses=(section.bonuses||[]).map(b=>({manager_point_id:b.manager_point_id,amount:b.amount,accrued_at:b.accrued_at||null}));
+    const bonuses=(section.bonuses||[]).map(b=>({manager_point_id:b.manager_point_id,amount:b.amount,accrued_at:b.accrued_at||null,
+      ...(b.type==='manual_bonus'?{type:'manual_bonus',manual_bonus_id:b.manual_bonus_id}:{})}));
     if(sales.some(s=>!integer(s.commission_amount)||!Number.isSafeInteger(Number(s.order_id))||Number(s.order_id)<=0||
        !Number.isFinite(Number(s.sale_total))||!Number.isFinite(Number(s.commission_rate)))||
-       bonuses.some(b=>!Number.isSafeInteger(Number(b.manager_point_id))||Number(b.manager_point_id)<=0||!integer(b.amount)||Number(b.amount)<=0)||
+       bonuses.some(b=>{const id=Number(b.type==='manual_bonus'?b.manual_bonus_id:b.manager_point_id);return !Number.isSafeInteger(id)||id<=0||(b.type==='manual_bonus'&&section.role==='manager')||!integer(b.amount)||Number(b.amount)<=0;})||
        new Set(sales.map(s=>Number(s.order_id))).size!==sales.length||
-       new Set(bonuses.map(b=>Number(b.manager_point_id))).size!==bonuses.length)throw staleStatement();
+       new Set(bonuses.map(bonusKey)).size!==bonuses.length)throw staleStatement();
     const gross=sum(sales,'commission_amount'),bonus=sum(bonuses,'amount');
     const adjustments=section.refund_adjustments||[];
     if(!Array.isArray(adjustments)||adjustments.some(x=>!integer(x.amount)||Number(x.amount)<=0))throw staleStatement();
@@ -93,12 +95,15 @@ function applyStatement(snapshot,admin,override){
       results.push({role,type:'commission',amount:payout.amount,payout_id:payout.id,report_id:payout.report_id});
     }
     if(section.bonuses.length){
-      const pending=new Map(getBonuses(db,role,accountId).pending.map(b=>[Number(b.manager_point_id),b]));
+      const pending=new Map(getBonuses(db,role,accountId).pending.map(b=>[bonusKey(b),b]));
       for(const line of section.bonuses){
-        const current=pending.get(Number(line.manager_point_id));
+        const current=pending.get(bonusKey(line));
         if(!current||Number(current.amount)!==Number(line.amount)||
           String(current.accrued_at||'')!==String(line.accrued_at||''))throw staleStatement();
-        if(role==='manager'){
+        if(line.type==='manual_bonus'){
+          const result=require('./manual-bonuses').createManualBonusPayout(db,role,Number(line.manual_bonus_id),accountId,Number(line.amount),admin,options);
+          results.push({role,type:'manual_bonus',amount:result.payout.amount,payout_id:result.payout.id,report_id:result.report.id});
+        }else if(role==='manager'){
           const payout=manager.createManagerLaunchBonusPayout(line.manager_point_id,admin,options);
           if(Number(payout.amount)!==Number(line.amount))throw staleStatement();
           results.push({role,type:'launch_bonus',amount:payout.amount,payout_id:payout.id,report_id:payout.report_id});

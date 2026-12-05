@@ -724,6 +724,7 @@ function registerPartnerRoutes(router) {
     const existing = db.prepare('SELECT id FROM partners WHERE id = ?').get(id);
     if (!existing) return sendJson(res, 404, { error: 'Партнёр не найден' });
 
+    if(require('./manual-bonuses').hasManualBonusHistory(db,'partner',Number(id)))return sendJson(res,409,{error:'Есть история ручных начислений. Деактивируйте партнёра вместо удаления.'});
     const { force, restore_stock } = ctx.body || {};
     const paidOrders = db.prepare("SELECT COUNT(*) AS c FROM orders WHERE partner_id = ? AND status = 'paid'").get(id).c;
     if (paidOrders > 0 && !force) {
@@ -815,6 +816,7 @@ function registerPartnerRoutes(router) {
     const unpaid = getUnpaidSummary(payload.id);
     sendJson(res, 200, {
       unpaid_amount: unpaid.amount,
+      manual_bonus_unpaid: require('./manual-bonuses').manualPendingTotal(db,'partner',payload.id),
       unpaid_orders_count: unpaid.orders_count,
       payouts: listPartnerPayouts(payload.id, limit),
     });

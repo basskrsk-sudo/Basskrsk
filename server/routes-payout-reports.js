@@ -2,7 +2,7 @@
 const fs=require('node:fs');
 const {pipeline}=require('node:stream/promises');
 const db = require('./db');
-const { requireAuth, requireSuperAdmin } = require('./routes-auth');
+const { requireAuth, requireSuperAdmin, requireActiveAdmin } = require('./routes-auth');
 const {cancelPayout,assertReportActive}=require('./payout-cancellations');
 const { sendJson } = require('./http-utils');
 const { roleConfig, validatePeriod, metadata, generatePeriodReport, saveReport, fromPayout, printableReport, enrichReportOrders } = require('./payout-reports');
@@ -94,6 +94,33 @@ function registerPayoutReportRoutes(router) {
     roleConfig(ctx.query.role);
     const bonuses=getBonuses(db,ctx.query.role,positiveId(ctx.query.recipient_id));
     sendJson(res,200,bonuses);
+  }));
+  // One administrator API for desktop, Telegram and MAX; no actual transfer.
+  const manual=require('./manual-bonuses');
+  const manualHandler=fn=>(req,res,ctx)=>{
+    const admin=requireActiveAdmin(req,res,ctx);
+    if(!admin)return;
+    res.setHeader('Cache-Control','no-store');
+    try{fn(req,res,ctx,admin);}catch(error){if(!error.statusCode)console.error('[manual-bonus]',error);sendJson(res,error.statusCode||500,{error:error.statusCode?error.message:'Не удалось обработать начисление'});}
+  };
+  router.get('/api/payout-reports/manual-bonuses/recipients',manualHandler((req,res,ctx)=>{
+    sendJson(res,200,{recipients:manual.listRecipients(db)});
+  }));
+  router.get('/api/payout-reports/manual-bonuses',manualHandler((req,res,ctx)=>{
+    const role=ctx.query.role,id=positiveId(ctx.query.recipient_id);
+    sendJson(res,200,{history:manual.history(db,role,id),pending_total:manual.manualPendingTotal(db,role,id)});
+  }));
+  router.post('/api/payout-reports/manual-bonuses',manualHandler((req,res,ctx,admin)=>{
+    sendJson(res,201,{ok:true,bonus:manual.createManualBonus(db,ctx.body,admin)});
+  }));
+  router.post('/api/payout-reports/manual-bonuses/void',manualHandler((req,res,ctx,admin)=>{
+    sendJson(res,200,manual.voidManualBonus(db,ctx.body,admin));
+  }));
+  router.post('/api/payout-reports/manual-bonuses/paid',manualHandler((req,res,ctx,admin)=>{
+    const b=ctx.body||{};
+    if(b.confirm_transferred!==true)throw Object.assign(new Error('Подтвердите фактический перевод'),{statusCode:400});
+    const result=manual.createManualBonusPayout(db,b.role,positiveId(b.manual_bonus_id),positiveId(b.recipient_id),positiveId(b.expected_amount),admin,{payout_method:b.payout_method});
+    sendJson(res,201,{ok:true,...result});
   }));
   router.post('/api/payout-reports/bonus-payouts',handler((req,res,ctx,admin)=>{
     const b=ctx.body||{};

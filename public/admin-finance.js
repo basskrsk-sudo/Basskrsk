@@ -118,6 +118,7 @@
     const byRole=data.roles||{};
     const summary='<div class="kpi-grid">'+
       kpi('К выплате по заказам',rub(data.pending_total),'Предварительная оценка')+
+      kpi('Бонусы от компании',rub(data.manual_bonus_pending||0),'Ручные начисления к выплате')+
       kpi('Выплачено за всё время',rub(data.paid_total),'По основным реестрам')+
       kpi('Возвраты на проверке',rub(data.review_total),'Не переводить автоматически')+
       kpi('Плановый день',String(data.next_scheduled_day_of_month||25)+'-е число','Дату платежа уточняйте по реестру')+
@@ -134,6 +135,7 @@
       '<tbody>'+lines+'</tbody></table></div>'+
       '<p style="font-size:.78rem;line-height:1.55;color:var(--muted);margin-top:.8rem">'+
       text(data.disclaimer)+'</p>'+
+      '<button type="button" class="row-btn" data-finance-action="manual-bonus">＋ Начислить бонус от компании</button> '+
       '<button type="button" class="row-btn" data-finance-action="report-center">'+
       'Отчёты и архив выплат</button> '+
       '<button type="button" class="row-btn" data-finance-action="debt-report">Вся задолженность · за всё время</button></div>';
@@ -183,6 +185,7 @@
           state.page=Number(target.dataset.financePage)||1;reload();return;
         }
         if(target.dataset.financeAction==='refresh'){reload();return;}
+        if(target.dataset.financeAction==='manual-bonus'){if(typeof global.openManualBonusAdmin==='function')global.openManualBonusAdmin('partner');return;}
         if(target.dataset.financeAction==='debt-report'){
           if(navigate)Promise.resolve(navigate('report-center')).then(function(opened){
             if(opened!==false&&typeof global.reportCenterSelect==='function')global.reportCenterSelect('debts');

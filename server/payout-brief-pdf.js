@@ -169,7 +169,7 @@ function payoutBriefPdfPages(report,font,options={}){
       for(const x of section.refund_review||[])paragraph('Проверка исторической ставки · '+x.order_code+' · возврат '+money(x.refunded_amount),'#A33D32',17);
       if(section.refund_adjustments?.length||section.refund_carried)line('Комиссия к перечислению',section.commission,'total');
       for(const bonus of section.bonuses){
-        line((bonus.type==='launch_bonus'?'Бонус за запуск':'Реферальный бонус')+' · '+bonus.point+(bonus.period_part==='prior'?' · долг прошлого периода':bonus.period_part==='undated'?' · без даты':''),bonus.amount);
+        line((bonus.type==='manual_bonus'?'Бонус от компании · '+bonus.reason:bonus.type==='launch_bonus'?'Бонус за запуск':'Реферальный бонус')+' · '+bonus.point+(bonus.period_part==='prior'?' · долг прошлого периода':bonus.period_part==='undated'?' · без даты':''),bonus.amount);
       }
       if(section.held_orders)paragraph('Исторических возвратов без подтверждённой ставки: '+section.held_orders+'. Автоматическое удержание не выполняется.','#A33D32',17);
     }

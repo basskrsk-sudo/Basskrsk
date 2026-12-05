@@ -331,6 +331,7 @@ function registerOwnerRoutes(router) {
       total: Math.round(totals.revenue * owner.commission_rate),
       this_month: Math.round(totals.this_month_revenue * owner.commission_rate),
       unpaid: unpaid.amount,
+      manual_bonus_unpaid: require('./manual-bonuses').manualPendingTotal(db,'owner',owner.id),
       unpaid_orders_count: unpaid.orders_count,
     };
 
@@ -391,6 +392,7 @@ function registerOwnerRoutes(router) {
     const existing = db.prepare('SELECT id FROM salon_owners WHERE id = ?').get(id);
     if (!existing) return sendJson(res, 404, { error: 'Владелец не найден' });
 
+    if(require('./manual-bonuses').hasManualBonusHistory(db,'owner',Number(id)))return sendJson(res,409,{error:'Есть история ручных начислений. Деактивируйте владельца вместо удаления.'});
     const paidReferrals = db.prepare('SELECT COUNT(*) AS c FROM manager_points WHERE referred_owner_id = ? AND bonus_paid = 1').get(id).c;
     if (paidReferrals > 0) {
       return sendJson(res, 400, {

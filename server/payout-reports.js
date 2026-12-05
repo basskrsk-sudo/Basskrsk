@@ -82,6 +82,7 @@ function buildReport(role, recipient, orders, options = {}) {
   const knownBase = items.every((item) => item.base != null);
   const bonuses = (options.bonuses || []).map(b => ({
     manager_point_id: b.manager_point_id, point: b.point_name, amount: Number(b.amount),
+    ...(b.bonus_type==='manual_bonus'?{bonus_type:'manual_bonus',manual_bonus_id:b.manual_bonus_id,reason:b.reason}:{}),
     accrued_at: b.accrued_at || null, paid_at: b.paid_at || null,
     already_paid: !!b.already_paid, payout_id: b.payout_id || null,
   }));
@@ -275,7 +276,8 @@ function snapshotBonusPayout(db,role,person,payout,adminId,type='launch_bonus',a
   return saveReport(db,buildReport(role,person,[],{
     kind:'payout',source_key:role+':'+type+':'+payout.id,payout_type:type,bonus_payout_id:payout.id,
     start:String(payout.paid_at).slice(0,10),end:String(payout.paid_at).slice(0,10),paid_at:payout.paid_at,payout_amount:payout.amount,payout_method:payout.payout_method,
-    bonuses:[{manager_point_id:payout.manager_point_id,point_name:payout.point_name,amount:payout.amount,accrued_at:accruedAt,paid_at:payout.paid_at}],
+    bonuses:[{manager_point_id:payout.manager_point_id,point_name:payout.point_name,amount:payout.amount,accrued_at:accruedAt,paid_at:payout.paid_at,
+      ...(type==='manual_bonus'?{bonus_type:type,manual_bonus_id:payout.manual_bonus_id,reason:payout.reason}:{})}],
   }),adminId);
 }
 
@@ -283,17 +285,19 @@ function fromPayout(db, role, payoutId, adminId, type='commission') {
   const c = roleConfig(role);
   require('./payout-cancellations').assertPaymentActive(db,role,type,payoutId);
   if (type !== 'commission') {
-    if (type !== (role === 'manager' ? 'launch_bonus' : 'referral_bonus')) throw Object.assign(new Error('Неизвестный вид выплаты'),{statusCode:400});
+    if (type !== (role === 'manager' ? 'launch_bonus' : 'referral_bonus') && !(type==='manual_bonus'&&role!=='manager')) throw Object.assign(new Error('Неизвестный вид выплаты'),{statusCode:400});
     const source = role+':'+type+':'+payoutId;
     const savedBonus = db.prepare('SELECT id,snapshot_json FROM payout_reports WHERE source_key = ?').get(source);
     if (savedBonus) return {...JSON.parse(savedBonus.snapshot_json),id:savedBonus.id};
-    const payout = role === 'manager'
+    const payout = type==='manual_bonus'
+      ? db.prepare('SELECT * FROM manual_bonus_payouts WHERE id=? AND role=?').get(payoutId,role)
+      : role === 'manager'
       ? db.prepare('SELECT * FROM manager_launch_bonus_payouts WHERE id = ?').get(payoutId)
       : db.prepare('SELECT * FROM referral_bonus_payouts WHERE id = ? AND role = ?').get(payoutId,role);
     if (!payout) throw Object.assign(new Error('Выплата не найдена'),{statusCode:404});
     return snapshotBonusPayout(db,role,{id:role==='manager'?payout.manager_id:payout.recipient_id,
       full_name:role==='manager'?payout.manager_name:payout.recipient_name,
-      code:role==='manager'?payout.manager_code:payout.recipient_code},payout,adminId,type);
+      code:role==='manager'?payout.manager_code:payout.recipient_code},payout,adminId,type,type==='manual_bonus'?payout.accrued_at:null);
   }
   const saved = db.prepare('SELECT id, snapshot_json FROM payout_reports WHERE role = ? AND payout_id = ?').get(role, payoutId);
   if (saved) return { ...JSON.parse(saved.snapshot_json), id: saved.id };
@@ -309,7 +313,7 @@ function legacyPrintableReport(r) {
   const e = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
   const money = (v) => v == null ? 'не сохранено' : Number(v).toLocaleString('ru-RU') + ' ₽';
   const m = r.metadata;
-  const bonusTable = (title,rows,dateKey) => rows.length ? `<h2>${e(title)}</h2><table><thead><tr><th>Точка</th><th>Дата UTC</th><th>Сумма</th><th>Статус</th></tr></thead><tbody>${rows.map(b=>`<tr><td>${e(b.point || b.point_name)}</td><td>${e(b[dateKey] || 'не сохранена')}</td><td>${e(money(b.amount))}</td><td>${r.kind==='payout'?'В составе выплаты':b.already_paid?'Выплата зафиксирована':'Начислено, не выплачено'}</td></tr>`).join('')}</tbody></table>` : '';
+  const bonusTable = (title,rows,dateKey) => rows.length ? `<h2>${e(title)}</h2><table><thead><tr><th>Точка</th><th>Дата UTC</th><th>Сумма</th><th>Статус</th></tr></thead><tbody>${rows.map(b=>`<tr><td>${e(b.point || b.point_name)}${b.bonus_type==='manual_bonus'?' — '+e('Бонус от компании: '+b.reason):''}</td><td>${e(b[dateKey] || 'не сохранена')}</td><td>${e(money(b.amount))}</td><td>${r.kind==='payout'?'В составе выплаты':b.already_paid?'Выплата зафиксирована':'Начислено, не выплачено'}</td></tr>`).join('')}</tbody></table>` : '';
   return `<!doctype html><html lang="ru"><meta charset="utf-8"><title>Отчёт ${e(r.id || 'проект')} — ${e(r.recipient.name)}</title>
   <style>body{font:12pt Georgia,serif;color:#111;max-width:1000px;margin:24px auto;padding:0 20px}h1{font-size:19pt}table{width:100%;border-collapse:collapse;font-size:10pt}th,td{border:1px solid #aaa;padding:7px;text-align:left}th{background:#eee}p{line-height:1.4;overflow-wrap:anywhere}.note{font-size:10pt;color:#444}button{padding:12px}thead{display:table-header-group}tr{break-inside:avoid}@media print{button{display:none}body{margin:0;padding:0}@page{size:A4;margin:16mm}}</style>
   <button onclick="window.print()">Печать / сохранить PDF</button>
@@ -323,7 +327,7 @@ function legacyPrintableReport(r) {
   <table><thead><tr><th>Заказ${r.role === 'manager' ? ' / точка' : ''}</th><th>Дата UTC</th><th>База</th><th>Ставка</th><th>Расчёт</th><th>Начисление</th><th>Учёт выплаты</th></tr></thead><tbody>${r.items.map((i) => `<tr><td>${e(i.order_code)}${r.role === 'manager' && i.point ? '<br>' + e(i.point) : ''}</td><td>${e(i.date || 'не сохранена')}</td><td>${e(money(i.base))}</td><td>${i.rate == null ? 'не сохранена' : e((i.rate * 100).toFixed(2)) + '%'}</td><td>${i.base == null || i.rate == null ? 'Исторический расчёт не сохранён' : e(money(i.base)) + ' × ' + e((i.rate * 100).toFixed(2)) + '% = ' + e(money(i.amount))}</td><td>${e(money(i.amount))}</td><td>${r.kind === 'payout' ? 'В составе выплаты' : i.already_paid ? 'Уже выплачено' : 'Не выплачено'}</td></tr>`).join('')}</tbody></table>
   <p class="note">Вознаграждение округляется до целого рубля отдельно по каждому заказу. Итог — сумма строк.</p>
   <p>Заказов: ${r.items.length}; начислено: ${e(money(r.accrued))}. ${r.kind === 'payout' ? 'Зафиксированная выплата: ' + e(money(r.payout_amount)) + '; дата: ' + e(r.paid_at) : 'Из них уже выплачено: ' + e(money(r.already_paid)) + '; ещё не выплачено: ' + e(money(r.unpaid))}.</p>
-  ${bonusTable('Бонусы за привлечение точек — начисления',(r.bonuses || []),'accrued_at')}
+  ${bonusTable('Бонусы и дополнительные вознаграждения — начисления',(r.bonuses || []),'accrued_at')}
   <p>Комиссия: ${e(money(r.commission_accrued == null ? r.accrued : r.commission_accrued))}; бонусы: ${e(money(r.bonus_accrued || 0))}; всего начислений: ${e(money(r.accrued))}.</p>
   ${bonusTable('Фактические выплаты бонусов за выбранный период',(r.bonus_payments || []),'paid_at')}
   ${(r.bonus_payments || []).length ? `<p>Выплачено бонусов за период: ${e(money(r.bonus_payments.reduce((s,b)=>s+Number(b.amount),0)))}. Это реестр переводов; суммы не прибавляются повторно к начислениям за период.</p>` : ''}

@@ -11,7 +11,8 @@
     'manager-leads':['manager-leads.js','HvostManagerLeads'],
     'network-map':['partner-network-map.js','HvostPartnerNetworkMap'],
     'key-stock':['key-treat-stock.js','HvostKeyStock','key-treat-stock.css'],
-    'max-rewards':['max-admin-reward-reports.js','HvostMaxRewardReports']
+    'max-rewards':['max-admin-reward-reports.js','HvostMaxRewardReports'],
+    'manual-bonuses':['manual-bonus-admin.js','HvostManualBonuses']
   });
   var flights=Object.create(null);
   var readyStyles=Object.create(null);

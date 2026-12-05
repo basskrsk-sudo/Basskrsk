@@ -1,6 +1,7 @@
 'use strict';
 
 function initializeBonusLedger(db) {
+  require('./manual-bonuses').initializeManualBonuses(db);
   db.exec(`CREATE TABLE IF NOT EXISTS referral_bonus_payouts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL CHECK(role IN ('owner','partner')),
     manager_point_id INTEGER NOT NULL, recipient_id INTEGER NOT NULL,
@@ -68,12 +69,16 @@ function getPendingBonusesBatch(db,role,ids){
   const rows=pendingBonusRows(db,role,ids,true);
   for(const {recipient_id,...item} of rows)grouped.get(Number(recipient_id)).push(item);
   const revenue=loadReferralRevenue(db,role,rows);
-  return new Map([...grouped].map(([id,items])=>[id,splitPendingBonuses(role,items,point=>revenue.get(point)||0).pending]));
+  const result=new Map([...grouped].map(([id,items])=>[id,splitPendingBonuses(role,items,point=>revenue.get(point)||0).pending]));
+  for(const {recipient_id,...item} of require('./manual-bonuses').pendingManualBonuses(db,role,ids))result.get(Number(recipient_id)).push(item);
+  return result;
 }
 function pendingBonusDetails(db,role,recipientId){
   const rows=pendingBonusRows(db,role,[recipientId],false);
   const revenue=loadReferralRevenue(db,role,rows);
-  return splitPendingBonuses(role,rows,point=>revenue.get(point)||0);
+  const result=splitPendingBonuses(role,rows,point=>revenue.get(point)||0);
+  result.pending.push(...require('./manual-bonuses').pendingManualBonuses(db,role,[recipientId]).map(({recipient_id,...item})=>item));
+  return result;
 }
 function paidBonusStatement(db,role,details){
   const {manager,accruedAt,paidTable}=bonusColumns(role);
@@ -89,7 +94,7 @@ function getBonuses(db, role, recipientId) {
   return {
     pending,
     held,
-    paid: paid.map(b => ({ ...b, payout_id: b.id, already_paid: true })),
+    paid: [...paid.map(b => ({ ...b, payout_id: b.id, already_paid: true })), ...require('./manual-bonuses').paidManualBonuses(db,role,recipientId)],
   };
 }
 
@@ -98,11 +103,11 @@ function getBonuses(db, role, recipientId) {
 function getLifetimeBonusTotal(db,role,recipientId){
   const {pending}=pendingBonusDetails(db,role,recipientId);
   let total=0;
-  for(const row of pending)total+=Number(row.amount||0);
+  for(const row of pending)if(row.bonus_type!=='manual_bonus')total+=Number(row.amount||0);
   for(const row of paidBonusStatement(db,role,false).iterate(...paidBonusArgs(role,recipientId))){
     total+=Number(row.amount||0);
   }
-  return total;
+  return total+require('./manual-bonuses').manualLifetime(db,role,recipientId);
 }
 
 function periodBonuses(db, role, id, start, end) {
