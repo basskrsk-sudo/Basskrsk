@@ -21,6 +21,7 @@ on:
           - verify
           - verify-ydb
           - deploy-ydb-probe
+          - deploy-checkout-staging
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -41,7 +42,7 @@ jobs:
         with:
           node-version: '22'
       - name: Check reserve checkout and assemble a fresh catalog
-        if: inputs.mode == 'bootstrap'
+        if: inputs.mode == 'bootstrap' || inputs.mode == 'deploy-checkout-staging'
         run: |
           set -euo pipefail
           node --check scripts/build-emergency-payment.cjs
@@ -61,7 +62,16 @@ jobs:
             sleep "$((attempt * 15))"
           done
           cd "$RUNNER_TEMP/reserve-bundle"
-          zip -q "$RUNNER_TEMP/reserve-function.zip" index.js catalog.json
+          if [ "${{ inputs.mode }}" = "deploy-checkout-staging" ]; then
+            cp "$GITHUB_WORKSPACE/scripts/reserve-cloud-entry.cjs" index.js
+            cp "$GITHUB_WORKSPACE/scripts/"{build-emergency-payment,reserve-flow,reserve-event-journal,reserve-ydb-store}.cjs .
+            npm init -y >/dev/null
+            npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+            node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+            zip -q "$RUNNER_TEMP/reserve-staging.zip" index.js *.cjs catalog.json package.json package-lock.json
+          else
+            zip -q "$RUNNER_TEMP/reserve-function.zip" index.js catalog.json
+          fi
       - name: Assemble isolated YDB probe
         if: inputs.mode == 'deploy-ydb-probe'
         run: |
@@ -110,7 +120,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -148,7 +158,7 @@ jobs:
               print("No database created or modified.")
               raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
-          name="hvostmarket-reserve-ydb-probe" if mode=="deploy-ydb-probe" else "hvostmarket-emergency-payment"
+          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging"}.get(mode,"hvostmarket-emergency-payment")
           
           def yc(path,data=None,label="Cloud Functions"):
               return request(api+path,iam,data,label=label)
@@ -183,7 +193,9 @@ jobs:
               print("Read-only verification complete; no resources changed.")
               raise SystemExit(0)
           
-          if mode=="deploy-ydb-probe":
+          if mode in ("deploy-ydb-probe","deploy-checkout-staging"):
+              staging=mode=="deploy-checkout-staging"
+              purpose="reserve-checkout-staging" if staging else "reserve-ydb-probe"
               database=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
               if database.get("id")!="etn61avdo771bma82st2" or database.get("folderId")!=folder or database.get("name")!="hvostmarket-reserve-events" or database.get("status")!="RUNNING" or "serverlessDatabase" not in database:
                   raise SystemExit("Expected running serverless reserve database not found")
@@ -192,28 +204,37 @@ jobs:
               dbpath=parse_qs(ep.query).get("database",[""])[0]
               if ep.scheme!="grpcs" or ep.netloc!="ydb.serverless.yandexcloud.net:2135" or not re.fullmatch(r"/ru-central1/[a-z0-9]{20}/etn61avdo771bma82st2",dbpath):
                   raise SystemExit("Unexpected reserve database endpoint")
-              bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-probe.zip"
+              bundle=Path(os.environ["RUNNER_TEMP"])/("reserve-staging.zip" if staging else "reserve-probe.zip")
               if not bundle.is_file() or bundle.stat().st_size>5_000_000: raise SystemExit("Missing or oversized probe bundle")
               if matches:
                   f=matches[0]
-                  if f.get("labels",{}).get("purpose")!="reserve-ydb-probe": raise SystemExit("Unexpected existing probe resource")
+                  if f.get("labels",{}).get("purpose")!=purpose: raise SystemExit("Unexpected existing probe resource")
               else:
-                  f=wait(yc("/functions",{"folderId":folder,"name":name,"description":"Private synthetic YDB integration probe; no payments","labels":{"project":"hvostmarket","purpose":"reserve-ydb-probe"}},label="Create private probe function"))
+                  f=wait(yc("/functions",{"folderId":folder,"name":name,"description":"Private disabled checkout staging" if staging else "Private synthetic YDB integration probe; no payments","labels":{"project":"hvostmarket","purpose":purpose}},label="Create private probe function"))
               if f.get("folderId")!=folder or f.get("name")!=name or not re.fullmatch(r"[a-z0-9]{20}",f.get("id","")): raise SystemExit("Probe identity mismatch")
               fid=f["id"]
+              if staging:
+                  previous=yc("/versions?"+urllib.parse.urlencode({"functionId":fid,"pageSize":"100"}))
+                  if previous.get("nextPageToken"): raise SystemExit("Inspect existing staging versions manually")
+                  for version in previous.get("versions",[]):
+                      if not str(version.get("description","")).startswith("Disabled checkout staging "):
+                          raise SystemExit("Unexpected staging version; refusing to overwrite")
+              env={"EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_YDB_ENDPOINT":ep.scheme+"://"+ep.netloc,"RESERVE_YDB_DATABASE":dbpath}
+              env["RESERVE_STAGE_ONLY" if staging else "RESERVE_PROBE_ONLY"]="1"
               v=wait(yc("/versions",{
                   "functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler",
-                  "description":"YDB probe "+os.environ["GITHUB_SHA"][:12],
+                  "description":("Disabled checkout staging " if staging else "YDB probe ")+os.environ["GITHUB_SHA"][:12],
                   "resources":{"memory":"268435456"},"executionTimeout":"30s",
                   "serviceAccountId":"aje72hustortsrgjrk88",
                   "content":base64.b64encode(bundle.read_bytes()).decode(),
-                  "environment":{"EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_PROBE_ONLY":"1","RESERVE_YDB_ENDPOINT":ep.scheme+"://"+ep.netloc,"RESERVE_YDB_DATABASE":dbpath},
-                  "logOptions":{"disabled":True},"tag":["probe"]
+                  "environment":env,
+                  "logOptions":{"disabled":True},"tag":["staging" if staging else "probe"]
               },label="Create private probe version"))
               if v.get("functionId")!=fid or not v.get("id"): raise SystemExit("Probe version creation not confirmed")
-              print("Private probe deployed. Function ID:",fid)
+              print("Private staging deployed. Function ID:" if staging else "Private probe deployed. Function ID:",fid)
               print("Version ID:",v["id"])
-              print("Run the private probe in the console testing tab. No payment or DNS configuration changed.")
+              print('Run the private readiness check with {"action":"reserve-readiness"}.' if staging else "Run the private probe in the console testing tab.")
+              print("No payment or DNS configuration changed.")
               raise SystemExit(0)
           bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-function.zip"
           if not bundle.is_file() or bundle.stat().st_size>5_000_000: raise SystemExit("Missing or oversized function bundle")
