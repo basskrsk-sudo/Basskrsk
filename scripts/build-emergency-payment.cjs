@@ -373,7 +373,7 @@ async function cli(){
     assert.equal(verify(c,token,"attempt",1000).nonce,"b".repeat(32));
     assert.throws(()=>verify(c,token.slice(0,-4)+"AAAA","attempt",1000));
     assert.throws(()=>verify(c,token,"payment",1000));
-    assert.equal(Object.keys(gateway("a".repeat(20),"b".repeat(20)).paths).length,5);
+    assert.equal(Object.keys(gateway("a".repeat(20),"b".repeat(20)).paths).length,6);
     assert.throws(()=>confirmationUrl({confirmation:{confirmation_url:"https://yookassa.ru.evil.example/pay"}}));
     assert.equal(confirmationUrl({confirmation:{confirmation_url:"https://yoomoney.ru/checkout/pay"}}),"https://yoomoney.ru/checkout/pay");
     const order={point:"Салон",advisor:"Грумер",items:"Лёгкое × 1",amount:"250.00",code:"EM-test"};
@@ -398,5 +398,5 @@ async function cli(){
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,createHandler,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
+module.exports={handler,createHandler,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});
