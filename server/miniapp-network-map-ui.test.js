@@ -10,15 +10,17 @@ const read = name => fs.readFileSync(path.join(folder, name), 'utf8');
 
 test('mini-app has a standalone role-gated bottom map tab using the same site map', () => {
   const html = read('miniapp.html');
-  const work = read('telegram-20261127/miniapp-work.js');
+  const work = read('miniapp-work.js');
   const css = read('miniapp-network-map.css');
   assert.match(html, /id="mapPage" class="hide"/);
   assert.match(html, /class="tab hide" type="button" data-view="map"/);
   assert.match(html, /miniapp-network-map\.js\?v=1/);
   assert.match(html, /miniapp-network-map\.css\?v=1/);
-  assert.match(html, /partner-network-map\.js\?v=10/);
-  assert.ok(html.indexOf('src="/config.js"') < html.indexOf('src="/telegram-20261127/partner-network-map.js?v=10"'));
-  assert.ok(html.indexOf('src="/telegram-20261127/partner-network-map.js?v=10"') < html.indexOf('src="/telegram-20261127/miniapp-network-map.js?v=1"'));
+  assert.match(html, /partner-network-map\.js\?v=11-manager-overview/);
+  assert.ok(html.indexOf('src="/config.js"') < html.indexOf('data-src="/partner-network-map.js?v=11-manager-overview"'));
+  assert.ok(html.indexOf('data-src="/partner-network-map.js?v=11-manager-overview"') < html.indexOf('src="/miniapp-network-map.js?v=1"'));
+  assert.match(html,/data-hm-lazy="network-map" data-src="\/partner-network-map\.js/);
+  assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/partner-network-map\.js/);
   assert.match(html, /HvostMiniAppNetworkMap\.available\(\)/);
   assert.match(html, /HvostMiniAppNetworkMap\.close\(\)/);
   assert.match(html, /HvostMiniAppNetworkMap\.open\(target\)/);
@@ -27,12 +29,12 @@ test('mini-app has a standalone role-gated bottom map tab using the same site ma
   assert.match(html, /window\.HvostMiniAppOpenLeadFromMap/);
   assert.match(work, /window\.HvostMiniAppGoMap\(role\)/);
   assert.match(css, /#mapPage \.hm-map-canvas/);
-  assert.match(read('telegram-20261127/partner-network-map.js'), /data-map-name-search/);
-  assert.doesNotThrow(() => new Function(read('telegram-20261127/miniapp-network-map.js')));
-  assert.doesNotThrow(() => new Function(read('telegram-20261127/partner-network-map.js')));
+  assert.match(read('partner-network-map.js'), /data-map-name-search/);
+  assert.doesNotThrow(() => new Function(read('miniapp-network-map.js')));
+  assert.doesNotThrow(() => new Function(read('partner-network-map.js')));
 });
 
-function makeHarness(telegram=false) {
+function makeHarness() {
   const status = {verified: false, accounts: []};
   const events = {}, sessions = [], widgets = [], visited = [];
   const mountNode = {};
@@ -59,7 +61,7 @@ function makeHarness(telegram=false) {
     }
   };
   const document = {getElementById(id) { return id === 'mapPage' ? root : null; }};
-  vm.runInNewContext(read(telegram?'telegram-20261127/miniapp-network-map.js':'miniapp-network-map.js'), {window, document});
+  vm.runInNewContext(read('miniapp-network-map.js'), {window, document});
   return {api: window.HvostMiniAppNetworkMap, status, events, sessions, widgets,
     visited, window, root, mountNode};
 }
@@ -181,16 +183,4 @@ test('failed lazy map load displays a retry action and never mounts without the 
   assert.equal(attempts,2);
   assert.equal(h.widgets.length,1);
   assert.equal(h.widgets[0].options.token(),'token-for-admin');
-});
-
-test('restored November Telegram map still enforces verified manager scope', async()=>{
-  const h=makeHarness(true);
-  await h.api.open('admin');
-  assert.equal(h.sessions.length,0);
-  h.status.verified=true;h.status.accounts=[{role:'manager'}];
-  await h.api.open('admin');
-  assert.deepEqual(h.sessions,['manager']);
-  assert.equal(h.widgets.length,1);
-  h.api.close();
-  assert.equal(h.widgets[0].destroyed,true);
 });

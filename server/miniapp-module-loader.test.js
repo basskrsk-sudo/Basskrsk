@@ -6,7 +6,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 const root=path.join(__dirname,'..','public');
 const source=fs.readFileSync(path.join(root,'miniapp-module-loader.js'),'utf8');
-function harness(manifest,moduleSource=source){
+function harness(manifest){
   const window={},scripts=[];
   const head={appendChild(script){scripts.push(script);script.parentNode=head;},
     removeChild(script){script.parentNode=null;}};
@@ -14,7 +14,7 @@ function harness(manifest,moduleSource=source){
     const key=selector.match(/data-hm-lazy="([^"]+)"/)?.[1];
     return manifest[key]?{getAttribute:(attr)=>typeof manifest[key]==='string'?manifest[key]:manifest[key][attr]}:null;
   },createElement:()=>({})};
-  vm.runInNewContext(moduleSource,{window,document});
+  vm.runInNewContext(source,{window,document});
   return {window,scripts,loader:window.HvostMiniAppModules};
 }
 test('loader performs no initial requests; concurrent loads share a script and preserve its version',async()=>{
@@ -48,25 +48,23 @@ test('loader rejects arbitrary URLs, unknown keys and prototype names',async()=>
   for(const name of ['warehouse','network-map','__proto__','constructor','unknown'])await assert.rejects(h.loader.load(name));
   assert.equal(h.scripts.length,0);
 });
-test('MAX retains lazy role modules; Telegram restores eager November 27 modules',()=>{
+test('both shells defer heavy role modules, keep access checks and checkout dependencies eager',()=>{
   const tg=fs.readFileSync(path.join(root,'miniapp.html'),'utf8');
   const max=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
-  for(const file of ['miniapp-admin-warehouse.js','miniapp-admin-product-create.js','manager-leads.js','partner-network-map.js']){
-    assert.ok(max.includes('data-src="/'+file),file);
-    assert.ok(!new RegExp('<script\\b[^>]*\\ssrc="/'+file.replaceAll('.','\\.')+'(?:[?" ])').test(max),file);
-    const prefix=file==='partner-network-map.js'?'/telegram-20261127/':'/';
-    assert.ok(tg.includes('src="'+prefix+file),file);
+  for(const html of [tg,max]){
+    for(const file of ['miniapp-admin-warehouse.js','miniapp-admin-product-create.js','manager-leads.js','partner-network-map.js','key-treat-stock.js']){
+      assert.ok(html.includes('data-src="/'+file),file);
+      assert.ok(!new RegExp('<script\\b[^>]*\\ssrc="/'+file.replaceAll('.','\\.')+'(?:[?" ])').test(html),file);
+    }
+    assert.ok(html.includes('src="/miniapp-module-loader.js"'));
+    assert.ok(html.indexOf('src="/miniapp-module-loader.js"')<html.indexOf('src="/miniapp-work.js'));
   }
-  assert.ok(max.includes('src="/miniapp-module-loader.js"'));
-  assert.ok(max.indexOf('src="/miniapp-module-loader.js"')<max.indexOf('src="/miniapp-work.js'));
-  assert.match(max,/data-hm-lazy="key-stock"/);
-  assert.match(max,/data-hm-lazy="max-rewards"/);
-  assert.match(max,/<script defer src="\/max-miniapp-identity\.js/);
   assert.match(tg,/<script src="\/miniapp-identity\.js"/);
   assert.match(tg,/<script src="\/android-payment\.js/);
   assert.match(tg,/<script src="\/miniapp-customer\.js"/);
-  assert.match(tg,/<script src="\/miniapp-founder\.js"/);
-  assert.doesNotMatch(tg,/data-hm-lazy=|miniapp-module-loader\.js/);
+  assert.match(tg,/data-hm-lazy="founder"/);
+  assert.match(max,/data-hm-lazy="max-rewards"/);
+  assert.match(max,/<script defer src="\/max-miniapp-identity\.js/);
 });
 
 test('key stock requests neither its script nor styles at startup, and waits for both on open',async()=>{
@@ -89,12 +87,10 @@ test('key stock requests neither its script nor styles at startup, and waits for
   assert.equal(await h.loader.load('key-stock'),h.window.HvostKeyStock);
   assert.equal(h.scripts.length,2);
 });
-test('MAX retains lazy key stock styles; Telegram rollback omits the new stock section',()=>{
+test('both mini app shells declare key stock styles lazily, not in the initial document head',()=>{
   for(const file of ['miniapp.html','max-miniapp.html']){
     const html=fs.readFileSync(path.join(root,file),'utf8');
-    if(file==='max-miniapp.html')assert.match(html,/data-hm-lazy="key-stock"[^>]+data-css="\/key-treat-stock\.css\?v=1"/);
-    else assert.doesNotMatch(html,/key-treat-stock|data-hm-lazy="key-stock"/);
+    assert.match(html,/data-hm-lazy="key-stock"[^>]+data-css="\/key-treat-stock\.css\?v=1"/);
     assert.doesNotMatch(html,/<link\b[^>]+href="\/key-treat-stock\.css/);
   }
 });
-

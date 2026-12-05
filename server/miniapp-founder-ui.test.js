@@ -65,14 +65,11 @@ test('founder admin activation UI never prints passwords, raw phone or credentia
  assert.doesNotMatch(html,/SHOULD_NOT_BE_VISIBLE/);
  assert.doesNotMatch(html,/79135554433/);
 });
-test('Telegram loads founder modules before the restored staff dashboard',()=>{
- const work=html.indexOf('src="/telegram-20261127/miniapp-work.js');
- assert.ok(work>0);
- for(const module of ['miniapp-founder.js','miniapp-founder-admin.js']){
-   const i=html.indexOf('src="/'+module+'"');
-   assert.ok(i>0&&i<work);
- }
- assert.doesNotMatch(html,/data-hm-lazy=/);
+test('Mini App declares founder modules without eager network requests',()=>{
+ assert.match(html,/data-hm-lazy="founder" data-src="\/miniapp-founder\.js"/);
+ assert.match(html,/data-hm-lazy="founder-admin" data-src="\/miniapp-founder-admin\.js"/);
+ assert.doesNotMatch(html,/<script\b[^>]*\ssrc="\/miniapp-founder(?:-admin)?\.js/);
+ assert.ok(html.indexOf('src="/miniapp-module-loader.js"')<html.indexOf('src="/miniapp-work.js'));
 });
 
 test('founder Mini App shows verified personal expenses with private document action',()=>{

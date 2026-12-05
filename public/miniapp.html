@@ -8,6 +8,52 @@
 <title>ХвостМаркет — магазин в Telegram</title>
 <meta name="hm-miniapp-rollout" content="calls-retry-20261110-r2">
 <meta name="hm-network-map-rollout" content="20261111-social-contact-repush-r4">
+<!-- Release the native Telegram loader without waiting for any external CSS or SDK.
+     Use only Telegram's injected native bridge, never third-party transport. -->
+<script data-hm-launch-probe>
+(function(){
+  try{
+    var match=window.location.search.match(/(?:^|[?&])probe=([a-f0-9]{24})(?:&|$)/);
+    if(!match)return;
+    var endpoint='/miniapp-probe/'+match[1]+'/event/';
+    window.hmLaunchProbe=function(stage){
+      try{fetch(endpoint+stage,{cache:'no-store',keepalive:true}).catch(function(){});}catch(_){}
+    };
+    window.hmLaunchProbe('main_inline');
+    document.addEventListener('DOMContentLoaded',function(){window.hmLaunchProbe('main_dom');},{once:true});
+  }catch(_){}
+})();
+</script>
+<script data-hm-native-ready>
+(function () {
+  try {
+    var proxy = window.TelegramWebviewProxy;
+    if (proxy && typeof proxy.postEvent === 'function') {
+      proxy.postEvent('web_app_ready', JSON.stringify(''));
+      if(window.hmLaunchProbe)window.hmLaunchProbe('main_native_ready');
+    }else if(window.hmLaunchProbe)window.hmLaunchProbe('main_native_missing');
+  } catch (_) {if(window.hmLaunchProbe)window.hmLaunchProbe('main_native_error');}
+})();
+</script>
+<!-- Remote Telegram SDK must NOT block HTML parsing. When telegram.org hangs
+     in an iOS/Android WebView, the local SDK can still initialize the app. -->
+<script async src="https://telegram.org/js/telegram-web-app.js"></script>
+<!-- MIT-licensed Telegram SDK backup for slow or blocked telegram.org. -->
+<script src="/vendor/telegram-web-app-fallback.js"></script>
+<!-- Dismiss Telegram's native 4-square placeholder before role/API requests.
+     A failed catalog request or later UI bug must never hold the entire app
+     behind Telegram's loading overlay indefinitely. -->
+<script data-hm-ready-bootstrap>
+(function () {
+  try {
+    var telegram = window.Telegram && window.Telegram.WebApp;
+    if (telegram && typeof telegram.ready === 'function') {
+      telegram.ready();
+      if(window.hmLaunchProbe)window.hmLaunchProbe('main_sdk_ready');
+    }
+  } catch (_) {}
+})();
+</script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest-miniapp.json">
 <link rel="apple-touch-icon" href="/images/hvostmarket-mark-v4-transparent.png">
@@ -21,22 +67,6 @@
 <link rel="stylesheet" href="/miniapp-leads.css?v=2">
 <link rel="stylesheet" href="/miniapp-home-screen.css">
 <link rel="stylesheet" href="/notification-settings.css">
-<!-- Remote Telegram SDK must NOT block HTML parsing. When telegram.org hangs
-     in an iOS/Android WebView, the local SDK can still initialize the app. -->
-<script async src="https://telegram.org/js/telegram-web-app.js"></script>
-<!-- MIT-licensed Telegram SDK backup for slow or blocked telegram.org. -->
-<script src="/vendor/telegram-web-app-fallback.js"></script>
-<!-- Dismiss Telegram's native 4-square placeholder before role/API requests.
-     A failed catalog request or later UI bug must never hold the entire app
-     behind Telegram's loading overlay indefinitely. -->
-<script data-hm-ready-bootstrap>
-(function () {
-  try {
-    var telegram = window.Telegram && window.Telegram.WebApp;
-    if (telegram && typeof telegram.ready === 'function') telegram.ready();
-  } catch (_) {}
-})();
-</script>
 <script src="/miniapp-telegram-context.js"></script>
 <script src="/miniapp-reliability.js"></script>
 <style>
@@ -110,24 +140,26 @@
 <div class="sheet-cover hide" id="sheetCover"><div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Выбор товара"></div></div>
 <div class="toast" id="toast" role="status"></div>
 <script src="/miniapp-identity.js"></script>
-<script src="/expense-evidence.js"></script>
-<script src="/miniapp-founder.js"></script>
-<script src="/miniapp-founder-admin.js"></script>
+<script type="application/json" data-hm-lazy="expense-evidence" data-src="/expense-evidence.js"></script>
+<script type="application/json" data-hm-lazy="founder" data-src="/miniapp-founder.js"></script>
+<script type="application/json" data-hm-lazy="founder-admin" data-src="/miniapp-founder-admin.js"></script>
 <script src="/notification-settings.js"></script>
 <script src="/miniapp-tasks.js?v=1"></script>
 <script src="/miniapp-home-screen.js"></script>
-<script src="/miniapp-admin-warehouse.js"></script>
-<script src="/miniapp-admin-product-create.js"></script>
+<script type="application/json" data-hm-lazy="warehouse" data-src="/miniapp-admin-warehouse.js"></script>
+<script type="application/json" data-hm-lazy="product-create" data-src="/miniapp-admin-product-create.js"></script>
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
 <script src="/android-payment.js?v=20261124-5"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/miniapp-promos.js?v=20261124-4"></script>
-<script src="/manager-leads.js?v=2"></script>
+<script type="application/json" data-hm-lazy="key-stock" data-src="/key-treat-stock.js?v=1" data-css="/key-treat-stock.css?v=1"></script>
+<script type="application/json" data-hm-lazy="manager-leads" data-src="/manager-leads.js?v=2"></script>
 <script src="/config.js"></script>
-<script src="/telegram-20261127/partner-network-map.js?v=10"></script>
-<script src="/telegram-20261127/miniapp-network-map.js?v=1"></script>
+<script type="application/json" data-hm-lazy="network-map" data-src="/partner-network-map.js?v=11-manager-overview"></script>
+<script src="/miniapp-network-map.js?v=1"></script>
 <script src="/miniapp-leads.js?v=3"></script>
-<script src="/telegram-20261127/miniapp-work.js?v=mobile-balance-20261127"></script>
+<script src="/miniapp-module-loader.js"></script>
+ <script src="/miniapp-work.js?v=key-stock-20261204-r2"></script>
 <script src="/miniapp-customer.js"></script>
 <script>
 (function(){

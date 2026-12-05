@@ -6,7 +6,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 
 const script=fs.readFileSync(path.join(__dirname,'../public/miniapp-tasks.js'),'utf8');
-const work=fs.readFileSync(path.join(__dirname,'../public/telegram-20261127/miniapp-work.js'),'utf8');
+const work=fs.readFileSync(path.join(__dirname,'../public/miniapp-work.js'),'utf8');
 const html=fs.readFileSync(path.join(__dirname,'../public/miniapp.html'),'utf8');
 const css=fs.readFileSync(path.join(__dirname,'../public/miniapp-work.css'),'utf8');
 
@@ -111,7 +111,7 @@ async function flush(){
 
 test('work mini-app loads the task module before the dashboard code',()=>{
  assert.ok(html.indexOf('/miniapp-tasks.js')>=0);
- assert.ok(html.indexOf('/miniapp-tasks.js')<html.indexOf('/telegram-20261127/miniapp-work.js'));
+ assert.ok(html.indexOf('/miniapp-tasks.js')<html.indexOf('/miniapp-work.js'));
  assert.match(css,/\.mt-task/);
  assert.match(css,/\.mt-nav/);
 });
