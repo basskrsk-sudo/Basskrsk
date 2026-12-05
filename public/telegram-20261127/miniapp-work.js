@@ -1725,6 +1725,9 @@
       'data-work-action="admin-health-check">🔎 Проверить сервер и Mini App</button></div>';
     html += '<div id="workAdminHealthResults" aria-live="polite">' +
       '<p class="work-note">Диагностика загружается только по запросу.</p></div>';
+    if(adminRegisterAuthorized())html += surface('💸 Вознаграждения',
+      '<button class="work-primary" type="button" data-work-action="admin-manual-bonus">Начислить бонус от компании</button>'+
+      '<p class="work-note">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>');
     if(isMaxMiniApp&&adminRegisterAuthorized())html += surface('💸 Отчёты вознаграждений',
       '<button class="work-primary" type="button" data-work-action="max-reward-reports">📄 Получить PDF в MAX</button>'+
       '<p class="work-note">Только в ваш личный чат с ботом. Пересылку партнёру выполняете самостоятельно.</p>');
@@ -1915,6 +1918,12 @@
       if (activeRole) chooseRole(activeRole);
       else renderAll();
     });
+    if(action==='admin-manual-bonus'&&adminRegisterAuthorized()&&window.HvostManualBonuses){
+      var request=serial,token=getToken('admin');
+      return window.HvostManualBonuses.open({root,isValid:function(){return request===serial&&adminRegisterAuthorized()&&getToken('admin')===token&&!root.closest('[hidden],.hide');},
+        request:function(url,body){return fetchJSON(url,token,body===undefined?undefined:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});},
+        onBack:function(){return chooseRole('admin');}});
+    }
     if(action==='max-reward-reports'&&isMaxMiniApp&&adminRegisterAuthorized()&&window.HvostMaxRewardReports)
       return window.HvostMaxRewardReports.open({root,identity,token:getToken('admin'),isValid:adminRegisterAuthorized,
         onBack:function(){return chooseRole('admin');}});
