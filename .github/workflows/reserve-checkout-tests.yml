@@ -22,3 +22,17 @@ jobs:
           node --check scripts/reserve-cloud-entry.cjs
           node scripts/build-emergency-payment.cjs --self-test
           node --test scripts/reserve-*.test.cjs
+      - name: Assemble staging source bundle
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/reserve-source"
+          cp scripts/reserve-cloud-entry.cjs "$RUNNER_TEMP/reserve-source/index.js"
+          cp scripts/build-emergency-payment.cjs scripts/reserve-flow.cjs scripts/reserve-event-journal.cjs scripts/reserve-ydb-store.cjs "$RUNNER_TEMP/reserve-source/"
+          cd "$RUNNER_TEMP/reserve-source"
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/reserve-source.zip" *.js *.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reserve-staging-source
+          path: ${{ runner.temp }}/reserve-source.zip
+          retention-days: 3
