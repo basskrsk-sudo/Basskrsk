@@ -5,10 +5,12 @@ on:
       folder_id:
         description: 'Folder ID (hvostmarket-reserve)'
         required: true
+        default: 'b1ga2ubagm7oghmjb5i1'
         type: string
       service_account_id:
         description: 'Service account ID (hvostmarket-github-deploy)'
         required: true
+        default: 'aje0incu0mskuknm4jf0'
         type: string
       mode:
         description: 'Verify access or create the first disabled version'
@@ -44,7 +46,18 @@ jobs:
           node scripts/build-emergency-payment.cjs --self-test
           mkdir -p "$RUNNER_TEMP/reserve-bundle"
           cp scripts/build-emergency-payment.cjs "$RUNNER_TEMP/reserve-bundle/index.js"
-          node scripts/build-emergency-payment.cjs --snapshot > "$RUNNER_TEMP/reserve-bundle/catalog.json"
+          # Wait out temporary main-store restarts without publishing a stale or synthetic catalog.
+          for attempt in 1 2 3 4; do
+            if node scripts/build-emergency-payment.cjs --snapshot > "$RUNNER_TEMP/reserve-bundle/catalog.tmp"; then
+              mv "$RUNNER_TEMP/reserve-bundle/catalog.tmp" "$RUNNER_TEMP/reserve-bundle/catalog.json"
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "Live catalog unavailable after four attempts; deployment stopped safely."
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
           cd "$RUNNER_TEMP/reserve-bundle"
           zip -q "$RUNNER_TEMP/reserve-function.zip" index.js catalog.json
       - name: OIDC authentication and first private disabled function version
@@ -89,8 +102,16 @@ jobs:
           print("::add-mask::"+jwt,flush=True)
           part=jwt.split(".")[1]
           claims=json.loads(base64.urlsafe_b64decode(part+"="*(-len(part)%4)))
-          if claims.get("iss")!="https://token.actions.githubusercontent.com" or claims.get("sub")!="repo:basskrsk-sudo/Basskrsk:ref:refs/heads/main" or claims.get("aud")!=audience:
+          # Repositories created after 2026-07-15 use immutable owner/repository IDs.
+          expected_sub="repo:basskrsk-sudo@331745451/Basskrsk@1378691703:ref:refs/heads/main"
+          expected={"iss":"https://token.actions.githubusercontent.com","sub":expected_sub,"aud":audience,"ref":"refs/heads/main","repository":"basskrsk-sudo/Basskrsk","repository_id":"1378691703","repository_owner_id":"331745451"}
+          mismatches=[k for k,value in expected.items() if claims.get(k)!=value]
+          if mismatches:
+              print("OIDC mismatched fields: "+", ".join(mismatches))
+              # Only selected non-secret identity claims; never print JWT or IAM token.
+              print("OIDC identity: "+json.dumps({k:claims.get(k) for k in expected},ensure_ascii=True))
               raise SystemExit("Unexpected OIDC claims; inspect federation configuration")
+          print("Immutable OIDC subject verified")
           iam=request("https://auth.yandex.cloud/oauth/token",data={
               "grant_type":"urn:ietf:params:oauth:grant-type:token-exchange",
               "requested_token_type":"urn:ietf:params:oauth:token-type:access_token",
