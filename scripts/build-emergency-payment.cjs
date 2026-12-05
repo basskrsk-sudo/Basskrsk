@@ -251,11 +251,31 @@ function retryPage(params,code,message){
 function checkPage(title,msg,code,url){
   return html(title,'<p>'+esc(msg)+'</p><p>Номер: '+esc(code)+'</p>'+(url?'<p><a href="'+esc(url)+'">Проверить статус ещё раз</a></p>':""));
 }
-async function handler(event){
+// Inject the durable flow at deployment; never use an in-memory production journal.
+function createHandler(flowFactory){
+  return event=>handler(event,flowFactory);
+}
+async function handler(event,flowFactory){
+  let flow;
+  async function observe(method,...args){
+    try{if(flow)await flow[method](...args);}catch{console.warn("reserve_event_failed");}
+  }
   let c;
   try{c=config();}catch{return respond(503,html("Оплата недоступна","<p>Резервная система ещё не настроена.</p>"));}
   const method=event.httpMethod||event.requestContext?.http?.method;
   const path=event.path||event.rawPath||"/";
+  try{if(flowFactory)flow=await flowFactory(c);}catch{console.warn("reserve_journal_unavailable");}
+  if(method==="POST"&&path==="/payment-notify"){
+    if(!flow)return respond(503,"");
+    try{
+      const raw=event.isBase64Encoded?Buffer.from(event.body||"","base64").toString("utf8"):event.body||"";
+      if(Buffer.byteLength(raw)>16384)return respond(400,"");
+      const notice=JSON.parse(raw);
+      if(notice.event!=="payment.succeeded")return respond(200,"");
+      const result=await flow.confirm(notice.object?.id);
+      return respond(result.confirmed&&(result.recorded||result.duplicate)?200:503,"");
+    }catch{return respond(503,"");}
+  }
   if(method==="GET"&&path==="/return"){
     let a,ref;
     try{
@@ -266,7 +286,7 @@ async function handler(event){
       const code=codeFor(a.nonce),url="/return?a="+encodeURIComponent(token);
       const p=await provider(c,"/payments/"+encodeURIComponent(ref.id));
       if(p.id!==ref.id||!isMatchingPayment(p,code,ref.total,c.test))fail("Mismatch");
-      if(p.status==="succeeded"&&p.paid===true&&(!p.refunded_amount||Number(p.refunded_amount.value)===0))return respond(200,checkPage(c.test?"Тестовый платёж подтверждён":"Оплата подтверждена","Сумма "+rub(ref.total)+" ₽. Покажите подтверждение сотруднику. Не платите повторно.",code));
+      if(p.status==="succeeded"&&p.paid===true&&(!p.refunded_amount||Number(p.refunded_amount.value)===0)){await observe("confirm",p.id);return respond(200,checkPage(c.test?"Тестовый платёж подтверждён":"Оплата подтверждена","Сумма "+rub(ref.total)+" ₽. Покажите подтверждение сотруднику. Не платите повторно.",code));}
       if(p.status==="succeeded"&&p.refunded_amount&&Number(p.refunded_amount.value)>0)return respond(200,checkPage("Платёж возвращён полностью или частично","Уточните статус у сотрудника.",code));
       if(p.status==="canceled")return respond(200,checkPage("Платёж отменён","ЮKassa подтвердила отмену. Обратитесь к сотруднику перед новой оплатой.",code));
       return respond(200,checkPage("Платёж проверяется","Оплата пока не подтверждена. Не платите повторно.",code,url));
@@ -307,10 +327,12 @@ async function handler(event){
     payload=paymentPayload(cart,codeFor(a.nonce),c.origin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
   }catch(e){return respond(400,html("Проверьте данные",'<p>'+esc(e.message)+'</p><p>Если ранее нажимали оплату, уточните её статус у сотрудника. Не платите повторно.</p>'));}
   const code=codeFor(a.nonce);
+  await observe("attempt",code,notificationOrder(cart,code));
   try{
     // SAME nonce -> SAME provider idempotence key. Never generate a new key on retry.
     const p=await provider(c,"/payments",payload,crypto.createHash("sha256").update("emergency-v2:"+a.nonce).digest("hex"));
     if(!/^[a-zA-Z0-9-]{10,100}$/.test(p.id||"")||!isMatchingPayment(p,code,cart.total,c.test)||["point_id","partner_id","advisor_source","items","catalog_version"].some(k=>p.metadata[k]!==payload.metadata[k]))fail("Provider mismatch");
+    if(p.status==="succeeded"&&p.paid===true)await observe("confirm",p.id);
     const ref=sign(c,{kind:"payment",nonce:a.nonce,iat:Date.now(),id:p.id,total:cart.total});
     const location=p.status==="pending"?confirmationUrl(p):"/return?a="+encodeURIComponent(params.get("a"));
     return respond(303,"",{"Location":location,"Set-Cookie":cookieName(a.nonce)+"="+ref+"; Path=/return; Secure; HttpOnly; SameSite=Lax; Max-Age=172800"});
@@ -322,7 +344,7 @@ async function handler(event){
 function gateway(functionId,serviceAccount){
   if(!/^[a-z0-9]{10,40}$/.test(functionId||"")||!/^[a-z0-9]{10,40}$/.test(serviceAccount||""))fail("Provide real cloud resource IDs");
   const paths={};
-  for(const [path,method,parameters] of [["/","get",[]],["/point/{point}","get",["point"]],["/p/{point}/{product}","get",["point","product"]],["/pay","post",[]],["/return","get",[]]]){
+  for(const [path,method,parameters] of [["/","get",[]],["/point/{point}","get",["point"]],["/p/{point}/{product}","get",["point","product"]],["/pay","post",[]],["/return","get",[]],["/payment-notify","post",[]]]){
     paths[path]={[method]:{parameters:parameters.map(name=>({name,in:"path",required:true,schema:{type:"string"}})),responses:{"200":{description:"Response"},"303":{description:"Redirect"},"400":{description:"Invalid request"},"503":{description:"Unavailable"}},"x-yc-apigateway-integration":{type:"cloud_functions",function_id:functionId,service_account_id:serviceAccount,payload_format_version:"1.0"}}};
   }
   return {openapi:"3.0.0",info:{title:"HvostMarket Emergency Checkout v2",version:"2.0.0"},paths};
@@ -376,5 +398,5 @@ async function cli(){
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
+module.exports={handler,createHandler,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});
