@@ -206,6 +206,23 @@ function cookie(event,name){
   }
   return "";
 }
+// Notification transport only. Durable deduplication belongs to the reserve outbox.
+function notificationText(kind,order){
+  const title=kind==="paid"?"🟢 Успешная продажа | Резерв":"🟡 Попытка покупки | Резерв";
+  return [title,"Точка: "+order.point,"Грумер: "+(order.advisor||"Не назначен"),"Товары: "+order.items,"Сумма: "+order.amount+" ₽","Заказ: "+order.code,"Yandex Cloud",kind==="paid"?"Ожидает восстановления учёта":""].filter(Boolean).join("\n").slice(0,3900);
+}
+async function sendReserveNotification(kind,order,env=process.env,transport=fetch){
+  const token=env.EMERGENCY_TELEGRAM_BOT_TOKEN,chat=env.EMERGENCY_TELEGRAM_CHAT_ID;
+  if(!token||!chat)return false;
+  if(!/^\d+:[A-Za-z0-9_-]+$/.test(token)||! /^-?\d+$/.test(chat))return false;
+  try{
+    const res=await transport("https://api.telegram.org/bot"+token+"/sendMessage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({chat_id:chat,text:notificationText(kind,order)}),signal:AbortSignal.timeout(2500),redirect:"error"});
+    return res.ok&&(await res.json()).ok===true;
+  }catch{return false;}
+}
+function notificationOrder(cart,code){
+  return {point:cart.point.name,advisor:cart.point.partners?.find(p=>p.id===cart.advisor.id)?.name|| (cart.advisor.source==="self"?"Выбрал всё сам":null),items:cart.items.map(v=>v.name+" × "+v.qty).join(", "),amount:rub(cart.total),code};
+}
 async function provider(c,path,body,key){
   const h={Authorization:"Basic "+Buffer.from(c.shop+":"+c.secret).toString("base64"),Accept:"application/json"};
   if(body){h["Content-Type"]="application/json";h["Idempotence-Key"]=key;}
@@ -337,7 +354,14 @@ async function cli(){
     assert.equal(Object.keys(gateway("a".repeat(20),"b".repeat(20)).paths).length,5);
     assert.throws(()=>confirmationUrl({confirmation:{confirmation_url:"https://yookassa.ru.evil.example/pay"}}));
     assert.equal(confirmationUrl({confirmation:{confirmation_url:"https://yoomoney.ru/checkout/pay"}}),"https://yoomoney.ru/checkout/pay");
-    console.log("Passed "+(coreTests()+6)+" checks");return;
+    const order={point:"Салон",advisor:"Грумер",items:"Лёгкое × 1",amount:"250.00",code:"EM-test"};
+    assert.match(notificationText("paid",order),/Успешная продажа/);
+    assert.match(notificationText("attempt",order),/Попытка покупки/);
+    const env={EMERGENCY_TELEGRAM_BOT_TOKEN:"123:test",EMERGENCY_TELEGRAM_CHAT_ID:"-123"};
+    assert.equal(await sendReserveNotification("paid",order,env,async(url,opts)=>{assert.equal(JSON.parse(opts.body).chat_id,"-123");return {ok:true,json:async()=>({ok:true})};}),true);
+    assert.equal(await sendReserveNotification("attempt",order,env,async()=>{throw Error("offline");}),false);
+    assert.equal(await sendReserveNotification("attempt",order,{},async()=>{throw Error("unexpected");}),false);
+    console.log("Passed "+(coreTests()+11)+" checks");return;
   }
   let out;
   if(process.argv[2]==="--snapshot"){
@@ -352,5 +376,5 @@ async function cli(){
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway};
+module.exports={handler,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});
