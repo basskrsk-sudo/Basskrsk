@@ -196,7 +196,7 @@ function loadAdminFinanceModule(){
   if(!adminFinanceModulePromise){
     adminFinanceModulePromise=new Promise(function(resolve,reject){
       const script=document.createElement('script');
-      script.src='/admin-finance.js?v=20261126-debts';
+      script.src='/admin-finance.js?v=20261205-manual-bonus';
       script.async=true;
       script.onload=function(){
         if(window.HvostAdminFinance)resolve(window.HvostAdminFinance);

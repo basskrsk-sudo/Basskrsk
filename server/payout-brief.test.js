@@ -312,7 +312,7 @@ test('summary query count grows by batches, not by individual inactive or empty 
   try{
     const after=measure();
     assert.deepEqual(after.report,before.report);
-    assert.ok(after.queries()-count<=6,'70 more accounts should require at most two additional three-query batches: '+(after.queries()-count));
+    assert.ok(after.queries()-count<=8,'70 more accounts should require at most two additional four-query batches including manual bonuses: '+(after.queries()-count));
   }finally{db.prepare("DELETE FROM partners WHERE partner_code LIKE 'BATCH-EMPTY-%'").run();}
 });
 

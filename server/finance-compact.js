@@ -115,11 +115,19 @@ function buildPayoutSnapshot(database){
       'SELECT COALESCE(SUM(amount),0) AS amount FROM '+table
     ).get().amount)||0;
   }
-  return {roles,paid_total:partner.paid_total+owner.paid_total+manager.paid_total,
+  const manual=require('./manual-bonuses');
+  for(const role of ['partner','owner']){
+    const totals=manual.manualBonusTotals(database,role);
+    roles[role].manual_bonus_pending=[...totals.values()].reduce((s,x)=>s+x.pending,0);
+    roles[role].manual_bonus_paid=[...totals.values()].reduce((s,x)=>s+x.paid,0);
+  }
+  return {roles,manual_bonus_pending:partner.manual_bonus_pending+owner.manual_bonus_pending,
+    manual_bonus_paid:partner.manual_bonus_paid+owner.manual_bonus_paid,
+    paid_total:partner.paid_total+owner.paid_total+manager.paid_total,
     pending_total:partner.pending+owner.pending+manager.pending,
     review_total:partner.refund_review+owner.refund_review+manager.refund_review,
     next_scheduled_day_of_month:25,
-    disclaimer:'Предварительный ориентир начислений; возвраты вынесены на проверку, отдельные бонусы и ручные корректировки здесь не включены. Итоговые суммы сверяйте в карточках получателей и платёжных реестрах.'};
+    disclaimer:'Предварительный ориентир начислений; возвраты вынесены на проверку, бонусы от компании показаны отдельно, реферальные бонусы и прочие корректировки не включены в суммы по заказам. Итоговые суммы сверяйте в карточках получателей и платёжных реестрах.'};
 }
 function queryExpenses(database,{period='month',page=1,investor='',now=new Date()}={}){
   const b=periodBounds(period,now);
