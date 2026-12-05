@@ -189,3 +189,28 @@ test('bounded page accumulator exactly matches full period finances and payout r
       .addPage(new Array(201).fill(all[0])),/at most 200/);
   }finally{db.close();}
 });
+
+
+test('bounded finance reuses owner rates and reads both payout ledgers once per page',()=>{
+  const db=fixture();
+  try{
+    // Match production ledger uniqueness, including recorded zero amounts.
+    db.exec("CREATE UNIQUE INDEX partner_payout_order ON partner_payout_items(order_id); CREATE UNIQUE INDEX owner_payout_order ON owner_payout_items(order_id); INSERT INTO owner_payout_items VALUES(2,0); INSERT INTO partner_payout_items VALUES(3,NULL)");
+    const all=orders(db);
+    const expected=loadPointPayoutProfit(db,all,assumptions,period);
+    let ownerReads=0,ledgerReads=0;
+    const counted={prepare(sql){
+      if(/FROM salon_owners/.test(sql))ownerReads++;
+      if(/(?:FROM|JOIN) (?:partner|owner)_payout_items/.test(sql))ledgerReads++;
+      return db.prepare(sql);
+    }};
+    const accumulator=createPointPayoutProfitAccumulator(counted,assumptions,{ownerRates:new Map([['a',0.2]])});
+    accumulator.addPage(all.slice(0,2));accumulator.addPage(all.slice(2));
+    assert.deepEqual(accumulator.finish(),expected);
+    assert.equal(ownerReads,0);
+    assert.equal(ledgerReads,2);
+    const detail=loadPointPayoutProfit(db,[all[1]],assumptions,period,{includeOrderDetails:true}).get('a').order_details[0];
+    assert.equal(detail.owner_paid,0);
+    assert.equal(detail.owner_pending,0,'a zero-value recorded payout is not an unpaid commission');
+  }finally{db.close();}
+});

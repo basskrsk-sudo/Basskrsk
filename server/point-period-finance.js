@@ -20,16 +20,19 @@ const empty = () => ({
   commission_refund_review_orders:0,
 });
 
-function loadCommissionRateMaps(database){
+function loadCommissionRateMaps(database,{ownerRates:knownOwnerRates}={}){
   const partnerRates=new Map(database.prepare(
     'SELECT id,commission_rate FROM partners'
   ).all().map(r=>[Number(r.id),number(r.commission_rate)]));
-  const ownerRates=new Map();
-  // Newest active owner is the expected recipient of pending commission.
-  for(const row of database.prepare(
-    'SELECT point_id,commission_rate FROM salon_owners WHERE active=1 AND point_id IS NOT NULL ORDER BY id DESC'
-  ).all()){
-    if(!ownerRates.has(row.point_id))ownerRates.set(row.point_id,number(row.commission_rate));
+  const ownerRates=knownOwnerRates??new Map();
+  // A founder summary already loaded the newest active owner per point.
+  // Reuse that request-local projection; other callers still read it normally.
+  if(knownOwnerRates==null){
+    for(const row of database.prepare(
+      'SELECT point_id,commission_rate FROM salon_owners WHERE active=1 AND point_id IS NOT NULL ORDER BY id DESC'
+    ).all()){
+      if(!ownerRates.has(row.point_id))ownerRates.set(row.point_id,number(row.commission_rate));
+    }
   }
   return {partnerRates,ownerRates};
 }
@@ -58,8 +61,30 @@ function loadPointPayoutProfit(database,orders,assumptions,period=null,options={
     ).all(...args);
     return new Map(data.map(r=>[Number(r.order_id),number(r.commission_amount)]));
   };
-  const partnerPaid=fetchPaid('partner_payout_items');
-  const ownerPaid=fetchPaid('owner_payout_items');
+  // Both payout item ledgers have UNIQUE(order_id). For a bounded page,
+  // retrieve both recorded commissions through one indexed order-ID read.
+  // Keep the sparse ledger scans for the unrestricted legacy path.
+  let partnerPaid,ownerPaid;
+  if(includeOrderDetails||boundedSummary){
+    partnerPaid=new Map();ownerPaid=new Map();
+    const recorded=database.prepare(`
+      SELECT o.id AS order_id,pp.order_id AS partner_recorded,pp.commission_amount AS partner_amount,
+        op.order_id AS owner_recorded,op.commission_amount AS owner_amount
+      FROM orders o
+      LEFT JOIN partner_payout_items pp ON pp.order_id=o.id
+      LEFT JOIN owner_payout_items op ON op.order_id=o.id
+      WHERE o.status='paid'${where}
+        AND (pp.order_id IS NOT NULL OR op.order_id IS NOT NULL)
+    `).all(...args);
+    for(const row of recorded){
+      const id=Number(row.order_id);
+      if(row.partner_recorded!=null)partnerPaid.set(id,number(row.partner_amount));
+      if(row.owner_recorded!=null)ownerPaid.set(id,number(row.owner_amount));
+    }
+  }else{
+    partnerPaid=fetchPaid('partner_payout_items');
+    ownerPaid=fetchPaid('owner_payout_items');
+  }
   const {partnerRates,ownerRates}=options.rateMaps||loadCommissionRateMaps(database);
   const costs=new Map(database.prepare(
     `SELECT o.id AS order_id,
@@ -225,8 +250,8 @@ function finalizePointProfit(results) {
 
 // Accumulate raw per-sale amounts across bounded pages, and only round once
 // per point. This preserves the old annual/full-period arithmetic exactly.
-function createPointPayoutProfitAccumulator(database,assumptions){
-  const rateMaps=loadCommissionRateMaps(database);
+function createPointPayoutProfitAccumulator(database,assumptions,{ownerRates}={}){
+  const rateMaps=loadCommissionRateMaps(database,{ownerRates});
   const totals=new Map();
   return {
     addPage(page){
