@@ -35,6 +35,7 @@ exports.handler=async function(){
     result.stage=stage;
     if(Number.isInteger(e?.code))result.code=e.code;
     if(Number.isInteger(e?.status))result.status=e.status;
+    else if(Number.isInteger(e?.constructor?.status))result.status=e.constructor.status;
   }finally{
     if(inserted&&pool&&typed){
       try{
