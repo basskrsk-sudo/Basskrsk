@@ -65,6 +65,36 @@ async function reportRequest(url, options) {
   return data;
 }
 
+let manualBonusModulePromise;
+async function openManualBonusAdmin(role='partner',recipientId=null){
+  if(!adminToken)return;
+  const token=adminToken;
+  if(!window.HvostManualBonuses){
+    if(!manualBonusModulePromise)manualBonusModulePromise=new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='/manual-bonus-admin.js?v=20261205';
+      script.onload=()=>window.HvostManualBonuses?resolve():reject(new Error('Модуль не загрузился'));
+      script.onerror=()=>reject(new Error('Не удалось загрузить начисления'));
+      document.head.appendChild(script);
+    }).catch(error=>{manualBonusModulePromise=null;throw error;});
+    try{await manualBonusModulePromise;}catch(error){alert(error.message);return;}
+  }
+  if(adminToken!==token)return;
+  document.getElementById('manual-bonus-modal')?.remove();
+  const overlay=document.createElement('div');
+  overlay.id='manual-bonus-modal';
+  overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:1400;overflow:auto;padding:16px';
+  const panel=document.createElement('div');
+  panel.style.cssText='max-width:780px;margin:12px auto;background:#fff;color:#222;border-radius:12px';
+  overlay.appendChild(panel);document.body.appendChild(overlay);
+  window.HvostManualBonuses.open({root:panel,role,recipientId,
+    isValid:()=>overlay.isConnected&&adminToken===token,
+    request:(url,body)=>reportRequest(url,body===undefined?undefined:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),
+    onBack:()=>{overlay.remove();if(role==='owner'&&typeof renderOwners==='function'&&document.getElementById('sec-owners')?.style.display==='block')renderOwners();
+      if(role==='partner'&&typeof renderPartners==='function'&&document.getElementById('sec-partners')?.style.display==='block')renderPartners();}
+  });
+}
+
 async function openPayoutReports(role) {
   ensureReportModal(); payoutReportRole = role; payoutReportDocument = null; payoutReportData = null;
   const epoch = ++payoutReportEpoch;
@@ -163,12 +193,12 @@ async function loadRecipientBonuses() {
   try {
     const data=await reportRequest('/api/payout-reports/bonuses?role='+role+'&recipient_id='+recipient);
     if (role!==payoutReportRole || recipient!==Number(document.getElementById('pr-recipient').value)) return;
-    const pending=data.pending.map(b=>`<p>${reportEscape(b.point_name)} · ${Number(b.amount).toLocaleString('ru-RU')} ₽ · начислено, не выплачено ${role==='manager' ? '(фиксация в разделе менеджеров)' : `<button class="row-btn" onclick="markReferralBonusPaid(${Number(b.manager_point_id)},${Number(b.amount)})">Зафиксировать перевод</button>`}</p>`).join('');
+    const pending=data.pending.filter(b=>b.bonus_type!=='manual_bonus').map(b=>`<p>${reportEscape(b.point_name)} · ${Number(b.amount).toLocaleString('ru-RU')} ₽ · начислено, не выплачено ${role==='manager' ? '(фиксация в разделе менеджеров)' : `<button class="row-btn" onclick="markReferralBonusPaid(${Number(b.manager_point_id)},${Number(b.amount)})">Зафиксировать перевод</button>`}</p>`).join('');
     const held=(data.held||[]).map(b=>'<p>'+reportEscape(b.point_name)+' · '+
       Number(b.amount).toLocaleString('ru-RU')+' ₽ — временно недоступен к переводу ('+
       reportEscape(b.reason||'после возврата выручка ниже порога')+')</p>').join('');
-    const paid=data.paid.map(b=>`<p>${reportEscape(b.point_name)} · ${Number(b.amount).toLocaleString('ru-RU')} ₽ · ${reportEscape(b.paid_at)} · ${reportEscape(actualPayoutMethodLabel(b.payout_method))} <button class="row-btn" onclick="openPayoutReportForPayment('${role}',${Number(b.payout_id)},'${role==='manager'?'launch_bonus':'referral_bonus'}')">Отчёт по выплате</button>${typeof payoutCancelButton==='function'?payoutCancelButton(role,role==='manager'?'launch_bonus':'referral_bonus',b.payout_id,b.amount):''}</p>`).join('');
-    document.getElementById('pr-bonuses').innerHTML='<h3>Бонусы за привлечение точек</h3>'+(role!=='manager'&&data.pending.length?'<label>Фактический способ выплаты бонуса <select id="pr-bonus-method"><option value="">Не указан</option><option value="sbp">СБП</option><option value="card">На карту</option><option value="bank_account">Безналичный расчёт по договору</option><option value="cash">Наличными</option><option value="mobile_balance">Пополнение баланса мобильного телефона</option></select></label>':'')+ (pending||'<p>Готовых к выплате бонусов нет.</p>')+(held?'<h4>Ожидают восстановления выручки</h4>'+held:'')+paid+'<p style="font-size:.8rem">Фиксируйте только уже выполненный перевод. Эта кнопка не отправляет деньги или сообщения.</p>';
+    const paid=data.paid.filter(b=>b.bonus_type!=='manual_bonus').map(b=>`<p>${reportEscape(b.point_name)} · ${Number(b.amount).toLocaleString('ru-RU')} ₽ · ${reportEscape(b.paid_at)} · ${reportEscape(actualPayoutMethodLabel(b.payout_method))} <button class="row-btn" onclick="openPayoutReportForPayment('${role}',${Number(b.payout_id)},'${role==='manager'?'launch_bonus':'referral_bonus'}')">Отчёт по выплате</button>${typeof payoutCancelButton==='function'?payoutCancelButton(role,role==='manager'?'launch_bonus':'referral_bonus',b.payout_id,b.amount):''}</p>`).join('');
+    document.getElementById('pr-bonuses').innerHTML=(role==='manager'?'':'<button type="button" class="row-btn" onclick="openManualBonusAdmin(payoutReportRole,Number(document.getElementById(\'pr-recipient\').value))">Начислить / посмотреть бонусы от компании</button>')+'<h3>Бонусы за привлечение точек</h3>'+(role!=='manager'&&data.pending.length?'<label>Фактический способ выплаты бонуса <select id="pr-bonus-method"><option value="">Не указан</option><option value="sbp">СБП</option><option value="card">На карту</option><option value="bank_account">Безналичный расчёт по договору</option><option value="cash">Наличными</option><option value="mobile_balance">Пополнение баланса мобильного телефона</option></select></label>':'')+ (pending||'<p>Готовых к выплате бонусов нет.</p>')+(held?'<h4>Ожидают восстановления выручки</h4>'+held:'')+paid+'<p style="font-size:.8rem">Фиксируйте только уже выполненный перевод. Эта кнопка не отправляет деньги или сообщения.</p>';
     const methodSelect=document.getElementById('pr-bonus-method');
     if(methodSelect)methodSelect.value=document.getElementById('pr-recipient')?.selectedOptions?.[0]?.dataset?.payoutMethod||'';
   } catch(error) {document.getElementById('pr-error').textContent=error.message;}
