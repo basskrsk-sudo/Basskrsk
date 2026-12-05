@@ -203,7 +203,8 @@ function roleStatement(account,getItems,detail=true,cycle=null,batch=null){
   const bonuses=(batch?batch.bonuses.get(account.id):getBonuses(db,account.role,account.id).pending)
     .filter(b=>Number.isFinite(Number(b.amount))&&Number(b.amount)>0&&payoutPeriodPart(b.accrued_at,cycle)!=='future')
     .map(b=>({manager_point_id:b.manager_point_id,point:clean(b.point_name||account.point_name||'Точка'),
-      amount:num(b.amount),type:account.role==='manager'?'launch_bonus':'referral_bonus',
+      amount:num(b.amount),type:b.bonus_type==='manual_bonus'?'manual_bonus':account.role==='manager'?'launch_bonus':'referral_bonus',
+      ...(b.bonus_type==='manual_bonus'?{manual_bonus_id:b.manual_bonus_id,reason:clean(b.reason,500)}:{}),
       accrued_at:b.accrued_at||null,...(cycle?{period_part:payoutPeriodPart(b.accrued_at,cycle)}:{})}));
   const commission=plan.amount;
   const bonus=bonuses.reduce((sum,b)=>sum+b.amount,0);
@@ -492,7 +493,7 @@ function formatRecipientPayoutMessage(person,generatedAt){
   if(person.bonus){
     output.push('','🎁 Начисленные бонусы: '+money(person.bonus));
     for(const section of person.statements)for(const bonus of section.bonuses||[])
-      output.push('• '+clean(bonus.point,55)+' ('+section.role_label+'): '+money(bonus.amount)+(bonus.period_part==='prior'?' · долг прошлого периода':bonus.period_part==='undated'?' · без даты':''));
+      output.push('• '+(bonus.type==='manual_bonus'?'Бонус от компании: '+clean(bonus.reason,120)+' · ':'')+clean(bonus.point,55)+' ('+section.role_label+'): '+money(bonus.amount)+(bonus.period_part==='prior'?' · долг прошлого периода':bonus.period_part==='undated'?' · без даты':''));
   }
   const returned=new Set();
   for(const section of person.statements){
@@ -540,8 +541,8 @@ function buildPayoutBriefCsv(report){
       for(const x of section.refund_review||[])rows.push([person.name,section.role_label,person.period.label,'',x.order_code,section.point,'Историческая ставка не сохранена','','','','Проверка'].map(csvCell).join(';'));
       for(const bonus of section.bonuses||[]){
         rows.push([person.name,section.role_label,person.period.label,
-          formatSaleDateTime(bonus.accrued_at),'',bonus.point,'Бонус за подключение / рекомендацию',
-          '', '',bonus.amount,(bonus.type==='launch_bonus'?'Бонус за запуск':'Реферальный бонус')+(bonus.period_part==='prior'?' — долг прошлого периода':bonus.period_part==='undated'?' — без даты':'')]
+          formatSaleDateTime(bonus.accrued_at),'',bonus.point,bonus.type==='manual_bonus'?bonus.reason:'Бонус за подключение / рекомендацию',
+          '', '',bonus.amount,(bonus.type==='manual_bonus'?'Бонус от компании':bonus.type==='launch_bonus'?'Бонус за запуск':'Реферальный бонус')+(bonus.period_part==='prior'?' — долг прошлого периода':bonus.period_part==='undated'?' — без даты':'')]
           .map(csvCell).join(';'));
       }
       for(let i=first;i<rows.length;i++)rows[i]+=';'+csvCell(method);
