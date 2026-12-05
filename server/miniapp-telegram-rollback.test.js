@@ -32,5 +32,7 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
   assert.equal(gitBlob(fs.readFileSync(path.join(root,'miniapp-work.js'))),'4c44fceda3149c3530b9978f057d6bec88a95c5a');
-  assert.equal(gitBlob(fs.readFileSync(path.join(root,'miniapp-module-loader.js'))),'b97110f5d59680d4cfcc42aa21c97aed0f503589');
+  const loader=fs.readFileSync(path.join(root,'miniapp-module-loader.js'),'utf8');
+  assert.match(loader, /'manual-bonuses':\['manual-bonus-admin\.js','HvostManualBonuses'\]/);
+  assert.equal(gitBlob(loader.replace(",\n    'manual-bonuses':['manual-bonus-admin.js','HvostManualBonuses']",'')),'b97110f5d59680d4cfcc42aa21c97aed0f503589');
 });
