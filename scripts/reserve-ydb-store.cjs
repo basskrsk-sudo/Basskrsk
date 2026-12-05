@@ -1,0 +1,32 @@
+'use strict';
+// YDB table-service adapter. Inject an authenticated session pool.
+// The transaction must be serializable read-write; retry aborted transactions
+// through the SDK session pool, never substitute a process-local Map.
+const SCHEMA = 'CREATE TABLE reserve_events (event_key Utf8 NOT NULL, payload Utf8, PRIMARY KEY (event_key));';
+function createStore(pool,typed){
+  if(!pool||typeof pool.withSessionRetry!=='function'||typeof typed?.utf8!=='function')throw Error('YDB session pool and typed values required');
+  return {
+    async insertIfAbsent(key,event){
+      if(typeof key!=='string'||! /^(attempt:EM-[a-f0-9]{32}|paid:[a-zA-Z0-9-]{10,100})$/.test(key)||event.key!==key)throw Error('Invalid event key');
+      const payload=JSON.stringify(event);
+      if(Buffer.byteLength(payload)>32768)throw Error('Event too large');
+      return pool.withSessionRetry(async session=>{
+        const result=await session.executeQuery(
+          'DECLARE $key AS Utf8; DECLARE $payload AS Utf8; INSERT INTO reserve_events (event_key,payload) VALUES ($key,$payload);',
+          {'$key':typed.utf8(key),'$payload':typed.utf8(payload)}
+        );
+        return result;
+      }).then(()=>true).catch(error=>{
+        // YDB PRECONDITION_FAILED is not sufficient to infer a duplicate.
+        // Confirm existence with a separate read before suppressing the error.
+        if(error?.code!==400120 && error?.status!==400120)throw error;
+        return pool.withSessionRetry(async session=>{
+          const result=await session.executeQuery('DECLARE $key AS Utf8; SELECT event_key FROM reserve_events WHERE event_key=$key;',{'$key':typed.utf8(key)});
+          if(result?.resultSets?.[0]?.rows?.length===1)return false;
+          throw error;
+        });
+      });
+    }
+  };
+}
+module.exports={SCHEMA,createStore};
