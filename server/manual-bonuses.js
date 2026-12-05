@@ -110,7 +110,13 @@ function manualLifetime(db,role,id){
 }
 function hasManualBonusHistory(db,role,id){
   validRole(role);
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_bonus_accruals'").get())return false;
   return !!db.prepare('SELECT 1 FROM manual_bonus_accruals WHERE role=? AND recipient_id=? LIMIT 1').get(role,id);
+}
+function manualPendingTotal(db,role,id){
+  validRole(role);
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_bonus_accruals'").get())return 0;
+  return Number(db.prepare('SELECT COALESCE(SUM(a.amount),0) AS n FROM manual_bonus_accruals a LEFT JOIN manual_bonus_payouts p ON p.manual_bonus_id=a.id WHERE a.role=? AND a.recipient_id=? AND a.voided_at IS NULL AND p.id IS NULL').get(role,id).n);
 }
 function manualBonusTotals(db,role){
   validRole(role);
@@ -129,4 +135,4 @@ function history(db,role,id){
   validRole(role);positive(id);
   return db.prepare('SELECT a.id,a.amount,a.reason,a.accrued_at,a.created_by_admin_login,a.voided_at,a.void_reason,p.id AS payout_id,p.paid_at FROM manual_bonus_accruals a LEFT JOIN manual_bonus_payouts p ON p.manual_bonus_id=a.id WHERE a.role=? AND a.recipient_id=? ORDER BY a.id DESC LIMIT 100').all(role,id);
 }
-module.exports={initializeManualBonuses,createManualBonus,voidManualBonus,createManualBonusPayout,pendingManualBonuses,paidManualBonuses,manualLifetime,hasManualBonusHistory,manualBonusTotals,listRecipients,history};
+module.exports={initializeManualBonuses,createManualBonus,voidManualBonus,createManualBonusPayout,pendingManualBonuses,paidManualBonuses,manualLifetime,hasManualBonusHistory,manualPendingTotal,manualBonusTotals,listRecipients,history};
