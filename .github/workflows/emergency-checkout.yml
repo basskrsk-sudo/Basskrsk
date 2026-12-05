@@ -95,3 +95,33 @@ jobs:
             console.log('Mock checkout, timeout, retry, receipt, status, refund and disabled mode passed');
           })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true}));
           NODE
+      - name: Package current function with public catalog snapshot
+        id: bundle
+        continue-on-error: true
+        run: |
+          mkdir -p emergency-bundle
+          cp scripts/build-emergency-payment.cjs emergency-bundle/index.js
+          node scripts/build-emergency-payment.cjs --snapshot > emergency-bundle/catalog.json
+          node -e "const c=require('./emergency-bundle/catalog.json'); if (!c.points.length || !c.variants.length) process.exit(1); console.log('Snapshot: '+c.points.length+' points, '+c.variants.length+' variants');"
+      - name: Upload function ZIP (public storefront data only; no secrets)
+        if: steps.bundle.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hvostmarket-emergency-payment
+          path: emergency-bundle/*
+          if-no-files-found: error
+          retention-days: 1
+      - name: Package disabled pilot with synthetic catalog if live snapshot unavailable
+        if: steps.bundle.outcome != 'success'
+        run: |
+          mkdir -p emergency-pilot
+          cp scripts/build-emergency-payment.cjs emergency-pilot/index.js
+          node -e "const m=require('./scripts/build-emergency-payment.cjs');const c=m.makeSnapshot([{id:'pilot',name:'TEST - not a real salon'}],[{id:1,name:'TEST - not a real product',variants:[{id:1,price:250}]}],new Date().toISOString());require('fs').writeFileSync('emergency-pilot/catalog.json',JSON.stringify(c));"
+      - name: Upload disabled pilot ZIP (not for real sales)
+        if: steps.bundle.outcome != 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hvostmarket-emergency-pilot-TEST-ONLY
+          path: emergency-pilot/*
+          if-no-files-found: error
+          retention-days: 1
