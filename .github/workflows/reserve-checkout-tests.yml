@@ -42,7 +42,7 @@ jobs:
           cd "$RUNNER_TEMP/reserve-source"
           npm init -y >/dev/null
           npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk
-          node -e 'const y=require("ydb-sdk"); for(const k of ["Driver","MetadataAuthService","TypedValues"]) if(!y[k]) throw Error("Missing SDK export: "+k); if(typeof y.TypedValues.utf8!=="function") throw Error("Missing Utf8 encoder"); const d=new y.Driver({endpoint:"grpcs://localhost:2135",database:"/local",authService:new y.MetadataAuthService()}); if(typeof d.tableClient.withSessionRetry!=="function") throw Error("Missing session retry API"); Promise.resolve(d.destroy()).catch(()=>process.exitCode=1)'
+          node -e 'const y=require("ydb-sdk"); for(const k of ["Driver","TokenAuthService","TypedValues"]) if(!y[k]) throw Error("Missing SDK export: "+k); if(typeof y.TypedValues.utf8!=="function") throw Error("Missing Utf8 encoder"); const d=new y.Driver({endpoint:"grpcs://localhost:2135",database:"/local",authService:new y.TokenAuthService("staging-placeholder")}); if(typeof d.tableClient.withSessionRetry!=="function") throw Error("Missing session retry API"); Promise.resolve(d.destroy()).catch(()=>process.exitCode=1)'
           npm ls ydb-sdk
       - uses: actions/upload-artifact@v4
         with:
