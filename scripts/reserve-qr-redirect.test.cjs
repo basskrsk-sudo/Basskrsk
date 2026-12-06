@@ -48,3 +48,31 @@ test('only explicit enable flag activates router; gateway uses private function'
  }
  assert.throws(()=>gateway('invalid','b'.repeat(20)));
 });
+
+test('real API Gateway payload shapes preserve only allowed paths and query parameters',()=>{
+ const path='/p/OWN-017/test-product';
+ const v1={version:'1.0',resource:'/{rest+}',path,httpMethod:'GET',requestContext:{httpMethod:'GET'},queryStringParameters:null,multiValueQueryStringParameters:null};
+ const v01={url:path,path:'/{rest+}',httpMethod:'GET',requestContext:{httpMethod:'GET'}};
+ const v2={version:'2.0',rawPath:path,rawQueryString:'',requestContext:{http:{method:'GET',path}}};
+ for(const event of [v1,v01,v2,{path,httpMethod:undefined,requestContext:{httpMethod:'GET'}}]){
+   const r=route(event,true);
+   assert.equal(r.statusCode,302);
+   assert.equal(r.headers.Location,base+path);
+ }
+ for(const event of [
+   {...v1,path:'/',resource:'/'},
+   {...v01,url:'/',path:'/'},
+   {...v2,rawPath:'/',requestContext:{http:{method:'GET',path:'/'}}}
+ ])assert.equal(route(event,true).headers.Location,base+'/');
+ const legacy={...v2,rawPath:'/',rawQueryString:'ref=OWN-017&product=test-product',queryStringParameters:{ref:'OWN-017',product:'test-product'}};
+ assert.equal(route(legacy,true).headers.Location,base+path);
+ assert.equal(route({...legacy,rawQueryString:legacy.rawQueryString+'&ref=another'},true).statusCode,400);
+ assert.equal(route({...legacy,rawQueryString:legacy.rawQueryString+'&token=private'},true).statusCode,400);
+ assert.equal(route({...v1,httpMethod:'POST'},true).headers['X-Reserve-Route-Result'],'method');
+ assert.equal(route({...v1,requestContext:{httpMethod:'POST'}},true).headers['X-Reserve-Route-Result'],'method');
+ assert.equal(route({...v1,path:'/api/payment/webhook'},true).headers['X-Reserve-Route-Result'],'route');
+ const unknown=route({...v1,path:'/',queryStringParameters:{token:'private'}},true);
+ assert.equal(unknown.headers['X-Reserve-Route-Result'],'root-query');
+ assert.ok(!unknown.body.includes('private'));
+ assert.equal(route(v1,false).headers['X-Reserve-Route-Result'],'router-disabled');
+});
