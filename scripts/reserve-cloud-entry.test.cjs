@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {handler}=require('./reserve-cloud-entry.cjs');
+const {handler,testPurchase}=require('./reserve-cloud-entry.cjs');
 const {paymentCredentials}=require('./build-emergency-payment.cjs');
-const names=['RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
+const names=['RESERVE_TEST_PURCHASE','RESERVE_TEST_SESSION','RESERVE_TEST_EXPIRES','RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
 
 test('staging cannot accept payment routes or credentials',async()=>{
  const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
@@ -83,4 +83,54 @@ test('read-only provider check cannot create payments or use live credentials',a
   global.fetch=originalFetch;
   for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
  }
+});
+
+test('private test purchase uses fixed catalog cart, test-only source, durable attempt, and repeat confirmation',async()=>{
+ const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
+ const rows=new Map(),created=[];
+ const catalog={createdAt:new Date().toISOString(),points:[{id:'p1',name:'Salon',partners:[{id:'7',name:'Groomer'}],defaultPartner:'7'}],variants:[{id:'10',name:'Treat',price:25000}]};
+ let payment,confirmed=false;
+ const deps={catalog:()=>catalog,store:{async insertIfAbsent(k,v){if(rows.has(k))return false;rows.set(k,v);return true;}},provider:async(c,path,payload,key)=>{
+   assert.equal(c.shop,'1555370');
+   if(path==='/payments'){
+     assert.equal(rows.size,1);
+     assert.equal(payload.metadata.source,'hvostmarket_emergency_staging_v1');
+     assert.equal(payload.metadata.partner_id,'7');
+     assert.equal(payload.amount.value,'250.00');
+     assert.equal(payload.receipt.customer.email,'reserve-test@example.com');
+     created.push({payload,key});
+     payment={id:'payment-test-12345',test:true,recipient:{account_id:'1555370'},metadata:payload.metadata,amount:payload.amount,status:'pending',paid:false,confirmation:{confirmation_url:'https://yookassa.ru/checkout/example'}};
+     return payment;
+   }
+   assert.equal(path,'/payments/payment-test-12345');
+   return {...payment,status:confirmed?'succeeded':'pending',paid:confirmed};
+ }};
+ try{
+   for(const k of names)delete process.env[k];
+   Object.assign(process.env,{RESERVE_TEST_PURCHASE:'1',RESERVE_TEST_SESSION:'a'.repeat(32),RESERVE_TEST_EXPIRES:String(Date.now()+60000),EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',YUKASSA_SHOP_ID:'1555370',YUKASSA_SECRET_KEY:'test_synthetic'});
+   const create={action:'reserve-test-create'},confirm={action:'reserve-test-confirm',paymentId:'payment-test-12345'};
+   assert.equal((await testPurchase({...create,amount:'1.00'},deps)).statusCode,400);
+   assert.equal((await handler({httpMethod:'POST',path:'/pay'})).statusCode,400);
+   process.env.YUKASSA_SECRET_KEY='live_synthetic';
+   assert.equal(JSON.parse((await testPurchase(create,deps)).body).stage,'test_credentials');
+   process.env.YUKASSA_SECRET_KEY='test_synthetic';
+   const expiry=process.env.RESERVE_TEST_EXPIRES;
+   process.env.RESERVE_TEST_EXPIRES='1';
+   assert.equal(JSON.parse((await testPurchase(create,deps)).body).stage,'test_session');
+   process.env.RESERVE_TEST_EXPIRES=expiry;
+   assert.equal(created.length,0);
+   let result=await testPurchase(create,deps);
+   assert.equal(result.statusCode,200);
+   assert.equal(JSON.parse(result.body).confirmationUrl,'https://yookassa.ru/checkout/example');
+   assert.equal((await testPurchase(create,deps)).statusCode,200);
+   assert.deepEqual(created[0],created[1]);
+   assert.equal((await testPurchase(confirm,deps)).statusCode,409);
+   confirmed=true;
+   result=await testPurchase(confirm,deps);
+   assert.equal(result.statusCode,200);
+   assert.equal(JSON.parse(result.body).duplicate,true);
+   assert.equal(rows.size,2);
+   assert.equal((await testPurchase(confirm,deps)).statusCode,200);
+   assert.equal(rows.size,2);
+ }finally{for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
 });
