@@ -1,5 +1,6 @@
 'use strict';
-const {createHandler,currentCatalog,paymentCredentials,provider,sendReserveNotification}=require('./build-emergency-payment.cjs');
+const {createHandler,currentCatalog,catalogVersion,confirmationUrl,paymentCredentials,provider,priceCart,paymentPayload,notificationOrder,sendReserveNotification}=require('./build-emergency-payment.cjs');
+const {createHash}=require('node:crypto');
 const {createReserveFlow}=require('./reserve-flow.cjs');
 const {createStore}=require('./reserve-ydb-store.cjs');
 let driverPromise;
@@ -22,7 +23,7 @@ async function getDriver(){
 const checkoutHandler=createHandler(async c=>{
  const {TypedValues}=require('ydb-sdk');
  const driver=await getDriver();
- return createReserveFlow({store:createStore(driver.tableClient,TypedValues),expectedTest:c.test,fetchPayment:id=>provider(c,'/payments/'+encodeURIComponent(id)),notify:sendReserveNotification,reportError:code=>console.warn(code)});
+ return createReserveFlow({store:createStore(driver.tableClient,TypedValues,{testNamespace:c.test}),expectedTest:c.test,fetchPayment:id=>provider(c,'/payments/'+encodeURIComponent(id)),notify:sendReserveNotification,reportError:code=>console.warn(code)});
 });
 
 function json(statusCode,data){
@@ -33,6 +34,7 @@ function json(statusCode,data){
 // console invokes this readiness check using an explicit raw JSON payload.
 async function stagingHandler(event){
  if(process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1')return json(503,{ok:false,stage:'disabled_guard'});
+ if(process.env.RESERVE_TEST_PURCHASE==='1')return testPurchase(event);
  if(process.env.RESERVE_YOOKASSA_CHECK==='1')return yookassaCheck(event);
  if(['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'].some(k=>process.env[k]))return json(503,{ok:false,stage:'credentials_guard'});
  const raw=typeof event==='string'?event:event?.body;
@@ -70,7 +72,74 @@ async function yookassaCheck(event){
    return json(200,{ok:true,shopId:c.shop,authenticated:true,testPaymentObserved:list.items.length===1,paymentsEnabled:false});
  }catch{return json(503,{ok:false,stage,paymentsEnabled:false});}
 }
+// One synthetic checkout per short-lived deployment. Operator supplies no
+// price, email, return URL or payment method; only fixed actions are accepted.
+const TEST_SOURCE='hvostmarket_emergency_staging_v1';
+async function testPurchase(event, deps={}){
+ let input=event;
+ const raw=typeof event==='string'?event:event?.body;
+ if(typeof raw==='string'){try{input=JSON.parse(raw);}catch{return json(400,{ok:false});}}
+ const action=input?.action;
+ const start=action==='reserve-test-create';
+ const confirm=action==='reserve-test-confirm';
+ if(!input||(!start&&!confirm)||Object.keys(input).sort().join(',')!==(start?'action':'action,paymentId')||(confirm&&!/^[A-Za-z0-9-]{10,100}$/.test(input.paymentId||'')))return json(400,{ok:false,stage:'invalid_request'});
+ let stage='test_credentials';
+ try{
+   const c=paymentCredentials();
+   if(process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1'||c.shop!=='1555370'||!/^test_[A-Za-z0-9_-]+$/.test(c.secret)||process.env.EMERGENCY_TELEGRAM_BOT_TOKEN||process.env.RESERVE_YOOKASSA_CHECK==='1')throw Error('Unsafe test configuration');
+   stage='test_session';
+   const session=process.env.RESERVE_TEST_SESSION||'';
+   const expires=Number(process.env.RESERVE_TEST_EXPIRES);
+   if(!/^[a-f0-9]{32}$/.test(session)||!Number.isSafeInteger(expires)||expires<=Date.now()||expires-Date.now()>2*60*60*1000)throw Error('Expired or invalid session');
+   const code='EM-'+session;
+   stage='catalog';
+   const cat=(deps.catalog||currentCatalog)();
+   const point=cat.points.find(p=>p.defaultPartner&&p.partners?.some(x=>x.id===p.defaultPartner));
+   const variant=cat.variants.filter(v=>Number.isSafeInteger(v.price)&&v.price>=100&&v.price<=100000).sort((a,b)=>a.price-b.price||String(a.id).localeCompare(String(b.id)))[0];
+   if(!point||!variant)throw Error('No eligible test cart');
+   const cart=priceCart(cat,point.id,[{id:variant.id,qty:1}],'','reserve-test@example.com','auto');
+   const version=catalogVersion(cat);
+   // Use the existing domain, not an operator-controlled redirect.
+   const payload=paymentPayload(cart,code,new URL('https://pay.хвостмаркет.рф/').href,version);
+   payload.metadata.source=TEST_SOURCE;
+   payload.description='TEST HvostMarket '+code;
+   const call=deps.provider||provider;
+   function match(p){
+     return p?.test===true&&String(p.recipient?.account_id||'')===c.shop&&/^[A-Za-z0-9-]{10,100}$/.test(p.id||'')&&
+       p.amount?.currency==='RUB'&&p.amount.value===payload.amount.value&&
+       Object.keys(payload.metadata).every(k=>p.metadata?.[k]===payload.metadata[k]);
+   }
+   stage='journal';
+   const store=deps.store||createStore((await getDriver()).tableClient,require('ydb-sdk').TypedValues,{testNamespace:true});
+   const flow=createReserveFlow({store,expectedTest:true,expectedSource:TEST_SOURCE,notify:async()=>true,fetchPayment:async id=>{
+     const p=await call(c,'/payments/'+encodeURIComponent(id));
+     if(!match(p)||p.id!==id)throw Error('Unexpected payment');
+     return p;
+   }});
+   const summary={order:code,point:point.name,advisor:cart.advisor.id,product:variant.name,amount:payload.amount.value,paymentsEnabled:false,test:true};
+   if(start){
+     const attempt=await flow.attempt(code,notificationOrder(cart,code));
+     if(!attempt.recorded&&!attempt.duplicate)throw Error('Journal unavailable');
+     stage='create';
+     const key=createHash('sha256').update('reserve-test-v1:'+session).digest('hex');
+     const p=await call(c,'/payments',payload,key);
+     if(!match(p))throw Error('Unexpected test payment');
+     if(p.status==='pending')return json(200,{ok:true,...summary,paymentId:p.id,status:p.status,confirmationUrl:confirmationUrl(p),attemptRecorded:true});
+     if(p.status!=='succeeded'||p.paid!==true)return json(409,{ok:false,...summary,paymentId:p.id,status:'not_payable'});
+     // Same idempotent request may be repeated after successful payment.
+     return json(200,{ok:true,...summary,paymentId:p.id,status:p.status,attemptRecorded:true});
+   }
+   stage='confirm';
+   const result=await flow.confirm(input.paymentId);
+   if(!result.confirmed)return json(409,{ok:false,...summary,stage:'not_confirmed'});
+   if(!result.recorded&&!result.duplicate)throw Error('Journal unavailable');
+   const again=await flow.confirm(input.paymentId);
+   if(!again.confirmed||!again.duplicate)throw Error('Duplicate protection failed');
+   return json(200,{ok:true,...summary,paymentId:input.paymentId,confirmed:true,recorded:true,duplicate:true});
+ }catch{return json(503,{ok:false,stage,paymentsEnabled:false});}
+}
+exports.testPurchase=testPurchase;
 exports.handler=event=>{
- if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1')return stagingHandler(event);
+ if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1'||process.env.RESERVE_TEST_PURCHASE==='1')return stagingHandler(event);
  return checkoutHandler(event);
 };
