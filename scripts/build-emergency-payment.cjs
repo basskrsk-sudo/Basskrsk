@@ -168,10 +168,19 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"
 const hidden=(name,value)=>'<input type="hidden" name="'+esc(name)+'" value="'+esc(value)+'">';
 const html=(title,body)=>'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>ХвостМаркет — '+esc(title)+'</title><style>body{font:16px system-ui;max-width:560px;margin:24px auto;padding:0 16px;color:#18392c;background:#fafbf8}label{display:block;margin:12px 0 4px}select,input,button{box-sizing:border-box;font:inherit;width:100%;padding:12px;border:1px solid #80968b;border-radius:8px;background:white}button{background:#1c3a2f;color:white;margin-top:16px}fieldset{border:1px solid #cbd8cf;border-radius:10px;margin:12px 0}a{color:#1c3a2f}small{display:block;margin:12px 0}</style></head><body><h1>ХвостМаркет</h1><h2>'+esc(title)+'</h2>'+body+'</body></html>';
 const respond=(statusCode,body,extra={})=>({statusCode,isBase64Encoded:false,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, private","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://yookassa.ru https://*.yookassa.ru https://yoomoney.ru https://*.yoomoney.ru; base-uri 'none'; frame-ancestors 'none'",...extra},body});
+function paymentCredentials(env=process.env){
+  function read(names){
+    const values=[...new Set(names.map(k=>env[k]).filter(v=>v!==undefined&&v!==""))];
+    if(values.length!==1||typeof values[0]!=="string"||values[0].trim()!==values[0])fail("Missing or conflicting payment configuration");
+    return values[0];
+  }
+  return {shop:read(["YOOKASSA_SHOP_ID","YUKASSA_SHOP_ID","EMERGENCY_SHOP_ID"]),secret:read(["YOOKASSA_SECRET_KEY","YUKASSA_SECRET_KEY","EMERGENCY_SECRET_KEY"])};
+}
 function config(env=process.env){
   const origin=new URL(env.EMERGENCY_BASE_URL||"");
-  if(origin.protocol!=="https:"||origin.username||origin.password||origin.pathname!=="/"||origin.search||origin.hash||!env.YOOKASSA_SHOP_ID||!env.YOOKASSA_SECRET_KEY||!/^[0-9a-f]{64,}$/i.test(env.EMERGENCY_SIGNING_KEY||"")||!["0","1"].includes(env.EMERGENCY_EXPECT_TEST))fail("Incomplete deployment configuration");
-  return {origin:origin.origin,key:env.EMERGENCY_SIGNING_KEY,shop:env.YOOKASSA_SHOP_ID,secret:env.YOOKASSA_SECRET_KEY,test:env.EMERGENCY_EXPECT_TEST==="1",enabled:env.EMERGENCY_ENABLED==="1"};
+  const credentials=paymentCredentials(env);
+  if(origin.protocol!=="https:"||origin.username||origin.password||origin.pathname!=="/"||origin.search||origin.hash||!/^[0-9a-f]{64,}$/i.test(env.EMERGENCY_SIGNING_KEY||"")||!["0","1"].includes(env.EMERGENCY_EXPECT_TEST))fail("Incomplete deployment configuration");
+  return {origin:origin.origin,key:env.EMERGENCY_SIGNING_KEY,...credentials,test:env.EMERGENCY_EXPECT_TEST==="1",enabled:env.EMERGENCY_ENABLED==="1"};
 }
 function sign(c,obj){
   const data=Buffer.from(JSON.stringify(obj)).toString("base64url");
@@ -398,5 +407,5 @@ async function cli(){
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,createHandler,currentCatalog,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
+module.exports={handler,createHandler,currentCatalog,paymentCredentials,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});
