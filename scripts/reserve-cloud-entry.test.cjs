@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {handler,testPurchase}=require('./reserve-cloud-entry.cjs');
+const {handler,testPurchase,notificationCheck}=require('./reserve-cloud-entry.cjs');
 const {paymentCredentials}=require('./build-emergency-payment.cjs');
-const names=['RESERVE_TEST_PURCHASE','RESERVE_TEST_SESSION','RESERVE_TEST_EXPIRES','RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
+const names=['RESERVE_NOTIFY_CHECK','RESERVE_NOTIFY_EXPIRES','EMERGENCY_TELEGRAM_CHAT_ID','RESERVE_TEST_PURCHASE','RESERVE_TEST_SESSION','RESERVE_TEST_EXPIRES','RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
 
 test('staging cannot accept payment routes or credentials',async()=>{
  const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
@@ -133,4 +133,52 @@ test('private test purchase uses fixed catalog cart, test-only source, durable a
    assert.equal((await testPurchase(confirm,deps)).statusCode,200);
    assert.equal(rows.size,2);
  }finally{for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
+});
+
+test('notification diagnostic is read-only until the configured recipient is explicitly confirmed',async()=>{
+ const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
+ const calls=[];
+ const transport=async(url,options)=>{
+   assert.equal(options.method,'POST');
+   assert.equal(options.redirect,'error');
+   const method=url.split('/').pop(),body=JSON.parse(options.body);
+   calls.push(method);
+   if(method==='getMe')return {ok:true,json:async()=>({ok:true,result:{is_bot:true,username:'test_bot'}})};
+   if(method==='getChat'){
+     assert.equal(body.chat_id,'-100123');
+     return {ok:true,json:async()=>({ok:true,result:{id:-100123,type:'supergroup',title:'Test operators'}})};
+   }
+   assert.equal(method,'sendMessage');
+   assert.equal(body.chat_id,'-100123');
+   assert.match(body.text,/^ТЕСТ — /);
+   assert.match(body.text,/Не является реальной продажей/);
+   assert.match(body.text,/90.00/);
+   return {ok:true,json:async()=>({ok:true,result:{message_id:1}})};
+ };
+ try{
+   for(const k of names)delete process.env[k];
+   Object.assign(process.env,{RESERVE_NOTIFY_CHECK:'1',RESERVE_NOTIFY_EXPIRES:String(Date.now()+60000),EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',EMERGENCY_TELEGRAM_BOT_TOKEN:'123456:synthetic',EMERGENCY_TELEGRAM_CHAT_ID:'-100123'});
+   assert.equal((await handler({httpMethod:'POST',path:'/pay'})).statusCode,400);
+   const inspect={action:'reserve-notify-check'};
+   const result=await notificationCheck(inspect,transport);
+   assert.equal(result.statusCode,200);
+   assert.deepEqual(JSON.parse(result.body),{ok:true,bot:'test_bot',chatId:'-100123',chatType:'supergroup',chatTitle:'Test operators',paymentsEnabled:false});
+   assert.deepEqual(calls,['getMe','getChat']);
+   assert.equal((await notificationCheck({action:'reserve-notify-paid'},transport)).statusCode,400);
+   assert.equal((await notificationCheck({action:'reserve-notify-paid',confirmChatId:'-100999'},transport)).statusCode,400);
+   assert.equal(calls.length,2);
+   for(const kind of ['attempt','paid']){
+     const response=await notificationCheck({action:'reserve-notify-'+kind,confirmChatId:'-100123'},transport);
+     assert.deepEqual(JSON.parse(response.body),{ok:true,kind,delivered:true,test:true,paymentsEnabled:false});
+   }
+   assert.equal(calls.filter(x=>x==='sendMessage').length,2);
+   process.env.YOOKASSA_SECRET_KEY='synthetic';
+   assert.equal(JSON.parse((await notificationCheck(inspect,transport)).body).stage,'disabled_guard');
+   delete process.env.YOOKASSA_SECRET_KEY;
+   process.env.RESERVE_NOTIFY_EXPIRES='1';
+   assert.equal(JSON.parse((await notificationCheck(inspect,transport)).body).stage,'test_session');
+   assert.equal(calls.length,8);
+ }finally{
+   for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
+ }
 });

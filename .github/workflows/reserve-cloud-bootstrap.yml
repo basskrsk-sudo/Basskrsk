@@ -24,6 +24,7 @@ on:
           - deploy-checkout-staging
           - deploy-yookassa-check
           - deploy-test-purchase
+          - deploy-notify-check
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -44,7 +45,7 @@ jobs:
         with:
           node-version: '22'
       - name: Check reserve checkout and assemble a fresh catalog
-        if: inputs.mode == 'bootstrap' || inputs.mode == 'deploy-checkout-staging' || inputs.mode == 'deploy-yookassa-check' || inputs.mode == 'deploy-test-purchase'
+        if: inputs.mode == 'bootstrap' || inputs.mode == 'deploy-checkout-staging' || inputs.mode == 'deploy-yookassa-check' || inputs.mode == 'deploy-test-purchase' || inputs.mode == 'deploy-notify-check'
         run: |
           set -euo pipefail
           node --check scripts/build-emergency-payment.cjs
@@ -122,7 +123,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -160,7 +161,7 @@ jobs:
               print("No database created or modified.")
               raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
-          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging"}.get(mode,"hvostmarket-emergency-payment")
+          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging"}.get(mode,"hvostmarket-emergency-payment")
           
           def yc(path,data=None,label="Cloud Functions"):
               return request(api+path,iam,data,label=label)
@@ -195,10 +196,11 @@ jobs:
               print("Read-only verification complete; no resources changed.")
               raise SystemExit(0)
           
-          if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase"):
+          if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check"):
+              notification=mode=="deploy-notify-check"
               purchase=mode=="deploy-test-purchase"
               check=mode=="deploy-yookassa-check" or purchase
-              staging=mode in ("deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase")
+              staging=mode in ("deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check")
               purpose="reserve-checkout-staging" if staging else "reserve-ydb-probe"
               database=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
               if database.get("id")!="etn61avdo771bma82st2" or database.get("folderId")!=folder or database.get("name")!="hvostmarket-reserve-events" or database.get("status")!="RUNNING" or "serverlessDatabase" not in database:
@@ -210,7 +212,7 @@ jobs:
                   raise SystemExit("Unexpected reserve database endpoint")
               bundle=Path(os.environ["RUNNER_TEMP"])/("reserve-staging.zip" if staging else "reserve-probe.zip")
               if not bundle.is_file() or bundle.stat().st_size>5_000_000: raise SystemExit("Missing or oversized probe bundle")
-              if check and (len(matches)!=1 or matches[0].get("id")!="d4eesbfsplp8u8vm2s2h"):
+              if (check or notification) and (len(matches)!=1 or matches[0].get("id")!="d4eesbfsplp8u8vm2s2h"):
                   raise SystemExit("Expected existing staging function not found")
               if matches:
                   f=matches[0]
@@ -227,7 +229,7 @@ jobs:
                           raise SystemExit("Unexpected staging version; refusing to overwrite")
               env={"EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_YDB_ENDPOINT":ep.scheme+"://"+ep.netloc,"RESERVE_YDB_DATABASE":dbpath}
               env["RESERVE_STAGE_ONLY" if staging else "RESERVE_PROBE_ONLY"]="1"
-              if check:
+              if check or notification:
                   sources=[x for x in functions if x.get("name")=="hvostmarket-emergency-payment" and x.get("folderId")==folder]
                   if len(sources)!=1 or not re.fullmatch(r"[a-z0-9]{20}",sources[0].get("id","")) or sources[0]["id"]==fid:
                       raise SystemExit("Expected existing credential source not found")
@@ -239,6 +241,14 @@ jobs:
                       values={settings.get(k) for k in names if isinstance(settings.get(k),str) and settings.get(k)}
                       if len(values)!=1: raise SystemExit("Missing or conflicting existing test credentials; no version created")
                       return next(iter(values))
+              if notification:
+                  token=settings.get("EMERGENCY_TELEGRAM_BOT_TOKEN","")
+                  chat=settings.get("EMERGENCY_TELEGRAM_CHAT_ID","")
+                  if not isinstance(token,str) or not re.fullmatch(r"\d+:[A-Za-z0-9_-]+",token) or not isinstance(chat,str) or not re.fullmatch(r"-?\d+",chat):
+                      raise SystemExit("Existing reserve Telegram configuration missing or invalid; no version created")
+                  env.update({"RESERVE_NOTIFY_CHECK":"1","RESERVE_NOTIFY_EXPIRES":str(int(time.time()*1000)+90*60*1000),"EMERGENCY_TELEGRAM_BOT_TOKEN":token,"EMERGENCY_TELEGRAM_CHAT_ID":chat})
+                  print("Existing reserve notification settings found; no payment credentials transferred")
+              if check:
                   shop=alias(("YOOKASSA_SHOP_ID","YUKASSA_SHOP_ID","EMERGENCY_SHOP_ID"))
                   secret=alias(("YOOKASSA_SECRET_KEY","YUKASSA_SECRET_KEY","EMERGENCY_SECRET_KEY"))
                   if shop!="1555370" or not re.fullmatch(r"test_[A-Za-z0-9_-]+",secret):
@@ -259,12 +269,14 @@ jobs:
                   "serviceAccountId":"aje72hustortsrgjrk88",
                   "content":base64.b64encode(bundle.read_bytes()).decode(),
                   "environment":env,
-                  "logOptions":{"disabled":True},"tag":["test-purchase" if purchase else "yookassa-check" if check else "staging" if staging else "probe"]
+                  "logOptions":{"disabled":True},"tag":["notify-check" if notification else "test-purchase" if purchase else "yookassa-check" if check else "staging" if staging else "probe"]
               },label="Create private probe version"))
               if v.get("functionId")!=fid or not v.get("id"): raise SystemExit("Probe version creation not confirmed")
               print("Private staging deployed. Function ID:" if staging else "Private probe deployed. Function ID:",fid)
               print("Version ID:",v["id"])
-              if purchase:
+              if notification:
+                  print('Run the private check with {"action":"reserve-notify-check"}. No message is sent by this action.')
+              elif purchase:
                   print('Run the private test with {"action":"reserve-test-create"}.')
               elif check:
                   print('Run the private check with {"action":"reserve-yookassa-check"}.')

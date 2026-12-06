@@ -34,6 +34,7 @@ function json(statusCode,data){
 // console invokes this readiness check using an explicit raw JSON payload.
 async function stagingHandler(event){
  if(process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1')return json(503,{ok:false,stage:'disabled_guard'});
+ if(process.env.RESERVE_NOTIFY_CHECK==='1')return notificationCheck(event);
  if(process.env.RESERVE_TEST_PURCHASE==='1')return testPurchase(event);
  if(process.env.RESERVE_YOOKASSA_CHECK==='1')return yookassaCheck(event);
  if(['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'].some(k=>process.env[k]))return json(503,{ok:false,stage:'credentials_guard'});
@@ -138,8 +139,45 @@ async function testPurchase(event, deps={}){
    return json(200,{ok:true,...summary,paymentId:input.paymentId,confirmed:true,recorded:true,duplicate:true});
  }catch{return json(503,{ok:false,stage,paymentsEnabled:false});}
 }
+// Private operator-only transport test. No payment calls or journal mutations.
+async function notificationCheck(event,transport=fetch){
+ let input=event;
+ const raw=typeof event==='string'?event:event?.body;
+ if(typeof raw==='string'){try{input=JSON.parse(raw);}catch{return json(400,{ok:false,stage:'invalid_request'});}}
+ const action=input?.action;
+ const inspect=action==='reserve-notify-check';
+ const kind=action==='reserve-notify-attempt'?'attempt':action==='reserve-notify-paid'?'paid':null;
+ if(!input||(!inspect&&!kind)||Object.keys(input).sort().join(',')!==(inspect?'action':'action,confirmChatId'))return json(400,{ok:false,stage:'invalid_request'});
+ if(process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1'||['RESERVE_TEST_PURCHASE','RESERVE_YOOKASSA_CHECK'].some(k=>process.env[k]==='1')||['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY'].some(k=>process.env[k]))return json(503,{ok:false,stage:'disabled_guard'});
+ const token=process.env.EMERGENCY_TELEGRAM_BOT_TOKEN,chat=process.env.EMERGENCY_TELEGRAM_CHAT_ID;
+ if(!/^\d+:[A-Za-z0-9_-]+$/.test(token||'')||! /^-?\d+$/.test(chat||''))return json(503,{ok:false,stage:'notification_credentials',paymentsEnabled:false});
+ if(kind&&String(input.confirmChatId)!==chat)return json(400,{ok:false,stage:'confirm_recipient'});
+ const expires=Number(process.env.RESERVE_NOTIFY_EXPIRES);
+ if(!Number.isSafeInteger(expires)||expires<=Date.now()||expires-Date.now()>2*60*60*1000)return json(503,{ok:false,stage:'test_session'});
+ let stage='bot';
+ try{
+   async function telegram(method,body){
+     const r=await transport('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(2500),redirect:'error'});
+     if(!r.ok)throw Error('Telegram request failed');
+     const d=await r.json();
+     if(d?.ok!==true||!d.result)throw Error('Telegram response failed');
+     return d.result;
+   }
+   const bot=await telegram('getMe',{});
+   if(bot.is_bot!==true||typeof bot.username!=='string')throw Error('Bot identity unavailable');
+   stage='chat';
+   const target=await telegram('getChat',{chat_id:chat});
+   if(String(target.id)!==chat||!['private','group','supergroup','channel'].includes(target.type))throw Error('Unexpected chat');
+   if(inspect)return json(200,{ok:true,bot:bot.username,chatId:chat,chatType:target.type,chatTitle:target.title||null,paymentsEnabled:false});
+   stage='delivery';
+   const sent=await sendReserveNotification(kind,{point:'Тестовая точка',advisor:'Тестовый грумер',items:'Тестовый товар × 1',amount:'90.00',code:'TEST-NOTIFY',test:true},process.env,transport);
+   if(!sent)throw Error('Telegram delivery failed');
+   return json(200,{ok:true,kind,delivered:true,test:true,paymentsEnabled:false});
+ }catch{return json(503,{ok:false,stage,paymentsEnabled:false});}
+}
+exports.notificationCheck=notificationCheck;
 exports.testPurchase=testPurchase;
 exports.handler=event=>{
- if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1'||process.env.RESERVE_TEST_PURCHASE==='1')return stagingHandler(event);
+ if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1'||process.env.RESERVE_TEST_PURCHASE==='1'||process.env.RESERVE_NOTIFY_CHECK==='1')return stagingHandler(event);
  return checkoutHandler(event);
 };
