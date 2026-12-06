@@ -28,8 +28,8 @@ const checkoutHandler=createHandler(async c=>{
 function json(statusCode,data){
  return {statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(data)};
 }
-// The private staging version has no payment credentials and cannot accept
-// payments even if someone invokes the normal payment route. The operator
+// Private staging never accepts payment routes. Only the explicit read-only
+// provider check may use test credentials. The operator
 // console invokes this readiness check using an explicit raw JSON payload.
 async function stagingHandler(event){
  if(process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1')return json(503,{ok:false,stage:'disabled_guard'});
@@ -71,6 +71,6 @@ async function yookassaCheck(event){
  }catch{return json(503,{ok:false,stage,paymentsEnabled:false});}
 }
 exports.handler=event=>{
- if(process.env.RESERVE_STAGE_ONLY==='1')return stagingHandler(event);
+ if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1')return stagingHandler(event);
  return checkoutHandler(event);
 };
