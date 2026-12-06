@@ -25,6 +25,7 @@ on:
           - deploy-yookassa-check
           - deploy-test-purchase
           - deploy-notify-check
+          - deploy-qr-redirect
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -75,6 +76,15 @@ jobs:
           else
             zip -q "$RUNNER_TEMP/reserve-function.zip" index.js catalog.json
           fi
+      - name: Assemble standalone QR redirect (no main-site dependency)
+        if: inputs.mode == 'deploy-qr-redirect'
+        run: |
+          set -euo pipefail
+          node --test scripts/reserve-qr-redirect.test.cjs
+          mkdir -p "$RUNNER_TEMP/reserve-qr-router"
+          cp scripts/reserve-qr-redirect.cjs "$RUNNER_TEMP/reserve-qr-router/index.js"
+          cd "$RUNNER_TEMP/reserve-qr-router"
+          zip -q "$RUNNER_TEMP/reserve-qr-router.zip" index.js
       - name: Assemble isolated YDB probe
         if: inputs.mode == 'deploy-ydb-probe'
         run: |
@@ -123,7 +133,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-qr-redirect") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -161,7 +171,7 @@ jobs:
               print("No database created or modified.")
               raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
-          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging"}.get(mode,"hvostmarket-emergency-payment")
+          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging","deploy-qr-redirect":"hvostmarket-reserve-qr-router"}.get(mode,"hvostmarket-emergency-payment")
           
           def yc(path,data=None,label="Cloud Functions"):
               return request(api+path,iam,data,label=label)
@@ -196,6 +206,36 @@ jobs:
               print("Read-only verification complete; no resources changed.")
               raise SystemExit(0)
           
+          if mode=="deploy-qr-redirect":
+              # Deliberately separate from checkout; no catalog, credentials, DNS, or existing gateway updates.
+              bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-qr-router.zip"
+              if not bundle.is_file() or bundle.stat().st_size>100_000:
+                  raise SystemExit("Missing or oversized standalone router bundle")
+              purpose="reserve-qr-router"
+              if matches:
+                  f=matches[0]
+                  if f.get("labels",{}).get("purpose")!=purpose:
+                      raise SystemExit("Unexpected existing router resource")
+              else:
+                  f=wait(yc("/functions",{"folderId":folder,"name":name,"description":"Separate incident QR redirect; no payment credentials","labels":{"project":"hvostmarket","purpose":purpose}},label="Create private QR router"))
+              if f.get("folderId")!=folder or f.get("name")!=name or not re.fullmatch(r"[a-z0-9]{20}",f.get("id","")):
+                  raise SystemExit("Router identity mismatch")
+              fid=f["id"]
+              v=wait(yc("/versions",{
+                  "functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler",
+                  "description":"Standalone QR router "+os.environ["GITHUB_SHA"][:12],
+                  "resources":{"memory":"134217728"},"executionTimeout":"5s",
+                  "content":base64.b64encode(bundle.read_bytes()).decode(),
+                  "environment":{"RESERVE_QR_REDIRECT_ENABLED":"1"},
+                  "logOptions":{"disabled":True},"tag":["qr-redirect"]
+              },label="Create private QR router version"))
+              if v.get("functionId")!=fid or not v.get("id"):
+                  raise SystemExit("Router version creation not confirmed")
+              print("Private QR router deployed. Function ID:",fid)
+              print("Version ID:",v["id"])
+              print("Test privately before attaching a separate gateway. No public access, payment, catalog or DNS changes.")
+              raise SystemExit(0)
+
           if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check"):
               notification=mode=="deploy-notify-check"
               purchase=mode=="deploy-test-purchase"
