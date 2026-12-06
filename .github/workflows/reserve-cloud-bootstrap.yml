@@ -26,6 +26,7 @@ on:
           - deploy-test-purchase
           - deploy-notify-check
           - deploy-qr-redirect
+          - deploy-health-observer
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -85,6 +86,15 @@ jobs:
           cp scripts/reserve-qr-redirect.cjs "$RUNNER_TEMP/reserve-qr-router/index.js"
           cd "$RUNNER_TEMP/reserve-qr-router"
           zip -q "$RUNNER_TEMP/reserve-qr-router.zip" index.js
+      - name: Assemble private read-only health observer
+        if: inputs.mode == 'deploy-health-observer'
+        run: |
+          set -euo pipefail
+          node --test scripts/reserve-health-observer.test.cjs
+          mkdir -p "$RUNNER_TEMP/reserve-health-observer"
+          cp scripts/reserve-health-observer.cjs "$RUNNER_TEMP/reserve-health-observer/index.js"
+          cd "$RUNNER_TEMP/reserve-health-observer"
+          zip -q "$RUNNER_TEMP/reserve-health-observer.zip" index.js
       - name: Assemble isolated YDB probe
         if: inputs.mode == 'deploy-ydb-probe'
         run: |
@@ -133,7 +143,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-qr-redirect") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-qr-redirect","deploy-health-observer") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -171,7 +181,7 @@ jobs:
               print("No database created or modified.")
               raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
-          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging","deploy-qr-redirect":"hvostmarket-reserve-qr-router"}.get(mode,"hvostmarket-emergency-payment")
+          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging","deploy-qr-redirect":"hvostmarket-reserve-qr-router","deploy-health-observer":"hvostmarket-reserve-health-observer"}.get(mode,"hvostmarket-emergency-payment")
           
           def yc(path,data=None,label="Cloud Functions"):
               return request(api+path,iam,data,label=label)
@@ -206,6 +216,34 @@ jobs:
               print("Read-only verification complete; no resources changed.")
               raise SystemExit(0)
           
+          if mode=="deploy-health-observer":
+              bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-health-observer.zip"
+              if not bundle.is_file() or bundle.stat().st_size>100_000:
+                  raise SystemExit("Missing or oversized standalone observer bundle")
+              purpose="reserve-health-observer"
+              if matches:
+                  f=matches[0]
+                  if f.get("labels",{}).get("purpose")!=purpose:
+                      raise SystemExit("Unexpected existing observer resource")
+              else:
+                  f=wait(yc("/functions",{"folderId":folder,"name":name,"description":"Read-only reserve availability observer, no DNS writes","labels":{"project":"hvostmarket","purpose":purpose}},label="Create private health observer"))
+              if f.get("folderId")!=folder or f.get("name")!=name or not re.fullmatch(r"[a-z0-9]{20}",f.get("id","")):
+                  raise SystemExit("Observer identity mismatch")
+              fid=f["id"]
+              v=wait(yc("/versions",{
+                  "functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler",
+                  "description":"Read-only health observer "+os.environ["GITHUB_SHA"][:12],
+                  "resources":{"memory":"134217728"},"executionTimeout":"25s",
+                  "content":base64.b64encode(bundle.read_bytes()).decode(),
+                  "tag":["observe-only"]
+              },label="Create private health observer version"))
+              if v.get("functionId")!=fid or not v.get("id"):
+                  raise SystemExit("Observer version creation not confirmed")
+              print("Private observer deployed. Function ID:",fid)
+              print("Version ID:",v["id"])
+              print("Run manually before creating a timer. No IAM service account, DNS, payment or existing function changes.")
+              raise SystemExit(0)
+
           if mode=="deploy-qr-redirect":
               # Deliberately separate from checkout; no catalog, credentials, DNS, or existing gateway updates.
               bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-qr-router.zip"
