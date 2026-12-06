@@ -27,7 +27,7 @@ function point(id, managerId, active = 1) {
   db.prepare('INSERT INTO points (id,name,addr,icon,manager_id,active) VALUES (?,?,?,?,?,?)')
     .run(id, id, 'Красноярск', '🏪', managerId, active);
 }
-function order(code, pointId, age = '-2 minutes', status = 'pending', reserve = 'active') {
+function order(code, pointId, age = '-3 minutes', status = 'pending', reserve = 'active') {
   const id = Number(db.prepare(
     "INSERT INTO orders (order_code,customer_name,customer_phone,pickup_point,point_id, " +
     "subtotal,total,payment_method,status,reservation_status,created_at) " +
@@ -55,13 +55,13 @@ test('frequent unpaid-order scans load only required routing columns, not full o
   assert.doesNotMatch(source,/SELECT \* FROM orders WHERE status='pending' AND reservation_status='active'/);
 });
 
-test('one-minute rule ignores legacy three-minute env, polls every 15 seconds', () => {
-  assert.equal(ALERT_DELAY_MINUTES,1);
+test('two-minute rule ignores legacy three-minute env, polls every 15 seconds', () => {
+  assert.equal(ALERT_DELAY_MINUTES,2);
   assert.equal(POLL_INTERVAL_MS,15000);
   assert.match(buildUnpaidOrderMessage({
     customer_name:'Клиент',order_code:'TG-SLA',customer_phone:'79131111111',
     pickup_point:'Zveryuga',payment_method:'sbp',total:250,
-  },[], 'pending'),/Заказ не оплачен 1 минуту/);
+  },[], 'pending'),/Заказ не оплачен 2 минуты/);
 });
 
 
@@ -91,8 +91,8 @@ test('scheduler only probes an empty queue every five minutes, waking on new pai
     scheduler.wake();
     assert.equal(delay(),0,'new orders must preempt the idle sleep');
     await tick();
-    assert.ok(delay()>=48000 && delay()<=52000,'wake near the one-minute threshold');
-    db.prepare("UPDATE orders SET created_at=datetime('now','-2 minutes') WHERE id=?").run(id);
+    assert.ok(delay()>=108000 && delay()<=112000,'wake near the two-minute threshold');
+    db.prepare("UPDATE orders SET created_at=datetime('now','-3 minutes') WHERE id=?").run(id);
     scheduler.wake();
     await tick();
     assert.equal(delay(),UNROUTABLE_INTERVAL_MS,'an overdue order without recipients should not hot-poll SQLite');
@@ -110,8 +110,8 @@ test('the SQL scan scheduler selects deadlines without selecting private custome
   const id=order('TG-SCHED-DEADLINE',null,'-5 seconds');
   try {
     const next=nextUnpaidAlertDelay();
-    assert.ok(next>=53000&&next<=57000,'pending order wakes close to 60 seconds');
-    db.prepare("UPDATE orders SET created_at=datetime('now','-2 minutes') WHERE id=?").run(id);
+    assert.ok(next>=113000&&next<=117000,'pending order wakes close to 120 seconds');
+    db.prepare("UPDATE orders SET created_at=datetime('now','-3 minutes') WHERE id=?").run(id);
     assert.equal(nextUnpaidAlertDelay(),UNROUTABLE_INTERVAL_MS);
     db.prepare("UPDATE orders SET reservation_status='released' WHERE id=?").run(id);
     assert.equal(nextUnpaidAlertDelay(),IDLE_INTERVAL_MS);
@@ -125,8 +125,8 @@ test('pending orders alert only their active point manager, once', async () => {
   const b=manager('manager-b','900000000002');
   point('zveryuga-unpaid',a);
   point('barklay-unpaid',b);
-  const x=order('TG-UNPAID-ONE-MIN','zveryuga-unpaid','-2 minutes');
-  const y=order('TG-UNPAID-OTHER','barklay-unpaid','-2 minutes');
+  const x=order('TG-UNPAID-TWO-MIN','zveryuga-unpaid','-3 minutes');
+  const y=order('TG-UNPAID-OTHER','barklay-unpaid','-3 minutes');
   const fresh=order('TG-UNPAID-FRESH','zveryuga-unpaid','-30 seconds');
   assert.equal(responsibleManagerChat(db.prepare('SELECT * FROM orders WHERE id=?').get(x)),'900000000001');
   assert.ok(pendingOrderIds().includes(x));
@@ -138,10 +138,10 @@ test('pending orders alert only their active point manager, once', async () => {
   assert.equal(results.filter(z=>z.ok).length,2);
   assert.deepEqual(send.calls.map(z=>z.chat).sort(),['900000000001','900000000002']);
   const z=send.calls.find(q=>q.chat==='900000000001');
-  assert.match(z.message,/TG-UNPAID-ONE-MIN/);
+  assert.match(z.message,/TG-UNPAID-TWO-MIN/);
   assert.match(z.message,/79131234567/);
   assert.doesNotMatch(z.message,/TG-UNPAID-OTHER/);
-  assert.match(z.message,/Заказ не оплачен 1 минуту/);
+  assert.match(z.message,/Заказ не оплачен 2 минуты/);
   assert.equal((await runUnpaidOrderAlertCheck(send)).length,0);
   assert.equal(send.calls.length,2);
   assert.deepEqual(db.prepare("SELECT status FROM unpaid_order_alert_log WHERE alert_type='pending' ORDER BY order_id").all()
@@ -232,7 +232,7 @@ function isolateAdminAlerts() {
   db.prepare("UPDATE orders SET status='paid' WHERE status='pending'").run();
 }
 
-test('manager and administrator get independent one-minute notices with manager name', async () => {
+test('manager and administrator get independent two-minute notices with manager name', async () => {
   isolateAdminAlerts();
   const m=manager('dual-manager','900000000021');
   point('dual-unpaid',m);
@@ -319,7 +319,7 @@ test('an already paid order does not alert any manager or administrator', async 
   const a=admin('paid-admin','900000000028');
   const m=manager('paid-manager-two','900000000029');
   point('paid-two-point',m);
-  const id=order('TG-PAID-NO-ADMIN','paid-two-point','-2 minutes','paid');
+  const id=order('TG-PAID-NO-ADMIN','paid-two-point','-3 minutes','paid');
   const send=sender();
   assert.equal((await sendUnpaidOrderAlert(id,'pending',null,{...send,businessChatId:''})).skipped,true);
   assert.equal(send.calls.length,0);
@@ -392,9 +392,9 @@ test('batched polling preserves each admin recipient retry and manager deduplica
   point('batch-loop-point',mgr);
   admin('batch-loop-a','900000000102');
   admin('batch-loop-b','900000000103');
-  const first=order('TG-BATCH-01','batch-loop-point','-2 minutes');
-  const second=order('TG-BATCH-02','batch-loop-point','-2 minutes');
-  const third=order('TG-BATCH-03','batch-loop-point','-2 minutes');
+  const first=order('TG-BATCH-01','batch-loop-point','-3 minutes');
+  const second=order('TG-BATCH-02','batch-loop-point','-3 minutes');
+  const third=order('TG-BATCH-03','batch-loop-point','-3 minutes');
   const opts={businessChatId:''};
   const initially=pendingOrderIds(opts);
   for(const id of [first,second,third])assert.ok(initially.includes(id));
@@ -436,7 +436,7 @@ test('batched pending scan uses the existing partial and ledger indexes',()=>{
     "LEFT JOIN unpaid_order_alert_log ml ON ml.order_id=o.id AND ml.alert_type='pending'",
     "LEFT JOIN unpaid_order_admin_alert_log al ON al.order_id=o.id AND al.alert_type='pending'",
     "WHERE o.status='pending' AND o.reservation_status='active'",
-    "AND o.created_at<=datetime('now','-1 minute')",
+    "AND o.created_at<=datetime('now','-2 minutes')",
     "AND o.created_at>=datetime('now','-30 minutes') ORDER BY o.id"
   ].join(' ');
   const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all().map(row=>String(row.detail)).join('\n');
@@ -459,20 +459,20 @@ test('fresh orders, released reservations and payments never trigger batched ale
   isolateAdminAlerts();
   admin('batch-only-admin','900000000105');
   const fresh=order('TG-BATCH-FRESH',null,'-10 seconds');
-  const released=order('TG-BATCH-RELEASED',null,'-2 minutes','pending','released');
-  const paid=order('TG-BATCH-PAID',null,'-2 minutes','paid','active');
+  const released=order('TG-BATCH-RELEASED',null,'-3 minutes','pending','released');
+  const paid=order('TG-BATCH-PAID',null,'-3 minutes','paid','active');
   const old=order('TG-BATCH-OLD',null,'-40 minutes','pending','active');
   const ids=pendingOrderIds({businessChatId:''});
   for(const id of [fresh,released,paid,old])assert.ok(!ids.includes(id));
 });
 
-test('notified old orders go idle while fresh orders still wake on their minute-one deadline',()=>{
+test('notified old orders go idle while fresh orders still wake on their two-minute deadline',()=>{
   isolateAdminAlerts();
   const previousChat=process.env.TG_CHAT_ID;
   delete process.env.TG_CHAT_ID;
   const m=manager('already-notified-manager','900000000111');
   point('already-notified-point',m);
-  const old=order('TG-SENT-OLD','already-notified-point','-2 minutes');
+  const old=order('TG-SENT-OLD','already-notified-point','-3 minutes');
   let fresh=null;
   try {
     db.prepare("INSERT INTO unpaid_order_alert_log(order_id,alert_type,status) VALUES(?,'pending','sent')").run(old);
@@ -480,9 +480,9 @@ test('notified old orders go idle while fresh orders still wake on their minute-
       'sent notification must not force a 15-second check for 30 minutes');
     fresh=order('TG-NEW-DEADLINE','already-notified-point','-20 seconds');
     const delay=nextUnpaidAlertDelay();
-    assert.ok(delay>=39000 && delay<=42000,
-      'next unnotified order wakes at about 60 seconds from its creation');
-    db.prepare("UPDATE orders SET created_at=datetime('now','-2 minutes') WHERE id=?").run(fresh);
+    assert.ok(delay>=99000 && delay<=102000,
+      'next unnotified order wakes at about 120 seconds from its creation');
+    db.prepare("UPDATE orders SET created_at=datetime('now','-3 minutes') WHERE id=?").run(fresh);
     assert.equal(nextUnpaidAlertDelay(),POLL_INTERVAL_MS,
       'the due unnotified order still needs a short retry interval');
   } finally {
@@ -500,7 +500,7 @@ test('failed admin alert wakes at retry deadline without replaying sent messages
   const m=manager('backoff-manager','900000000112');
   point('backoff-point',m);
   const adminId=admin('backoff-admin','900000000113');
-  const id=order('TG-BACKOFF','backoff-point','-2 minutes');
+  const id=order('TG-BACKOFF','backoff-point','-3 minutes');
   try {
     assert.equal(nextUnpaidAlertDelay(),POLL_INTERVAL_MS);
     db.prepare("INSERT INTO unpaid_order_alert_log(order_id,alert_type,status) VALUES(?,'pending','sent')").run(id);
@@ -525,9 +525,9 @@ test('failed admin alert wakes at retry deadline without replaying sent messages
 
 test('read-only background unpaid-order scan returns routing columns without customer details', async () => {
   const { readPendingOrderBackgroundRows } = require('./unpaid-order-background-read');
-  const due = order('TG-BG-READER-DUE',null,'-2 minutes');
+  const due = order('TG-BG-READER-DUE',null,'-3 minutes');
   const future = order('TG-BG-READER-FRESH',null,'-10 seconds');
-  const completed = order('TG-BG-READER-PAID',null,'-2 minutes','paid');
+  const completed = order('TG-BG-READER-PAID',null,'-3 minutes','paid');
   try {
     const rows = await readPendingOrderBackgroundRows(db.DB_PATH);
     assert.ok(rows.some(row => row.id === due));
@@ -550,11 +550,41 @@ test('worker snapshot schedules overdue unrouteable orders without hot polling',
   const now = Date.now();
   const createdAt = ms => new Date(ms).toISOString().slice(0,19).replace('T',' ');
   const fresh = [{ created_at: createdAt(now-10000), manager_logged:null, admin_chat_id:null }];
-  const overdue = [{ created_at: createdAt(now-120000), manager_logged:null, admin_chat_id:null }];
-  const routed = [{ created_at: createdAt(now-120000), manager_logged:1, admin_chat_id:null }];
-  assert.ok(nextUnpaidAlertDelayFromRows(now, fresh, []) >= 49000);
-  assert.ok(nextUnpaidAlertDelayFromRows(now, fresh, []) <= 52000);
+  const overdue = [{ created_at: createdAt(now-180000), manager_logged:null, admin_chat_id:null }];
+  const routed = [{ created_at: createdAt(now-180000), manager_logged:1, admin_chat_id:null }];
+  assert.ok(nextUnpaidAlertDelayFromRows(now, fresh, []) >= 109000);
+  assert.ok(nextUnpaidAlertDelayFromRows(now, fresh, []) <= 112000);
   assert.equal(nextUnpaidAlertDelayFromRows(now, overdue, []), UNROUTABLE_INTERVAL_MS);
   assert.equal(nextUnpaidAlertDelayFromRows(now, overdue, [17]), POLL_INTERVAL_MS);
   assert.equal(nextUnpaidAlertDelayFromRows(now, routed, []), IDLE_INTERVAL_MS);
+});
+
+
+test('pending reminder cannot send at 119 seconds; at 120 seconds both recipients get a single notice', async()=>{
+  isolateAdminAlerts();
+  const mgr=manager('two-minute-boundary','900000000201');
+  point('two-minute-boundary-point',mgr);
+  admin('two-minute-boundary-admin','900000000202');
+  const id=order('TG-TWO-MINUTE-BOUNDARY','two-minute-boundary-point','-119 seconds');
+  const send=sender();
+  const opts={...send,businessChatId:''};
+  try{
+    // Keep the negative case robust across a wall-clock second rollover.
+    db.prepare("UPDATE orders SET created_at=datetime('now','-90 seconds') WHERE id=?").run(id);
+    assert.ok(!pendingOrderIds(opts).includes(id));
+    assert.equal((await sendUnpaidOrderAlert(id,'pending',null,opts)).skipped,true);
+    assert.equal(send.calls.length,0);
+    const now=Date.now();
+    const timestamp=ms=>new Date(ms).toISOString().slice(0,19).replace('T',' ');
+    const exactNow=Math.floor(now/1000)*1000;
+    const rows=[{id,point_id:'two-minute-boundary-point',created_at:timestamp(exactNow-119000),manager_logged:null,admin_chat_id:null}];
+    assert.ok(!pendingOrderIds({...opts,prefetchedRows:rows,nowMs:exactNow}).includes(id));
+    assert.ok(pendingOrderIds({...opts,prefetchedRows:rows,nowMs:exactNow+1000}).includes(id));
+    db.prepare("UPDATE orders SET created_at=datetime('now','-120 seconds') WHERE id=?").run(id);
+    assert.ok(pendingOrderIds(opts).includes(id));
+    assert.equal((await sendUnpaidOrderAlert(id,'pending',null,opts)).sent_count,2);
+    assert.ok(send.calls.every(c=>c.message.includes('Заказ не оплачен 2 минуты')));
+    assert.equal((await sendUnpaidOrderAlert(id,'pending',null,opts)).skipped,true);
+    assert.equal(send.calls.length,2);
+  }finally{isolateAdminAlerts();}
 });
