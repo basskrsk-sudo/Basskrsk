@@ -341,11 +341,9 @@ CREATE TABLE IF NOT EXISTS warehouse_stock_adjustments (
 );
 
 -- ── ПЕРЕМЕЩЕНИЕ ТОВАРА НА ТОЧКУ (без кладовщика) ───────────────────
--- Менеджер физически привозит товар на точку, ПОСЛЕ этого отчитывается в
--- системе — сколько и какого товара разместил. Администратор проверяет
--- отчёт и подтверждает: только в момент подтверждения товар реально
--- списывается с городского склада и зачисляется на точку. Роль кладовщика
--- в этом процессе больше не участвует — только менеджер и администратор.
+-- После фактического размещения товара менеджер проводит перемещение.
+-- Новые записи создаются, проводятся и журналируются в одной транзакции.
+-- Статус pending сохраняется только для совместимости со старой историей.
 CREATE TABLE IF NOT EXISTS stock_movements (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   manager_id     INTEGER NOT NULL REFERENCES managers(id) ON DELETE CASCADE,
@@ -356,7 +354,7 @@ CREATE TABLE IF NOT EXISTS stock_movements (
   reject_reason  TEXT,                              -- почему администратор отклонил (если отклонил)
   reported_at    TEXT NOT NULL DEFAULT (datetime('now')),
   reviewed_at    TEXT,
-  reviewed_by    TEXT                               -- логин администратора, кто согласовал/отклонил
+  reviewed_by    TEXT                               -- логин менеджера, проведшего перенос, либо администратора старой заявки
 );
 
 CREATE TABLE IF NOT EXISTS stock_movement_items (

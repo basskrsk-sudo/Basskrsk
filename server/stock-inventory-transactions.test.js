@@ -4,14 +4,23 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
-const {approveStockMovement,receiveWarehouseStock}=require('./stock-inventory-transactions');
+const {approveStockMovement,createStockMovement,receiveWarehouseStock}=require('./stock-inventory-transactions');
 
 function fixture(){
   const db=new DatabaseSync(':memory:');
   db.exec(
     'PRAGMA foreign_keys=ON;'+
     'CREATE TABLE stock_movements(id INTEGER PRIMARY KEY,status TEXT NOT NULL DEFAULT \'pending\','+
-      'point_id TEXT NOT NULL,city_id TEXT NOT NULL,reviewed_by TEXT,reviewed_at TEXT);'+
+      'point_id TEXT NOT NULL,city_id TEXT NOT NULL,reviewed_by TEXT,reviewed_at TEXT,manager_id INTEGER,comment TEXT);'+
+    'CREATE TABLE managers(id INTEGER PRIMARY KEY,full_name TEXT,login TEXT,active INTEGER,city_id TEXT);'+
+    'CREATE TABLE points(id TEXT PRIMARY KEY,name TEXT,city_id TEXT,manager_id INTEGER);'+
+    'CREATE TABLE products(id INTEGER PRIMARY KEY,name TEXT);'+
+    'CREATE TABLE product_variants(id INTEGER PRIMARY KEY,product_id INTEGER,weight TEXT);'+
+    'CREATE TABLE manager_action_log(id INTEGER PRIMARY KEY,manager_id INTEGER,manager_name TEXT,manager_login TEXT,action TEXT,target_type TEXT,target_id TEXT,target_name TEXT,details TEXT);'+
+    "INSERT INTO managers VALUES(9,'Manager','mgr',1,'spb');"+
+    "INSERT INTO points VALUES('salon','Salon','krsk',9),('other','Other','krsk',10);"+
+    "INSERT INTO products VALUES(1,'Treat');"+
+    "INSERT INTO product_variants VALUES(1,1,'50 g'),(2,1,'100 g');"+
     'CREATE TABLE stock_movement_items(id INTEGER PRIMARY KEY,'+
       'movement_id INTEGER NOT NULL REFERENCES stock_movements(id),variant_id INTEGER NOT NULL,qty NUMERIC NOT NULL);'+
     'CREATE TABLE warehouse_stock(city_id TEXT NOT NULL,variant_id INTEGER NOT NULL,'+
@@ -133,4 +142,73 @@ test('both stock APIs use atomic helper; payment creation reuses one order summa
   assert.doesNotMatch(checkout,/SELECT reservation_expires_at FROM orders WHERE id = \?/);
   const approval=warehouse.split("router.put('/api/stock-movements/:id/approve'")[1].split('router.put(\'/api/stock-movements/:id/reject\'')[0];
   assert.doesNotMatch(approval,/INSERT OR REPLACE INTO stock \(variant_id, point_id, qty\)/);
+});
+
+test('manager submission immediately moves the grouped items from the point city, with an audit entry',()=>{
+  const db=fixture();
+  try{
+    const result=createStockMovement(db,{managerId:9,pointId:'salon',items:[{variant_id:1,qty:3},{variant_id:1,qty:2},{variant_id:2,qty:2}],comment:'delivery'});
+    assert.deepEqual(result,{ok:true,lines:2,quantity:7,movement_id:2,status:'approved'});
+    assert.equal(wh(db,1),7);
+    assert.equal(wh(db,2),1);
+    assert.equal(wh(db,1,'spb'),50);
+    assert.equal(point(db,1),9);
+    assert.equal(point(db,2),2);
+    const saved=db.prepare('SELECT * FROM stock_movements WHERE id=2').get();
+    assert.equal(saved.status,'approved');
+    assert.equal(saved.reviewed_by,'mgr');
+    assert.equal(saved.manager_id,9);
+    const audit=db.prepare('SELECT * FROM manager_action_log').get();
+    assert.equal(audit.target_id,'2');
+    assert.equal(audit.manager_login,'mgr');
+    assert.equal(audit.target_name,'Salon');
+    assert.match(audit.details,/Treat/);
+    assert.match(audit.details,/delivery/);
+    assert.equal(approveStockMovement(db,2,'admin').code,'ALREADY_PROCESSED');
+    assert.equal(wh(db,1),7);
+    assert.equal(db.prepare('SELECT status FROM stock_movements WHERE id=1').get().status,'pending');
+  }finally{db.close();}
+});
+
+test('direct movement rejects insufficient stock, other managers points and invalid quantities without side effects',()=>{
+  const db=fixture();
+  try{
+    const send=(items,pointId='salon',managerId=9)=>createStockMovement(db,{managerId,pointId,items});
+    assert.equal(send([{variant_id:1,qty:4},{variant_id:2,qty:4}]).code,'STOCK_UNAVAILABLE');
+    assert.equal(send([{variant_id:2,qty:2},{variant_id:2,qty:2}]).code,'STOCK_UNAVAILABLE');
+    assert.equal(send([{variant_id:1,qty:1}],'other').code,'POINT_UNAVAILABLE');
+    assert.equal(send([{variant_id:1,qty:1}],'salon',100).code,'MANAGER_UNAVAILABLE');
+    assert.equal(send([{variant_id:1,qty:1.5}]).code,'INVALID_QUANTITY');
+    assert.equal(send([{variant_id:1,qty:0}]).code,'INVALID_QUANTITY');
+    assert.equal(send([{variant_id:999,qty:1}]).code,'VARIANT_UNAVAILABLE');
+    assert.equal(wh(db,1),12);
+    assert.equal(wh(db,2),3);
+    assert.equal(point(db,1),4);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM stock_movements').get().n,1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM stock_movement_items').get().n,0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM manager_action_log').get().n,0);
+  }finally{db.close();}
+});
+
+test('mandatory audit failure rolls back the new movement and both inventories',()=>{
+  const db=fixture();
+  try{
+    db.exec("CREATE TRIGGER reject_manager_audit BEFORE INSERT ON manager_action_log BEGIN SELECT RAISE(ABORT,'audit failed'); END;");
+    assert.throws(()=>createStockMovement(db,{managerId:9,pointId:'salon',items:[{variant_id:1,qty:4}]}),/audit failed/);
+    assert.equal(wh(db,1),12);
+    assert.equal(point(db,1),4);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM stock_movements').get().n,1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM stock_movement_items').get().n,0);
+  }finally{db.close();}
+});
+
+test('both POST registrations share the immediate audited handler and manager UI no longer requests approval',()=>{
+  const warehouse=fs.readFileSync(path.join(__dirname,'routes-warehouse.js'),'utf8');
+  const alternate=fs.readFileSync(path.join(__dirname,'routes-stock-movements.js'),'utf8');
+  const manager=fs.readFileSync(path.join(__dirname,'../public/taiga-manager.html'),'utf8');
+  for(const source of [warehouse,alternate])
+    assert.ok(source.includes("router.post('/api/stock-movements',submitStockMovement)"));
+  assert.ok(alternate.includes('createStockMovement(db,'));
+  assert.ok(manager.includes('Товар перемещён на точку. Остатки обновлены.'));
+  assert.ok(!manager.includes('ждите проверки администратором'));
 });

@@ -12,7 +12,7 @@
 const db = require('./db');
 const { sendJson } = require('./http-utils');
 const { requireAuth } = require('./routes-auth');
-const { logManagerAction } = require('./audit-log');
+const { submitStockMovement } = require('./routes-stock-movements');
 const { trackSync } = require('./runtime-diagnostics');
 const { hydrateRestockRequests, hydrateStockMovements } = require('./warehouse-list-query');
 const { approveStockMovement, receiveWarehouseStock } = require('./stock-inventory-transactions');
@@ -437,49 +437,9 @@ function registerWarehouseRoutes(router) {
     sendJson(res, 201, { ok: true });
   });
 
-  // ── ПЕРЕМЕЩЕНИЕ ТОВАРА НА ТОЧКУ (без кладовщика) ─────────────────────
-  // Менеджер физически привозит товар на точку самостоятельно, ПОСЛЕ этого
-  // отчитывается здесь — сколько и какого товара разместил. Остаток склада
-  // и точки меняется только в момент одобрения администратором, не раньше.
-
-  // POST /api/stock-movements — менеджер подаёт отчёт о размещении
-  router.post('/api/stock-movements', (req, res, ctx) => {
-    const payload = requireAuth(['manager'])(req, res, ctx);
-    if (!payload) return;
-    const { point_id, items, comment } = ctx.body || {}; // items: [{ variant_id, qty }]
-    if (!point_id || !Array.isArray(items) || items.length === 0) {
-      return sendJson(res, 400, { error: 'Укажите point_id и items — список variant_id и qty' });
-    }
-    if (items.some((i) => !i.variant_id || !(i.qty > 0))) {
-      return sendJson(res, 400, { error: 'У каждой позиции должны быть variant_id и qty больше нуля' });
-    }
-    const point = db.prepare('SELECT * FROM points WHERE id = ? AND manager_id = ?').get(point_id, payload.id);
-    if (!point) return sendJson(res, 400, { error: 'Точка не найдена или не закреплена за вами' });
-
-    // Город берём у САМОЙ ТОЧКИ, а не у менеджера — менеджер в принципе может
-    // вести точку в другом городе (админ ничем не ограничивает это при
-    // назначении). Раньше бралось resolveCityId(payload, null), что для роли
-    // 'manager' всегда возвращает город самого менеджера — при рассинхроне
-    // это списывало бы остаток со склада не того города, где физически
-    // находится точка.
-    const cityId = point.city_id;
-    const info = db.prepare('INSERT INTO stock_movements (manager_id, point_id, city_id, comment) VALUES (?, ?, ?, ?)')
-      .run(payload.id, point_id, cityId, comment || null);
-    const movementId = info.lastInsertRowid;
-    const insItem = db.prepare('INSERT INTO stock_movement_items (movement_id, variant_id, qty) VALUES (?, ?, ?)');
-    for (const item of items) insItem.run(movementId, item.variant_id, item.qty);
-
-    const manager = db.prepare('SELECT id, full_name, login FROM managers WHERE id = ?').get(payload.id);
-    const totalQty = items.reduce((sum, item) => sum + Math.round(Number(item.qty)), 0);
-    logManagerAction(payload.id, 'Отчёт о перемещении товара', {
-      type: 'stock_movement',
-      id: movementId,
-      name: point.name,
-      details: items.length + ' поз. · ' + totalQty + ' шт.' + (comment ? ' · ' + String(comment).trim() : ''),
-    }, manager);
-
-    sendJson(res, 201, { ok: true, movement_id: movementId });
-  });
+  // Новые перемещения проводятся сразу, включая обязательную запись в журнале.
+  // Совместимый маршрут использует тот же обработчик.
+  router.post('/api/stock-movements',submitStockMovement);
 
   // GET /api/stock-movements — менеджер видит только свои отчёты, админ —
   // все (можно сузить по ?city= и/или ?status=)
