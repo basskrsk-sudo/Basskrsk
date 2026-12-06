@@ -741,7 +741,7 @@ function registerPaymentRoutes(router) {
       'SELECT display_number,reservation_expires_at FROM orders WHERE id=?'
     ).get(orderRowId);
 
-    // Schedule one-minute unpaid-order reminder and stock reservation expiry
+    // Schedule unpaid-order reminder and stock reservation expiry independently
     // separately, without continuous fast polling on an empty queue.
     wakeUnpaidOrderAlertScheduler();
     reservationCleanupScheduler.wake();

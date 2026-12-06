@@ -1,4 +1,4 @@
-// Оповещение ответственного менеджера и администратора ХвостМаркета через минуту.
+// Оповещение ответственного менеджера и администратора ХвостМаркета через две минуты.
 // Независимые журналы защищают от повторов и пропуска администратора, если
 // менеджер не подключил Telegram.
 'use strict';
@@ -12,7 +12,7 @@ const { connectedChatId, findManagerAndPoint } = require('./order-notifications'
 
 // The operational SLA is fixed: an old Amvera environment override must
 // never silently keep the historical 3-minute notification threshold.
-const ALERT_DELAY_MINUTES = 1;
+const ALERT_DELAY_MINUTES = 2;
 const POLL_INTERVAL_MS = 15 * 1000;
 const IDLE_INTERVAL_MS = 5 * 60 * 1000;
 const UNROUTABLE_INTERVAL_MS = 60 * 1000; // Recheck newly linked recipients.
@@ -48,7 +48,7 @@ function getOrderWithItems(orderId) {
 function buildUnpaidOrderMessage(order, items, alertType, reason) {
   const heading = alertType === 'failed'
     ? '❌ <b>Платёж не состоялся — помогите клиенту</b>'
-    : '⚠️ <b>Заказ не оплачен 1 минуту</b>';
+    : `⚠️ <b>Заказ не оплачен ${ALERT_DELAY_MINUTES} минуты</b>`;
   const itemLines = items.map((item) =>
     '• ' + escapeHtml(item.name) + ' (' + escapeHtml(item.weight) + ') × ' + Number(item.qty || 0) +
     ' — ' + (Number(item.price || 0) * Number(item.qty || 0)) + ' ₽'
@@ -91,7 +91,7 @@ async function sendManagerUnpaidAlert(orderId, alertType = 'pending', reason = n
   if (order.status === 'paid') return { ok: false, skipped: true, error: 'Заказ уже оплачен' };
   if (alertType === 'pending' && (order.status !== 'pending' ||
       order.reservation_status !== 'active' ||
-      !db.prepare("SELECT 1 AS ok FROM orders WHERE id=? AND created_at <= datetime('now', '-1 minute')").get(order.id))) {
+      !db.prepare(`SELECT 1 AS ok FROM orders WHERE id=? AND created_at <= datetime('now','-${ALERT_DELAY_MINUTES} minutes')`).get(order.id))) {
     return { ok: false, skipped: true, error: 'Неоплаченный заказ ещё не требует напоминания' };
   }
 
@@ -227,8 +227,8 @@ async function sendUnpaidOrderAlert(orderId, alertType = 'pending', reason = nul
   const {order,items} = data;
   if (!currentUnpaidOrder(orderId,alertType)) return {ok:false,skipped:true,error:'Заказ оплачен или закрыт'};
   if (alertType === 'pending' && !db.prepare(
-    "SELECT 1 AS due FROM orders WHERE id=? AND created_at<=datetime('now','-1 minute')"
-  ).get(orderId)) return {ok:false,skipped:true,error:'Ещё не прошла 1 минута'};
+    `SELECT 1 AS due FROM orders WHERE id=? AND created_at<=datetime('now','-${ALERT_DELAY_MINUTES} minutes')`
+  ).get(orderId)) return {ok:false,skipped:true,error:`Ещё не прошло ${ALERT_DELAY_MINUTES} минуты`};
   const adminChats = adminRecipientChats(options);
   const managerChat = responsibleManagerChat(order);
   const results = [];
@@ -274,7 +274,7 @@ function pendingOrderIds(options = {}) {
     "LEFT JOIN unpaid_order_admin_alert_log al " +
     "ON al.order_id=o.id AND al.alert_type='pending' " +
     "WHERE o.status='pending' AND o.reservation_status='active' " +
-    "AND o.created_at<=datetime('now','-1 minute') " +
+    `AND o.created_at<=datetime('now','-${ALERT_DELAY_MINUTES} minutes') ` +
     "AND o.created_at>=datetime('now','-30 minutes') ORDER BY o.id"
   ).all());
   // An idle five-minute check should not even fetch admin recipients.
@@ -332,16 +332,16 @@ async function runUnpaidOrderAlertCheck(options = {}) {
 
 // The payment path explicitly wakes this scheduler after a successful order
 // reservation. No orders: check for legacy/recovered orders every five minutes.
-// Newly reserved orders: wake at their earliest one-minute reminder deadline.
+// Newly reserved orders: wake at their earliest two-minute reminder deadline.
 // Pending due orders: retain the old 15-second cadence (including retries).
 // The partial orders index prevents reading the paid sales history.
 function nextUnpaidAlertDelay(nowMs = Date.now(), database = db) {
   // Read only active reservations in the 30-minute notification window. The
-  // earliest FRESH order determines the next one-minute alert deadline; an
+  // earliest FRESH order determines the next two-minute alert deadline; an
   // older already-notified order must not keep a 15-second hot polling loop.
   const row = database.prepare(
-    "SELECT MIN(CASE WHEN created_at>datetime('now','-1 minute') THEN created_at END) AS fresh, " +
-    "MIN(CASE WHEN created_at<=datetime('now','-1 minute') THEN created_at END) AS overdue " +
+    `SELECT MIN(CASE WHEN created_at>datetime('now','-${ALERT_DELAY_MINUTES} minutes') THEN created_at END) AS fresh, ` +
+    `MIN(CASE WHEN created_at<=datetime('now','-${ALERT_DELAY_MINUTES} minutes') THEN created_at END) AS overdue ` +
     "FROM orders WHERE status='pending' AND reservation_status='active' " +
     "AND created_at>=datetime('now','-30 minutes')"
   ).get();
@@ -373,7 +373,7 @@ function nextUnpaidAlertDelay(nowMs = Date.now(), database = db) {
     "JOIN orders o ON o.id=al.order_id " +
     "WHERE al.alert_type='pending' AND al.status='failed' " +
     "AND o.status='pending' AND o.reservation_status='active' " +
-    "AND o.created_at<=datetime('now','-1 minute') " +
+    `AND o.created_at<=datetime('now','-${ALERT_DELAY_MINUTES} minutes') ` +
     "AND o.created_at>=datetime('now','-30 minutes')"
   ).get();
   if (retry?.failed_at) {
@@ -388,7 +388,7 @@ function nextUnpaidAlertDelay(nowMs = Date.now(), database = db) {
   const notYetRouted = database.prepare(
     "SELECT 1 FROM orders o WHERE o.status='pending' " +
     "AND o.reservation_status='active' " +
-    "AND o.created_at<=datetime('now','-1 minute') " +
+    `AND o.created_at<=datetime('now','-${ALERT_DELAY_MINUTES} minutes') ` +
     "AND o.created_at>=datetime('now','-30 minutes') " +
     "AND NOT EXISTS (SELECT 1 FROM unpaid_order_alert_log ml " +
       "WHERE ml.order_id=o.id AND ml.alert_type='pending') " +
