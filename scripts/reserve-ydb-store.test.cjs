@@ -58,3 +58,23 @@ test('another SDK error must not trigger duplicate lookup',async()=>{
  await assert.rejects(store.insertIfAbsent(key,{key}),e=>e===error);
  assert.equal(reads,0);
 });
+
+test('test journal uses only prefixed keys and explicitly marked payloads',async()=>{
+ const rows=new Map();
+ const pool={withSessionRetry:fn=>fn({executeQuery:async(q,p)=>{
+   if(q.includes('INSERT')){
+     if(rows.has(p.$key))throw Object.assign(Error('duplicate'),{code:400120});
+     rows.set(p.$key,JSON.parse(p.$payload));
+     return {};
+   }
+   return {resultSets:[{rows:rows.has(p.$key)?[{}]:[]}]};
+ }})};
+ const live=createStore(pool,{utf8:x=>x}),testStore=createStore(pool,{utf8:x=>x},{testNamespace:true});
+ assert.equal(await testStore.insertIfAbsent(key,{key}),true);
+ assert.equal(await testStore.insertIfAbsent(key,{key}),false);
+ assert.deepEqual(rows.get('test:'+key),{key:'test:'+key,test:true});
+ assert.equal(rows.has(key),false);
+ await assert.rejects(live.insertIfAbsent(key,{key,test:true}),/test namespace/);
+ assert.equal(await live.insertIfAbsent(key,{key}),true);
+ assert.equal(rows.size,2);
+});
