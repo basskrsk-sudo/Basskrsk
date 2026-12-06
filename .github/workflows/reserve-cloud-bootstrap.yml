@@ -22,6 +22,7 @@ on:
           - verify-ydb
           - deploy-ydb-probe
           - deploy-checkout-staging
+          - deploy-yookassa-check
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -42,7 +43,7 @@ jobs:
         with:
           node-version: '22'
       - name: Check reserve checkout and assemble a fresh catalog
-        if: inputs.mode == 'bootstrap' || inputs.mode == 'deploy-checkout-staging'
+        if: inputs.mode == 'bootstrap' || inputs.mode == 'deploy-checkout-staging' || inputs.mode == 'deploy-yookassa-check'
         run: |
           set -euo pipefail
           node --check scripts/build-emergency-payment.cjs
@@ -62,7 +63,7 @@ jobs:
             sleep "$((attempt * 15))"
           done
           cd "$RUNNER_TEMP/reserve-bundle"
-          if [ "${{ inputs.mode }}" = "deploy-checkout-staging" ]; then
+          if [ "${{ inputs.mode }}" != "bootstrap" ]; then
             cp "$GITHUB_WORKSPACE/scripts/reserve-cloud-entry.cjs" index.js
             cp "$GITHUB_WORKSPACE/scripts/"{build-emergency-payment,reserve-flow,reserve-event-journal,reserve-ydb-store}.cjs .
             npm init -y >/dev/null
@@ -120,7 +121,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -158,7 +159,7 @@ jobs:
               print("No database created or modified.")
               raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
-          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging"}.get(mode,"hvostmarket-emergency-payment")
+          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging"}.get(mode,"hvostmarket-emergency-payment")
           
           def yc(path,data=None,label="Cloud Functions"):
               return request(api+path,iam,data,label=label)
@@ -193,8 +194,9 @@ jobs:
               print("Read-only verification complete; no resources changed.")
               raise SystemExit(0)
           
-          if mode in ("deploy-ydb-probe","deploy-checkout-staging"):
-              staging=mode=="deploy-checkout-staging"
+          if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check"):
+              check=mode=="deploy-yookassa-check"
+              staging=mode in ("deploy-checkout-staging","deploy-yookassa-check")
               purpose="reserve-checkout-staging" if staging else "reserve-ydb-probe"
               database=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
               if database.get("id")!="etn61avdo771bma82st2" or database.get("folderId")!=folder or database.get("name")!="hvostmarket-reserve-events" or database.get("status")!="RUNNING" or "serverlessDatabase" not in database:
@@ -206,6 +208,8 @@ jobs:
                   raise SystemExit("Unexpected reserve database endpoint")
               bundle=Path(os.environ["RUNNER_TEMP"])/("reserve-staging.zip" if staging else "reserve-probe.zip")
               if not bundle.is_file() or bundle.stat().st_size>5_000_000: raise SystemExit("Missing or oversized probe bundle")
+              if check and (len(matches)!=1 or matches[0].get("id")!="d4eesbfsplp8u8vm2s2h"):
+                  raise SystemExit("Expected existing staging function not found")
               if matches:
                   f=matches[0]
                   if f.get("labels",{}).get("purpose")!=purpose: raise SystemExit("Unexpected existing probe resource")
@@ -221,6 +225,26 @@ jobs:
                           raise SystemExit("Unexpected staging version; refusing to overwrite")
               env={"EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_YDB_ENDPOINT":ep.scheme+"://"+ep.netloc,"RESERVE_YDB_DATABASE":dbpath}
               env["RESERVE_STAGE_ONLY" if staging else "RESERVE_PROBE_ONLY"]="1"
+              if check:
+                  sources=[x for x in functions if x.get("name")=="hvostmarket-emergency-payment" and x.get("folderId")==folder]
+                  if len(sources)!=1 or not re.fullmatch(r"[a-z0-9]{20}",sources[0].get("id","")) or sources[0]["id"]==fid:
+                      raise SystemExit("Expected existing credential source not found")
+                  source=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":sources[0]["id"],"tag":"$latest"}),label="Read existing reserve configuration")
+                  if source.get("functionId")!=sources[0]["id"] or source.get("status")!="ACTIVE":
+                      raise SystemExit("Credential source version not active")
+                  settings=source.get("environment",{})
+                  def alias(names):
+                      values={settings.get(k) for k in names if isinstance(settings.get(k),str) and settings.get(k)}
+                      if len(values)!=1: raise SystemExit("Missing or conflicting existing test credentials; no version created")
+                      return next(iter(values))
+                  shop=alias(("YOOKASSA_SHOP_ID","YUKASSA_SHOP_ID","EMERGENCY_SHOP_ID"))
+                  secret=alias(("YOOKASSA_SECRET_KEY","YUKASSA_SECRET_KEY","EMERGENCY_SECRET_KEY"))
+                  if shop!="1555370" or not re.fullmatch(r"test_[A-Za-z0-9_-]+",secret):
+                      raise SystemExit("Only approved test shop credentials permitted")
+                  # Never print values, response bodies, or persist the source configuration.
+                  # Copy only the test pair; no other secrets or settings are transferred.
+                  env.update({"RESERVE_YOOKASSA_CHECK":"1","YOOKASSA_SHOP_ID":shop,"YOOKASSA_SECRET_KEY":secret})
+                  print("Existing approved test-shop configuration found; payments remain disabled")
               v=wait(yc("/versions",{
                   "functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler",
                   "description":("Disabled checkout staging " if staging else "YDB probe ")+os.environ["GITHUB_SHA"][:12],
@@ -228,12 +252,15 @@ jobs:
                   "serviceAccountId":"aje72hustortsrgjrk88",
                   "content":base64.b64encode(bundle.read_bytes()).decode(),
                   "environment":env,
-                  "logOptions":{"disabled":True},"tag":["staging" if staging else "probe"]
+                  "logOptions":{"disabled":True},"tag":["yookassa-check" if check else "staging" if staging else "probe"]
               },label="Create private probe version"))
               if v.get("functionId")!=fid or not v.get("id"): raise SystemExit("Probe version creation not confirmed")
               print("Private staging deployed. Function ID:" if staging else "Private probe deployed. Function ID:",fid)
               print("Version ID:",v["id"])
-              print('Run the private readiness check with {"action":"reserve-readiness"}.' if staging else "Run the private probe in the console testing tab.")
+              if check:
+                  print('Run the private check with {"action":"reserve-yookassa-check"}.')
+              else:
+                  print('Run the private readiness check with {"action":"reserve-readiness"}.' if staging else "Run the private probe in the console testing tab.")
               print("No payment or DNS configuration changed.")
               raise SystemExit(0)
           bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-function.zip"
