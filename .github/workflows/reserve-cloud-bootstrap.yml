@@ -23,6 +23,7 @@ on:
           - deploy-ydb-probe
           - deploy-checkout-staging
           - deploy-yookassa-check
+          - deploy-test-purchase
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -43,7 +44,7 @@ jobs:
         with:
           node-version: '22'
       - name: Check reserve checkout and assemble a fresh catalog
-        if: inputs.mode == 'bootstrap' || inputs.mode == 'deploy-checkout-staging' || inputs.mode == 'deploy-yookassa-check'
+        if: inputs.mode == 'bootstrap' || inputs.mode == 'deploy-checkout-staging' || inputs.mode == 'deploy-yookassa-check' || inputs.mode == 'deploy-test-purchase'
         run: |
           set -euo pipefail
           node --check scripts/build-emergency-payment.cjs
@@ -121,7 +122,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -159,7 +160,7 @@ jobs:
               print("No database created or modified.")
               raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
-          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging"}.get(mode,"hvostmarket-emergency-payment")
+          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging"}.get(mode,"hvostmarket-emergency-payment")
           
           def yc(path,data=None,label="Cloud Functions"):
               return request(api+path,iam,data,label=label)
@@ -194,9 +195,10 @@ jobs:
               print("Read-only verification complete; no resources changed.")
               raise SystemExit(0)
           
-          if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check"):
-              check=mode=="deploy-yookassa-check"
-              staging=mode in ("deploy-checkout-staging","deploy-yookassa-check")
+          if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase"):
+              purchase=mode=="deploy-test-purchase"
+              check=mode=="deploy-yookassa-check" or purchase
+              staging=mode in ("deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase")
               purpose="reserve-checkout-staging" if staging else "reserve-ydb-probe"
               database=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
               if database.get("id")!="etn61avdo771bma82st2" or database.get("folderId")!=folder or database.get("name")!="hvostmarket-reserve-events" or database.get("status")!="RUNNING" or "serverlessDatabase" not in database:
@@ -244,7 +246,12 @@ jobs:
                   # Never print values, response bodies, or persist the source configuration.
                   # Copy only the test pair; no other secrets or settings are transferred.
                   env.update({"RESERVE_YOOKASSA_CHECK":"1","YOOKASSA_SHOP_ID":shop,"YOOKASSA_SECRET_KEY":secret})
-                  print("Existing approved test-shop configuration found; payments remain disabled")
+                  print("Existing approved test-shop configuration found; public checkout remains disabled")
+                  if purchase:
+                      import secrets
+                      del env["RESERVE_YOOKASSA_CHECK"]
+                      env.update({"RESERVE_TEST_PURCHASE":"1","RESERVE_TEST_SESSION":secrets.token_hex(16),"RESERVE_TEST_EXPIRES":str(int(time.time()*1000)+90*60*1000)})
+                      print("One private synthetic checkout enabled for 90 minutes; no live payment or notifications")
               v=wait(yc("/versions",{
                   "functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler",
                   "description":("Disabled checkout staging " if staging else "YDB probe ")+os.environ["GITHUB_SHA"][:12],
@@ -252,12 +259,14 @@ jobs:
                   "serviceAccountId":"aje72hustortsrgjrk88",
                   "content":base64.b64encode(bundle.read_bytes()).decode(),
                   "environment":env,
-                  "logOptions":{"disabled":True},"tag":["yookassa-check" if check else "staging" if staging else "probe"]
+                  "logOptions":{"disabled":True},"tag":["test-purchase" if purchase else "yookassa-check" if check else "staging" if staging else "probe"]
               },label="Create private probe version"))
               if v.get("functionId")!=fid or not v.get("id"): raise SystemExit("Probe version creation not confirmed")
               print("Private staging deployed. Function ID:" if staging else "Private probe deployed. Function ID:",fid)
               print("Version ID:",v["id"])
-              if check:
+              if purchase:
+                  print('Run the private test with {"action":"reserve-test-create"}.')
+              elif check:
                   print('Run the private check with {"action":"reserve-yookassa-check"}.')
               else:
                   print('Run the private readiness check with {"action":"reserve-readiness"}.' if staging else "Run the private probe in the console testing tab.")
