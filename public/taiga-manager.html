@@ -499,13 +499,13 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
     <div class="page-sec" id="sec-restock">
       <div class="card" style="margin-bottom:1rem;">
         <div class="card-title">Заявки покупателей на довоз</div>
-        <p style="font-size:.82rem;color:var(--muted);margin-bottom:.8rem;">Покупатель ждёт довоза в удобный минимаркет. После фактического размещения товара и подтверждения администратором можно закрыть заявку.</p>
+        <p style="font-size:.82rem;color:var(--muted);margin-bottom:.8rem;">Покупатель ждёт довоза в удобный минимаркет. После фактического размещения товара и проведения перемещения можно закрыть заявку.</p>
         <div id="manager-customer-restock"></div>
       </div>
       <div class="card">
         <div class="card-title">Отчёт о размещении товара</div>
         <p style="font-size:.85rem;color:var(--muted);margin-bottom:1rem;line-height:1.5;">
-          Сначала физически привезите и разместите товар на точке — этот отчёт просто фиксирует в системе, что уже сделано. После проверки администратором товар спишется со склада города и зачислится на выбранную точку.
+          Сначала физически привезите и разместите товар на точке. После отправки товар сразу спишется со склада города и зачислится на выбранную точку. Подтверждение администратора не требуется.
         </p>
         <div class="field" style="margin-bottom:1rem;">
           <label style="font-size:.85rem;font-weight:600;display:block;margin-bottom:.4rem;">На какую точку разместили</label>
@@ -516,7 +516,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
           <label style="font-size:.85rem;font-weight:600;display:block;margin-bottom:.4rem;">Комментарий (необязательно)</label>
           <input type="text" id="movement-comment" placeholder="Например: привёз утром вместе с новой партией" style="width:100%;padding:.6rem .8rem;border-radius:8px;border:1px solid var(--border);font-size:.9rem;">
         </div>
-        <button class="btn-primary" onclick="submitStockMovement()">Отправить отчёт</button>
+        <button class="btn-primary" id="submit-stock-movement" onclick="submitStockMovement()">Переместить товар</button>
         <div id="restock-form-msg" style="margin-top:.6rem;font-size:.85rem;"></div>
       </div>
 
@@ -2129,7 +2129,7 @@ async function onMovementPointChange() {
         const data = await res.json();
         (data.stock || []).forEach(function(row) { availabilityMap[row.variant_id] = row.qty; });
       }
-    } catch (e) { /* остаток просто не покажем — сервер всё равно проверит при согласовании */ }
+    } catch (e) { /* остаток просто не покажем — сервер всё равно проверит при перемещении */ }
   }
 
   document.getElementById('restock-form-items').innerHTML = restockProducts.map(function(rp) {
@@ -2313,8 +2313,8 @@ async function renderRestock() {
   myStockMovements = data.movements || [];
 
   const statusMap = {
-    pending: ['⏳ На проверке', 'stock-low'],
-    approved: ['✓ Согласовано', 'stock-ok'],
+    pending: ['⏳ Старая заявка на проверке', 'stock-low'],
+    approved: ['✓ Перемещено', 'stock-ok'],
     rejected: ['✕ Отклонено', 'stock-out'],
   };
 
@@ -2325,7 +2325,7 @@ async function renderRestock() {
       ? '<div style="font-size:.72rem;color:#9B2335;margin-top:.3rem;">Причина: ' + m.reject_reason + '</div>' : '';
     return '<tr>' +
       '<td style="font-size:.8rem;color:var(--muted);">' + new Date(m.reported_at.replace(' ', 'T') + 'Z').toLocaleString('ru-RU') + '</td>' +
-      '<td style="font-size:.82rem;">' + (m.point_icon || '📍') + ' ' + m.point_name + '</td>' +
+      '<td style="font-size:.82rem;">' + (m.point_icon || (m.point && m.point.icon) || '📍') + ' ' + (m.point_name || (m.point && m.point.name) || m.point_id) + '</td>' +
       '<td style="font-size:.82rem;">' + itemsText + '</td>' +
       '<td><span class="stock-pill ' + st[1] + '">' + st[0] + '</span>' + rejectNote + '</td>' +
       '</tr>';
@@ -2352,18 +2352,30 @@ async function submitStockMovement() {
     return;
   }
   const comment = document.getElementById('movement-comment').value.trim();
-  const res = await authFetch('/api/stock-movements', { method: 'POST', body: { point_id: pointId, items: items, comment: comment } });
-  const data = await res.json();
-  if (!res.ok) {
-    msgEl.textContent = data.error || 'Не удалось отправить отчёт.';
+  const button = document.getElementById('submit-stock-movement');
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const res = await authFetch('/api/stock-movements', { method: 'POST', body: { point_id: pointId, items: items, comment: comment } });
+    const data = await res.json();
+    if (!res.ok) {
+      msgEl.textContent = data.error || 'Не удалось переместить товар.';
+      msgEl.style.color = '#9B2335';
+      return;
+    }
+    msgEl.textContent = '✅ Товар перемещён на точку. Остатки обновлены.';
+    msgEl.style.color = '#2D7D46';
+    document.querySelectorAll('.restock-qty-input').forEach(function(inp) { inp.value = 0; });
+    document.getElementById('movement-comment').value = '';
+    try { await renderRestock(); } catch (_) {
+      msgEl.textContent = '✅ Товар перемещён. Обновите страницу для просмотра остатков.';
+    }
+  } catch (error) {
+    msgEl.textContent = 'Не удалось получить ответ сервера. Проверьте историю перемещений перед повторной отправкой.';
     msgEl.style.color = '#9B2335';
-    return;
+  } finally {
+    button.disabled = false;
   }
-  msgEl.textContent = '✅ Отчёт отправлен, ждите проверки администратором.';
-  msgEl.style.color = '#2D7D46';
-  document.querySelectorAll('.restock-qty-input').forEach(function(inp) { inp.value = 0; });
-  document.getElementById('movement-comment').value = '';
-  await renderRestock();
 }
 
 // All payout amounts share one server-side ledger and are fetched on demand.

@@ -1746,14 +1746,14 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           <span>Отчёты менеджеров о размещении товара <span id="restock-count" style="font-weight:400;color:var(--muted);font-size:.75rem;"></span></span>
         </div>
         <p style="font-size:.82rem;color:var(--muted);margin-bottom:1rem;line-height:1.5;">
-          Менеджер физически привозит товар на точку сам, затем отчитывается здесь. При согласовании товар одной операцией списывается со склада города и зачисляется на точку — кладовщик в этом процессе больше не участвует.
+          После отчёта менеджера товар сразу списывается со склада города и зачисляется на точку. Здесь отображается история перемещений; вручную обработать можно только старые заявки, созданные до отмены согласования.
         </p>
         <div style="margin-bottom:.8rem;">
           <select id="movements-status-filter" onchange="renderStockMovements()" class="pm-select" style="max-width:220px;">
-            <option value="pending">На проверке</option>
-            <option value="approved">Согласовано</option>
-            <option value="rejected">Отклонено</option>
             <option value="">Все статусы</option>
+            <option value="approved">Перемещено</option>
+            <option value="pending">Старые заявки на проверке</option>
+            <option value="rejected">Отклонено</option>
           </select>
         </div>
         <table class="tbl">
@@ -2982,7 +2982,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 
     <div class="admin-field" style="background:var(--cream);border-radius:8px;padding:.8rem 1rem;">
       <label style="margin-bottom:.2rem;">Остаток по точкам</label>
-      <p style="font-size:.82rem;color:var(--muted);margin:0;">Новый товар стартует с нулевым остатком везде. Чтобы он появился на точке, сначала оприходуйте его на склад города (раздел «Остаток склада»), затем менеджер разместит его на точке и отчитается — вы согласуете в «Перемещения товара».</p>
+      <p style="font-size:.82rem;color:var(--muted);margin:0;">Новый товар стартует с нулевым остатком везде. Чтобы он появился на точке, сначала оприходуйте его на склад города (раздел «Остаток склада»), затем менеджер разместит его на точке и отчитается — остатки обновятся сразу, а запись появится в «Перемещения товара».</p>
     </div>
 
     <div class="checkbox-row">
@@ -6232,7 +6232,7 @@ async function updateAdminCustomerRestock(id,status) {
 // ── ЗАЯВКИ НА ПОПОЛНЕНИЕ ──────────────────────────────────────────────
 async function renderStockMovements() {
   const filterSel = document.getElementById('movements-status-filter');
-  const statusFilter = filterSel ? filterSel.value : 'pending';
+  const statusFilter = filterSel ? filterSel.value : '';
   const url = '/api/stock-movements' + (statusFilter ? '?status=' + encodeURIComponent(statusFilter) : '');
   const res = await authFetch(url);
   const data = await res.json();
@@ -6240,8 +6240,8 @@ async function renderStockMovements() {
   document.getElementById('restock-count').textContent = movements.length + ' шт.';
 
   const statusMap = {
-    pending: ['⏳ На проверке', 'stock-low'],
-    approved: ['✓ Согласовано', 'stock-ok'],
+    pending: ['⏳ Старая заявка на проверке', 'stock-low'],
+    approved: ['✓ Перемещено', 'stock-ok'],
     rejected: ['✕ Отклонено', 'stock-out'],
   };
 
@@ -6256,8 +6256,8 @@ async function renderStockMovements() {
         '<button class="row-btn danger" onclick="rejectStockMovement(' + m.id + ')">Отклонить</button>'
       : '—';
     return '<tr>' +
-      '<td style="font-weight:500;">' + (m.manager ? m.manager.full_name : 'менеджер #' + m.manager_id) + '</td>' +
-      '<td style="font-size:.82rem;">' + (m.point ? m.point.icon + ' ' + m.point.name : m.point_id) + '</td>' +
+      '<td style="font-weight:500;">' + (m.manager ? m.manager.full_name : m.manager_name || 'менеджер #' + m.manager_id) + '</td>' +
+      '<td style="font-size:.82rem;">' + (m.point ? m.point.icon + ' ' + m.point.name : (m.point_icon || '📍') + ' ' + (m.point_name || m.point_id)) + '</td>' +
       '<td style="font-size:.8rem;color:var(--muted);">' + new Date(m.reported_at.replace(' ', 'T') + 'Z').toLocaleString('ru-RU') + '</td>' +
       '<td style="font-size:.82rem;">' + itemsText + commentNote + '</td>' +
       '<td><span class="stock-pill ' + st[1] + '">' + st[0] + '</span>' + rejectNote + '</td>' +

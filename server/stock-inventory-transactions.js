@@ -26,9 +26,7 @@ function transaction(database,operation) {
   }
 }
 
-function approveStockMovement(database,movementId,reviewedBy) {
-  try {
-    return transaction(database,()=>{
+function applyStockMovement(database,movementId,reviewedBy) {
       // The state check is INSIDE the transaction so two attempts cannot
       // approve the same movement or add inventory twice.
       const movement=database.prepare(
@@ -85,12 +83,72 @@ function approveStockMovement(database,movementId,reviewedBy) {
       if(approved.changes!==1)
         throw new Error('Approval status changed during inventory transaction');
       return {ok:true,lines:items.length,quantity:moved};
-    });
+}
+
+function stockTransaction(database,operation) {
+  try {
+    return transaction(database,operation);
   } catch(error) {
     if(error instanceof StockTransactionError)
       return {ok:false,status:error.status,code:error.code,message:error.message,...error.details};
     throw error;
   }
+}
+
+// Historical pending movements can still be resolved by an administrator.
+function approveStockMovement(database,movementId,reviewedBy) {
+  return stockTransaction(database,()=>applyStockMovement(database,movementId,reviewedBy));
+}
+
+// New manager movements are created, applied and audited in ONE transaction.
+// If even the audit write fails, no movement or inventory changes survive.
+function createStockMovement(database,{managerId,pointId,items,comment}) {
+  if(typeof pointId!=='string'||!pointId.trim()||!Array.isArray(items)||!items.length)
+    return {ok:false,status:400,code:'INVALID_MOVEMENT',message:'Укажите точку и хотя бы один товар'};
+  if(comment!=null&&typeof comment!=='string')
+    return {ok:false,status:400,code:'INVALID_COMMENT',message:'Некорректный комментарий'};
+  const grouped=new Map();
+  for(const item of items) {
+    if(!item||!Number.isSafeInteger(item.variant_id)||item.variant_id<=0||
+       !Number.isSafeInteger(item.qty)||item.qty<=0)
+      return {ok:false,status:400,code:'INVALID_QUANTITY',message:'У каждой позиции должны быть корректный товар и целое количество больше нуля'};
+    const quantity=(grouped.get(item.variant_id)||0)+item.qty;
+    if(!Number.isSafeInteger(quantity))
+      return {ok:false,status:400,code:'INVALID_QUANTITY',message:'Некорректное количество товара'};
+    grouped.set(item.variant_id,quantity);
+  }
+  const note=(comment||'').trim()||null;
+  return stockTransaction(database,()=>{
+    const manager=database.prepare('SELECT id,full_name,login FROM managers WHERE id=? AND active=1').get(managerId);
+    if(!manager)
+      throw new StockTransactionError('Менеджер не найден или неактивен',403,'MANAGER_UNAVAILABLE');
+    const point=database.prepare('SELECT id,name,city_id FROM points WHERE id=? AND manager_id=?').get(pointId,managerId);
+    if(!point)
+      throw new StockTransactionError('Точка не найдена или не закреплена за вами',400,'POINT_UNAVAILABLE');
+    if(!point.city_id)
+      throw new StockTransactionError('У точки не указан город',400,'CITY_UNAVAILABLE');
+    const movementId=database.prepare(
+      'INSERT INTO stock_movements(manager_id,point_id,city_id,comment) VALUES(?,?,?,?)'
+    ).run(managerId,point.id,point.city_id,note).lastInsertRowid;
+    const insertItem=database.prepare('INSERT INTO stock_movement_items(movement_id,variant_id,qty) VALUES(?,?,?)');
+    const findVariant=database.prepare('SELECT p.name,v.weight FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=?');
+    const descriptions=[];
+    for(const [variantId,quantity] of grouped) {
+      const variant=findVariant.get(variantId);
+      if(!variant)
+        throw new StockTransactionError('Товар не найден',400,'VARIANT_UNAVAILABLE',{variantId});
+      insertItem.run(movementId,variantId,quantity);
+      descriptions.push(variant.name+' ('+variant.weight+') — '+quantity+' шт. [#'+variantId+']');
+    }
+    const result=applyStockMovement(database,movementId,manager.login);
+    // Unlike best-effort audit logging elsewhere, this write is mandatory.
+    database.prepare(
+      'INSERT INTO manager_action_log(manager_id,manager_name,manager_login,action,target_type,target_id,target_name,details) VALUES(?,?,?,?,?,?,?,?)'
+    ).run(manager.id,manager.full_name,manager.login,'Перемещение товара на точку',
+      'stock_movement',String(movementId),point.name,
+      result.lines+' поз. · '+result.quantity+' шт. · склад '+point.city_id+' · '+descriptions.join('; ')+(note?' · '+note:''));
+    return {...result,movement_id:Number(movementId),status:'approved'};
+  });
 }
 
 // A supplier receipt must never survive without its corresponding warehouse
@@ -113,4 +171,4 @@ function receiveWarehouseStock(database,{variantId,quantity,supplierNote,keeperI
   });
 }
 
-module.exports={approveStockMovement,receiveWarehouseStock};
+module.exports={approveStockMovement,createStockMovement,receiveWarehouseStock};
