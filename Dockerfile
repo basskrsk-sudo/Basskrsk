@@ -86,6 +86,9 @@ COPY server ./server
 COPY public ./public
 # Recreate legacy #Uxxxx PDF URLs using symlinks, avoiding 12 duplicate copies.
 COPY scripts/restore-doc-aliases.js ./scripts/restore-doc-aliases.js
+# Shared reserve-payment validator is required by the server import route.
+COPY scripts/reserve-event-journal.cjs ./scripts/reserve-event-journal.cjs
+RUN node -e 'require("./server/reserve-order-import")'
 RUN node ./scripts/restore-doc-aliases.js
 
 # Stamp every image with a unique build version and the GitHub HEAD at build time.
