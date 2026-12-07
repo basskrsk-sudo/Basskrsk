@@ -34,4 +34,42 @@ function createStore(pool,typed,{testNamespace=false}={}){
     }
   };
 }
-module.exports={SCHEMA,createStore};
+// Operator-only read audit. No payloads, mutations, scans of unrelated tables,
+// or raw provider/customer data. Prefix ranges use the indexed primary key.
+// Counts are capped so this remains cheap even as the journal grows.
+async function auditJournal(pool,typed,{order,paymentId}={}){
+  if(!pool||typeof pool.withSessionRetry!=='function'||typeof typed?.utf8!=='function')throw Error('YDB session pool required');
+  if(order!==undefined&&(typeof order!=='string'||!/^EM-[a-f0-9]{32}$/.test(order)))throw Error('Invalid order');
+  if(paymentId!==undefined&&(typeof paymentId!=='string'||! /^[a-zA-Z0-9-]{10,100}$/.test(paymentId)))throw Error('Invalid payment ID');
+  function rowCount(result,limit){
+    const rows=result?.resultSets?.[0]?.rows;
+    if(!Array.isArray(rows)||rows.length>limit)throw Error('Unexpected query result');
+    return rows.length;
+  }
+  return pool.withSessionRetry(async session=>{
+    async function prefix(start,end){
+      const n=rowCount(await session.executeQuery(
+        'DECLARE $start AS Utf8; DECLARE $end AS Utf8; SELECT event_key FROM reserve_events WHERE event_key >= $start AND event_key < $end ORDER BY event_key LIMIT 101;',
+        {'$start':typed.utf8(start),'$end':typed.utf8(end)}
+      ),101);
+      return {count:Math.min(n,100),more:n>100};
+    }
+    async function exists(key){
+      return rowCount(await session.executeQuery(
+        'DECLARE $key AS Utf8; SELECT event_key FROM reserve_events WHERE event_key=$key;',
+        {'$key':typed.utf8(key)}
+      ),1)===1;
+    }
+    // Unprefixed keys are candidates only; their presence does not prove a
+    // currently settled provider payment. A historical probe may be present.
+    const liveAttempts=await prefix('attempt:','attempt;');
+    const livePaid=await prefix('paid:','paid;');
+    const testAttempts=await prefix('test:attempt:','test:attempt;');
+    const testPaid=await prefix('test:paid:','test:paid;');
+    const summary={liveAttempts,livePaid,testAttempts,testPaid};
+    if(order!==undefined)summary.attemptRecorded=await exists('attempt:'+order);
+    if(paymentId!==undefined)summary.paymentRecorded=await exists('paid:'+paymentId);
+    return summary;
+  });
+}
+module.exports={SCHEMA,createStore,auditJournal};
