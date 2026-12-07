@@ -13,6 +13,7 @@ const { requireAuth, requireSuperAdmin } = require('./routes-auth');
 const { numberForId } = require('./order-display-number');
 const yookassa = require('./yookassa');
 const { initializeRecovery, verifyRecoveryPayment, recoverOrder } = require('./order-recovery');
+const {previewReserveImport,importReserveOrder}=require('./reserve-order-import');
 const { reverseOrderSideEffects } = require('./order-reversal');
 const {
   releaseOrderReservation,
@@ -39,6 +40,25 @@ function registerOrderRoutes(router) {
     try {
       sendJson(res, 201, { ok: true, order: await recoverOrder(db, yookassa, ctx.body || {}, admin) });
     } catch (e) { sendJson(res, e.statusCode || 500, { error: e.message }); }
+  });
+  // Explicit superadmin-only import. No changes until a verified preview is confirmed.
+  router.post('/api/orders/reserve-import/preview',async(req,res,ctx)=>{
+    const admin=requireSuperAdmin(req,res,ctx);
+    if(!admin)return;
+    if(!db.prepare("SELECT id FROM admins WHERE id=? AND active=1 AND role='super'").get(admin.id))
+      return sendJson(res,403,{error:'Доступ отключён'});
+    try{
+      if(!ctx.body||Object.keys(ctx.body).join(',')!=='payment_id')return sendJson(res,400,{error:'Укажите только ID платежа'});
+      sendJson(res,200,await previewReserveImport(db,yookassa,ctx.body.payment_id));
+    }catch(e){sendJson(res,e.statusCode||502,{error:e.statusCode?e.message:'Не удалось проверить резервный платёж'});}
+  });
+  router.post('/api/orders/reserve-import',async(req,res,ctx)=>{
+    const admin=requireSuperAdmin(req,res,ctx);
+    if(!admin)return;
+    if(!db.prepare("SELECT id FROM admins WHERE id=? AND active=1 AND role='super'").get(admin.id))
+      return sendJson(res,403,{error:'Доступ отключён'});
+    try{sendJson(res,201,{ok:true,order:await importReserveOrder(db,yookassa,ctx.body,admin)});}
+    catch(e){sendJson(res,e.statusCode||500,{error:e.statusCode?e.message:'Импорт не выполнен. Проверьте журнал и повторите сверку.'});}
   });
   // Minimal SQL aggregation for the admin overview. Never transfers 500 full
   // customer/order records just to show revenue, orders and points.

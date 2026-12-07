@@ -1363,6 +1363,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         <p style="font-size:.8rem;color:var(--muted);">Для утраченного заказа с самовывозом из точки. Повторная оплата и уведомления о новой продаже не отправляются. Цены, ставку и косточки указывайте на момент продажи.</p>
         <label>ID платежа ЮKassa<input id="recovery-payment" class="pm-input" required placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
         <button type="button" class="row-btn" onclick="checkOrderRecoveryPayment()">Проверить платёж</button>
+        <button type="button" class="row-btn" onclick="openReserveOrderImport()">Импорт резервной продажи</button>
         <p id="recovery-payment-info" style="font-size:.8rem;white-space:pre-line;"></p>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.7rem;">
           <label>Исходный номер заказа<input id="recovery-code" class="pm-input" required></label>
@@ -8322,5 +8323,6 @@ if ('serviceWorker' in navigator) {
 <script src="/payout-reports.js?v=mobile-balance-20261127"></script>
 <script src="/miniapp-return.js"></script>
 <script src="/notification-settings.js?v=20261119-system"></script>
+<script src="/reserve-order-import.js?v=20261207"></script>
 </body>
 </html>
