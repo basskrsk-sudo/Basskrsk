@@ -6,8 +6,10 @@ const { escapeTelegramHtml } = require('./telegram-formatting');
 
 const SALE_TITLES = new Set(['🐾 Новая покупка!', '🎉 Первая продажа!']);
 
-function saleMessage(title, venueLine, productLine, priceLine, ending) {
-  return [title, '', venueLine, '', productLine, priceLine, '', ending].join('\n');
+const REWARD_PREFIX = '💰 Вознаграждение партнёра: ';
+function isRewardLine(line) { return typeof line === 'string' && line.startsWith(REWARD_PREFIX); }
+function saleMessage(title, venueLine, productLine, priceLine, ending, rewardLine) {
+  return [title, '', venueLine, '', productLine, priceLine, ...(rewardLine?[rewardLine]:[]), '', ending].join('\n');
 }
 
 // Normalize older, already queued (but unpublished) automatic sale drafts.
@@ -21,9 +23,10 @@ function normalizedAutoSaleMessage(message) {
       !meaningful[3].startsWith('💚 ')) {
     return raw;
   }
+  const rewardLine=isRewardLine(meaningful[4])?meaningful[4]:undefined;
   return saleMessage(
     meaningful[0], meaningful[1], meaningful[2], meaningful[3],
-    meaningful.slice(4).join('\n')
+    meaningful.slice(rewardLine?5:4).join('\n'), rewardLine
   );
 }
 
@@ -32,13 +35,14 @@ function normalizedAutoSaleMessage(message) {
 function withSaleEnding(message, ending) {
   const normalized = normalizedAutoSaleMessage(message);
   const lines = normalized.split('\n');
+  const rewardLine=isRewardLine(lines[6])?lines[6]:undefined;
   if (lines[0] !== '🐾 Новая покупка!' || lines[1] !== '' ||
       !lines[2]?.startsWith('🏪 ') || lines[3] !== '' ||
       !lines[4]?.startsWith('🦴 ') || !lines[5]?.startsWith('💚 ') ||
-      lines[6] !== '' || !String(ending||'').trim()) {
+      lines[rewardLine?7:6] !== '' || !String(ending||'').trim()) {
     return null;
   }
-  return saleMessage(lines[0], lines[2], lines[4], lines[5], String(ending));
+  return saleMessage(lines[0], lines[2], lines[4], lines[5], String(ending), rewardLine);
 }
 
 function saleMessageHtml(message) {
