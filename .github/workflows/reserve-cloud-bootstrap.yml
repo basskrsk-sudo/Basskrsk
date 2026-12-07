@@ -327,14 +327,34 @@ jobs:
               if audit:
                   env["RESERVE_JOURNAL_AUDIT"]="1"
               if reconcile:
-                  # Refuse public or broadly granted direct invocation. No ACL changes.
-                  bindings=yc("/functions/"+fid+":listAccessBindings?pageSize=100",label="Private staging access check")
-                  if bindings.get("nextPageToken") or not isinstance(bindings.get("accessBindings",[]),list):
-                      raise SystemExit("Inspect staging access bindings manually")
-                  for binding in bindings.get("accessBindings",[]):
-                      subject=binding.get("subject",{})
-                      if subject.get("type")=="system" or subject.get("id") in ("allUsers","allAuthenticatedUsers"):
-                          raise SystemExit("Broad staging access detected; no credentials copied")
+                  # A function inherits access from its parent resources. Check all
+                  # four scopes before reading or copying the live payment secret.
+                  # If the existing deployment identity cannot inspect a scope,
+                  # stop; do not grant any additional access automatically.
+                  rm="https://resource-manager.api.cloud.yandex.net/resource-manager/v1"
+                  folder_info=request(rm+"/folders/"+folder,iam,label="Reserve folder identity")
+                  cloud_id=folder_info.get("cloudId","")
+                  if folder_info.get("id")!=folder or not re.fullmatch(r"[a-z0-9]{20}",cloud_id):
+                      raise SystemExit("Reserve folder identity not confirmed")
+                  cloud_info=request(rm+"/clouds/"+cloud_id,iam,label="Reserve cloud identity")
+                  org_id=cloud_info.get("organizationId","")
+                  if cloud_info.get("id")!=cloud_id or not re.fullmatch(r"[a-z0-9]{20}",org_id):
+                      raise SystemExit("Reserve cloud identity not confirmed")
+                  org="https://organization-manager.api.cloud.yandex.net/organization-manager/v1/organizations/"+org_id
+                  scopes=[(api+"/functions/"+fid,"Function"),(rm+"/folders/"+folder,"Folder"),(rm+"/clouds/"+cloud_id,"Cloud"),(org,"Organization")]
+                  for resource,label in scopes:
+                      bindings=request(resource+":listAccessBindings?pageSize=100",iam,label=label+" access check")
+                      if bindings.get("nextPageToken") or not isinstance(bindings.get("accessBindings",[]),list):
+                          raise SystemExit("Inspect access bindings manually; no credentials copied")
+                      for binding in bindings.get("accessBindings",[]):
+                          subject=binding.get("subject",{})
+                          if not subject.get("id") or not subject.get("type"):
+                              raise SystemExit("Unexpected access binding; no credentials copied")
+                          if subject.get("id") in ("allUsers","allAuthenticatedUsers"):
+                              raise SystemExit("Public inherited or direct access detected; no credentials copied")
+                          if label=="Function" and subject.get("type")=="system":
+                              raise SystemExit("Broad direct staging access detected; no credentials copied")
+                  print("Direct and inherited public-access checks passed")
               if check or notification or reconcile:
                   sources=[x for x in functions if x.get("name")=="hvostmarket-emergency-payment" and x.get("folderId")==folder]
                   if len(sources)!=1 or not re.fullmatch(r"[a-z0-9]{20}",sources[0].get("id","")) or sources[0]["id"]==fid:
@@ -398,7 +418,7 @@ jobs:
               v=wait(yc("/versions",{
                   "functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler",
                   "description":("Disabled checkout staging " if staging else "YDB probe ")+os.environ["GITHUB_SHA"][:12],
-                  "resources":{"memory":"268435456"},"executionTimeout":"30s",
+                  "resources":{"memory":"268435456"},"executionTimeout":"60s" if reconcile else "30s",
                   "serviceAccountId":"aje72hustortsrgjrk88",
                   "content":base64.b64encode(bundle.read_bytes()).decode(),
                   "environment":env,
