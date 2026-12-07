@@ -25,6 +25,7 @@ on:
           - deploy-yookassa-check
           - deploy-test-purchase
           - deploy-notify-check
+          - deploy-journal-audit
           - deploy-qr-redirect
           - deploy-health-observer
 permissions: {}
@@ -77,6 +78,19 @@ jobs:
           else
             zip -q "$RUNNER_TEMP/reserve-function.zip" index.js catalog.json
           fi
+      - name: Assemble private read-only journal audit (no main-site dependency)
+        if: inputs.mode == 'deploy-journal-audit'
+        run: |
+          set -euo pipefail
+          node --test scripts/reserve-ydb-store.test.cjs scripts/reserve-cloud-entry.test.cjs
+          mkdir -p "$RUNNER_TEMP/reserve-audit"
+          cp scripts/reserve-cloud-entry.cjs "$RUNNER_TEMP/reserve-audit/index.js"
+          cp scripts/{build-emergency-payment,reserve-flow,reserve-event-journal,reserve-ydb-store}.cjs "$RUNNER_TEMP/reserve-audit/"
+          cd "$RUNNER_TEMP/reserve-audit"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/reserve-staging.zip" index.js *.cjs package.json package-lock.json
       - name: Assemble standalone QR redirect (no main-site dependency)
         if: inputs.mode == 'deploy-qr-redirect'
         run: |
@@ -143,7 +157,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-qr-redirect","deploy-health-observer") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-qr-redirect","deploy-health-observer") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -181,7 +195,7 @@ jobs:
               print("No database created or modified.")
               raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
-          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging","deploy-qr-redirect":"hvostmarket-reserve-qr-router","deploy-health-observer":"hvostmarket-reserve-health-observer"}.get(mode,"hvostmarket-emergency-payment")
+          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging","deploy-journal-audit":"hvostmarket-reserve-checkout-staging","deploy-qr-redirect":"hvostmarket-reserve-qr-router","deploy-health-observer":"hvostmarket-reserve-health-observer"}.get(mode,"hvostmarket-emergency-payment")
           
           def yc(path,data=None,label="Cloud Functions"):
               return request(api+path,iam,data,label=label)
@@ -274,11 +288,12 @@ jobs:
               print("Test privately before attaching a separate gateway. No public access, payment, catalog or DNS changes.")
               raise SystemExit(0)
 
-          if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check"):
+          if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit"):
+              audit=mode=="deploy-journal-audit"
               notification=mode=="deploy-notify-check"
               purchase=mode=="deploy-test-purchase"
               check=mode=="deploy-yookassa-check" or purchase
-              staging=mode in ("deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check")
+              staging=mode in ("deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit")
               purpose="reserve-checkout-staging" if staging else "reserve-ydb-probe"
               database=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
               if database.get("id")!="etn61avdo771bma82st2" or database.get("folderId")!=folder or database.get("name")!="hvostmarket-reserve-events" or database.get("status")!="RUNNING" or "serverlessDatabase" not in database:
@@ -290,7 +305,7 @@ jobs:
                   raise SystemExit("Unexpected reserve database endpoint")
               bundle=Path(os.environ["RUNNER_TEMP"])/("reserve-staging.zip" if staging else "reserve-probe.zip")
               if not bundle.is_file() or bundle.stat().st_size>5_000_000: raise SystemExit("Missing or oversized probe bundle")
-              if (check or notification) and (len(matches)!=1 or matches[0].get("id")!="d4eesbfsplp8u8vm2s2h"):
+              if (check or notification or audit) and (len(matches)!=1 or matches[0].get("id")!="d4eesbfsplp8u8vm2s2h"):
                   raise SystemExit("Expected existing staging function not found")
               if matches:
                   f=matches[0]
@@ -307,6 +322,8 @@ jobs:
                           raise SystemExit("Unexpected staging version; refusing to overwrite")
               env={"EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_YDB_ENDPOINT":ep.scheme+"://"+ep.netloc,"RESERVE_YDB_DATABASE":dbpath}
               env["RESERVE_STAGE_ONLY" if staging else "RESERVE_PROBE_ONLY"]="1"
+              if audit:
+                  env["RESERVE_JOURNAL_AUDIT"]="1"
               if check or notification:
                   sources=[x for x in functions if x.get("name")=="hvostmarket-emergency-payment" and x.get("folderId")==folder]
                   if len(sources)!=1 or not re.fullmatch(r"[a-z0-9]{20}",sources[0].get("id","")) or sources[0]["id"]==fid:
@@ -365,12 +382,14 @@ jobs:
                   "serviceAccountId":"aje72hustortsrgjrk88",
                   "content":base64.b64encode(bundle.read_bytes()).decode(),
                   "environment":env,
-                  "logOptions":{"disabled":True},"tag":["notify-check" if notification else "test-purchase" if purchase else "yookassa-check" if check else "staging" if staging else "probe"]
+                  "logOptions":{"disabled":True},"tag":["journal-audit" if audit else "notify-check" if notification else "test-purchase" if purchase else "yookassa-check" if check else "staging" if staging else "probe"]
               },label="Create private probe version"))
               if v.get("functionId")!=fid or not v.get("id"): raise SystemExit("Probe version creation not confirmed")
               print("Private staging deployed. Function ID:" if staging else "Private probe deployed. Function ID:",fid)
               print("Version ID:",v["id"])
-              if notification:
+              if audit:
+                  print('Run the private journal audit with {"action":"reserve-journal-audit"}. No payment keys or main-site access required.')
+              elif notification:
                   print('Run the private check with {"action":"reserve-notify-check"}. No message is sent by this action.')
               elif purchase:
                   print('Run the private test with {"action":"reserve-test-create"}.')
