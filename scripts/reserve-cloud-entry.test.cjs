@@ -212,3 +212,58 @@ test('public chat lookup never sends a message or changes the configured recipie
    for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
  }
 });
+
+
+test('notification diagnosis retries transient read errors and returns only safe failure codes',async()=>{
+ const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
+ const input={action:'reserve-notify-check'};
+ const bot={ok:true,json:async()=>({ok:true,result:{is_bot:true,username:'test_bot'}})};
+ const chat={ok:true,json:async()=>({ok:true,result:{id:-100123,type:'supergroup',title:'Test operators'}})};
+ try{
+   for(const k of names)delete process.env[k];
+   Object.assign(process.env,{RESERVE_NOTIFY_CHECK:'1',RESERVE_NOTIFY_EXPIRES:String(Date.now()+60000),EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',EMERGENCY_TELEGRAM_BOT_TOKEN:'123456:synthetic',EMERGENCY_TELEGRAM_CHAT_ID:'-100123'});
+   let calls=[];
+   const retried=await notificationCheck(input,async(url)=>{
+     const method=url.split('/').pop();calls.push(method);
+     if(calls.length===1)throw Object.assign(Error('sensitive URL and token'),{name:'TimeoutError'});
+     return method==='getMe'?bot:chat;
+   });
+   assert.equal(retried.statusCode,200);
+   assert.deepEqual(calls,['getMe','getMe','getChat']);
+   calls=[];
+   const timeout=await notificationCheck(input,async()=>{calls.push('getMe');throw Object.assign(Error('123456:synthetic'),{name:'TimeoutError'});});
+   assert.equal(timeout.statusCode,503);
+   assert.deepEqual(JSON.parse(timeout.body),{ok:false,stage:'bot',reason:'timeout',attempts:2,paymentsEnabled:false});
+   assert.equal(calls.length,2);
+   assert.ok(!timeout.body.includes('synthetic'));
+   calls=[];
+   const unauthorized=await notificationCheck(input,async()=>{calls.push('getMe');return {ok:false,status:401};});
+   assert.deepEqual(JSON.parse(unauthorized.body),{ok:false,stage:'bot',reason:'unauthorized',httpStatus:401,attempts:1,paymentsEnabled:false});
+   assert.equal(calls.length,1);
+   calls=[];
+   const invalidChat=await notificationCheck(input,async(url)=>{
+     const method=url.split('/').pop();calls.push(method);
+     return method==='getMe'?bot:{ok:false,status:400};
+   });
+   assert.deepEqual(JSON.parse(invalidChat.body),{ok:false,stage:'chat',reason:'bad_request',httpStatus:400,attempts:1,paymentsEnabled:false});
+   assert.deepEqual(calls,['getMe','getChat']);
+   calls=[];
+   const serverError=await notificationCheck(input,async(url)=>{
+     const method=url.split('/').pop();calls.push(method);
+     return method==='getMe'?bot:{ok:false,status:503};
+   });
+   assert.deepEqual(JSON.parse(serverError.body),{ok:false,stage:'chat',reason:'upstream_unavailable',httpStatus:503,attempts:2,paymentsEnabled:false});
+   assert.deepEqual(calls,['getMe','getChat','getChat']);
+   calls=[];
+   const delivery=await notificationCheck({action:'reserve-notify-paid',confirmChatId:'-100123'},async(url)=>{
+     const method=url.split('/').pop();calls.push(method);
+     if(method==='getMe')return bot;
+     if(method==='getChat')return chat;
+     throw Error('unconfirmed send');
+   });
+   assert.deepEqual(JSON.parse(delivery.body),{ok:false,stage:'delivery',reason:'delivery_not_confirmed',paymentsEnabled:false});
+   assert.deepEqual(calls,['getMe','getChat','sendMessage']);
+ }finally{
+   for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
+ }
+});
