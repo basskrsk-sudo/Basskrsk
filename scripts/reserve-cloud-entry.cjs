@@ -146,8 +146,10 @@ async function notificationCheck(event,transport=fetch){
  if(typeof raw==='string'){try{input=JSON.parse(raw);}catch{return json(400,{ok:false,stage:'invalid_request'});}}
  const action=input?.action;
  const inspect=action==='reserve-notify-check';
+ const resolve=action==='reserve-notify-resolve-chat';
  const kind=action==='reserve-notify-attempt'?'attempt':action==='reserve-notify-paid'?'paid':null;
- if(!input||(!inspect&&!kind)||Object.keys(input).sort().join(',')!==(inspect?'action':'action,confirmChatId'))return json(400,{ok:false,stage:'invalid_request'});
+ if(!input||(!inspect&&!resolve&&!kind)||Object.keys(input).sort().join(',')!==(inspect?'action':resolve?'action,username':'action,confirmChatId'))return json(400,{ok:false,stage:'invalid_request'});
+ if(resolve&&(typeof input.username!=='string'||!/^@[A-Za-z0-9_]{5,32}$/.test(input.username)))return json(400,{ok:false,stage:'invalid_username',paymentsEnabled:false});
  if(process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1'||['RESERVE_TEST_PURCHASE','RESERVE_YOOKASSA_CHECK'].some(k=>process.env[k]==='1')||['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY'].some(k=>process.env[k]))return json(503,{ok:false,stage:'disabled_guard'});
  const token=process.env.EMERGENCY_TELEGRAM_BOT_TOKEN,chat=process.env.EMERGENCY_TELEGRAM_CHAT_ID;
  if(!/^\d+:[A-Za-z0-9_-]+$/.test(token||'')||! /^-?\d+$/.test(chat||''))return json(503,{ok:false,stage:'notification_credentials',paymentsEnabled:false});
@@ -166,6 +168,14 @@ async function notificationCheck(event,transport=fetch){
    const bot=await telegram('getMe',{});
    if(bot.is_bot!==true||typeof bot.username!=='string')throw Error('Bot identity unavailable');
    stage='chat';
+   if(resolve){
+     // Read-only lookup. Never use a supplied username as a delivery recipient.
+     const target=await telegram('getChat',{chat_id:input.username});
+     const resolvedId=String(target.id);
+     const usernames=[target.username,...(Array.isArray(target.active_usernames)?target.active_usernames:[])];
+     if(!/^-100\d+$/.test(resolvedId)||!['supergroup','channel'].includes(target.type)||!usernames.some(u=>typeof u==='string'&&('@'+u).toLowerCase()===input.username.toLowerCase()))throw Error('Unexpected public chat');
+     return json(200,{ok:true,bot:bot.username,chatId:resolvedId,chatType:target.type,chatTitle:target.title||null,matchesConfigured:resolvedId===chat,paymentsEnabled:false});
+   }
    const target=await telegram('getChat',{chat_id:chat});
    if(String(target.id)!==chat||!['private','group','supergroup','channel'].includes(target.type))throw Error('Unexpected chat');
    if(inspect)return json(200,{ok:true,bot:bot.username,chatId:chat,chatType:target.type,chatTitle:target.title||null,paymentsEnabled:false});

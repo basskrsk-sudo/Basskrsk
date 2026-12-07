@@ -182,3 +182,33 @@ test('notification diagnostic is read-only until the configured recipient is exp
    for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
  }
 });
+
+
+test('public chat lookup never sends a message or changes the configured recipient',async()=>{
+ const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
+ const calls=[];
+ const lookup={action:'reserve-notify-resolve-chat',username:'@hvostomarket'};
+ const transport=async(url,options)=>{
+   const method=url.split('/').pop(),body=JSON.parse(options.body);
+   calls.push(method);
+   if(method==='getMe')return {ok:true,json:async()=>({ok:true,result:{is_bot:true,username:'test_bot'}})};
+   assert.equal(method,'getChat');
+   assert.equal(body.chat_id,'@hvostomarket');
+   return {ok:true,json:async()=>({ok:true,result:{id:-1009876543210,type:'channel',title:'Test channel',username:'hvostomarket'}})};
+ };
+ try{
+   for(const k of names)delete process.env[k];
+   Object.assign(process.env,{RESERVE_NOTIFY_CHECK:'1',RESERVE_NOTIFY_EXPIRES:String(Date.now()+60000),EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',EMERGENCY_TELEGRAM_BOT_TOKEN:'123456:synthetic',EMERGENCY_TELEGRAM_CHAT_ID:'-100123'});
+   assert.equal((await notificationCheck({...lookup,username:'https://t.me/hvostomarket'},transport)).statusCode,400);
+   assert.equal((await notificationCheck({...lookup,confirmChatId:'-100123'},transport)).statusCode,400);
+   const result=await notificationCheck(lookup,transport);
+   assert.equal(result.statusCode,200);
+   assert.deepEqual(JSON.parse(result.body),{ok:true,bot:'test_bot',chatId:'-1009876543210',chatType:'channel',chatTitle:'Test channel',matchesConfigured:false,paymentsEnabled:false});
+   assert.deepEqual(calls,['getMe','getChat']);
+   assert.equal(process.env.EMERGENCY_TELEGRAM_CHAT_ID,'-100123');
+   assert.equal((await notificationCheck({action:'reserve-notify-paid',confirmChatId:'-1009876543210'},transport)).statusCode,400);
+   assert.deepEqual(calls,['getMe','getChat']);
+ }finally{
+   for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
+ }
+});
