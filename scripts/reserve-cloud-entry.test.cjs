@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {handler,testPurchase,notificationCheck,journalAudit}=require('./reserve-cloud-entry.cjs');
+const {handler,testPurchase,notificationCheck,journalAudit,reconcileReserve}=require('./reserve-cloud-entry.cjs');
 const {paymentCredentials}=require('./build-emergency-payment.cjs');
-const names=['RESERVE_JOURNAL_AUDIT','EMERGENCY_SIGNING_KEY','RESERVE_NOTIFY_CHECK','RESERVE_NOTIFY_EXPIRES','EMERGENCY_TELEGRAM_CHAT_ID','RESERVE_TEST_PURCHASE','RESERVE_TEST_SESSION','RESERVE_TEST_EXPIRES','RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
+const names=['RESERVE_RECONCILE_ONLY','RESERVE_RECONCILE_SHOP','RESERVE_RECONCILE_SECRET','RESERVE_RECONCILE_EXPIRES','RESERVE_JOURNAL_AUDIT','EMERGENCY_SIGNING_KEY','RESERVE_NOTIFY_CHECK','RESERVE_NOTIFY_EXPIRES','EMERGENCY_TELEGRAM_CHAT_ID','RESERVE_TEST_PURCHASE','RESERVE_TEST_SESSION','RESERVE_TEST_EXPIRES','RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
 
 test('staging cannot accept payment routes or credentials',async()=>{
  const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
@@ -303,4 +303,78 @@ test('journal audit is disabled checkout only, rejects secrets and unsafe reques
  }finally{
    for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
  }
+});
+
+
+test('live reconciliation previews, confirms exactly one matching payment and deduplicates without payment creation',async()=>{
+ const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
+ const order='EM-'+'a'.repeat(32),id='synthetic-payment-123456';
+ const input={action:'reserve-reconcile-preview',order,from:'2025-01-01T00:00:00Z',to:'2025-01-02T00:00:00Z'};
+ const p={id,test:false,paid:true,status:'succeeded',recipient:{account_id:'1409606'},amount:{currency:'RUB',value:'90.00'},created_at:'2025-01-01T12:00:00.000Z',receipt_registration:'succeeded',metadata:{source:'hvostmarket_emergency_v2',emergency_order:order,point_id:'OWN-123',partner_id:'11',advisor_source:'selected',items:'[["10",2,4500]]',catalog_version:'a'.repeat(24)}};
+ const calls=[],rows=new Map();
+ let current=p;
+ const deps={provider:async(c,path,...rest)=>{
+   assert.equal(c.shop,'1409606');assert.equal(rest.length,0);
+   calls.push(path);
+   if(path.startsWith('/payments?')){
+     const q=new URLSearchParams(path.split('?')[1]);
+     assert.equal(q.get('status'),'succeeded');assert.equal(q.get('created_at.gte'),input.from);assert.equal(q.get('created_at.lt'),input.to);
+     return {type:'list',items:[p,{...p,id:'main-store-123456',metadata:{source:'main'}},{...p,id:'test-payment-123456',test:true}]};
+   }
+   assert.equal(path,'/payments/'+id);
+   return current;
+ },store:{async insertIfAbsent(key,record){assert.equal(key,'paid:'+id);if(rows.has(key))return false;rows.set(key,record);return true;}}};
+ try{
+   for(const k of names)delete process.env[k];
+   Object.assign(process.env,{RESERVE_RECONCILE_ONLY:'1',RESERVE_STAGE_ONLY:'1',EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',RESERVE_RECONCILE_SHOP:'1409606',RESERVE_RECONCILE_SECRET:'live_synthetic',RESERVE_RECONCILE_EXPIRES:String(Date.now()+60000)});
+   assert.equal((await handler({httpMethod:'POST',path:'/pay'})).statusCode,400);
+   assert.equal((await reconcileReserve({...input,amount:'1.00'},deps)).statusCode,400);
+   assert.equal((await reconcileReserve({...input,order:'EM-invalid'},deps)).statusCode,400);
+   process.env.EMERGENCY_ENABLED='1';
+   assert.equal(JSON.parse((await reconcileReserve(input,deps)).body).stage,'disabled_guard');
+   process.env.EMERGENCY_ENABLED='0';
+   process.env.YOOKASSA_SECRET_KEY='synthetic';
+   assert.equal(JSON.parse((await reconcileReserve(input,deps)).body).stage,'credentials_guard');
+   delete process.env.YOOKASSA_SECRET_KEY;
+   assert.equal(calls.length,0);
+   const preview=await reconcileReserve(input,deps);
+   assert.equal(preview.statusCode,200);
+   const body=JSON.parse(preview.body);
+   assert.equal(body.paymentId,id);assert.equal(body.amount,'90.00');assert.equal(body.readOnly,true);assert.match(body.fingerprint,/^[a-f0-9]{64}$/);
+   assert.equal(rows.size,0);assert.ok(!preview.body.includes('live_synthetic'));
+   const restore={...input,action:'reserve-reconcile-restore',paymentId:id,fingerprint:body.fingerprint};
+   assert.equal((await reconcileReserve({...restore,fingerprint:'0'.repeat(64)},deps)).statusCode,409);
+   current={...p,refunded_amount:{currency:'RUB',value:'10.00'}};
+   assert.equal((await reconcileReserve(restore,deps)).statusCode,409);
+   assert.equal(rows.size,0);
+   current=p;
+   const first=await reconcileReserve(restore,deps);
+   assert.deepEqual(JSON.parse(first.body),{ok:true,order,paymentId:id,recorded:true,alreadyExists:false,paymentsEnabled:false,mainStoreChanged:false});
+   const duplicate=await reconcileReserve(restore,deps);
+   assert.deepEqual(JSON.parse(duplicate.body),{ok:true,order,paymentId:id,recorded:false,alreadyExists:true,paymentsEnabled:false,mainStoreChanged:false});
+   assert.equal(rows.size,1);assert.equal(rows.get('paid:'+id).recovered,true);
+   process.env.RESERVE_RECONCILE_EXPIRES='1';
+   const before=calls.length;
+   assert.equal(JSON.parse((await reconcileReserve(input,deps)).body).stage,'session_expired');
+   assert.equal(calls.length,before);
+ }finally{for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
+});
+
+test('reconciliation rejects multiple matches, truncated result sets and invalid amounts or recipients',async()=>{
+ const {findReservePayment,reconcilePayment}=require('./reserve-event-journal.cjs');
+ const order='EM-'+'b'.repeat(32);
+ const params={order,from:'2025-01-01T00:00:00Z',to:'2025-01-02T00:00:00Z'};
+ const p={id:'synthetic-payment-654321',test:false,paid:true,status:'succeeded',recipient:{account_id:'1409606'},amount:{currency:'RUB',value:'90.00'},created_at:'2025-01-01T12:00:00Z',metadata:{source:'hvostmarket_emergency_v2',emergency_order:order,point_id:'OWN-123',partner_id:'11',advisor_source:'selected',items:'[["10",1,9000]]',catalog_version:'a'.repeat(24)}};
+ const identity={shop:'1409606',order,paymentId:p.id};
+ await assert.rejects(findReservePayment(async()=>({type:'list',items:[p,{...p,id:'synthetic-payment-999999'}]}),params),/multiple_payments/);
+ let page=0;
+ await assert.rejects(findReservePayment(async()=>({type:'list',items:[p],next_cursor:'cursor'+(++page)}),params),/range_too_large/);
+ assert.equal(page,2);
+ await assert.rejects(findReservePayment(async()=>({type:'list',items:[]}),params),/not_found/);
+ assert.throws(()=>reconcilePayment({...p,amount:{currency:'RUB',value:'89.00'}},identity),/amount_mismatch/);
+ assert.throws(()=>reconcilePayment({...p,recipient:{account_id:'1555370'}},identity),/payment_identity/);
+ assert.throws(()=>reconcilePayment({...p,test:true},identity),/not_eligible/);
+ assert.throws(()=>reconcilePayment({...p,status:'pending'},identity),/not_eligible/);
+ assert.throws(()=>reconcilePayment({...p,metadata:{...p.metadata,items:'[["10",1,4500],["10",1,4500]]'}},identity),/invalid_items/);
+ assert.equal(reconcilePayment(p,identity).event.amount,'90.00');
 });

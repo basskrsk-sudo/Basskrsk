@@ -3,6 +3,7 @@ const {createHandler,currentCatalog,catalogVersion,confirmationUrl,paymentCreden
 const {createHash}=require('node:crypto');
 const {createReserveFlow}=require('./reserve-flow.cjs');
 const {createStore,auditJournal}=require('./reserve-ydb-store.cjs');
+const {reconcilePayment,findReservePayment}=require('./reserve-event-journal.cjs');
 let driverPromise;
 async function getDriver(){
  if(!driverPromise)driverPromise=(async()=>{
@@ -34,6 +35,7 @@ function json(statusCode,data){
 // console invokes this readiness check using an explicit raw JSON payload.
 async function stagingHandler(event){
  if(process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1')return json(503,{ok:false,stage:'disabled_guard'});
+ if(process.env.RESERVE_RECONCILE_ONLY==='1')return reconcileReserve(event);
  if(process.env.RESERVE_JOURNAL_AUDIT==='1')return journalAudit(event);
  if(process.env.RESERVE_NOTIFY_CHECK==='1')return notificationCheck(event);
  if(process.env.RESERVE_TEST_PURCHASE==='1')return testPurchase(event);
@@ -76,6 +78,54 @@ async function journalAudit(event,deps={}){
    }))({order:input.order,paymentId:input.paymentId});
    return json(200,{ok:true,...summary,paymentsEnabled:false,readOnly:true});
  }catch{return json(503,{ok:false,stage:'journal_audit',paymentsEnabled:false});}
+}
+// Isolated operator recovery. Provider requests are GET only. Live credentials
+// use distinct names that cannot enable checkout, even outside this mode.
+async function reconcileReserve(event,deps={}){
+ const fail=(statusCode,stage)=>json(statusCode,{ok:false,stage,paymentsEnabled:false});
+ if(process.env.RESERVE_RECONCILE_ONLY!=='1'||process.env.RESERVE_STAGE_ONLY!=='1'||process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1'||['RESERVE_NOTIFY_CHECK','RESERVE_YOOKASSA_CHECK','RESERVE_TEST_PURCHASE','RESERVE_JOURNAL_AUDIT'].some(k=>process.env[k]==='1'))return fail(503,'disabled_guard');
+ if(['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN','EMERGENCY_TELEGRAM_CHAT_ID','EMERGENCY_SIGNING_KEY'].some(k=>process.env[k]))return fail(503,'credentials_guard');
+ const c={shop:process.env.RESERVE_RECONCILE_SHOP,secret:process.env.RESERVE_RECONCILE_SECRET};
+ if(c.shop!=='1409606'||!/^live_[A-Za-z0-9_-]+$/.test(c.secret||''))return fail(503,'live_credentials');
+ const expires=Number(process.env.RESERVE_RECONCILE_EXPIRES);
+ if(!Number.isSafeInteger(expires)||expires<=Date.now()||expires-Date.now()>30*60*1000)return fail(503,'session_expired');
+ // No gateway-shaped HTTP requests. IAM-private raw operator invocation only.
+ if(event?.httpMethod||event?.requestContext||event?.rawPath||event?.headers)return fail(400,'invalid_request');
+ let input=event;
+ const raw=typeof event==='string'?event:event?.body;
+ if(typeof raw==='string'){
+   if(Buffer.byteLength(raw)>4096)return fail(400,'invalid_request');
+   try{input=JSON.parse(raw);}catch{return fail(400,'invalid_request');}
+ }
+ const preview=input?.action==='reserve-reconcile-preview';
+ const restore=input?.action==='reserve-reconcile-restore';
+ if(!input||typeof input!=='object'||Array.isArray(input)||(!preview&&!restore)||Object.keys(input).sort().join(',')!==(preview?'action,from,order,to':'action,fingerprint,from,order,paymentId,to')||
+    (restore&&(typeof input.paymentId!=='string'||!/^[a-zA-Z0-9-]{10,100}$/.test(input.paymentId)||typeof input.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(input.fingerprint))))return fail(400,'invalid_request');
+ let stage='provider';
+ try{
+   const get=path=>(deps.provider||provider)(c,path);
+   const id=await findReservePayment(get,{order:input.order,from:input.from,to:input.to});
+   if(restore&&id!==input.paymentId)return fail(409,'payment_changed');
+   const p=await get('/payments/'+encodeURIComponent(id));
+   stage='validation';
+   const candidate=reconcilePayment(p,{shop:c.shop,order:input.order,paymentId:id});
+   if(Date.parse(candidate.preview.createdAt)<Date.parse(input.from)||Date.parse(candidate.preview.createdAt)>=Date.parse(input.to))return fail(409,'payment_changed');
+   if(preview)return json(200,{ok:true,...candidate.preview,fingerprint:candidate.fingerprint,paymentsEnabled:false,readOnly:true});
+   if(input.fingerprint!==candidate.fingerprint)return fail(409,'payment_changed');
+   if(expires<=Date.now())return fail(503,'session_expired');
+   stage='journal';
+   const store=deps.store||createStore((await getDriver()).tableClient,require('ydb-sdk').TypedValues,{testNamespace:false});
+   if(expires<=Date.now())return fail(503,'session_expired');
+   const record={...candidate.event,createdAt:candidate.preview.createdAt,receiptRegistration:candidate.preview.receiptRegistration,recovered:true};
+   const inserted=await store.insertIfAbsent(record.key,record);
+   if(typeof inserted!=='boolean')throw Error('journal response');
+   return json(200,{ok:true,order:record.order,paymentId:id,recorded:inserted,alreadyExists:!inserted,paymentsEnabled:false,mainStoreChanged:false});
+ }catch(e){
+   // Emit only allowlisted application codes, not a provider body, secret or URL.
+   const safe=['invalid_range','not_found','multiple_payments','range_too_large','provider_response','payment_identity','not_eligible','invalid_metadata','invalid_items','amount_mismatch','invalid_timestamp'];
+   const reason=safe.includes(e?.message)?e.message:stage;
+   return fail(reason==='invalid_range'?400:['not_found','multiple_payments','range_too_large','payment_identity','not_eligible','invalid_metadata','invalid_items','amount_mismatch','invalid_timestamp'].includes(reason)?409:503,reason);
+ }
 }
 // Explicit operator-only read check. Never create payments or disclose provider data.
 async function yookassaCheck(event){
@@ -236,7 +286,8 @@ async function notificationCheck(event,transport=fetch){
 exports.notificationCheck=notificationCheck;
 exports.testPurchase=testPurchase;
 exports.journalAudit=journalAudit;
+exports.reconcileReserve=reconcileReserve;
 exports.handler=event=>{
- if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1'||process.env.RESERVE_TEST_PURCHASE==='1'||process.env.RESERVE_NOTIFY_CHECK==='1'||process.env.RESERVE_JOURNAL_AUDIT==='1')return stagingHandler(event);
+ if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1'||process.env.RESERVE_TEST_PURCHASE==='1'||process.env.RESERVE_NOTIFY_CHECK==='1'||process.env.RESERVE_JOURNAL_AUDIT==='1'||process.env.RESERVE_RECONCILE_ONLY==='1')return stagingHandler(event);
  return checkoutHandler(event);
 };

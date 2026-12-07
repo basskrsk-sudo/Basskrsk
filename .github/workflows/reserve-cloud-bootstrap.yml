@@ -26,6 +26,7 @@ on:
           - deploy-test-purchase
           - deploy-notify-check
           - deploy-journal-audit
+          - deploy-reconcile
           - deploy-qr-redirect
           - deploy-health-observer
 permissions: {}
@@ -79,7 +80,7 @@ jobs:
             zip -q "$RUNNER_TEMP/reserve-function.zip" index.js catalog.json
           fi
       - name: Assemble private read-only journal audit (no main-site dependency)
-        if: inputs.mode == 'deploy-journal-audit'
+        if: inputs.mode == 'deploy-journal-audit' || inputs.mode == 'deploy-reconcile'
         run: |
           set -euo pipefail
           node --test scripts/reserve-ydb-store.test.cjs scripts/reserve-cloud-entry.test.cjs
@@ -157,7 +158,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-qr-redirect","deploy-health-observer") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-reconcile","deploy-qr-redirect","deploy-health-observer") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -195,7 +196,7 @@ jobs:
               print("No database created or modified.")
               raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
-          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging","deploy-journal-audit":"hvostmarket-reserve-checkout-staging","deploy-qr-redirect":"hvostmarket-reserve-qr-router","deploy-health-observer":"hvostmarket-reserve-health-observer"}.get(mode,"hvostmarket-emergency-payment")
+          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging","deploy-journal-audit":"hvostmarket-reserve-checkout-staging","deploy-reconcile":"hvostmarket-reserve-checkout-staging","deploy-qr-redirect":"hvostmarket-reserve-qr-router","deploy-health-observer":"hvostmarket-reserve-health-observer"}.get(mode,"hvostmarket-emergency-payment")
           
           def yc(path,data=None,label="Cloud Functions"):
               return request(api+path,iam,data,label=label)
@@ -288,12 +289,13 @@ jobs:
               print("Test privately before attaching a separate gateway. No public access, payment, catalog or DNS changes.")
               raise SystemExit(0)
 
-          if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit"):
+          if mode in ("deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-reconcile"):
+              reconcile=mode=="deploy-reconcile"
               audit=mode=="deploy-journal-audit"
               notification=mode=="deploy-notify-check"
               purchase=mode=="deploy-test-purchase"
               check=mode=="deploy-yookassa-check" or purchase
-              staging=mode in ("deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit")
+              staging=mode in ("deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-reconcile")
               purpose="reserve-checkout-staging" if staging else "reserve-ydb-probe"
               database=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
               if database.get("id")!="etn61avdo771bma82st2" or database.get("folderId")!=folder or database.get("name")!="hvostmarket-reserve-events" or database.get("status")!="RUNNING" or "serverlessDatabase" not in database:
@@ -305,7 +307,7 @@ jobs:
                   raise SystemExit("Unexpected reserve database endpoint")
               bundle=Path(os.environ["RUNNER_TEMP"])/("reserve-staging.zip" if staging else "reserve-probe.zip")
               if not bundle.is_file() or bundle.stat().st_size>5_000_000: raise SystemExit("Missing or oversized probe bundle")
-              if (check or notification or audit) and (len(matches)!=1 or matches[0].get("id")!="d4eesbfsplp8u8vm2s2h"):
+              if (check or notification or audit or reconcile) and (len(matches)!=1 or matches[0].get("id")!="d4eesbfsplp8u8vm2s2h"):
                   raise SystemExit("Expected existing staging function not found")
               if matches:
                   f=matches[0]
@@ -324,7 +326,36 @@ jobs:
               env["RESERVE_STAGE_ONLY" if staging else "RESERVE_PROBE_ONLY"]="1"
               if audit:
                   env["RESERVE_JOURNAL_AUDIT"]="1"
-              if check or notification:
+              if reconcile:
+                  # A function inherits access from its parent resources. Check all
+                  # four scopes before reading or copying the live payment secret.
+                  # If the existing deployment identity cannot inspect a scope,
+                  # stop; do not grant any additional access automatically.
+                  rm="https://resource-manager.api.cloud.yandex.net/resource-manager/v1"
+                  folder_info=request(rm+"/folders/"+folder,iam,label="Reserve folder identity")
+                  cloud_id=folder_info.get("cloudId","")
+                  if folder_info.get("id")!=folder or not re.fullmatch(r"[a-z0-9]{20}",cloud_id):
+                      raise SystemExit("Reserve folder identity not confirmed")
+                  cloud_info=request(rm+"/clouds/"+cloud_id,iam,label="Reserve cloud identity")
+                  org_id=cloud_info.get("organizationId","")
+                  if cloud_info.get("id")!=cloud_id or not re.fullmatch(r"[a-z0-9]{20}",org_id):
+                      raise SystemExit("Reserve cloud identity not confirmed")
+                  org="https://organization-manager.api.cloud.yandex.net/organization-manager/v1/organizations/"+org_id
+                  scopes=[(api+"/functions/"+fid,"Function"),(rm+"/folders/"+folder,"Folder"),(rm+"/clouds/"+cloud_id,"Cloud"),(org,"Organization")]
+                  for resource,label in scopes:
+                      bindings=request(resource+":listAccessBindings?pageSize=100",iam,label=label+" access check")
+                      if bindings.get("nextPageToken") or not isinstance(bindings.get("accessBindings",[]),list):
+                          raise SystemExit("Inspect access bindings manually; no credentials copied")
+                      for binding in bindings.get("accessBindings",[]):
+                          subject=binding.get("subject",{})
+                          if not subject.get("id") or not subject.get("type"):
+                              raise SystemExit("Unexpected access binding; no credentials copied")
+                          if subject.get("id") in ("allUsers","allAuthenticatedUsers"):
+                              raise SystemExit("Public inherited or direct access detected; no credentials copied")
+                          if label=="Function" and subject.get("type")=="system":
+                              raise SystemExit("Broad direct staging access detected; no credentials copied")
+                  print("Direct and inherited public-access checks passed")
+              if check or notification or reconcile:
                   sources=[x for x in functions if x.get("name")=="hvostmarket-emergency-payment" and x.get("folderId")==folder]
                   if len(sources)!=1 or not re.fullmatch(r"[a-z0-9]{20}",sources[0].get("id","")) or sources[0]["id"]==fid:
                       raise SystemExit("Expected existing credential source not found")
@@ -361,6 +392,15 @@ jobs:
                   chat=settings["EMERGENCY_TELEGRAM_CHAT_ID"]
                   env.update({"RESERVE_NOTIFY_CHECK":"1","RESERVE_NOTIFY_EXPIRES":str(int(time.time()*1000)+90*60*1000),"EMERGENCY_TELEGRAM_BOT_TOKEN":token,"EMERGENCY_TELEGRAM_CHAT_ID":chat})
                   print("Existing reserve notification settings found; no payment credentials transferred")
+              if reconcile:
+                  shop=alias(("YOOKASSA_SHOP_ID","YUKASSA_SHOP_ID","EMERGENCY_SHOP_ID"))
+                  secret=alias(("YOOKASSA_SECRET_KEY","YUKASSA_SECRET_KEY","EMERGENCY_SECRET_KEY"))
+                  if shop!="1409606" or not re.fullmatch(r"live_[A-Za-z0-9_-]+",secret) or settings.get("EMERGENCY_EXPECT_TEST")!="0":
+                      raise SystemExit("Expected approved live reserve shop configuration; no version created")
+                  # Separate variable names: checkout cannot consume these credentials.
+                  # The private handler allows only fixed GET requests and journal recovery.
+                  env.update({"RESERVE_RECONCILE_ONLY":"1","RESERVE_RECONCILE_SHOP":shop,"RESERVE_RECONCILE_SECRET":secret,"RESERVE_RECONCILE_EXPIRES":str(int(time.time()*1000)+30*60*1000)})
+                  print("Private reconciliation session prepared; payment creation disabled")
               if check:
                   shop=alias(("YOOKASSA_SHOP_ID","YUKASSA_SHOP_ID","EMERGENCY_SHOP_ID"))
                   secret=alias(("YOOKASSA_SECRET_KEY","YUKASSA_SECRET_KEY","EMERGENCY_SECRET_KEY"))
@@ -378,16 +418,19 @@ jobs:
               v=wait(yc("/versions",{
                   "functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler",
                   "description":("Disabled checkout staging " if staging else "YDB probe ")+os.environ["GITHUB_SHA"][:12],
-                  "resources":{"memory":"268435456"},"executionTimeout":"30s",
+                  "resources":{"memory":"268435456"},"executionTimeout":"60s" if reconcile else "30s",
                   "serviceAccountId":"aje72hustortsrgjrk88",
                   "content":base64.b64encode(bundle.read_bytes()).decode(),
                   "environment":env,
-                  "logOptions":{"disabled":True},"tag":["journal-audit" if audit else "notify-check" if notification else "test-purchase" if purchase else "yookassa-check" if check else "staging" if staging else "probe"]
+                  "logOptions":{"disabled":True},"tag":["reconcile" if reconcile else "journal-audit" if audit else "notify-check" if notification else "test-purchase" if purchase else "yookassa-check" if check else "staging" if staging else "probe"]
               },label="Create private probe version"))
               if v.get("functionId")!=fid or not v.get("id"): raise SystemExit("Probe version creation not confirmed")
               print("Private staging deployed. Function ID:" if staging else "Private probe deployed. Function ID:",fid)
               print("Version ID:",v["id"])
-              if audit:
+              if reconcile:
+                  print("Run reserve-reconcile-preview in the private console; restore requires explicit fingerprint confirmation. Session expires in 30 minutes.")
+                  print("After use, remove the reconciliation version; never publish this function.")
+              elif audit:
                   print('Run the private journal audit with {"action":"reserve-journal-audit"}. No payment keys or main-site access required.')
               elif notification:
                   print('Run the private check with {"action":"reserve-notify-check"}. No message is sent by this action.')
