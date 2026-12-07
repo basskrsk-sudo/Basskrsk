@@ -144,4 +144,29 @@ test('refunded/deleted jobs and previous activation do not resurrect obsolete sa
   assert.equal(jobs().length,0);
   for(const id of [refunded,deleted,old])assert.equal(event('paid:'+id),undefined);
 });
+test('ordinary and first-sale drafts sum the recorded groomer rate and active owner rate, without changing payouts',()=>{
+  configure();
+  const id='club-reward-point';
+  db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)').run(id,'Салон с наградой','Адрес','🐾');
+  const groomer=Number(db.prepare('INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_id,point_name,commission_rate) VALUES(?,?,?,?,?,?,?,?)')
+    .run('CLUB-REWARD','club-reward','hash','Грумер теста','79990000001',id,'Салон с наградой',0.2).lastInsertRowid);
+  db.prepare('INSERT INTO salon_owners(login,password_hash,full_name,phone,point_id,commission_rate,active) VALUES(?,?,?,?,?,?,1)')
+    .run('club-reward-owner','hash','Владелец теста','79990000002',id,0.05);
+  const make=(total,rate,partner=groomer)=>{
+    const orderId=pending(total,{pointId:id});
+    db.prepare('UPDATE orders SET partner_id=?,commission_rate=? WHERE id=?').run(partner,rate,orderId);
+    pay(orderId);club.drainPaidClubSales();return orderId;
+  };
+  make(250,0.15);
+  assert.match(event('first-sale:point:'+id).message,/💚 250 ₽\n💰 Вознаграждение партнёра: 51 ₽\n\n/);
+  const regular=make(360,0.15);
+  assert.match(event('paid:'+regular).message,/💚 360 ₽\n💰 Вознаграждение партнёра: 72 ₽\n\n/);
+  const zero=make(250,0);
+  assert.match(event('paid:'+zero).message,/Вознаграждение партнёра: 13 ₽/);
+  const ownerOnly=make(200,0,null);
+  assert.match(event('paid:'+ownerOnly).message,/Вознаграждение партнёра: 10 ₽/);
+  assert.doesNotMatch(event('paid:'+regular).message,/Грумер теста|Владелец теста|7999000000/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM partner_payout_items WHERE order_id=?').get(regular).n,0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM owner_payout_items WHERE order_id=?').get(regular).n,0);
+});
 test.after(()=>{club.stopPartnerClubWorker();db.close();fs.rmSync(directory,{recursive:true,force:true});});

@@ -561,7 +561,7 @@ jobs:
       - name: Verify MAX phone identity and all four staff roles
         run: node --test --test-concurrency=1 server/max-miniapp-staff.test.js server/max-miniapp-staff-ui.test.js server/max-reward-report-file.test.js
       - name: Verify durable Partner Club sale drafts and retry behavior
-        run: node --test server/partner-club-sale-outbox.test.js server/partner-club-max.test.js
+        run: node --test server/partner-club-sale-outbox.test.js server/partner-club-max.test.js server/partner-club-sale-reward.test.js server/partner-club-sale-format.test.js server/partner-club-sale-endings.test.js
       - name: Verify exact Telegram rollback and isolated MAX assets
         run: node --test server/miniapp-telegram-rollback.test.js
       - name: Verify lazy Mini App module loading and role safety

@@ -47,7 +47,7 @@ test('every confirmed sale receives a new ending, draft format and order idempot
     assert.equal(current.event_type,'sales');
     const lines=current.message.split('\n');
     assert.match(current.message,/🐾 Новая покупка!\n\n🏪 /);
-    assert.match(current.message,/»\n\n🦴 Сердце говяжье\n💚 360 ₽\n\n/);
+    assert.match(current.message,/»\n\n🦴 Сердце говяжье\n💚 360 ₽\n💰 Вознаграждение партнёра: 0 ₽\n\n/);
     assert.match(current.message,/Партнёрская точка: «Мистер Лапсик»/);
     assert.match(current.message,/🦴 Сердце говяжье/);
     assert.match(current.message,/💚 360 ₽/);
@@ -64,7 +64,7 @@ test('preview shows the upcoming ending and does not consume the rotation',()=>{
     point:'Мистер Лапсик',product:'Сердце говяжье',amount:360,
   });
   assert.match(preview,/Новая покупка!\n\n🏪 /);
-  assert.match(preview,/»\n\n🦴 Сердце говяжье\n💚 360 ₽\n\n/);
+  assert.match(preview,/»\n\n🦴 Сердце говяжье\n💚 360 ₽\n💰 Вознаграждение партнёра: 72 ₽ \(пример\)\n\n/);
   assert.ok(preview.endsWith(upcoming));
   assert.equal(count(),23);
   assert.equal(club.recordPaidOrder(order(1234),items),true);

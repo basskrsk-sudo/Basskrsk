@@ -57,7 +57,7 @@ test('20 successive taps change only congratulations, preserve HTML and draft me
     assert.equal(chosen().ending_index,index);
     assert.ok(result.preview_html.endsWith(SALE_ENDINGS[index]));
     assert.ok(result.preview_html.includes('🏪 Партнёрская точка: <b>«Мистер Лапсик»</b>'));
-    assert.ok(result.preview_html.includes('🦴 Сердце говяжье\n💚 360 ₽\n\n'));
+    assert.ok(result.preview_html.includes('🦴 Сердце говяжье\n💚 360 ₽\n💰 Вознаграждение партнёра: 0 ₽\n\n'));
     assert.equal(result.reply_markup.inline_keyboard[0][0].callback_data,
       'club:reroll:'+sale.id);
     assert.equal(review().state,'pending');

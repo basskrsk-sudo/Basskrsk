@@ -111,3 +111,16 @@ test('changing the greeting keeps the original sale and money fields unchanged',
   assert.equal(withSaleEnding(legacy,chosen),changed);
   assert.equal(withSaleEnding('Ручной пост',chosen),null);
 });
+
+test('combined reward stays directly after price, including HTML and reroll',()=>{
+  const reward='💰 Вознаграждение партнёра: 72 ₽';
+  const lines=['🐾 Новая покупка!','🏪 Партнёрская точка: «Салон»','🦴 Сердце говяжье','💚 360 ₽'];
+  const message=saleMessage(...lines,'Первое поздравление',reward);
+  assert.match(message,/💚 360 ₽\n💰 Вознаграждение партнёра: 72 ₽\n\nПервое поздравление$/);
+  assert.equal(normalizedAutoSaleMessage(message),message);
+  assert.equal(normalizedAutoSaleMessage([...lines,reward,'Первое поздравление'].join('\n')),message);
+  const changed=withSaleEnding(message,'Новое поздравление');
+  assert.equal(changed,message.replace('Первое поздравление','Новое поздравление'));
+  assert.match(saleMessageHtml(changed),/💚 360 ₽\n💰 Вознаграждение партнёра: 72 ₽\n\nНовое поздравление$/);
+  assert.equal((changed.match(/Вознаграждение партнёра:/g)||[]).length,1);
+});
