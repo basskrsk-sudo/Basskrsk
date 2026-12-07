@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {handler,testPurchase,notificationCheck}=require('./reserve-cloud-entry.cjs');
+const {handler,testPurchase,notificationCheck,journalAudit}=require('./reserve-cloud-entry.cjs');
 const {paymentCredentials}=require('./build-emergency-payment.cjs');
-const names=['RESERVE_NOTIFY_CHECK','RESERVE_NOTIFY_EXPIRES','EMERGENCY_TELEGRAM_CHAT_ID','RESERVE_TEST_PURCHASE','RESERVE_TEST_SESSION','RESERVE_TEST_EXPIRES','RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
+const names=['RESERVE_JOURNAL_AUDIT','EMERGENCY_SIGNING_KEY','RESERVE_NOTIFY_CHECK','RESERVE_NOTIFY_EXPIRES','EMERGENCY_TELEGRAM_CHAT_ID','RESERVE_TEST_PURCHASE','RESERVE_TEST_SESSION','RESERVE_TEST_EXPIRES','RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
 
 test('staging cannot accept payment routes or credentials',async()=>{
  const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
@@ -263,6 +263,43 @@ test('notification diagnosis retries transient read errors and returns only safe
    });
    assert.deepEqual(JSON.parse(delivery.body),{ok:false,stage:'delivery',reason:'delivery_not_confirmed',paymentsEnabled:false});
    assert.deepEqual(calls,['getMe','getChat','sendMessage']);
+ }finally{
+   for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
+ }
+});
+
+
+test('journal audit is disabled checkout only, rejects secrets and unsafe requests',async()=>{
+ const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
+ const action={action:'reserve-journal-audit'};
+ const order='EM-'+'a'.repeat(32),paymentId='payment-123456';
+ const summary={livePaid:{count:1,more:false},paymentRecorded:true};
+ let calls=0;
+ const deps={audit:async input=>{calls++;assert.deepEqual(input,{order,paymentId});return summary;}};
+ try{
+   for(const k of names)delete process.env[k];
+   Object.assign(process.env,{RESERVE_JOURNAL_AUDIT:'1',RESERVE_STAGE_ONLY:'1',EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1'});
+   assert.equal((await handler({httpMethod:'POST',path:'/pay'})).statusCode,400);
+   assert.equal((await journalAudit({...action,amount:9000},deps)).statusCode,400);
+   assert.equal((await journalAudit({...action,order:'EM-invalid'},deps)).statusCode,400);
+   assert.equal((await journalAudit({...action,paymentId:'a;DROP TABLE'},deps)).statusCode,400);
+   process.env.EMERGENCY_ENABLED='1';
+   assert.equal(JSON.parse((await journalAudit(action,deps)).body).stage,'disabled_guard');
+   process.env.EMERGENCY_ENABLED='0';
+   process.env.RESERVE_NOTIFY_CHECK='1';
+   assert.equal(JSON.parse((await journalAudit(action,deps)).body).stage,'disabled_guard');
+   delete process.env.RESERVE_NOTIFY_CHECK;
+   process.env.EMERGENCY_SECRET_KEY='synthetic';
+   assert.equal(JSON.parse((await journalAudit(action,deps)).body).stage,'credentials_guard');
+   delete process.env.EMERGENCY_SECRET_KEY;
+   assert.equal(calls,0);
+   const result=await journalAudit(JSON.stringify({...action,order,paymentId}),deps);
+   assert.equal(result.statusCode,200);
+   assert.deepEqual(JSON.parse(result.body),{ok:true,...summary,paymentsEnabled:false,readOnly:true});
+   assert.equal(calls,1);
+   const fail=await journalAudit(action,{audit:async()=>{throw Error('sensitive data');}});
+   assert.equal(fail.statusCode,503);
+   assert.deepEqual(JSON.parse(fail.body),{ok:false,stage:'journal_audit',paymentsEnabled:false});
  }finally{
    for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
  }

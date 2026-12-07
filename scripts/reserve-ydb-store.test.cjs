@@ -78,3 +78,30 @@ test('test journal uses only prefixed keys and explicitly marked payloads',async
  assert.equal(await live.insertIfAbsent(key,{key}),true);
  assert.equal(rows.size,2);
 });
+
+
+test('journal audit reads indexed keys only, separates namespaces and caps counts',async()=>{
+ const rows=['attempt:EM-'+'a'.repeat(32),'paid:payment-123456','test:attempt:EM-'+'a'.repeat(32),'test:paid:payment-123456',...Array.from({length:105},(_,i)=>'paid:synthetic-'+i)];
+ const calls=[];
+ const pool={withSessionRetry:fn=>fn({executeQuery:async(q,p)=>{
+   calls.push(q);
+   assert.match(q,/SELECT event_key FROM reserve_events/);
+   assert.doesNotMatch(q,/\b(INSERT|UPSERT|UPDATE|DELETE|payload)\b/i);
+   const found=p.$key!==undefined?rows.filter(k=>k===p.$key):rows.filter(k=>k>=p.$start&&k<p.$end).sort().slice(0,101);
+   return {resultSets:[{rows:found.map(k=>({key:k}))}]};
+ }})};
+ const {auditJournal}=require('./reserve-ydb-store.cjs');
+ const typed={utf8:x=>x};
+ assert.deepEqual(await auditJournal(pool,typed,{order:'EM-'+'a'.repeat(32),paymentId:'payment-123456'}),{
+   liveAttempts:{count:1,more:false},livePaid:{count:100,more:true},testAttempts:{count:1,more:false},testPaid:{count:1,more:false},attemptRecorded:true,paymentRecorded:true
+ });
+ assert.equal(calls.length,6);
+ assert.equal((await auditJournal(pool,typed,{paymentId:'missing-123456'})).paymentRecorded,false);
+ await assert.rejects(auditJournal(pool,typed,{paymentId:'bad; DELETE'}),/Invalid payment ID/);
+ await assert.rejects(auditJournal(pool,typed,{order:'not-an-order'}),/Invalid order/);
+});
+test('journal audit rejects an unexpected query response rather than reporting zero',async()=>{
+ const {auditJournal}=require('./reserve-ydb-store.cjs');
+ const pool={withSessionRetry:fn=>fn({executeQuery:async()=>({})})};
+ await assert.rejects(auditJournal(pool,{utf8:x=>x}),/Unexpected query result/);
+});

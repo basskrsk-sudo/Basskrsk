@@ -2,7 +2,7 @@
 const {createHandler,currentCatalog,catalogVersion,confirmationUrl,paymentCredentials,provider,priceCart,paymentPayload,notificationOrder,sendReserveNotification}=require('./build-emergency-payment.cjs');
 const {createHash}=require('node:crypto');
 const {createReserveFlow}=require('./reserve-flow.cjs');
-const {createStore}=require('./reserve-ydb-store.cjs');
+const {createStore,auditJournal}=require('./reserve-ydb-store.cjs');
 let driverPromise;
 async function getDriver(){
  if(!driverPromise)driverPromise=(async()=>{
@@ -34,6 +34,7 @@ function json(statusCode,data){
 // console invokes this readiness check using an explicit raw JSON payload.
 async function stagingHandler(event){
  if(process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1')return json(503,{ok:false,stage:'disabled_guard'});
+ if(process.env.RESERVE_JOURNAL_AUDIT==='1')return journalAudit(event);
  if(process.env.RESERVE_NOTIFY_CHECK==='1')return notificationCheck(event);
  if(process.env.RESERVE_TEST_PURCHASE==='1')return testPurchase(event);
  if(process.env.RESERVE_YOOKASSA_CHECK==='1')return yookassaCheck(event);
@@ -53,6 +54,28 @@ async function stagingHandler(event){
  }catch(e){
    return json(503,{ok:false,paymentsEnabled:false,stage});
  }
+}
+// Separate private audit mode: no checkout, provider keys, notifications, or catalog.
+async function journalAudit(event,deps={}){
+ const disabled=()=>json(503,{ok:false,stage:'disabled_guard',paymentsEnabled:false});
+ if(process.env.RESERVE_JOURNAL_AUDIT!=='1'||process.env.RESERVE_STAGE_ONLY!=='1'||process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1'||['RESERVE_NOTIFY_CHECK','RESERVE_YOOKASSA_CHECK','RESERVE_TEST_PURCHASE'].some(k=>process.env[k]==='1'))return disabled();
+ if(['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN','EMERGENCY_TELEGRAM_CHAT_ID','EMERGENCY_SIGNING_KEY'].some(k=>process.env[k]))return json(503,{ok:false,stage:'credentials_guard',paymentsEnabled:false});
+ let input=event;
+ const raw=typeof event==='string'?event:event?.body;
+ if(typeof raw==='string'){
+   if(Buffer.byteLength(raw)>4096)return json(400,{ok:false,stage:'invalid_request'});
+   try{input=JSON.parse(raw);}catch{return json(400,{ok:false,stage:'invalid_request'});}
+ }
+ if(!input||typeof input!=='object'||Array.isArray(input)||input.action!=='reserve-journal-audit'||Object.keys(input).some(k=>!['action','order','paymentId'].includes(k))||
+   ('order' in input&&(typeof input.order!=='string'||!/^EM-[a-f0-9]{32}$/.test(input.order)))||
+   ('paymentId' in input&&(typeof input.paymentId!=='string'||!/^[a-zA-Z0-9-]{10,100}$/.test(input.paymentId))))return json(400,{ok:false,stage:'invalid_request'});
+ try{
+   const summary=await (deps.audit|| (async query=>{
+     const driver=await getDriver();
+     return auditJournal(driver.tableClient,require('ydb-sdk').TypedValues,query);
+   }))({order:input.order,paymentId:input.paymentId});
+   return json(200,{ok:true,...summary,paymentsEnabled:false,readOnly:true});
+ }catch{return json(503,{ok:false,stage:'journal_audit',paymentsEnabled:false});}
 }
 // Explicit operator-only read check. Never create payments or disclose provider data.
 async function yookassaCheck(event){
@@ -212,7 +235,8 @@ async function notificationCheck(event,transport=fetch){
 }
 exports.notificationCheck=notificationCheck;
 exports.testPurchase=testPurchase;
+exports.journalAudit=journalAudit;
 exports.handler=event=>{
- if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1'||process.env.RESERVE_TEST_PURCHASE==='1'||process.env.RESERVE_NOTIFY_CHECK==='1')return stagingHandler(event);
+ if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1'||process.env.RESERVE_TEST_PURCHASE==='1'||process.env.RESERVE_NOTIFY_CHECK==='1'||process.env.RESERVE_JOURNAL_AUDIT==='1')return stagingHandler(event);
  return checkoutHandler(event);
 };
