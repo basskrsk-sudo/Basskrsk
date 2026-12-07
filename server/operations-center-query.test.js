@@ -4,7 +4,7 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const work=fs.mkdtempSync(path.join(os.tmpdir(),'hm-ops-last-sale-'));
 process.env.DATA_DIR=work;
 const db=require('./db');
-const {SILENT_POINTS_SQL,STOCK_ALERTS_SQL,SILENT_POINTS_PREVIEW_SQL,STOCK_ALERTS_PREVIEW_SQL,registerOperationsRoutes,buildOperationsCenter}=require('./routes-operations');
+const {SILENT_POINTS_SQL,STOCK_ALERTS_SQL,SILENT_POINTS_PREVIEW_SQL,STOCK_ALERTS_PREVIEW_SQL,MANAGER_ACCRUALS_SQL,registerOperationsRoutes,buildOperationsCenter}=require('./routes-operations');
 const {signToken}=require('./auth');
 const {snapshotOperations}=require('./runtime-diagnostics');
 function point(id,active=1){
@@ -170,6 +170,51 @@ test('operational previews return five rows while preserving full counts',()=>{
   assert.equal(silentIssue.count,originalSilent.length);
   assert.equal(silentIssue.details.length,5);
   assert.ok(preview.summary.total>=payments.count+stockIssue.count+silentIssue.count);
+});
+
+
+test('operations manager rates are resolved once per point with unchanged legacy accruals',()=>{
+  const {DatabaseSync}=require('node:sqlite');
+  const fixture=new DatabaseSync(':memory:');
+  try{
+    fixture.exec(`
+      CREATE TABLE managers(id INTEGER PRIMARY KEY,full_name TEXT,active INTEGER);
+      CREATE TABLE points(id TEXT PRIMARY KEY,manager_id INTEGER);
+      CREATE TABLE manager_points(id INTEGER PRIMARY KEY,manager_id INTEGER,point_id TEXT,commission_rate REAL,active INTEGER);
+      CREATE TABLE orders(id INTEGER PRIMARY KEY,point_id TEXT,status TEXT,total REAL);
+      CREATE INDEX idx_orders_point_status_created ON orders(point_id,status);
+      CREATE TABLE manager_commission_payout_items(order_id INTEGER UNIQUE);
+      INSERT INTO managers VALUES(1,'Active',1),(2,'Inactive',0),(3,'Other',1);
+      INSERT INTO points VALUES('a',1),('b',1),('c',1),('d',2),('e',3),('f',3),('g',NULL);
+      INSERT INTO manager_points VALUES
+        (1,1,'a',0.2,1),(2,1,'a',0.15,1),(3,1,'a',0.9,0),
+        (4,3,'a',0.8,1),(5,1,'b',NULL,1),(6,2,'d',0.7,1),(7,3,'e',0.07,1);
+      INSERT INTO orders VALUES(1,'a','paid',90),(2,'a','paid',100),(3,'a','paid',200),(4,'a','pending',999),
+        (5,'b','paid',100),(6,'c','paid',100),(7,'d','paid',100),(8,'e','paid',101),(9,'f','paid',100),(10,'g','paid',100);
+      INSERT INTO manager_commission_payout_items VALUES(3);
+    `);
+    const add=fixture.prepare("INSERT INTO orders VALUES(?,'a','paid',90)");
+    for(let i=11;i<=610;i++)add.run(i);
+    const previous=fixture.prepare(`
+    SELECT m.id, m.full_name, COUNT(o.id) AS orders_count,
+           CAST(SUM(ROUND(o.total * COALESCE((
+             SELECT mp.commission_rate FROM manager_points mp
+             WHERE mp.manager_id = m.id AND mp.point_id = o.point_id AND mp.active = 1
+             ORDER BY mp.id DESC LIMIT 1
+           ), 0))) AS INTEGER) AS amount
+    FROM managers m
+    JOIN points pt ON pt.manager_id = m.id
+    JOIN orders o ON o.point_id = pt.id AND o.status = 'paid'
+    LEFT JOIN manager_commission_payout_items pi ON pi.order_id = o.id
+    WHERE m.active = 1 AND pi.id IS NULL
+    GROUP BY m.id HAVING amount > 0
+  `).all();
+    const actual=fixture.prepare(MANAGER_ACCRUALS_SQL).all();
+    const sorted=rows=>rows.sort((a,b)=>a.id-b.id);
+    assert.deepEqual(sorted(actual),sorted(previous));
+    assert.deepEqual(actual.map(r=>[r.id,r.orders_count,r.amount]),[[1,604,8429],[3,2,7]]);
+    assert.match(fixture.prepare('EXPLAIN QUERY PLAN '+MANAGER_ACCRUALS_SQL).all().map(row=>row.detail).join('\n'),/MATERIALIZE point_rates/);
+  }finally{fixture.close();}
 });
 
 test.after(()=>{try{db.close();}catch(_){}fs.rmSync(work,{recursive:true,force:true});});
