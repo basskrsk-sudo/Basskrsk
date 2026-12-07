@@ -4,10 +4,75 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    # 03:17 Krasnoyarsk time (UTC+7).
+    - cron: '17 20 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: miniapp-checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
-  miniapp-smoke:
+  plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: scope
+        env:
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/ci-scope.cjs
+
+  critical:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check CI scope rules
+        run: node --test scripts/ci-scope.test.cjs
+      - name: Reserve payment and import regressions
+        run: |
+          node scripts/build-emergency-payment.cjs --self-test
+          node --test scripts/reserve-*.test.cjs
+      - name: Critical payment, access, accounting, stock and database tests
+        run: node --test --test-concurrency=1 server/auth-async.test.js server/order-display-number.test.js server/order-recovery.test.js server/order-pricing-batch.test.js server/reservation-one-minute.test.js server/reservation-cleanup-scheduler.test.js server/reservation-predeploy-release.test.js server/qr-payment-recovery.test.js server/qr-payment-retry.test.js server/qr-payment-network.test.js server/first-purchase-promo-policy.test.js server/first-purchase-promo-groomer.test.js server/first-purchase-promo-unpaid.test.js server/first-purchase-promo-salon.test.js server/checkout-partner-index.test.js server/stock-inventory-transactions.test.js server/commission-refunds.test.js server/payout-cancellations.test.js server/net-paid-revenue.test.js server/db-indexes.test.js server/repository-database-exclusion.test.js server/sqlite-offline-verify.test.js server/sqlite-journal-maintenance.test.js server/backup-schedule.test.js server/database-snapshot.test.js server/admin-orders-batch.test.js server/admin-essential-metrics-ui.test.js server/payment-return-ui.test.js server/qr-cart.test.js server/checkout-health.test.js server/site-health.test.js scripts/site-uptime-monitor.test.js
+      - name: Verify scoped admin script syntax and runtime import
+        run: |
+          node --check public/reserve-order-import.js
+          node -e 'require("./server/reserve-order-import")'
+
+  checkout-stress:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Stress checkout during 5s, 10s and 20s storage delays
+        run: node --test server/checkout-storage-stress.test.js server/physical-stock-confirmation-ui.test.js
+
+  full-core:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -472,11 +537,22 @@ jobs:
         run: node --test server/site-support-links.test.js
       - name: Verify public news empty-list caching without repeated SQLite reads
         run: node --test server/routes-news-cache.test.js
+
+  full-integrations:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Ensure owner PDF render dependencies
         run: |
           if ! command -v convert >/dev/null || ! command -v pdfinfo >/dev/null || ! test -r /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; then
-            sudo apt-get update -qq
-            sudo apt-get install -y imagemagick poppler-utils fonts-dejavu-core
+            timeout 90s sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+            timeout 120s sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y imagemagick poppler-utils fonts-dejavu-core
           fi
       - name: Verify private historical and live monthly owner PDF delivery
         run: node --test --test-concurrency=1 server/owner-report-20261116.test.js server/owner-month-report.test.js server/payout-report-telegram.test.js server/telegram-document.test.js
@@ -490,7 +566,5 @@ jobs:
         run: node --test server/miniapp-telegram-rollback.test.js
       - name: Verify lazy Mini App module loading and role safety
         run: node --test server/miniapp-module-loader.test.js server/miniapp-work-ui.test.js server/miniapp-network-map-ui.test.js server/partner-network-map-ui.test.js server/static-cache.test.js server/static-cache-async.test.js
-      - name: Stress checkout during 5s, 10s and 20s storage delays
-        run: node --test server/checkout-storage-stress.test.js server/physical-stock-confirmation-ui.test.js
       - name: Verify Telegram auth and all four staff dashboards
         run: node --test --test-concurrency=1 server/order-display-number.test.js server/order-recovery.test.js server/payment-return-ui.test.js server/qr-fast-preview.test.js server/qr-cart.test.js server/android-payment.test.js server/qr-payment-recovery.test.js server/qr-payment-retry.test.js server/qr-payment-network.test.js server/routes-gifts.test.js server/week-over-week.test.js server/expense-date-correction.test.js server/database-snapshot.test.js server/backup-streaming.test.js server/backup-temp-storage.test.js server/weekly-report-pdf-runner.test.js server/site-health.test.js server/report-memory.test.js server/payout-brief.test.js server/payout-report-pdf.test.js server/commission-refunds.test.js server/runtime-diagnostics.test.js server/event-loop-stall-profiler.test.js server/db-indexes.test.js server/reservation-cleanup-reader.test.js server/auth-async.test.js server/single-flight-job.test.js server/site-health-ui.test.js scripts/site-uptime-monitor.test.js server/expense-bot-create.test.js server/expense-bot-files.test.js server/expense-documents.test.js server/unpaid-order-alerts.test.js server/qr-weekly-telegram.test.js server/product-catalog.test.js server/image-converter.test.js server/miniapp-diagnostics.test.js server/miniapp-launch-probe.test.js server/miniapp-resilience.test.js server/miniapp-admin-warehouse.test.js server/miniapp-admin-warehouse-ui.test.js server/miniapp-admin-product-create-ui.test.js server/miniapp-admin-registration.test.js server/manager-miniapp-create-point.test.js server/manager-miniapp-registration.test.js server/manager-compensation-consistency.test.js server/miniapp-role-data-audit.test.js server/manager-current-points.test.js server/routes-miniapp.test.js server/miniapp-existing-bot.test.js server/miniapp-work-ui.test.js server/miniapp-promos-ui.test.js server/referral-flow.test.js server/cynology-venues-ui.test.js server/manager-leads-sync.test.js server/partner-network-map.test.js server/partner-network-map-ui.test.js server/miniapp-network-map-ui.test.js server/2gis-lead-bot.test.js server/telegram-command-menu.test.js server/telegram-message-edit.test.js server/universal-map-contact.test.js server/miniapp-leads-ui.test.js server/charity-pause-ui.test.js server/miniapp-telegram-context.test.js server/static-cache.test.js server/static-cache-async.test.js server/storage-io-async.test.js server/report-approvals.test.js server/payout-brief-on-demand.test.js server/max-point-stock.test.js server/max-admin-connect.test.js server/max-bot-commands.test.js server/max-miniapp.test.js server/max-miniapp-ui.test.js server/max-webhook-subscriptions.test.js server/routes-max-admin.test.js server/admin-workspaces.test.js server/miniapp-home-screen.test.js server/miniapp-header-contrast.test.js server/miniapp-phone-identity.test.js server/miniapp-admin-phone.test.js server/miniapp-identity-ui.test.js server/miniapp-customer-first.test.js server/business-founders.test.js server/analytics-cache.test.js server/report-query-efficiency.test.js server/miniapp-founder-ui.test.js server/notification-preferences.test.js server/notification-settings-ui.test.js server/telegram-connections.test.js server/telegram-bot-identity.test.js server/telegram-connection-alerts.test.js server/task-daily-digest.test.js server/new-product-broadcast.test.js server/partner-club-photo-posts.test.js server/partner-club-reroll.test.js server/partner-club-daily-records.test.js server/partner-club-daily-record-integration.test.js server/partner-club-record-check.test.js server/partner-club-worker.test.js server/partner-tier-approvals.test.js server/miniapp-staff-tasks.test.js server/miniapp-staff-tasks-ui.test.js server/miniapp-manager-messages.test.js server/task-seed-2026-11-01.test.js server/task-seed-2026-11-02.test.js
