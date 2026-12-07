@@ -11,6 +11,10 @@ process.env.DATA_DIR = tmp;
 const db = require('./db');
 const club = require('./routes-partner-club');
 const { SALE_ENDINGS, saleEndingAt } = require('./partner-club-sale-endings');
+// This integration suite needs an enabled Club, just like production.
+// Only the isolated temporary SQLite database is configured; no external sends.
+db.prepare('INSERT INTO partner_club_settings(id,config_json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json')
+  .run(JSON.stringify({enabled:true,chat_id:'-100200',club_started_at:'2026-01-01 00:00:00',sales:true,first_sale:true,record_check:false}));
 const event = key => db.prepare(
   'SELECT event_type,message FROM partner_club_events WHERE event_key=?'
 ).get(key);
@@ -25,7 +29,7 @@ const items = [{ name:'Сердце говяжье', qty:1 }];
 
 test('twenty endings are different, positive, and rotate through the entire set',()=>{
   assert.equal(SALE_ENDINGS.length,20);
-  assert.equal(new Set(SALE_ENDINGS).size,10);
+  assert.equal(new Set(SALE_ENDINGS).size,20);
   for(const text of SALE_ENDINGS){
     assert.ok(text.length>=20 && text.length<=110);
     assert.ok(!text.includes('Спасибо за покупку!'));
