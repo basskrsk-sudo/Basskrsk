@@ -320,10 +320,28 @@ jobs:
                       if len(values)!=1: raise SystemExit("Missing or conflicting existing test credentials; no version created")
                       return next(iter(values))
               if notification:
-                  token=settings.get("EMERGENCY_TELEGRAM_BOT_TOKEN","")
-                  chat=settings.get("EMERGENCY_TELEGRAM_CHAT_ID","")
-                  if not isinstance(token,str) or not re.fullmatch(r"\d+:[A-Za-z0-9_-]+",token) or not isinstance(chat,str) or not re.fullmatch(r"-?\d+",chat):
+                  # Report only fixed diagnostic codes. Never expose a credential,
+                  # its length, a fragment, a hash, or the full environment map.
+                  def telegram_setting_status(key, pattern):
+                      if not isinstance(settings,dict) or key not in settings:
+                          secrets=source.get("secrets") or []
+                          if any(isinstance(item,dict) and item.get("environmentVariable")==key for item in secrets):
+                              return "lockbox_reference"
+                          return "missing_from_environment"
+                      value=settings[key]
+                      if not isinstance(value,str): return "not_string"
+                      if not value.strip(): return "empty"
+                      if value!=value.strip(): return "surrounding_whitespace"
+                      if re.fullmatch(r"\*+",value): return "masked_or_placeholder"
+                      if not re.fullmatch(pattern,value): return "invalid_format"
+                      return "valid_format"
+                  token_status=telegram_setting_status("EMERGENCY_TELEGRAM_BOT_TOKEN",r"\d+:[A-Za-z0-9_-]+")
+                  chat_status=telegram_setting_status("EMERGENCY_TELEGRAM_CHAT_ID",r"-?\d+")
+                  print("Telegram token:",token_status,"; chat ID:",chat_status)
+                  if token_status!="valid_format" or chat_status!="valid_format":
                       raise SystemExit("Existing reserve Telegram configuration missing or invalid; no version created")
+                  token=settings["EMERGENCY_TELEGRAM_BOT_TOKEN"]
+                  chat=settings["EMERGENCY_TELEGRAM_CHAT_ID"]
                   env.update({"RESERVE_NOTIFY_CHECK":"1","RESERVE_NOTIFY_EXPIRES":str(int(time.time()*1000)+90*60*1000),"EMERGENCY_TELEGRAM_BOT_TOKEN":token,"EMERGENCY_TELEGRAM_CHAT_ID":chat})
                   print("Existing reserve notification settings found; no payment credentials transferred")
               if check:
