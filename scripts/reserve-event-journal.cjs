@@ -17,4 +17,63 @@ function attemptEvent(code,order){
   if(!/^EM-[a-f0-9]{32}$/.test(code))throw Error("Invalid reserve order");
   return {key:"attempt:"+code,order:code,point:order.point,advisor:order.advisor,items:order.items,amount:order.amount};
 }
-module.exports={paidEvent,recordPaid,attemptEvent};
+// Strict provider-side validation for a manually reconciled live reserve payment.
+// Never use checkout prices from the current catalog to reinterpret a past sale.
+function reconcilePayment(payment,{shop,order,paymentId}){
+  if(shop!=='1409606'||String(payment?.recipient?.account_id||'')!==shop||
+     payment?.metadata?.emergency_order!==order||
+     (paymentId!==undefined&&payment.id!==paymentId))throw Error('payment_identity');
+  const event=paidEvent(payment,false);
+  if(!event)throw Error('not_eligible');
+  if(payment.refunded_amount&&(payment.refunded_amount.currency!=='RUB'||payment.refunded_amount.value!=='0.00'))throw Error('not_eligible');
+  const validId=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(s);
+  if(!validId(event.pointId)||(event.partnerId!==null&&(typeof event.partnerId!=='string'||!/^\d{1,20}$/.test(event.partnerId)))||
+     (event.advisorSource!==null&&!validId(event.advisorSource))||
+     typeof event.catalogVersion!=='string'||!/^[a-f0-9]{24}$/.test(event.catalogVersion))throw Error('invalid_metadata');
+  if(!Array.isArray(event.items)||event.items.length<1||event.items.length>5)throw Error('invalid_items');
+  const seen=new Set();let total=0;
+  for(const item of event.items){
+    if(!Array.isArray(item)||item.length!==3||!validId(item[0])||seen.has(item[0])||
+       !Number.isSafeInteger(item[1])||item[1]<1||item[1]>20||
+       !Number.isSafeInteger(item[2])||item[2]<1||item[2]>2000000)throw Error('invalid_items');
+    seen.add(item[0]);total+=item[1]*item[2];
+  }
+  if(total<100||total>2000000||(total/100).toFixed(2)!==event.amount)throw Error('amount_mismatch');
+  if(typeof payment.created_at!=='string'||!Number.isFinite(Date.parse(payment.created_at)))throw Error('invalid_timestamp');
+  const receipt=['pending','succeeded','canceled'].includes(payment.receipt_registration)?payment.receipt_registration:null;
+  const preview={...event,createdAt:new Date(payment.created_at).toISOString(),receiptRegistration:receipt};
+  const fingerprint=require('node:crypto').createHash('sha256').update(JSON.stringify(preview)).digest('hex');
+  return {event,preview,fingerprint};
+}
+// Only search a bounded time range and exact emergency order. Never return
+// unrelated main-store transactions, raw provider objects or customer data.
+async function findReservePayment(get,{order,from,to}){
+  if(typeof order!=='string'||!/^EM-[a-f0-9]{32}$/.test(order)||
+     typeof from!=='string'||typeof to!=='string'||
+     !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(from)||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(to))throw Error('invalid_range');
+  const start=Date.parse(from),end=Date.parse(to);
+  if(!Number.isFinite(start)||!Number.isFinite(end)||start>=end||end-start>86400000||end>Date.now()+60000||
+     new Date(start).toISOString().replace('.000Z','Z')!==from||new Date(end).toISOString().replace('.000Z','Z')!==to)throw Error('invalid_range');
+  const q=new URLSearchParams({'created_at.gte':from,'created_at.lt':to,status:'succeeded',limit:'100'});
+  const matches=new Map(),cursors=new Set();
+  for(let i=0;i<2;i++){
+    const page=await get('/payments?'+q.toString());
+    if(page?.type!=='list'||!Array.isArray(page.items)||page.items.length>100)throw Error('provider_response');
+    for(const p of page.items){
+      if(p?.metadata?.source!=='hvostmarket_emergency_v2'||p.metadata.emergency_order!==order||p.test!==false)continue;
+      if(typeof p.id!=='string'||! /^[a-zA-Z0-9-]{10,100}$/.test(p.id))throw Error('provider_response');
+      if(!Number.isFinite(Date.parse(p.created_at))||Date.parse(p.created_at)<start||Date.parse(p.created_at)>=end)throw Error('provider_response');
+      matches.set(p.id,p.id);
+    }
+    const next=page.next_cursor;
+    if(next===undefined||next===null||next===''){
+      if(matches.size===0)throw Error('not_found');
+      if(matches.size!==1)throw Error('multiple_payments');
+      return [...matches.keys()][0];
+    }
+    if(typeof next!=='string'||next.length>512||cursors.has(next))throw Error('provider_response');
+    cursors.add(next);q.set('cursor',next);
+  }
+  throw Error('range_too_large');
+}
+module.exports={paidEvent,recordPaid,attemptEvent,reconcilePayment,findReservePayment};
