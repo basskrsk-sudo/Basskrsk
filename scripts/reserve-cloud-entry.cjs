@@ -156,14 +156,38 @@ async function notificationCheck(event,transport=fetch){
  if(kind&&String(input.confirmChatId)!==chat)return json(400,{ok:false,stage:'confirm_recipient'});
  const expires=Number(process.env.RESERVE_NOTIFY_EXPIRES);
  if(!Number.isSafeInteger(expires)||expires<=Date.now()||expires-Date.now()>2*60*60*1000)return json(503,{ok:false,stage:'test_session'});
- let stage='bot';
+ let stage='bot',diagnostic={reason:'unexpected_response'};
  try{
+   // Only the read-only getMe/getChat calls are retried. Never retry sendMessage.
+   // Two attempts of five seconds per lookup keep this within the 30s version timeout.
    async function telegram(method,body){
-     const r=await transport('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(2500),redirect:'error'});
-     if(!r.ok)throw Error('Telegram request failed');
-     const d=await r.json();
-     if(d?.ok!==true||!d.result)throw Error('Telegram response failed');
-     return d.result;
+     for(let attempt=0;attempt<2;attempt++){
+       const signal=AbortSignal.timeout(5000);
+       let r;
+       try{
+         r=await transport('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal,redirect:'error'});
+       }catch(e){
+         diagnostic={reason:signal.aborted||e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'network_error',attempts:attempt+1};
+         if(attempt===0)continue;
+         throw Error('Telegram transport failed');
+       }
+       if(!r.ok){
+         const status=Number.isInteger(r.status)&&r.status>=400&&r.status<=599?r.status:null;
+         diagnostic={reason:status===401?'unauthorized':status===403?'forbidden':status===400?'bad_request':status===429?'rate_limited':status>=500?'upstream_unavailable':'http_error',httpStatus:status,attempts:attempt+1};
+         if(attempt===0&&status>=500)continue;
+         throw Error('Telegram HTTP request failed');
+       }
+       let d;
+       try{d=await r.json();}catch(e){
+         diagnostic={reason:signal.aborted||e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'invalid_response',attempts:attempt+1};
+         if(attempt===0&&diagnostic.reason==='timeout')continue;
+         throw Error('Telegram response unavailable');
+       }
+       diagnostic={reason:'unexpected_response',attempts:attempt+1};
+       if(d?.ok!==true||!d.result)throw Error('Telegram response failed');
+       diagnostic={reason:'unexpected_identity',attempts:attempt+1};
+       return d.result;
+     }
    }
    const bot=await telegram('getMe',{});
    if(bot.is_bot!==true||typeof bot.username!=='string')throw Error('Bot identity unavailable');
@@ -180,10 +204,11 @@ async function notificationCheck(event,transport=fetch){
    if(String(target.id)!==chat||!['private','group','supergroup','channel'].includes(target.type))throw Error('Unexpected chat');
    if(inspect)return json(200,{ok:true,bot:bot.username,chatId:chat,chatType:target.type,chatTitle:target.title||null,paymentsEnabled:false});
    stage='delivery';
+   diagnostic={reason:'delivery_not_confirmed'};
    const sent=await sendReserveNotification(kind,{point:'Тестовая точка',advisor:'Тестовый грумер',items:'Тестовый товар × 1',amount:'90.00',code:'TEST-NOTIFY',test:true},process.env,transport);
    if(!sent)throw Error('Telegram delivery failed');
    return json(200,{ok:true,kind,delivered:true,test:true,paymentsEnabled:false});
- }catch{return json(503,{ok:false,stage,paymentsEnabled:false});}
+ }catch{return json(503,{ok:false,stage,...diagnostic,paymentsEnabled:false});}
 }
 exports.notificationCheck=notificationCheck;
 exports.testPurchase=testPurchase;
