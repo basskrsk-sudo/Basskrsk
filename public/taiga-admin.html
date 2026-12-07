@@ -1363,6 +1363,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         <p style="font-size:.8rem;color:var(--muted);">Для утраченного заказа с самовывозом из точки. Повторная оплата и уведомления о новой продаже не отправляются. Цены, ставку и косточки указывайте на момент продажи.</p>
         <label>ID платежа ЮKassa<input id="recovery-payment" class="pm-input" required placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
         <button type="button" class="row-btn" onclick="checkOrderRecoveryPayment()">Проверить платёж</button>
+        <button type="button" class="row-btn" onclick="openReserveOrderImport()">Импорт резервной продажи</button>
         <p id="recovery-payment-info" style="font-size:.8rem;white-space:pre-line;"></p>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.7rem;">
           <label>Исходный номер заказа<input id="recovery-code" class="pm-input" required></label>
@@ -7838,7 +7839,8 @@ function printManagerContract() {
   w.document.write(
     '<html><head><title>Договор с менеджером</title><meta charset="utf-8">' +
     '<style>body{font-family:Arial,sans-serif;font-size:13px;line-height:1.6;padding:2rem;color:#222;} h2,h3{margin-top:1.1rem;} table{width:100%;border-collapse:collapse;}</style>' +
-    '</head><body>' + document.getElementById('manager-contract-body').innerHTML + '</body></html>'
+    '</head><body>' + document.getElementById('manager-contract-body').innerHTML + '<script src="/reserve-order-import.js?v=20261207"></script>
+</body></html>'
   );
   w.document.close();
   w.focus();
