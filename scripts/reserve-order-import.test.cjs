@@ -80,3 +80,42 @@ test('no advisor cannot receive commission and only exact source is accepted',as
   await f.apply({...f.request(p),commission_percent:0});
   assert.equal(f.db.prepare('SELECT commission_rate FROM orders').get().commission_rate,0);
 });
+
+test('unattributed legacy sale requires explicit confirmation and never pays a guessed advisor',async t=>{
+  const f=setup(t);
+  delete f.payment.metadata.partner_id;
+  delete f.payment.metadata.advisor_source;
+  const p=await f.preview();
+  assert.equal(p.partner,null);
+  assert.equal(p.advisor_source,null);
+  assert.equal(p.attribution_needs_review,true);
+  assert.equal(f.count('orders'),0);
+  assert.equal(f.stock(),5);
+  const request={...f.request(p),commission_percent:0};
+  await assert.rejects(f.apply(request),/Подтвердите импорт/);
+  await assert.rejects(f.apply({...request,confirm_unattributed:false}),/Подтвердите импорт/);
+  await assert.rejects(f.apply({...request,confirm_unattributed:true,commission_percent:15}),/комиссия/);
+  assert.equal(f.count('orders'),0);
+  assert.equal(f.stock(),5);
+  await f.apply({...request,confirm_unattributed:true});
+  const row=f.db.prepare('SELECT * FROM orders').get();
+  assert.equal(row.partner_id,null);
+  assert.equal(row.commission_rate,0);
+  assert.equal(f.stock(),3);
+  const log=f.db.prepare('SELECT * FROM order_recovery_log').get();
+  const snapshot=JSON.parse(log.snapshot);
+  assert.equal(snapshot.confirmed_unattributed,true);
+  assert.equal(snapshot.preview.attribution_needs_review,true);
+  assert.equal(snapshot.preview.advisor_source,null);
+  await assert.rejects(f.apply({...request,confirm_unattributed:true}),/уже/);
+  assert.equal(f.stock(),3);
+});
+test('unknown advisor source without recipient is flagged, not automatically assigned; explicit self selection is unchanged',async t=>{
+  const f=setup(t);f.payment.metadata.partner_id='';f.payment.metadata.advisor_source='legacy_auto';
+  const p=await f.preview();assert.equal(p.attribution_needs_review,true);assert.equal(p.partner,null);
+  f.payment.metadata.advisor_source='self';
+  const self=await f.preview();assert.equal(self.attribution_needs_review,false);
+  await assert.rejects(f.apply({...f.request(self),commission_percent:0,confirm_unattributed:true}),/неприменимо/);
+  f.payment.metadata.partner_id='11';f.payment.metadata.advisor_source='unknown';
+  await assert.rejects(f.preview(),/Неизвестный источник/);
+});
