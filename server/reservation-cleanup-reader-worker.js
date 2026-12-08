@@ -3,6 +3,7 @@
 const { parentPort, workerData } = require('node:worker_threads');
 const { DatabaseSync } = require('node:sqlite');
 const { EXPIRED_RESERVATIONS_BATCH_SQL } = require('./reservation-cleanup-query');
+const { ACTIVE_RESERVATION_DEADLINE_SQL } = require('./pending-order-snapshot-query');
 let database;
 try {
   if (!workerData || typeof workerData.source !== 'string' || !workerData.source)
@@ -11,11 +12,7 @@ try {
   // SQLite lock waits belong to this thread, not the checkout event loop.
   database.exec('PRAGMA busy_timeout = 3000');
 const result=workerData.deadlineOnly===true
-    ? {expiry:database.prepare(
-      "SELECT MIN(reservation_expires_at) AS expiry FROM orders " +
-      "WHERE reservation_status='active' AND status='pending' " +
-      "AND reservation_expires_at IS NOT NULL"
-    ).get()?.expiry ?? null}
+    ? {expiry:database.prepare(ACTIVE_RESERVATION_DEADLINE_SQL).get()?.expiry ?? null}
     : {rows:database.prepare(EXPIRED_RESERVATIONS_BATCH_SQL)
       .all(workerData.afterId,workerData.limit)};
   database.close();
