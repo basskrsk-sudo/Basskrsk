@@ -8,7 +8,8 @@
 const db = require('./db');
 const { trackAsync } = require('./runtime-diagnostics');
 const {enqueuePaidClubSale,signalPaidClubSaleQueued}=require('./partner-club-sale-outbox');
-const { readExpiredReservationsBatch, readEarliestReservationExpiry } = require('./reservation-cleanup-reader');
+const { readExpiredReservationsBatch } = require('./reservation-cleanup-reader');
+const { readSharedReservationExpiry, invalidatePendingOrderSnapshot } = require('./pending-order-snapshot');
 const { createReservationCleanupScheduler } = require('./reservation-cleanup-scheduler');
 const { createSingleFlightJob } = require('./single-flight-job');
 const { assignDisplayNumber } = require('./order-display-number');
@@ -314,6 +315,7 @@ function attachQrPayment(order, payment) {
     "WHERE id=? AND status='pending' AND reservation_status='active' AND (yookassa_payment_id IS NULL OR yookassa_payment_id=?) " +
     "RETURNING reservation_expires_at"
   ).get(expiry, payment.id, order.id, payment.id);
+  invalidatePendingOrderSnapshot();
   reservationCleanupScheduler.wake();
   return { attached: !!updated, expiry:updated?.reservation_expires_at||null };
 }
@@ -401,7 +403,7 @@ const runReservationCleanup = createSingleFlightJob(
 // synchronously waits for a slow persistent storage MIN query.
 const reservationCleanupScheduler = createReservationCleanupScheduler({
   run: () => runReservationCleanup(),
-  readExpiry: () => readEarliestReservationExpiry(db.DB_PATH),
+  readExpiry: () => readSharedReservationExpiry(db.DB_PATH),
 });
 function startReservationCleanup() {
   reservationCleanupScheduler.start();
@@ -741,8 +743,9 @@ function registerPaymentRoutes(router) {
       'SELECT display_number,reservation_expires_at FROM orders WHERE id=?'
     ).get(orderRowId);
 
-    // Schedule unpaid-order reminder and stock reservation expiry independently
-    // separately, without continuous fast polling on an empty queue.
+    // Independent deadlines, one coalesced read-only snapshot. Invalidate
+    // any pre-commit empty result before waking the two schedulers.
+    invalidatePendingOrderSnapshot();
     wakeUnpaidOrderAlertScheduler();
     reservationCleanupScheduler.wake();
 

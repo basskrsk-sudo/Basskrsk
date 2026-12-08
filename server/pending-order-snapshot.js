@@ -1,0 +1,102 @@
+'use strict';
+const path=require('node:path');
+const {Worker}=require('node:worker_threads');
+
+const MAX_READ_MS=120000;
+const IDLE_REUSE_MS=2000;
+function validSnapshot(result){
+  return result?.ok===true &&
+    (result.deadline?.ok===false||
+      (result.deadline?.ok===true&&(result.deadline.expiry===null||typeof result.deadline.expiry==='string'))) &&
+    (result.alerts?.ok===false||(result.alerts?.ok===true&&Array.isArray(result.alerts.rows)));
+}
+function createPendingOrderSnapshotReader({
+  WorkerClass=Worker,
+  workerPath=path.join(__dirname,'pending-order-snapshot-worker.js'),
+  timeoutMs=MAX_READ_MS,
+}={}){
+  return function readSnapshot(source){
+    if(typeof source!=='string'||!source)return Promise.reject(new TypeError('Database source is required'));
+    return new Promise((resolve,reject)=>{
+      let worker;
+      try{
+        worker=new WorkerClass(workerPath,{workerData:{source},resourceLimits:{maxOldGenerationSizeMb:32}});
+      }catch(error){reject(error);return;}
+      let result=null,failed=null,finished=false;
+      const finish=error=>{
+        if(finished)return;
+        finished=true;clearTimeout(timer);
+        if(error)reject(error);
+        else if(validSnapshot(result))resolve(result);
+        else reject(new Error('Pending order snapshot reader returned an invalid response'));
+      };
+      // Keep the worker slot until actual exit/confirmed termination. Native
+      // blocked I/O can outlive a JS timeout; never stack more SQLite readers.
+      const timer=setTimeout(()=>{
+        failed=new Error('Pending order snapshot reader timed out');
+        Promise.resolve().then(()=>worker.terminate()).then(
+          ()=>finish(failed),
+          ()=>{ /* exit handler still owns the slot */ }
+        );
+      },timeoutMs);
+      worker.once('message',message=>{result=message;});
+      worker.once('error',()=>{failed=failed||new Error('Pending order snapshot reader failed');});
+      worker.once('exit',code=>finish(failed||(code!==0?new Error('Pending order snapshot reader exited: '+code):null)));
+    });
+  };
+}
+function createPendingOrderSnapshotBroker({
+  read=createPendingOrderSnapshotReader(),now=Date.now,idleReuseMs=IDLE_REUSE_MS
+}={}){
+  let active=null,cached=null,generation=0;
+  function invalidate(){
+    generation++;
+    cached=null;
+  }
+  async function snapshot(source){
+    if(typeof source!=='string'||!source)throw new TypeError('Database source is required');
+    for(;;){
+      // A newer reservation may be committed while an old read is running.
+      // Its wake-up must receive a NEW snapshot, but never start a second
+      // worker against an already stalled volume.
+      if(active){
+        if(active.source===source&&active.generation===generation)return active.promise;
+        try{await active.promise;}catch(_){}
+        continue;
+      }
+      const time=now();
+      if(cached&&cached.source===source&&cached.generation===generation&&
+        time>=cached.at&&time-cached.at<idleReuseMs)return cached.value;
+      const entry={source,generation,promise:null};
+      entry.promise=Promise.resolve().then(()=>read(source)).then(value=>{
+        if(!validSnapshot(value))throw new Error('Invalid pending order snapshot');
+        // Share only a completely empty, healthy result for a short time to
+        // absorb timer drift. Nonempty results and failures are never cached.
+        if(entry.generation===generation&&value.deadline.ok&&value.deadline.expiry===null&&
+          value.alerts.ok&&value.alerts.rows.length===0)
+          cached={source,generation,at:now(),value};
+        else cached=null;
+        return value;
+      }).finally(()=>{if(active===entry)active=null;});
+      active=entry;
+      return entry.promise;
+    }
+  }
+  async function expiry(source){
+    const value=(await snapshot(source)).deadline;
+    if(!value.ok)throw new Error('Reservation deadline reader failed');
+    return value.expiry;
+  }
+  async function rows(source){
+    const value=(await snapshot(source)).alerts;
+    if(!value.ok)throw new Error('Unpaid order snapshot reader failed');
+    return value.rows;
+  }
+  return {expiry,rows,invalidate};
+}
+const shared=createPendingOrderSnapshotBroker();
+module.exports={
+  createPendingOrderSnapshotReader,createPendingOrderSnapshotBroker,
+  readSharedReservationExpiry:shared.expiry,readSharedPendingAlertRows:shared.rows,
+  invalidatePendingOrderSnapshot:shared.invalidate,IDLE_REUSE_MS,
+};

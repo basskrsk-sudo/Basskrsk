@@ -7,7 +7,7 @@ const db = require('./db');
 const {visibleOrderNumber} = require('./order-display-number');
 const { trackSync, trackAsync } = require('./runtime-diagnostics');
 const { sendToChat } = require('./telegram');
-const { readPendingOrderBackgroundRows } = require('./unpaid-order-background-read');
+const { readSharedPendingAlertRows } = require('./pending-order-snapshot');
 const { connectedChatId, findManagerAndPoint } = require('./order-notifications');
 
 // The operational SLA is fixed: an old Amvera environment override must
@@ -495,7 +495,7 @@ function createUnpaidAlertScheduler({
 }
 // The payment handler still wakes this scheduler immediately on reservation.
 const unpaidAlertScheduler = createUnpaidAlertScheduler({
-  backgroundRead: () => readPendingOrderBackgroundRows(db.DB_PATH),
+  backgroundRead: () => readSharedPendingAlertRows(db.DB_PATH),
 });
 function scheduleUnpaidOrderAlerts() {
   unpaidAlertScheduler.start();
