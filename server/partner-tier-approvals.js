@@ -5,6 +5,7 @@
 
 const db = require('./db');
 const { sendToChat } = require('./telegram');
+const {automaticTierReviewEnabled}=require('./partner-tier-policy');
 
 db.exec(
   "CREATE TABLE IF NOT EXISTS partner_tier_approval_requests (" +
@@ -326,8 +327,14 @@ function createTierApprovalScheduler({
   };
 }
 const tierApprovalScheduler=createTierApprovalScheduler();
-function startTierApprovalNotifications(){tierApprovalScheduler.start();}
-function wakeTierApprovalNotifications(){tierApprovalScheduler.wake();}
+// Keep existing requests and manual approval actions intact, but do not
+// automatically retry their delivery while automatic tier review is paused.
+function startTierApprovalNotifications(){
+  if(automaticTierReviewEnabled())tierApprovalScheduler.start();
+}
+function wakeTierApprovalNotifications(){
+  if(automaticTierReviewEnabled())tierApprovalScheduler.wake();
+}
 function stopTierApprovalNotifications(){tierApprovalScheduler.stop();}
 
 module.exports={

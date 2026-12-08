@@ -12,6 +12,7 @@
 
 const db = require('./db');
 const approvals = require('./partner-tier-approvals');
+const {automaticTierReviewEnabled}=require('./partner-tier-policy');
 const {queryTierReviewCandidates,readTierReviewCandidates}=require('./tier-review-reader');
 const {trackAsync}=require('./runtime-diagnostics');
 
@@ -91,6 +92,7 @@ function getPartnerStats(partnerId, monthKey) {
 // было заказов, но льготный месяц уже истёк — понижение всё равно должно
 // произойти вовремя, а не только "при следующей продаже").
 async function checkAndUpgradePartnerTier(partnerId) {
+  if(!automaticTierReviewEnabled())return null;
   const stats = getPartnerStats(partnerId);
   if (!stats) return null;
   const { partner, revenue, referralsCount, month } = stats;
@@ -213,7 +215,11 @@ function createDailyTierReviewJob({
     return inFlight;
   };
 }
-const checkAllPartnerTiers=createDailyTierReviewJob();
+const runDailyTierReview=createDailyTierReviewJob();
+function checkAllPartnerTiers(){
+  // Also guard direct callers, not just the server's timer.
+  return automaticTierReviewEnabled()?runDailyTierReview():Promise.resolve();
+}
 
 // Прогресс до следующего уровня — для отображения партнёру в кабинете.
 function getTierProgress(partnerId) {
