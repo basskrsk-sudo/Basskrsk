@@ -18,16 +18,32 @@ function bounds(now=new Date()){
     tomorrowStart:toSql(start+DAY_MS),
   };
 }
-function validSales(alias=''){
+// Preserve the two existing eligibility definitions: receipt drafts use
+// the refund status; daily sales/analytics also require a positive net total.
+function validReceipt(alias=''){
   const a=alias?alias+'.':'';
   return [
     a+"status='paid'",
     a+"yookassa_payment_id IS NOT NULL",
     "COALESCE("+a+"is_partner_self_order,0)=0",
     "COALESCE("+a+"refund_status,'')!='refunded'",
-    a+"total>COALESCE("+a+"refunded_amount,0)",
   ].join(' AND ');
 }
+function validSales(alias=''){
+  const a=alias?alias+'.':'';
+  return validReceipt(alias)+" AND "+a+"total>COALESCE("+a+"refunded_amount,0)";
+}
+// A small partial index of real paid customer receipts, maintained by SQLite
+// on actual mutations, not by scheduled jobs or denormalized counters.
+const RECORD_AMOUNT_INDEX='idx_orders_club_record_amount';
+function previousReceiptSql(deferred=false){
+  return 'SELECT total AS previous_max FROM orders INDEXED BY '+RECORD_AMOUNT_INDEX+
+    ' WHERE '+validReceipt()+' AND id<>?'+
+    (deferred?' AND NOT EXISTS (SELECT 1 FROM partner_club_sale_jobs j WHERE j.order_id=orders.id)':'')+
+    ' ORDER BY total DESC LIMIT 1';
+}
+const MAX_CHECK_SQL='SELECT total AS amount FROM orders INDEXED BY '+RECORD_AMOUNT_INDEX+
+  ' WHERE '+validSales()+' ORDER BY total DESC LIMIT 1';
 function message(day,count,previous,leader){
   const date=day.split('-').reverse().join('.');
   const point=String(leader?.point_name||'').replace(/[<>\u0000-\u001f]/g,'').trim().slice(0,90);
@@ -50,6 +66,7 @@ function BooleanOrBlank(line){return line!==null&&line!==undefined;}
 function createDailySalesRecords(db){
   db.exec("CREATE TABLE IF NOT EXISTS partner_club_daily_record_checks("+
     "local_day TEXT PRIMARY KEY, checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+  db.exec('CREATE INDEX IF NOT EXISTS '+RECORD_AMOUNT_INDEX+' ON orders(total DESC) WHERE '+validReceipt());
   const countDay=db.prepare(
     'SELECT COUNT(*) AS sales FROM orders WHERE '+validSales()+
     ' AND created_at>=? AND created_at<?');
@@ -68,7 +85,15 @@ function createDailySalesRecords(db){
     'FROM orders o JOIN points p ON p.id=o.point_id WHERE '+validSales('o')+
     ' AND o.created_at<? GROUP BY o.point_id,day '+
     'ORDER BY sales DESC,day ASC,o.point_id LIMIT 1');
-  const maxCheck=db.prepare('SELECT MAX(total) AS amount FROM orders WHERE '+validSales());
+  const maxCheck=db.prepare(MAX_CHECK_SQL);
+  // One historical grouping instead of two. Count rows before the candidate
+  // day using the exact same created_at boundary as highestBefore; NULLIF
+  // preserves the "no previous completed day" condition.
+  const validationMaxima=db.prepare(
+    "WITH days AS (SELECT date(created_at,'+7 hours') AS day,COUNT(*) AS sales,"+
+    "COUNT(CASE WHEN created_at<? THEN 1 END) AS earlier_sales FROM orders WHERE "+
+    validSales()+" AND created_at<? GROUP BY day) "+
+    "SELECT MAX(NULLIF(earlier_sales,0)) AS previous_sales,MAX(sales) AS highest_sales FROM days");
   const seen=db.prepare('SELECT 1 FROM partner_club_daily_record_checks WHERE local_day=?');
   const mark=db.prepare('INSERT OR IGNORE INTO partner_club_daily_record_checks(local_day) VALUES(?)');
   const total=(from,to)=>Number(countDay.get(from,to).sales||0);
@@ -80,7 +105,7 @@ function createDailySalesRecords(db){
     return {
       timezone:'Asia/Krasnoyarsk',
       definition:'Оплаченные заказы по дате создания; без тестовых, самозаказов и полных возвратов',
-      max_check:check.amount==null?null:Number(check.amount),
+      max_check:check?.amount==null?null:Number(check.amount),
       max_daily_sales:best?{day:best.day,sales:Number(best.sales)}:null,
       max_point_daily_sales:point?{
         day:point.day,sales:Number(point.sales),point_id:point.point_id,
@@ -100,11 +125,15 @@ function createDailySalesRecords(db){
     let queued=false;
     if(activeSince<=b.yesterdayStart){
       const count=total(b.yesterdayStart,b.todayStart);
-      const before=highestBefore.get(b.yesterdayStart);
-      if(before&&count>Number(before.sales)){
-        const top=topPoint.get(b.yesterdayStart,b.todayStart);
-        queued=queue('record-day:'+b.yesterday+':'+count,'record_day',
-          message(b.yesterday,count,Number(before.sales),top));
+      // A record must strictly beat an existing day with at least one sale.
+      // Empty and one-sale days cannot qualify, so skip the history scan.
+      if(count>1){
+        const before=highestBefore.get(b.yesterdayStart);
+        if(before&&count>Number(before.sales)){
+          const top=topPoint.get(b.yesterdayStart,b.todayStart);
+          queued=queue('record-day:'+b.yesterday+':'+count,'record_day',
+            message(b.yesterday,count,Number(before.sales),top));
+        }
       }
     }
     mark.run(b.yesterday);
@@ -117,11 +146,13 @@ function createDailySalesRecords(db){
     if(!Number.isFinite(start)||toSql(start+DAY_MS)>toSql(now.getTime()))return false;
     const begin=toSql(start),end=toSql(start+DAY_MS);
     const current=total(begin,end);
-    const previous=highestBefore.get(begin);
-    const highestNow=highestBefore.get(bounds(now).todayStart);
-    return current===Number(m[2])&&previous&&current>Number(previous.sales)&&
-      Number(highestNow?.sales||0)<=current;
+    // Refunds, deletes and recovered payments can change the candidate day.
+    // Avoid even one historical grouping if its count is already obsolete.
+    if(current!==Number(m[2])||current<=1)return false;
+    const history=validationMaxima.get(begin,bounds(now).todayStart);
+    return history?.previous_sales!=null&&current>Number(history.previous_sales)&&
+      Number(history.highest_sales||0)<=current;
   }
   return {metrics,checkYesterday,validate};
 }
-module.exports={createDailySalesRecords,bounds,validSales,message};
+module.exports={createDailySalesRecords,bounds,validSales,message,previousReceiptSql,MAX_CHECK_SQL,RECORD_AMOUNT_INDEX};
