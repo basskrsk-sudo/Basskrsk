@@ -222,11 +222,12 @@ async function runPaidOrderSideEffects(order, items) {
   }
   // Служебный чат, email и три персональных Telegram-уведомления независимы:
   // сбой одного канала не отменяет оплаченную продажу и не блокирует другие.
+  const serviceMessage=buildOrderMessage(order,items);
   const notificationResults = await Promise.allSettled([
-    sendTelegram(buildOrderMessage(order, items)),
+    sendTelegram(serviceMessage),
     sendEmail({
       subject: 'Новый заказ ' + order.order_code,
-      text: buildOrderMessage(order, items).replace(/<\/?b>/g, ''),
+      text: serviceMessage.replace(/<\/?b>/g, ''),
     }),
     sendPaidOrderNotifications(order, items),
     sendSuperadminSaleProfit(db, order),

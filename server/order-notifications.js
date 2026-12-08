@@ -136,11 +136,15 @@ function findCustomer(phone) {
 }
 
 function findPartner(order) {
+  // Only the fields used for routing and the message; ambiguity needs at
+  // most two rows, never every groomer or their private account details.
   if (order.partner_id) {
-    return db.prepare('SELECT * FROM partners WHERE id = ? AND active = 1').get(order.partner_id) || null;
+    return db.prepare('SELECT id,full_name,point_name,telegram_chat_id FROM partners WHERE id=? AND active=1')
+      .get(order.partner_id) || null;
   }
   if (!order.point_id) return null;
-  const partners = db.prepare('SELECT * FROM partners WHERE point_id = ? AND active = 1').all(order.point_id);
+  const partners = db.prepare('SELECT id,full_name,point_name,telegram_chat_id FROM partners WHERE point_id=? AND active=1 LIMIT 2')
+    .all(order.point_id);
   return partners.length === 1 ? partners[0] : null;
 }
 
@@ -182,28 +186,29 @@ function buildMinimalSaleNotice(order, items, kind) {
   ].join('\n');
 }
 
+// Optional owner/admin/founder sales are OFF by default. Join only explicit
+// opt-ins to active accounts; one SQL read replaces three account lists plus
+// a separate preference lookup per account. No cross-order recipient cache.
+// Preserve role priority and same-chat deduplication in the delivery layer.
+const OPTED_IN_SALE_SUBSCRIBERS_SQL =
+  "SELECT 'owner' AS role,o.id,o.telegram_chat_id,1 AS priority "+
+  "FROM salon_owners o JOIN notification_preferences n "+
+  "ON n.recipient_role='owner' AND n.recipient_id=o.id AND n.notification_key='sales' AND n.enabled=1 "+
+  "WHERE o.point_id=? AND o.active=1 AND o.telegram_chat_id IS NOT NULL "+
+  "UNION ALL SELECT 'admin',a.id,a.telegram_chat_id,2 "+
+  "FROM admins a JOIN notification_preferences n "+
+  "ON n.recipient_role='admin' AND n.recipient_id=a.id AND n.notification_key='sales' AND n.enabled=1 "+
+  "WHERE a.active=1 AND a.telegram_chat_id IS NOT NULL AND COALESCE(a.role,'')<>'super' "+
+  "UNION ALL SELECT 'founder',f.id,f.telegram_chat_id,3 "+
+  "FROM business_founders f JOIN notification_preferences n "+
+  "ON n.recipient_role='founder' AND n.recipient_id=f.id AND n.notification_key='sales' AND n.enabled=1 "+
+  "WHERE f.active=1 AND f.telegram_chat_id IS NOT NULL "+
+  "ORDER BY priority,id";
+
 function optedInSaleSubscribers(order) {
   if (!order.point_id) return [];
-  const result = [];
-  // Owners are scoped ONLY to their assigned salon. New owner messages are
-  // off by default until their own account explicitly enables the toggle.
-  const owners = db.prepare('SELECT id, telegram_chat_id FROM salon_owners WHERE point_id=? AND active=1 AND telegram_chat_id IS NOT NULL').all(order.point_id);
-  for (const account of owners) {
-    if (preference('owner',account.id,'sales')) result.push({role:'owner',account});
-  }
-  for (const role of ['admin','founder']) {
-    const table = role === 'admin' ? 'admins' : 'business_founders';
-    const accounts = db.prepare('SELECT id,telegram_chat_id'+
-      (role==='admin'?',role':'')+' FROM '+table+
-      ' WHERE active=1 AND telegram_chat_id IS NOT NULL').all();
-    for (const account of accounts) {
-      // A superadmin receives the private detailed profit notification.
-      // Do not send the generic subscriber notice to the same account.
-      if(role==='admin'&&account.role==='super')continue;
-      if(preference(role,account.id,'sales')) result.push({role,account});
-    }
-  }
-  return result;
+  return db.prepare(OPTED_IN_SALE_SUBSCRIBERS_SQL).all(order.point_id)
+    .map(({role,id,telegram_chat_id})=>({role,account:{id,telegram_chat_id}}));
 }
 
 async function sendPaidOrderNotifications(order, items) {

@@ -293,3 +293,68 @@ test('admin alone may disable bot-connection alerts, independently from sales',(
   assert.equal(invoke('PUT',partner,{settings:{bot_connections:true}}).status,400);
   assert.equal(invoke('PUT',admin,{settings:{bot_connections:true}}).status,200);
 });
+
+
+test('one fresh subscription query covers optional recipients, scopes owners and skips disabled/inactive accounts',async()=>{
+  const telegram=require('./telegram'),originalSend=telegram.sendToChat;
+  const originalPrepare=db.prepare;
+  const modulePath=require.resolve('./order-notifications');
+  const previousServiceChat=process.env.TG_CHAT_ID;
+  const deliveries=[];
+  let subscriptionQueries=0;
+  telegram.sendToChat=async(chat,body)=>{deliveries.push({chat:String(chat),body});return {ok:true};};
+  const point='batched-notify-salon';
+  db.prepare("INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)").run(point,'Точка пакетной проверки','','🐾');
+  const addOwner=db.prepare('INSERT INTO salon_owners(login,password_hash,full_name,phone,point_id,telegram_chat_id,active) VALUES(?,?,?,?,?,?,?)');
+  const own=Number(addOwner.run('owner-batch-on','hash','Владелец','79135550201',point,'22001',1).lastInsertRowid);
+  const disabled=Number(addOwner.run('owner-batch-off','hash','Другой','79135550202',point,'22002',1).lastInsertRowid);
+  const inactive=Number(addOwner.run('owner-batch-inactive','hash','Неактивный','79135550203',point,'22003',0).lastInsertRowid);
+  const admin=Number(db.prepare("INSERT INTO admins(login,password_hash,full_name,telegram_chat_id,role,active) VALUES(?,?,?,?,?,1)")
+    .run('admin-batch','hash','Администратор','22004','admin').lastInsertRowid);
+  const serviceAdmin=Number(db.prepare("INSERT INTO admins(login,password_hash,full_name,telegram_chat_id,role,active) VALUES(?,?,?,?,?,1)")
+    .run('admin-batch-service','hash','Служебный','22005','admin').lastInsertRowid);
+  try{
+    savePreferences('owner',own,{sales:true});
+    savePreferences('owner',disabled,{sales:false});
+    // Seed a formerly active account's persisted opt-in.
+    db.prepare("INSERT INTO notification_preferences(recipient_role,recipient_id,notification_key,enabled) VALUES('owner',?,'sales',1)").run(inactive);
+    savePreferences('owner',o,{sales:true});
+    savePreferences('admin',a,{sales:true});
+    savePreferences('admin',admin,{sales:true});
+    savePreferences('admin',serviceAdmin,{sales:true});
+    savePreferences('founder',f,{sales:true});
+    process.env.TG_CHAT_ID='22005';
+    delete require.cache[modulePath];
+    const {sendPaidOrderNotifications}=require('./order-notifications');
+    db.prepare=function(sql,...args){
+      if(String(sql).includes('notification_preferences'))subscriptionQueries++;
+      return originalPrepare.call(this,sql,...args);
+    };
+    const order={customer_phone:'79135550001',point_id:point,partner_id:null,
+      pickup_point:'Точка',order_code:'QR-BATCH-NOTIFY',total:250,commission_rate:0};
+    const items=[{name:'Лёгкое',weight:'50 г',qty:1,price:250}];
+    const first=await sendPaidOrderNotifications(order,items);
+    assert.deepEqual(first.attempted,['customer','owner','admin','founder']);
+    assert.deepEqual(deliveries.map(x=>x.chat),['11001','22001','22004','11005']);
+    assert.equal(subscriptionQueries,1,'one optional recipient query, independent of recipient count');
+    for(const row of deliveries.slice(1))assert.doesNotMatch(row.body,/79135550001/);
+    db.prepare=originalPrepare;
+    savePreferences('owner',own,{sales:false});
+    savePreferences('owner',disabled,{sales:true});
+    savePreferences('admin',admin,{sales:false});
+    deliveries.length=0;
+    await sendPaidOrderNotifications(order,items);
+    assert.deepEqual(deliveries.map(x=>x.chat),['11001','22002','11005'],
+      'current preferences are read afresh, not cached');
+    deliveries.length=0;
+    await sendPaidOrderNotifications({...order,point_id:null},items);
+    assert.deepEqual(deliveries.map(x=>x.chat),['11001'],
+      'preserve no optional subscriber notices without a point');
+  }finally{
+    db.prepare=originalPrepare;
+    telegram.sendToChat=originalSend;
+    if(previousServiceChat===undefined)delete process.env.TG_CHAT_ID;
+    else process.env.TG_CHAT_ID=previousServiceChat;
+    delete require.cache[modulePath];
+  }
+});
