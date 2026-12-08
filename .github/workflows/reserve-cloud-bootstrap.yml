@@ -1,5 +1,7 @@
 name: Yandex Cloud — reserve checkout setup
 on:
+  schedule:
+    - cron: '17 */6 * * *'
   workflow_dispatch:
     inputs:
       folder_id:
@@ -30,13 +32,14 @@ on:
           - deploy-qr-redirect
           - deploy-health-observer
           - pin-qr-rollback
+          - refresh-catalog
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
   cancel-in-progress: false
 jobs:
   bootstrap:
-    if: github.ref == 'refs/heads/main' && github.repository == 'basskrsk-sudo/Basskrsk'
+    if: github.ref == 'refs/heads/main' && github.repository == 'basskrsk-sudo/Basskrsk' && (github.event_name != 'schedule' || vars.RESERVE_CATALOG_SYNC_ENABLED == '1')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -126,11 +129,18 @@ jobs:
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           # Cloud Functions installs dependencies from package.json and package-lock.json.
           zip -q "$RUNNER_TEMP/reserve-probe.zip" index.js reserve-ydb-store.cjs package.json package-lock.json
-      - name: OIDC authentication and first private disabled function version
+      - name: Collect and validate live reserve catalog (never a synthetic fallback)
+        if: github.event_name == 'schedule' || inputs.mode == 'refresh-catalog'
+        run: |
+          set -euo pipefail
+          umask 077
+          node scripts/build-emergency-payment.cjs --snapshot > "$RUNNER_TEMP/refresh-catalog.json"
+          node scripts/build-emergency-payment.cjs --validate-snapshot "$RUNNER_TEMP/refresh-catalog.json"
+      - name: OIDC authentication and approved reserve operation
         env:
-          YC_FOLDER_ID: ${{ inputs.folder_id }}
-          YC_SERVICE_ACCOUNT_ID: ${{ inputs.service_account_id }}
-          SETUP_MODE: ${{ inputs.mode }}
+          YC_FOLDER_ID: ${{ inputs.folder_id || 'b1ga2ubagm7oghmjb5i1' }}
+          YC_SERVICE_ACCOUNT_ID: ${{ inputs.service_account_id || 'aje0incu0mskuknm4jf0' }}
+          SETUP_MODE: ${{ github.event_name == 'schedule' && 'refresh-catalog' || inputs.mode }}
         run: |
           python3 - <<'PY'
           import os, re, json, base64, urllib.request, urllib.parse, urllib.error, time
@@ -159,7 +169,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-reconcile","deploy-qr-redirect","deploy-health-observer","pin-qr-rollback") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-reconcile","deploy-qr-redirect","deploy-health-observer","pin-qr-rollback","refresh-catalog") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -187,6 +197,12 @@ jobs:
           },form=True,label="Yandex OIDC exchange")["access_token"]
           print("::add-mask::"+iam,flush=True)
           print("OIDC authentication successful")
+          if mode=="refresh-catalog":
+              import sys
+              sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
+              from reserve_catalog_sync import publish_catalog
+              publish_catalog(iam,folder,Path(os.environ["RUNNER_TEMP"])/"refresh-catalog.json")
+              raise SystemExit(0)
           if mode=="verify-ydb":
               endpoint="https://ydb.api.cloud.yandex.net/ydb/v1/databases"
               result=request(endpoint+"?"+urllib.parse.urlencode({"folderId":folder,"pageSize":"100"}),iam,label="YDB database list")

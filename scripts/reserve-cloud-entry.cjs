@@ -287,7 +287,7 @@ exports.notificationCheck=notificationCheck;
 exports.testPurchase=testPurchase;
 exports.journalAudit=journalAudit;
 exports.reconcileReserve=reconcileReserve;
-exports.handler=event=>{
+exports.handler=(event,context)=>{
  if(process.env.RESERVE_STAGE_ONLY==='1'||process.env.RESERVE_YOOKASSA_CHECK==='1'||process.env.RESERVE_TEST_PURCHASE==='1'||process.env.RESERVE_NOTIFY_CHECK==='1'||process.env.RESERVE_JOURNAL_AUDIT==='1'||process.env.RESERVE_RECONCILE_ONLY==='1')return stagingHandler(event);
- return checkoutHandler(event);
+ return checkoutHandler(event,context);
 };

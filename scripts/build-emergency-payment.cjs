@@ -196,7 +196,70 @@ function verify(c,token,kind,maxAge){
   if(obj.kind!==kind||!Number.isSafeInteger(obj.iat)||Date.now()-obj.iat>maxAge||obj.iat>Date.now()+60000||!/^[a-f0-9]{32}$/.test(obj.nonce||""))fail("Сессия истекла. Если оплата начата, не платите повторно; обратитесь к сотруднику.");
   return obj;
 }
-function catalogVersion(cat){return crypto.createHash("sha256").update(JSON.stringify(cat)).digest("hex").slice(0,24);}
+// Remote catalog heartbeat renews freshness, not the signed content version.
+const CATALOG_BUCKET="hvostmarket-reserve-catalog-b1ga2ubagm7oghmjb5i1";
+const CATALOG_MAX_BYTES=2*1024*1024;
+function catalogVersion(cat){
+  const value=process.env.RESERVE_CATALOG_BUCKET===CATALOG_BUCKET?{points:cat.points,variants:cat.variants}:cat;
+  return crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0,24);
+}
+function validateRemoteCatalog(cat,now=Date.now()){
+  const invalid=()=>fail("Некорректный резервный каталог.");
+  const text=(v,max)=>typeof v==="string"&&v.trim().length>0&&v.length<=max;
+  const id=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
+  const slug=v=>text(v,128)&&v!=="."&&v!==".."&&!/[\s/\\?#%\u0000-\u001f\u007f]/u.test(v);
+  const only=(o,keys)=>o&&typeof o==="object"&&!Array.isArray(o)&&Object.keys(o).every(k=>keys.includes(k));
+  if(!only(cat,["createdAt","points","variants"])||typeof cat.createdAt!=="string")invalid();
+  const age=now-Date.parse(cat.createdAt);
+  if(!Number.isFinite(age)||age< -60000||age>14*86400000||!Array.isArray(cat.points)||!cat.points.length||cat.points.length>10000||!Array.isArray(cat.variants)||!cat.variants.length||cat.variants.length>1000)invalid();
+  const pointIds=new Set(),variantIds=new Set(),aliases=new Map();
+  for(const p of cat.points){
+    if(!only(p,["id","name","address","partners","defaultPartner","defaultSource"])||!id(p.id)||pointIds.has(p.id)||!text(p.name,128)||typeof p.address!=="string"||p.address.length>200||!Array.isArray(p.partners)||p.partners.length>1000)invalid();
+    pointIds.add(p.id);
+    const partners=new Set();
+    for(const a of p.partners){
+      if(!only(a,["id","name"])||typeof a.id!=="string"||!/^\d{1,20}$/.test(a.id)||partners.has(a.id)||!text(a.name,128))invalid();
+      partners.add(a.id);
+    }
+    if(p.defaultPartner===null){
+      if(p.defaultSource!==null)invalid();
+    }else if(!partners.has(p.defaultPartner)||!["auto_single","auto_owner_link","auto_owner_phone"].includes(p.defaultSource))invalid();
+  }
+  for(const v of cat.variants){
+    if(!only(v,["id","productId","slug","name","price"])||!id(v.id)||variantIds.has(v.id)||!id(v.productId)||!slug(v.slug)||!text(v.name,128)||!Number.isSafeInteger(v.price)||v.price<100||v.price>2000000)invalid();
+    variantIds.add(v.id);
+    for(const alias of [v.productId,v.slug]){
+      if(aliases.has(alias)&&aliases.get(alias)!==v.productId)invalid();
+      aliases.set(alias,v.productId);
+    }
+  }
+  return cat;
+}
+let remoteCache=null;
+async function resolveCatalog(context,force=false){
+  if(!process.env.RESERVE_CATALOG_BUCKET)return currentCatalog();
+  const unavailable=()=>Object.assign(new Error("Резервный каталог временно недоступен. Обратитесь к сотруднику."),{code:"RESERVE_CATALOG_UNAVAILABLE"});
+  try{
+    if(process.env.RESERVE_CATALOG_BUCKET!==CATALOG_BUCKET)throw unavailable();
+    const token=context?.token?.access_token;
+    if(typeof token!=="string"||!token||/[\r\n]/.test(token))throw unavailable();
+    if(!force&&remoteCache&&Date.now()-remoteCache.loadedAt<30000)return validateRemoteCatalog(remoteCache.cat);
+    const response=await fetch("https://storage.yandexcloud.net/"+CATALOG_BUCKET+"/catalog.json",{
+      headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(3000)
+    });
+    if(!response.ok||Number(response.headers.get("content-length")||0)>CATALOG_MAX_BYTES||!response.body)throw unavailable();
+    let size=0;const chunks=[];
+    for await(const chunk of response.body){
+      size+=chunk.byteLength;
+      if(size>CATALOG_MAX_BYTES)throw unavailable();
+      chunks.push(Buffer.from(chunk));
+    }
+    const cat=validateRemoteCatalog(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    if(remoteCache&&Date.parse(cat.createdAt)<Date.parse(remoteCache.cat.createdAt))throw unavailable();
+    remoteCache={cat,loadedAt:Date.now()};
+    return cat;
+  }catch{throw unavailable();}
+}
 function currentCatalog(){
   const cat=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"catalog.json"),"utf8"));
   const age=Date.now()-Date.parse(cat.createdAt);
@@ -262,9 +325,10 @@ function checkPage(title,msg,code,url){
 }
 // Inject the durable flow at deployment; never use an in-memory production journal.
 function createHandler(flowFactory){
-  return event=>handler(event,flowFactory);
+  return (event,context)=>handle(event,flowFactory,context);
 }
-async function handler(event,flowFactory){
+function handler(event,context){return handle(event,null,context);}
+async function handle(event,flowFactory,context){
   let flow;
   async function observe(method,...args){
     try{if(flow)await flow[method](...args);}catch{console.warn("reserve_event_failed");}
@@ -306,7 +370,7 @@ async function handler(event,flowFactory){
   if(!c.enabled)return respond(503,html("Резервная оплата выключена","<p>Обратитесь к сотруднику салона.</p>"));
   if(method==="GET"){
     try{
-      const cat=currentCatalog();
+      const cat=await resolveCatalog(context);
       const parts=path.split("/").filter(Boolean).map(decodeURIComponent);
       let point="",product="";
       if(parts.length===2&&parts[0]==="point")point=parts[1];
@@ -328,13 +392,13 @@ async function handler(event,flowFactory){
     for(const k of params.keys())if(!allowed.has(k))fail("Некорректные данные.");
     for(const k of ["a","point","amount","email","advisor"])if(params.getAll(k).length!==1)fail("Некорректные данные.");
     a=verify(c,params.get("a"),"attempt",20*60000);
-    const cat=currentCatalog();
+    const cat=await resolveCatalog(context,true);
     if(a.version!==catalogVersion(cat))fail("Каталог изменился. Если платёж начат, обратитесь к сотруднику.");
     const ids=params.getAll("item"),qty=params.getAll("qty");
     if(ids.length!==qty.length||ids.length>5)fail("Некорректный список.");
     cart=priceCart(cat,params.get("point"),ids.map((id,i)=>({id,qty:qty[i]})).filter(v=>v.id),params.get("amount"),params.get("email").trim(),params.get("advisor"));
     payload=paymentPayload(cart,codeFor(a.nonce),c.origin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
-  }catch(e){return respond(400,html("Проверьте данные",'<p>'+esc(e.message)+'</p><p>Если ранее нажимали оплату, уточните её статус у сотрудника. Не платите повторно.</p>'));}
+  }catch(e){return respond(e.code==="RESERVE_CATALOG_UNAVAILABLE"?503:400,html("Проверьте данные",'<p>'+esc(e.message)+'</p><p>Если ранее нажимали оплату, уточните её статус у сотрудника. Не платите повторно.</p>'));}
   const code=codeFor(a.nonce);
   await observe("attempt",code,notificationOrder(cart,code));
   try{
@@ -402,10 +466,16 @@ async function cli(){
     const variant=out.variants[0];
     for(const point of out.points){const preview=await get("/api/qr-preview/"+encodeURIComponent(point.id)+"/"+encodeURIComponent(variant.slug));attachAdvisors(point,preview);}
     out.createdAt=new Date().toISOString();
+    validateRemoteCatalog(out);
+  }else if(process.argv[2]==="--validate-snapshot"){
+    const raw=fs.readFileSync(process.argv[3]);
+    if(raw.length>CATALOG_MAX_BYTES)fail("Snapshot too large");
+    const cat=validateRemoteCatalog(JSON.parse(raw.toString("utf8")));
+    console.log("Validated live snapshot: "+cat.points.length+" points, "+cat.variants.length+" variants");return;
   }else if(process.argv[2]==="--gateway")out=gateway(process.argv[3],process.argv[4]);
   else if(process.argv[2]==="--export")out=await exportPayments(config(),process.argv[3],process.argv[4]);
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,createHandler,currentCatalog,catalogVersion,confirmationUrl,paymentCredentials,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
+module.exports={handler,createHandler,currentCatalog,catalogVersion,validateRemoteCatalog,resolveCatalog,CATALOG_BUCKET,confirmationUrl,paymentCredentials,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});
