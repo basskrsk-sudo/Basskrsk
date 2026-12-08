@@ -7,6 +7,8 @@ on:
       - 'scripts/reserve-*.cjs'
       - 'scripts/reserve_pin_rollback.py'
       - 'scripts/test_reserve_pin_rollback.py'
+      - 'scripts/reserve_catalog_sync.py'
+      - 'scripts/test_reserve_catalog_sync.py'
       - 'scripts/build-emergency-payment.cjs'
       - '.github/workflows/reserve-checkout-tests.yml'
       - '.github/workflows/reserve-cloud-bootstrap.yml'
@@ -28,7 +30,7 @@ jobs:
           python3 -c 'import pathlib,textwrap; s=pathlib.Path(".github/workflows/reserve-cloud-bootstrap.yml").read_text(); compile(textwrap.dedent(s.split("python3 - <<\x27PY\x27\n",1)[1].split("\n          PY",1)[0]),"reserve-cloud-bootstrap.py","exec")'
           node scripts/build-emergency-payment.cjs --self-test
           node --test scripts/reserve-*.test.cjs
-          python3 -m unittest discover -s scripts -p 'test_reserve_pin_rollback.py'
+          python3 -m unittest discover -s scripts -p 'test_reserve_*.py'
       - name: Assemble staging source bundle
         run: |
           set -euo pipefail
