@@ -14,7 +14,7 @@ const {seedMeetingTasks}=require('./task-seed');
 const {signToken}=require('./auth');
 const {
  PEOPLE,ensureTaskAccountBindings,taskMemberFromAccount,taskDashboard,
- changeOwnTask,registerMiniAppTaskRoutes,
+ changeOwnTask,registerMiniAppTaskRoutes,todayKrasnoyarsk,
 }=require('./routes-miniapp-tasks');
 seedMeetingTasks();
 const founderRows=db.prepare('SELECT id,full_name FROM business_founders').all();
@@ -127,11 +127,28 @@ test('owner of task can move to work, add report, and set due date',()=>{
  assert.equal(note.status,200);
  assert.match(db.prepare('SELECT new_value FROM meeting_task_history WHERE task_id=? ORDER BY id DESC LIMIT 1')
    .get(taskFor.angelina).new_value,/Ожидаем фото/);
+ // Use a future date relative to Krasnoyarsk's business date, not the
+ // runner's UTC date or an expiring calendar fixture. Leave a margin across
+ // local midnight while the test executes.
+ const nextDue=new Date(todayKrasnoyarsk()+'T00:00:00Z');
+ nextDue.setUTCDate(nextDue.getUTCDate()+7);
+ const nextDueKey=nextDue.toISOString().slice(0,10);
  const due=call('POST','/api/miniapp/tasks/:id','manager',managerId,{
-   due_date:'2026-12-08',expected_status:'in_progress',expected_due:'2026-11-14',
+   due_date:nextDueKey,expected_status:'in_progress',expected_due:'2026-11-14',
  },{id:taskFor.angelina});
  assert.equal(due.status,200);
- assert.equal(db.prepare('SELECT due_date FROM meeting_tasks WHERE id=?').get(taskFor.angelina).due_date,'2026-12-08');
+ assert.equal(db.prepare('SELECT due_date FROM meeting_tasks WHERE id=?').get(taskFor.angelina).due_date,nextDueKey);
+
+ // A date before today's Krasnoyarsk business day remains forbidden.
+ const pastDue=new Date(todayKrasnoyarsk()+'T00:00:00Z');
+ pastDue.setUTCDate(pastDue.getUTCDate()-1);
+ const rejected=call('POST','/api/miniapp/tasks/:id','manager',managerId,{
+   due_date:pastDue.toISOString().slice(0,10),
+   expected_status:'in_progress',expected_due:nextDueKey,
+ },{id:taskFor.angelina});
+ assert.equal(rejected.status,400);
+ assert.match(rejected.body.error,/Укажите дату от сегодня/);
+ assert.equal(db.prepare('SELECT due_date FROM meeting_tasks WHERE id=?').get(taskFor.angelina).due_date,nextDueKey);
 });
 
 test('founders cannot change tasks of teammates; manager cannot see or modify founder tasks',()=>{
