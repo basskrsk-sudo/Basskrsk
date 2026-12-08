@@ -134,9 +134,9 @@ test('Telegram notifier is optional and never sends on missing secrets',async()=
   const sent=await telegram('test',{fetchImpl:async()=>{throw Error('unreachable')}});
   assert.deepEqual(sent,{sent:false,configured:false,code:'missing_both_secrets'});
 });
-test('GitHub workflow schedules deeper checks every thirty minutes and limits permissions',()=>{
+test('GitHub workflow schedules deeper checks hourly and limits permissions',()=>{
   const text=fs.readFileSync(path.join(__dirname,'../.github/workflows/site-uptime.yml'),'utf8');
-  assert.match(text,/cron: '\*\/30 \* \* \* \*'/);
+  assert.match(text,/cron: '17 \* \* \* \*'/);
   assert.match(text,/issues: write/);
   assert.match(text,/cancel-in-progress: false/);
   assert.match(text,/HM_MONITOR_TELEGRAM_TOKEN/);
@@ -263,4 +263,58 @@ test('failed external delivery records a safe actionable reason and preserves th
   assert.equal(gh.issues[0].state,'open');
   assert.match(gh.issues[0].body,/hm-telegram-alert:pending/);
   assert.match(warnings.join(' '),/missing_chat_id/);
+});
+
+
+test('healthy routine monitoring reads all six endpoints exactly once and never waits or notifies',async()=>{
+  const gh=issuesApi(),hits=new Map(),waits=[];
+  const result=await run({
+    api:gh.api,
+    fetchImpl:async(url,options)=>{
+      const route=new URL(url).pathname;
+      hits.set(route,(hits.get(route)||0)+1);
+      return fakeFetch({})(url,options);
+    },
+    notify:async()=>assert.fail('healthy routine must not send an alert'),
+    wait:async ms=>waits.push(ms),logger:log,
+  });
+  assert.equal(result.status,'healthy');
+  assert.equal(hits.size,6);
+  assert.ok([...hits.values()].every(count=>count===1));
+  assert.deepEqual(waits,[]);
+  assert.equal(gh.actions.length,1);
+  assert.equal(gh.actions[0].method,'GET');
+});
+test('failed first sweep still checks all six endpoints three times; recovery retains three successful sweeps',async()=>{
+  const gh=issuesApi(),hits=new Map(),waits=[],messages=[];
+  const state={statuses:{'/api/checkout-health':503}};
+  const opts={api:gh.api,fetchImpl:async(url,options)=>{
+    const route=new URL(url).pathname;
+    hits.set(route,(hits.get(route)||0)+1);
+    return fakeFetch(state)(url,options);
+  },notify:async text=>{messages.push(text);return {sent:true};},
+    wait:async ms=>waits.push(ms),logger:log};
+  assert.equal((await run(opts)).status,'down');
+  assert.equal(hits.size,6);
+  assert.ok([...hits.values()].every(count=>count===3));
+  assert.deepEqual(waits,[7000,7000]);
+  assert.equal(messages.length,1);
+  hits.clear();waits.length=0;state.statuses={};
+  assert.equal((await run(opts)).status,'recovered');
+  assert.equal(hits.size,6);
+  assert.ok([...hits.values()].every(count=>count===3));
+  assert.deepEqual(waits,[7000,7000]);
+  assert.equal(messages.length,2);
+  assert.equal(gh.issues[0].state,'closed');
+});
+test('unavailable incident ledger cannot be mistaken for a healthy routine sweep',async()=>{
+  let requests=0;
+  await assert.rejects(run({
+    api:async()=>{throw Error('incident ledger unavailable');},
+    fetchImpl:async(url,opts)=>{requests++;return fakeFetch({})(url,opts);},
+    notify:async()=>assert.fail('must not send a speculative alert'),
+    wait:async()=>assert.fail('ledger error must propagate'),
+    logger:log,
+  }),/incident ledger unavailable/);
+  assert.equal(requests,6);
 });
