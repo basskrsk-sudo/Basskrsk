@@ -9,6 +9,8 @@ const path=require('node:path');
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'hvost-tier-approval-'));
 process.env.DATA_DIR=tmp;
 process.env.TOKEN_SECRET='test-tier-approval-secret';
+// Existing business-rule tests explicitly opt into the paused feature.
+process.env.PARTNER_AUTO_TIER_REVIEW='1';
 delete process.env.TG_TOKEN;
 const db=require('./db');
 const tiers=require('./partner-tiers');
@@ -303,6 +305,57 @@ test('a new downgrade request wakes notification only after the SQLite commit',(
   assert.match(bot,/tierApprovals\.startTierApprovalNotifications\(\)/);
   assert.match(bot,/tierApprovals\.stopTierApprovalNotifications\(\)/);
   assert.doesNotMatch(source,/setInterval\(/,'worker must not poll idle DB on a fixed interval');
+});
+
+test('automatic tier reviews are off by default, even with the legacy daily flag',async()=>{
+  const {automaticTierReviewEnabled,dailyTierReviewEnabled}=require('./partner-tier-policy');
+  assert.equal(automaticTierReviewEnabled({}),false);
+  assert.equal(automaticTierReviewEnabled({PARTNER_AUTO_TIER_REVIEW:'0'}),false);
+  assert.equal(automaticTierReviewEnabled({PARTNER_AUTO_TIER_REVIEW:'true'}),false);
+  assert.equal(dailyTierReviewEnabled({PARTNER_DAILY_TIER_REVIEW:'1'}),false);
+  assert.equal(automaticTierReviewEnabled({PARTNER_AUTO_TIER_REVIEW:'1'}),true);
+  assert.equal(dailyTierReviewEnabled({PARTNER_AUTO_TIER_REVIEW:'1'}),false);
+  assert.equal(dailyTierReviewEnabled({PARTNER_AUTO_TIER_REVIEW:'1',PARTNER_DAILY_TIER_REVIEW:'1'}),true);
+
+  const id=groomer(0.15,null);
+  // A qualifying partner still earns the higher tier when checks are
+  // re-enabled, but no automatic change may occur during the pause.
+  for(let i=0;i<7;i++){
+    const invited=groomer(0.15);
+    db.prepare('UPDATE partners SET referred_by_partner_id=? WHERE id=?').run(id,invited);
+  }
+  const oldEnv=process.env.PARTNER_AUTO_TIER_REVIEW;
+  const oldDaily=process.env.PARTNER_DAILY_TIER_REVIEW;
+  const prepare=db.prepare,exec=db.exec;
+  delete process.env.PARTNER_AUTO_TIER_REVIEW;
+  process.env.PARTNER_DAILY_TIER_REVIEW='1';
+  try{
+    db.prepare=()=>assert.fail('paused automatic review must not prepare SQL');
+    db.exec=()=>assert.fail('paused automatic review must not start a transaction');
+    assert.equal(await tiers.checkAndUpgradePartnerTier(id),null);
+    await tiers.checkAllPartnerTiers();
+    approvals.startTierApprovalNotifications();
+    approvals.wakeTierApprovalNotifications();
+    await new Promise(resolve=>setImmediate(resolve));
+    await new Promise(resolve=>setTimeout(resolve,20));
+    db.prepare=prepare;db.exec=exec;
+    assert.equal(get(id).commission_rate,0.15);
+    assert.equal(allFor(id).length,0);
+    const progress=tiers.getTierProgress(id);
+    assert.equal(progress.referralsCount,7);
+    assert.equal(progress.currentRate,0.15);
+    assert.ok(progress.nextTier);
+    // Daily/event logic is restored by explicit opt-in, not by changing a rate.
+    process.env.PARTNER_AUTO_TIER_REVIEW='1';
+    const result=await tiers.checkAndUpgradePartnerTier(id);
+    assert.equal(result.direction,'up');
+    assert.equal(get(id).commission_rate,0.2);
+  }finally{
+    db.prepare=prepare;db.exec=exec;
+    approvals.stopTierApprovalNotifications();
+    if(oldEnv===undefined)delete process.env.PARTNER_AUTO_TIER_REVIEW;else process.env.PARTNER_AUTO_TIER_REVIEW=oldEnv;
+    if(oldDaily===undefined)delete process.env.PARTNER_DAILY_TIER_REVIEW;else process.env.PARTNER_DAILY_TIER_REVIEW=oldDaily;
+  }
 });
 
 test.after(()=>{

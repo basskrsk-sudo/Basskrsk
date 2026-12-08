@@ -72,6 +72,7 @@ const { registerMiniAppManagerMessageRoutes } = require('./miniapp-manager-messa
 const { registerOperationsRoutes } = require('./routes-operations');
 const { registerSiteHealthRoutes, startHealthWatcher, stopHealthWatcher } = require('./site-health');
 const {maintenanceGate}=require('./maintenance-gate');
+const {automaticTierReviewEnabled,dailyTierReviewEnabled}=require('./partner-tier-policy');
 const { registerPointLaunchRoutes } = require('./routes-point-launch');
 const { registerPointEquipmentRoutes } = require('./routes-point-equipment');
 const { registerPartnerClubRoutes } = require('./routes-partner-club');
@@ -383,10 +384,9 @@ server.listen(PORT, () => {
       console.warn('MAX webhook startup check:', error.message));
   }
 
-  // Daily bulk tier review is temporarily disabled to reduce background I/O.
-  // Sale/referral-triggered checks and pending approval delivery remain active.
-  // Opt in again explicitly when background capacity permits.
-  if (process.env.PARTNER_DAILY_TIER_REVIEW === '1') {
+  // All automatic tier reviews are suspended unless explicitly enabled.
+  // The legacy daily opt-in alone cannot restart a suspended feature.
+  if (dailyTierReviewEnabled()) {
     const { checkAllPartnerTiers } = require('./partner-tiers');
     partnerTierReviewEnabled=true;
     const scheduleTierReview=delay=>{
@@ -407,7 +407,9 @@ server.listen(PORT, () => {
     };
     scheduleTierReview(24*60*60*1000);
   } else {
-    console.log('Ежесуточная проверка уровней партнёров отключена; проверки по событиям сохранены.');
+    console.log(automaticTierReviewEnabled()
+      ? 'Ежесуточная проверка уровней партнёров отключена; проверки по событиям включены.'
+      : 'Автоматические проверки уровней партнёров отключены (включая события продаж).');
   }
 
   // Win-back promotional messages are now sent only by an explicit admin action.
