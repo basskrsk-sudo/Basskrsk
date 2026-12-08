@@ -128,3 +128,28 @@ test('no founder allocations are fabricated when shares are inconsistent',()=>{
   assert.doesNotMatch(message,/не дают 100%|Доли собственников|Лакомых|Соколов|Кучкин/);
  }finally{db.close();}
 });
+
+
+test('Telegram profit notice avoids founder-share read without changing the displayed estimate',async()=>{
+ const db=fixture();
+ try{
+  const full=loadSaleProfitEstimate(db,order(),assumptions);
+  const expected=formatSuperadminSaleProfit(full);
+  let shareReads=0;
+  const readOnlyFacade={prepare(sql){
+    if(String(sql).includes('FROM business_founders'))shareReads++;
+    return db.prepare(sql);
+  }};
+  const sent=[];
+  const result=await sendSuperadminSaleProfit(readOnlyFacade,order(),{
+    assumptions,send:async(chat,text)=>{sent.push({chat,text});return {ok:true};},
+  });
+  assert.equal(shareReads,0);
+  assert.deepEqual(result,{attempted:1,delivered:1});
+  assert.equal(sent[0].text,expected);
+  const details=loadSaleProfitEstimate(readOnlyFacade,order(),assumptions);
+  assert.equal(shareReads,1);
+  assert.deepEqual(details.founder_shares,full.founder_shares,
+    'admin drilldown retains individual founder allocations');
+ }finally{db.close();}
+});

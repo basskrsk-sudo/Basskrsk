@@ -48,7 +48,7 @@ async function sendSuperadminSaleProfit(database,order,options={}){
     "AND telegram_chat_id IS NOT NULL AND TRIM(telegram_chat_id)<>''"
   ).all().map(x=>String(x.chat||'').trim()).filter(x=>/^[0-9]{1,20}$/.test(x));
   if(recipients.length===0)return {skipped:'no_connected_superadmin',attempted:0};
-  const estimate=loadSaleProfitEstimate(database,order,options.assumptions);
+  const estimate=loadSaleProfitEstimate(database,order,options.assumptions,{includeFounderShares:false});
   const text=formatSuperadminSaleProfit(estimate,{demo:options.demo===true});
   const send=options.send||sendToChat;
   const outcomes=await Promise.allSettled(recipients.map(chat=>send(chat,text)));

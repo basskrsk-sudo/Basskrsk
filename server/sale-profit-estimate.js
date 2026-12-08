@@ -9,7 +9,7 @@ const num=value=>Number.isFinite(Number(value))?Number(value):0;
 const payout=value=>Math.round(num(value));
 const PCT=value=>num(value)/100;
 
-function loadSaleProfitEstimate(database,order,assumptions=null){
+function loadSaleProfitEstimate(database,order,assumptions=null,{includeFounderShares=true}={}){
   if(!order||order.status!=='paid'||!Number.isSafeInteger(Number(order.id)))
     throw new RangeError('Расчёт доступен только для оплаченного заказа');
   // Query catalog ONLY when explicitly requested or after confirmed payment.
@@ -29,9 +29,11 @@ function loadSaleProfitEstimate(database,order,assumptions=null){
     '(SELECT commission_amount FROM owner_payout_items WHERE order_id=? LIMIT 1) AS salon_paid'
   ).get(order.partner_id,order.point_id,order.id,order.id);
   const setting=assumptions||require('./unit-economics').getUnitEconomicsSettings().assumptions;
-  const shares=database.prepare(
+  // The private Telegram notice contains network profit only. Avoid reading
+  // and calculating individual founder shares unless the caller needs them.
+  const shares=includeFounderShares?database.prepare(
     'SELECT full_name,share_percent FROM business_founders ORDER BY id'
-  ).all();
+  ).all():[];
   const total=num(order.total);
   // The refund API marks partial refunds as 'refunded' too. Trust the
   // actual refunded amount; preserve zero revenue for old rows with no amount.
