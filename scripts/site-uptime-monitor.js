@@ -164,12 +164,19 @@ async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeou
   if(typeof api!=='function')throw Error('GitHub Issues API is required');
   if(typeof notify!=='function')throw Error('Telegram notifier is required');
   const first=await scan({fetchImpl,origin});
+  // A routine, healthy sweep needs no repeated reads of the site's SQLite,
+  // catalog or synthetic checkout. Only a failure or an open incident needs
+  // the existing three-sweep confirmation/recovery protocol.
+  const existing=await findOpenIncident(api);
+  if(!existing&&first.every(result=>result.ok)){
+    logger.log('All six public endpoints healthy (routine sweep)');
+    return {status:'healthy'};
+  }
   await wait(7000);
   const second=await scan({fetchImpl,origin});
   await wait(7000);
   const third=await scan({fetchImpl,origin});
   const failures=confirmedFailures(first,second,third);
-  const existing=await findOpenIncident(api);
   const checkedAt=now().toISOString();
 
   if(failures.length) {
@@ -197,8 +204,8 @@ async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeou
     else logger.warn('Telegram delivery pending: '+telegramFailureCode(notification)+'; incident remains recorded.');
     return {status:'down',incident:incident.number,failures,notified:notification.sent};
   }
-  // A single successful scan cannot override an open incident; both need
-  // to be fully healthy. On transient errors, keep the incident open but do
+  // A single successful scan cannot override an open incident; all three
+  // must be fully healthy. On transient errors, keep the incident open but do
   // not create another alert.
   const fullyHealthy=[first,second,third].every(attempt=>attempt.every(x=>x.ok));
   if(existing && fullyHealthy) {
