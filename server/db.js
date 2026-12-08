@@ -1237,35 +1237,25 @@ ensureColumn('max_login_tokens', 'account_id', 'INTEGER');
 // на сайте вручную, не имея больше доступа к исходному длинному token.
 ensureColumn('telegram_login_tokens', 'code', 'TEXT');
 
-// Единая структура каталога: лакомства, игрушки, аксессуары и уход.
-// Старую категорию chews объединяем с лакомствами. Несколько аксессуаров
-// исторически были заведены как toys/treats, поэтому переносим их по названию.
-// Миграция идемпотентна и безопасно выполняется при каждом запуске.
-function migrateProductCategories() {
+// Historical catalog normalization. New products and edits are validated
+// by the current catalog API. Never reclassify a manual edit on every boot.
+runStartupBackfillOnce('legacy_product_categories_v1', () => {
   const accessoryWords = /миска|поилк|пакет|диспенсер|ошейн|повод|шле|щ[её]тк|расч[её]с|когтерез|одежд|дождевик|аксессуар/i;
   const rows = db.prepare('SELECT id, name, category FROM products').all();
   const update = db.prepare('UPDATE products SET category = ? WHERE id = ?');
   let changed = 0;
-  db.exec('BEGIN');
-  try {
-    for (const product of rows) {
-      let category = product.category;
-      if (category === 'chews') category = 'treats';
-      if (category === 'walk') category = 'accessories';
-      if (accessoryWords.test(product.name || '')) category = 'accessories';
-      if (category !== product.category) {
-        update.run(category, product.id);
-        changed += 1;
-      }
+  for (const product of rows) {
+    let category = product.category;
+    if (category === 'chews') category = 'treats';
+    if (category === 'walk') category = 'accessories';
+    if (accessoryWords.test(product.name || '')) category = 'accessories';
+    if (category !== product.category) {
+      update.run(category, product.id);
+      changed++;
     }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
   }
   if (changed) console.log('Миграция каталога: товары распределены по 4 категориям (' + changed + ' изм.)');
-}
-migrateProductCategories();
+});
 
 // В старых версиях chat_id партнёра и менеджера сохранялся только в
 // telegram_login_tokens. Переносим последнюю подтверждённую связь в профиль,
@@ -1331,64 +1321,59 @@ ensureColumn('points', 'salon_page_published', 'INTEGER NOT NULL DEFAULT 0');
 // перезаписывает правки, уже сделанные в текущей базе.
 ensureColumn('points', 'salon_page_updated_at', 'TEXT');
 
-// Существующую единственную фотографию превращаем в первый кадр новой
-// галереи. Старое поле сохраняется как обложка для обратной совместимости.
-(function migrateSalonPhotoToGallery() {
-  const rows = db.prepare(`
-    SELECT id, salon_photo_url, salon_photo_urls FROM points
-    WHERE salon_photo_url IS NOT NULL AND TRIM(salon_photo_url) != ''
-  `).all();
-  const update = db.prepare('UPDATE points SET salon_photo_urls = ? WHERE id = ?');
+// One historical transaction: backfill old galleries, migrate unedited
+// partner pages to their point, and mark the original legacy timestamp.
+// A current page edit (including an explicitly cleared page) always wins.
+// The independent salon-pages-backup.json restore path is unchanged.
+runStartupBackfillOnce('legacy_salon_pages_gallery_v1', () => {
+  const rows = db.prepare(
+    "SELECT id, salon_photo_url, salon_photo_urls FROM points "+
+    "WHERE salon_photo_url IS NOT NULL AND TRIM(salon_photo_url) != '' "+
+    "AND (salon_page_updated_at IS NULL OR salon_page_updated_at='1970-01-01T00:00:00.000Z')"
+  ).all();
+  const updateGallery = db.prepare('UPDATE points SET salon_photo_urls = ? WHERE id = ?');
   for (const row of rows) {
     let photos = [];
-    try { photos = JSON.parse(row.salon_photo_urls || '[]'); } catch (e) { photos = []; }
-    if (!Array.isArray(photos) || !photos.length) {
-      update.run(JSON.stringify([row.salon_photo_url]), row.id);
-    }
+    try { photos = JSON.parse(row.salon_photo_urls || '[]'); } catch (_) {}
+    if (!Array.isArray(photos) || !photos.length)
+      updateGallery.run(JSON.stringify([row.salon_photo_url]), row.id);
   }
-})();
 
-// Одноразовый перенос уже заполненных страниц с партнёра на его точку —
-// чтобы то, что грумеры уже успели опубликовать, не потерялось при переезде.
-// Переносим только там, где у точки эти поля ещё пустые (не перезаписываем
-// то, что уже могли успеть завести через новый интерфейс).
-(function migrateSalonPagesToPoints() {
-  const withPartnerSalon = db.prepare(`
-    SELECT point_id, salon_tagline, salon_description, salon_photo_url,
-           salon_instagram, salon_vk, salon_website, salon_page_published
-    FROM partners
-    WHERE point_id IS NOT NULL AND (salon_tagline IS NOT NULL OR salon_description IS NOT NULL
-      OR salon_photo_url IS NOT NULL OR salon_page_published = 1)
-  `).all();
+  const withPartnerSalon = db.prepare(
+    "SELECT point_id, salon_tagline, salon_description, salon_photo_url, "+
+    "salon_instagram, salon_vk, salon_website, salon_page_published FROM partners "+
+    "WHERE point_id IS NOT NULL AND (salon_tagline IS NOT NULL OR salon_description IS NOT NULL "+
+    "OR salon_photo_url IS NOT NULL OR salon_page_published = 1) ORDER BY id"
+  ).all();
+  const findPoint = db.prepare(
+    'SELECT salon_tagline, salon_description, salon_photo_url, salon_photo_urls, '+
+    'salon_instagram, salon_vk, salon_website, salon_page_published, salon_page_updated_at FROM points WHERE id = ?'
+  );
+  const updatePage = db.prepare(
+    'UPDATE points SET salon_tagline=?, salon_description=?, salon_photo_url=?, '+
+    'salon_photo_urls=?, salon_instagram=?, salon_vk=?, salon_website=?, salon_page_published=? WHERE id=?'
+  );
   for (const row of withPartnerSalon) {
-    const point = db.prepare('SELECT salon_tagline, salon_description, salon_photo_url FROM points WHERE id = ?').get(row.point_id);
-    if (!point) continue;
-    const alreadyFilled = point.salon_tagline || point.salon_description || point.salon_photo_url;
+    const point = findPoint.get(row.point_id);
+    if (!point || point.salon_page_updated_at) continue;
+    const alreadyFilled = point.salon_tagline || point.salon_description || point.salon_photo_url ||
+      (point.salon_photo_urls && point.salon_photo_urls !== '[]') ||
+      point.salon_instagram || point.salon_vk || point.salon_website || point.salon_page_published;
     if (alreadyFilled) continue;
-    db.prepare(`
-      UPDATE points SET salon_tagline = ?, salon_description = ?, salon_photo_url = ?,
-        salon_photo_urls = ?, salon_instagram = ?, salon_vk = ?, salon_website = ?, salon_page_published = ?
-      WHERE id = ?
-    `).run(
+    updatePage.run(
       row.salon_tagline, row.salon_description, row.salon_photo_url,
       JSON.stringify(row.salon_photo_url ? [row.salon_photo_url] : []),
-      row.salon_instagram, row.salon_vk, row.salon_website, row.salon_page_published,
-      row.point_id
+      row.salon_instagram, row.salon_vk, row.salon_website, row.salon_page_published, row.point_id
     );
   }
-})();
+  db.prepare(
+    "UPDATE points SET salon_page_updated_at = '1970-01-01T00:00:00.000Z' "+
+    "WHERE salon_page_updated_at IS NULL AND (salon_tagline IS NOT NULL OR salon_description IS NOT NULL OR "+
+    "salon_photo_url IS NOT NULL OR (salon_photo_urls IS NOT NULL AND salon_photo_urls != '[]') OR "+
+    "salon_instagram IS NOT NULL OR salon_vk IS NOT NULL OR salon_website IS NOT NULL OR salon_page_published = 1)"
+  ).run();
+});
 
-// Старые заполненные страницы появились до поля updated_at. Помечаем их
-// стабильной начальной датой: при первом запуске они попадут в снимок, а все
-// последующие изменения получат реальное время из API.
-db.prepare(`
-  UPDATE points SET salon_page_updated_at = '1970-01-01T00:00:00.000Z'
-  WHERE salon_page_updated_at IS NULL AND (
-    salon_tagline IS NOT NULL OR salon_description IS NOT NULL OR
-    salon_photo_url IS NOT NULL OR salon_instagram IS NOT NULL OR
-    salon_vk IS NOT NULL OR salon_website IS NOT NULL OR salon_page_published = 1
-  )
-`).run();
 ensureColumn('manager_points', 'referred_groomer_id', 'INTEGER REFERENCES partners(id)');
 ensureColumn('manager_points', 'referred_groomer_amount', 'INTEGER');
 ensureColumn('product_variants', 'cost_price', 'REAL');
