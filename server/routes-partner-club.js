@@ -5,7 +5,10 @@ const { trackSync, trackAsync } = require('./runtime-diagnostics');
 const db = require('./db');
 const {withImmediateTransaction}=require('./reservations');
 const {setPaidClubSaleWakeHandler,pendingPaidClubSaleIds,readPaidClubSaleJob,completePaidClubSaleJob}=require('./partner-club-sale-outbox');
-const dailyRecords = require('./partner-club-daily-records').createDailySalesRecords(db);
+const {createDailySalesRecords,previousReceiptSql}=require('./partner-club-daily-records');
+const dailyRecords=createDailySalesRecords(db);
+const previousReceipt=db.prepare(previousReceiptSql(false));
+const previousDeferredReceipt=db.prepare(previousReceiptSql(true));
 const { sendJson } = require('./http-utils');
 const { requireSuperAdmin } = require('./routes-auth');
 const { safeMarkdownHtml, htmlFromTelegramEntities } = require('./telegram-formatting');
@@ -111,14 +114,9 @@ function queueRecordCheck(order,product,location,config,{draft=queue,deferred=fa
  if(!config.record_check || order.is_partner_self_order || !order.yookassa_payment_id)return false;
  const total=Number(order.total);
  if(!Number.isFinite(total)||total<=0)return false;
- const row=db.prepare(`
-   SELECT MAX(total) AS previous_max FROM orders
-   WHERE id<>? AND status='paid'
-     AND yookassa_payment_id IS NOT NULL
-     AND COALESCE(refund_status,'')!='refunded'
-     AND COALESCE(is_partner_self_order,0)=0
-     ${deferred?'AND NOT EXISTS (SELECT 1 FROM partner_club_sale_jobs j WHERE j.order_id=orders.id)':''}
- `).get(order.id);
+ // Ordered partial index: stop at the largest eligible receipt rather
+ // than aggregating the complete paid-order history under the write lock.
+ const row=(deferred?previousDeferredReceipt:previousReceipt).get(order.id);
  if(row?.previous_max==null)return false;
  const previous=Number(row.previous_max);
  if(!Number.isFinite(previous)||total<=previous)return false;
