@@ -353,6 +353,7 @@ installGracefulShutdown(server, {
     require('./unpaid-order-alerts').stopUnpaidOrderAlerts();
     require('./new-product-broadcast').stopBroadcastWorker();
     require('./backup').stopBackups();
+    require('./context-backup-telegram').stopContextBackupReports();
     stopHealthWatcher();
     partnerTierReviewEnabled=false;
     if (partnerTierReviewTimer) clearTimeout(partnerTierReviewTimer);
@@ -365,6 +366,7 @@ server.listen(PORT, () => {
   console.log(`Тайга: сервер запущен на порту ${PORT} (Node.js ${process.version})`);
   require('./deployment-notification').notifyDeployment(PORT).catch((err) => console.error('Deployment notification:', err.message));
   require('./backup').scheduleBackups();
+  require('./context-backup-telegram').startContextBackupReports();
   require('./telegram-login-poller').startPolling();
   require('./routes-partner-club').startPartnerClubWorker();
   const maxBot = require('./max-bot');

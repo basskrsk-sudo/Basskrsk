@@ -474,7 +474,7 @@ jobs:
       - name: Compare night-time backup windows against existing monitoring without new scans
         run: node --test server/backup-load-correlation.test.js server/site-health-ui.test.js server/health-io-alerts.test.js server/maintenance-gate.test.js
       - name: Verify restart-safe daily SQLite backup scheduling
-        run: node --test server/backup-schedule.test.js
+        run: node --test server/backup-schedule.test.js server/context-backup-telegram.test.js
       - name: Verify indexed groomer phone checks for Gold loyalty
         run: node --test server/partner-phone-lookup.test.js
       - name: Verify batch loading of a customer's own order history
