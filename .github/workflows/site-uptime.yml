@@ -2,10 +2,11 @@ name: HvostMarket site uptime
 
 on:
   # Tracker.ru checks liveness every 5 minutes. Keep a deeper, independent
-  # check of SQLite, catalog and public pages every 30 minutes.
+  # check of SQLite, catalog and public page content once an hour.
+  # Minute 17 avoids the crowded top-of-hour schedules.
   # One healthy sweep; three only for confirmation or incident recovery.
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       test_notification:
