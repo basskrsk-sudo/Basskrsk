@@ -176,3 +176,68 @@ test('both status routes coalesce simultaneous provider reads, but never cache c
   release({status:'pending'});
   await third;
 });
+
+test('payment status polls use narrow order projections and re-read after provider wait',async()=>{
+  const text=fs.readFileSync(path.join(__dirname,'routes-payment.js'),'utf8');
+  const start=text.indexOf("  router.get('/api/payment-status/:id'");
+  const end=text.indexOf("  // Explicit user action after a lost provider response",start);
+  assert.ok(start>=0&&end>start);
+  const {DatabaseSync}=require('node:sqlite');
+  const {redirectPaymentPath,paymentMatchesOrder,redirectContinuation,paymentTiming}=require('./redirect-payment-capability');
+  const database=new DatabaseSync(':memory:');
+  try{
+    const code='TG-1796800000000-0000000000000001';
+    database.exec("CREATE TABLE orders(id INTEGER PRIMARY KEY,order_code TEXT,display_number TEXT,status TEXT,is_partner_self_order INTEGER,reservation_status TEXT,reservation_expires_at TEXT,yookassa_payment_id TEXT,payment_method TEXT,payment_return_url TEXT,total INTEGER,fulfillment_type TEXT,customer_phone TEXT,customer_name TEXT,delivery_address TEXT,comment TEXT);"+
+      "CREATE TABLE order_items(id INTEGER PRIMARY KEY,order_id INTEGER,name TEXT,weight TEXT,qty INTEGER);");
+    database.prepare('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(1,code,'HM-42','pending',0,'active','2999-01-01 00:00:00','p-1','yookassa','https://shop.invalid/p/salon/lung?payment_return='+code,250,'pickup','private-phone','private-name','private-address','private-comment');
+    database.exec("INSERT INTO order_items VALUES(1,1,'Lung','50 g',1)");
+    const sql=[],handlers=new Map();
+    let release,finalizations=0;
+    const provider=()=>new Promise(resolve=>{release=resolve;});
+    const context=vm.createContext({
+      router:{get:(url,fn)=>handlers.set(url,fn)},
+      db:{prepare(q){sql.push(q);return database.prepare(q);}},
+      yookassa:{isConfigured:()=>true},
+      readPolledPaymentStatus:provider,
+      redirectPaymentPath,paymentMatchesOrder,redirectContinuation,paymentTiming,
+      sendJson:(res,status,body)=>{res.status=status;res.body=body;},
+      console,
+      finalizePaidOrder:()=>{finalizations++;},
+      releaseFailedOrderAndAlert:()=>{throw Error('unexpected release');}
+    });
+    vm.runInContext(text.slice(start,end),context);
+    const widget={};
+    const first=handlers.get('/api/payment-status/:id')({},widget,{params:{id:'p-1'}});
+    database.exec("UPDATE orders SET status='paid',reservation_status='consumed' WHERE id=1");
+    release({status:'pending'});
+    await first;
+    assert.equal(widget.body.paid,true);
+    assert.equal(widget.body.payment_deadline_ms,null);
+    assert.equal(sql.length,2,'initial read and fresh post-network read');
+    assert.ok(sql.every(q=>!/\bSELECT\s+\*|customer_phone|customer_name|delivery_address|comment/i.test(q)));
+    database.exec("UPDATE orders SET status='pending',reservation_status='active' WHERE id=1");
+    sql.length=0;
+    const qr={setHeader(){}};
+    const second=handlers.get('/api/order-payment-status/:orderCode')({},qr,{params:{orderCode:code}});
+    release({id:'p-1',status:'pending',metadata:{order_code:code},amount:{currency:'RUB',value:'250.00'},confirmation:{type:'redirect',confirmation_url:'https://bank.invalid/payment'}});
+    await second;
+    assert.equal(qr.body.amount,250);
+    assert.equal(qr.body.confirmation_url,'https://bank.invalid/payment');
+    assert.equal(qr.body.fulfillment_type,'pickup');
+    assert.equal(qr.body.return_path,'/p/salon/lung?payment_return='+code);
+    assert.equal(sql.length,2);
+    assert.ok(sql.every(q=>!/\bSELECT\s+\*|customer_phone|customer_name|delivery_address|comment/i.test(q)));
+    assert.equal(finalizations,0);
+    database.exec("UPDATE orders SET status='paid',reservation_status='consumed' WHERE id=1");
+    sql.length=0;
+    await handlers.get('/api/order-payment-status/:orderCode')({},qr,{params:{orderCode:code}});
+    assert.equal(qr.body.paid,true);
+    assert.equal(qr.body.items[0].name,'Lung');
+    assert.equal(sql.length,2,'paid receipt reads only status and item summary');
+    assert.doesNotMatch(JSON.stringify(qr.body),/private-/);
+    assert.match(text.slice(text.indexOf("router.post('/api/yookassa-webhook'")),/const fields='id,yookassa_payment_id,status,reservation_status'/);
+    const finalize=text.slice(text.indexOf('async function finalizePaidOrder('),text.indexOf('const PAYMENT_ACTIVE_RESERVATION_MINUTES'));
+    assert.match(finalize,/SELECT id,order_code,status,reservation_status FROM orders/);
+    assert.match(finalize,/UPDATE orders SET status = 'paid' WHERE id = \? RETURNING \*/);
+  }finally{database.close();}
+});
