@@ -267,3 +267,71 @@ test('public partner application saves a canine training center in shared call C
   const note=db.prepare('SELECT note FROM partner_lead_notes WHERE lead_id=?').get(lead.id);
   assert.match(note.note,/Стать партнёром/);
 });
+
+
+async function measureBonusReads(point){
+  const original=db.prepare,sql=[];
+  db.prepare=function(q){sql.push(String(q));return Reflect.apply(original,this,[q]);};
+  try{await checkAndPayManagerBonus(point);return sql;}finally{db.prepare=original;}
+}
+function bonusPoint(id,{paid=1,amount=2000,referrer=null}={}){
+  oldPoint(id);
+  return Number(db.prepare('INSERT INTO manager_points(manager_id,point_id,point_name,point_type,bonus_paid,bonus_manager_amount,referred_groomer_id,referred_groomer_amount) VALUES(?,?,?,?,?,?,?,?)')
+    .run(managerId,id,id,'Груминг',paid,amount,referrer,referrer?1000:null).lastInsertRowid);
+}
+function lockBonusReferral(point,role,id){
+  db.prepare('INSERT INTO point_referrals(point_id,point_name,role,recipient_id,amount,source) VALUES(?,?,?,?,?,?)')
+    .run(point,point,role,id,id?1000:0,'test');
+}
+const revenueRead=q=>/FROM orders WHERE point_id=\? AND status='paid'/i.test(q);
+test('settled launch and referral accruals avoid lifetime revenue and all recipient reads',async()=>{
+  const point='bonus-settled-fast-path',id=bonusPoint(point,{amount:1000,referrer:groomerId});
+  paidOrder('BONUS-SETTLED-SALE',point,null,5000);
+  const queries=await measureBonusReads(point);
+  assert.equal(queries.length,1,JSON.stringify(queries));
+  assert.equal(queries.some(revenueRead),false);
+  assert.equal(db.prepare('SELECT bonus_manager_amount FROM manager_points WHERE id=?').get(id).bonus_manager_amount,1000);
+});
+test('explicit no-referral lock skips legacy links and revenue after manager accrual',async()=>{
+  const point='bonus-no-referral-fast-path',id=bonusPoint(point);
+  lockBonusReferral(point,'none',null);
+  const partner=groomer('GR-FAST-NONE',point,'79131119901');
+  db.prepare('UPDATE partners SET referred_by_partner_id=? WHERE id=?').run(groomerId,partner);
+  paidOrder('BONUS-NONE-SALE',point,partner,5000);
+  const queries=await measureBonusReads(point);
+  assert.equal(queries.length,2,JSON.stringify(queries));
+  assert.equal(queries.some(revenueRead),false);
+  assert.ok(!queries.some(q=>/FROM partners/.test(q)));
+  const row=db.prepare('SELECT * FROM manager_points WHERE id=?').get(id);
+  assert.equal(row.bonus_manager_amount,2000);
+  assert.equal(row.referred_groomer_id,null);
+});
+test('late inviter corrects an unpaid split even below threshold; next sale accrues referral',async()=>{
+  const point='bonus-late-inviter-fast-path',id=bonusPoint(point);
+  lockBonusReferral(point,'owner',ownerId);
+  paidOrder('BONUS-LATE-EARLY',point,null,999);
+  const before=await measureBonusReads(point);
+  assert.equal(before.filter(revenueRead).length,1);
+  let row=db.prepare('SELECT * FROM manager_points WHERE id=?').get(id);
+  assert.equal(row.bonus_manager_amount,1000);
+  assert.equal(row.referred_owner_id,null);
+  paidOrder('BONUS-LATE-DUE',point,null,1);
+  await checkAndPayManagerBonus(point);
+  row=db.prepare('SELECT * FROM manager_points WHERE id=?').get(id);
+  assert.equal(row.referred_owner_id,ownerId);
+  assert.equal(row.referred_owner_amount,1000);
+  assert.equal((await measureBonusReads(point)).length,1);
+});
+test('already transferred full launch budget blocks new referral without reading sales history',async()=>{
+  const point='bonus-spent-fast-path',id=bonusPoint(point);
+  lockBonusReferral(point,'partner',groomerId);
+  db.prepare('INSERT INTO manager_launch_bonus_payouts(manager_point_id,manager_id,manager_name,point_id,point_name,amount) VALUES(?,?,?,?,?,?)')
+    .run(id,managerId,'Manager',point,point,2000);
+  paidOrder('BONUS-SPENT-SALE',point,null,5000);
+  const queries=await measureBonusReads(point);
+  assert.equal(queries.some(revenueRead),false);
+  const row=db.prepare('SELECT * FROM manager_points WHERE id=?').get(id);
+  assert.equal(row.bonus_manager_amount,2000,'paid transfer cannot be rewritten');
+  assert.equal(row.referred_groomer_id,null);
+  assert.equal(db.prepare('SELECT amount FROM manager_launch_bonus_payouts WHERE manager_point_id=?').get(id).amount,2000);
+});
