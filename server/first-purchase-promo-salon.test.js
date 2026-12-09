@@ -7,10 +7,19 @@ const vm = require('node:vm');
 function setup() {
   const claims = { legacy: new Map(), salon: new Map() };
   const paidPhones=new Set(['9130000999']);
+  const claimReads=[];
   const db = {
     prepare(query) {
       return {
-        all() { return []; },
+        all(...phones) {
+          if (!query.includes('AS claim_kind')) return [];
+          assert.equal(phones.length,2);
+          assert.equal(phones[0],phones[1]);
+          claimReads.push(query);
+          return [claims.legacy.get(phones[0]),claims.salon.get(phones[1])]
+            .map((claim,kind)=>claim&&({claim_kind:kind,order_id:claim.order_id,matched_order_id:claim.order_id,status:'pending',reservation_status:'active'}))
+            .filter(Boolean);
+        },
         get(phoneOrCode) {
           if (query.includes('FROM points WHERE id = ? AND active = 1')) return ['salon-a','salon-b'].includes(phoneOrCode) ? { id:phoneOrCode, name:phoneOrCode, first_purchase_promo_code:null } : undefined;
           if (query.includes('FROM points WHERE UPPER')) return phoneOrCode === 'HVOST20-S-TEST'
@@ -38,7 +47,7 @@ function setup() {
   const moduleObj = {exports:{}};
   const source = fs.readFileSync(require.resolve('./first-purchase-promo'),'utf8');
   vm.runInNewContext(source,{require(name) {if(name==='./db') return db;if(name==='./first-purchase-promo-policy') return require('./first-purchase-promo-policy');if(name==='./report-phone-key') return require('./report-phone-key');throw Error(name);},module:moduleObj,exports:moduleObj.exports});
-  return moduleObj.exports;
+  return {...moduleObj.exports,claimReads};
 }
 
 test('salon code is accepted only for own pickup point; legacy code still works', () => {
@@ -136,4 +145,15 @@ test('universal HV20 and HV15 share the same first-purchase claim across locatio
   assert.equal(after.discountPercent,15);
   assert.match(after.notice,/15% вместо 20%/);
  }
+});
+
+test('valid promo preview checks both claim tables with one bounded snapshot read',()=>{
+  const api=setup();
+  assert.equal(api.validateFirstPurchasePromo('HV15','+79130000072','salon-a').valid,true);
+  assert.equal(api.claimReads.length,1);
+  assert.match(api.claimReads[0],/UNION ALL/);
+  assert.match(api.claimReads[0],/LEFT JOIN orders/);
+  assert.match(api.claimReads[0],/ORDER BY claim_kind/);
+  assert.equal(api.validateFirstPurchasePromo('HV15','+79130000999','salon-a').valid,false);
+  assert.equal(api.claimReads.length,1,'paid history short-circuits claim reads');
 });

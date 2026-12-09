@@ -87,6 +87,31 @@ test('large customer list still produces at most two candidate rows', () => {
   assert.equal(findCustomer('8-913-555-00-01').telegram_chat_id,'5550101');
 });
 
+
+test('friend-code preview reads purchase count directly and preserves eligibility',()=>{
+  const {Router}=require('./http-utils'),{registerCustomerRoutes}=require('./routes-customers');
+  const router=new Router();registerCustomerRoutes(router);
+  const ref='REF-TST-410',refPhone='79130000410',friendPhone='79130000411';
+  db.prepare('INSERT INTO customers(phone,name,referral_code,orders_count) VALUES(?,?,?,?)').run(refPhone,'Friend',ref,1);
+  const route=router.match('GET','/api/referral/validate');
+  assert.ok(route);
+  function validate(phone,code=ref){
+    const res={status:0,body:null,writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+    route.handler({headers:{}},res,{query:{phone,code}});
+    assert.equal(res.status,200);return res.body;
+  }
+  assert.equal(validate(friendPhone).valid,true);
+  assert.equal(validate(refPhone).valid,false);
+  assert.equal(validate(friendPhone,'UNKNOWN-CODE').valid,false);
+  db.prepare('INSERT INTO customers(phone,orders_count) VALUES(?,0)').run(friendPhone);
+  assert.equal(validate(friendPhone).valid,true);
+  db.prepare('UPDATE customers SET orders_count=1 WHERE phone=?').run(friendPhone);
+  assert.equal(validate(friendPhone).valid,false);
+  const source=fs.readFileSync(path.join(__dirname,'routes-customers.js'),'utf8');
+  const handler=source.split("router.get('/api/referral/validate'")[1].split("router.get('/api/customer/me/referral'")[0];
+  assert.ok(handler.includes('SELECT orders_count FROM customers WHERE phone = ?'));
+  assert.ok(!handler.includes('SELECT orders_count FROM customers WHERE id = ?'));
+});
 test.after(() => {
   try { db.close(); } catch (_) {}
   fs.rmSync(temporary,{recursive:true,force:true});

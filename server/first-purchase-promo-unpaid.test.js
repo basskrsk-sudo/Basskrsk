@@ -96,6 +96,41 @@ test('a non-discounted unpaid order never consumes first purchase',()=>{
   createOrder(phone);
   assert.equal(check(phone).valid,true);
 });
+
+test('legacy and salon claim snapshots preserve live blocking and stale cleanup precedence',()=>{
+  const phone='+79080000007',key='9080000007';
+  const groomer=Number(db.prepare(
+    'INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_id,point_name,active) VALUES(?,?,?,?,?,?,?,1)'
+  ).run('UNPAID-PROMO-G','unpaid-promo-g','hash','Groomer','79080000999',point,point).lastInsertRowid);
+  const oldCode=db.prepare('SELECT first_purchase_promo_code FROM partners WHERE id=?').get(groomer).first_purchase_promo_code;
+  const legacyOrder=createOrder(phone),salonOrder=createOrder(phone);
+  const putLegacy=()=>db.prepare('INSERT INTO first_purchase_promo_claims(phone,partner_id,promo_code,order_id) VALUES(?,?,?,?)').run(key,groomer,oldCode,legacyOrder);
+  const putSalon=()=>db.prepare('INSERT INTO first_purchase_point_promo_claims(phone,point_id,promo_code,order_id) VALUES(?,?,?,?)').run(key,point,code,salonOrder);
+  const legacyCount=()=>db.prepare('SELECT COUNT(*) AS count FROM first_purchase_promo_claims WHERE order_id=?').get(legacyOrder).count;
+  putLegacy();putSalon();
+  db.prepare("UPDATE orders SET status='failed', reservation_status='released' WHERE id=?").run(salonOrder);
+  assert.equal(check(phone).valid,false);
+  assert.equal(legacyCount(),1);
+  assert.equal(claimCount(salonOrder),1,'legacy active claim blocks before stale salon cleanup');
+  db.prepare("UPDATE orders SET status='pending', reservation_status='active' WHERE id=?").run(salonOrder);
+  db.prepare("UPDATE orders SET status='cancelled', reservation_status='released' WHERE id=?").run(legacyOrder);
+  assert.equal(check(phone).valid,false);
+  assert.equal(legacyCount(),0,'stale legacy claim is removed even when salon claim blocks');
+  assert.equal(claimCount(salonOrder),1);
+  db.prepare("UPDATE orders SET status='failed', reservation_status='released' WHERE id=?").run(salonOrder);
+  assert.equal(check(phone).valid,true);
+  assert.equal(claimCount(salonOrder),0);
+});
+test('failed claim with active reservation still blocks until release',()=>{
+  const phone='+79080000008',id=createOrder(phone);
+  claim(phone,id);
+  db.prepare("UPDATE orders SET status='failed' WHERE id=?").run(id);
+  assert.equal(check(phone).valid,false);
+  assert.equal(claimCount(id),1);
+  db.prepare("UPDATE orders SET reservation_status='released' WHERE id=?").run(id);
+  assert.equal(check(phone).valid,true);
+  assert.equal(claimCount(id),0);
+});
 test.after(()=>{
   try { db.close(); } catch (_) {}
   fs.rmSync(directory,{force:true,recursive:true});
