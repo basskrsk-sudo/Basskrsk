@@ -141,16 +141,16 @@ jobs:
         run: |
           set -euo pipefail
           node --check scripts/reserve-ydb-probe.cjs
-          node --test scripts/reserve-ydb-store.test.cjs scripts/reserve-notification-outbox.test.cjs scripts/reserve-club-moderation.test.cjs
+          node --test scripts/reserve-ydb-store.test.cjs scripts/reserve-notification-outbox.test.cjs scripts/reserve-club-moderation.test.cjs scripts/reserve-club-max-ingress.test.cjs
           mkdir -p "$RUNNER_TEMP/reserve-probe"
           cp scripts/reserve-ydb-probe.cjs "$RUNNER_TEMP/reserve-probe/index.js"
-          cp scripts/{reserve-ydb-store,reserve-notification-outbox,reserve-club-moderation}.cjs "$RUNNER_TEMP/reserve-probe/"
+          cp scripts/{reserve-ydb-store,reserve-notification-outbox,reserve-club-moderation,reserve-club-max-ingress}.cjs "$RUNNER_TEMP/reserve-probe/"
           cd "$RUNNER_TEMP/reserve-probe"
           npm init -y >/dev/null
           npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           # Cloud Functions installs dependencies from package.json and package-lock.json.
-          zip -q "$RUNNER_TEMP/reserve-probe.zip" index.js reserve-ydb-store.cjs reserve-notification-outbox.cjs reserve-club-moderation.cjs package.json package-lock.json
+          zip -q "$RUNNER_TEMP/reserve-probe.zip" index.js reserve-ydb-store.cjs reserve-notification-outbox.cjs reserve-club-moderation.cjs reserve-club-max-ingress.cjs package.json package-lock.json
       - name: Collect and validate live reserve catalog (never a synthetic fallback)
         if: github.event_name == 'schedule' || inputs.mode == 'refresh-catalog'
         run: |
@@ -319,7 +319,7 @@ jobs:
                           print("Synthetic cleanup reference:",key)
                       raise SystemExit("Synthetic YDB acceptance failed")
               elif action=="reserve-club-moderation-probe":
-                  flags=("ok","insert","duplicate","cleanup","moderation","edited","staleBlocked","singleDecision")
+                  flags=("ok","insert","duplicate","cleanup","moderation","edited","staleBlocked","singleDecision","maxAuth","maxPreview","maxEdit","maxDecision")
                   checks={k:report.get(k) is True for k in flags}
                   print("Synthetic reserve moderation acceptance:",json.dumps(checks))
                   if envelope.get("statusCode")!=200 or not all(checks.values()):

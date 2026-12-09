@@ -11,6 +11,8 @@ on:
       - '.github/workflows/reserve-cloud-bootstrap.yml'
       - 'scripts/reserve-club-moderation.cjs'
       - 'scripts/reserve-club-moderation.test.cjs'
+      - 'scripts/reserve-club-max-ingress.cjs'
+      - 'scripts/reserve-club-max-ingress.test.cjs'
       - 'scripts/reserve-ydb-probe.cjs'
 permissions: {}
 jobs:
@@ -42,7 +44,7 @@ jobs:
           print("Embedded cloud deployment Python compiles")
           PY
           node --check scripts/reserve-ydb-probe.cjs
-          node --test scripts/reserve-ydb-store.test.cjs scripts/reserve-notification-outbox.test.cjs scripts/reserve-notice-worker.test.cjs scripts/reserve-club-moderation.test.cjs
+          node --test scripts/reserve-ydb-store.test.cjs scripts/reserve-notification-outbox.test.cjs scripts/reserve-notice-worker.test.cjs scripts/reserve-club-moderation.test.cjs scripts/reserve-club-max-ingress.test.cjs
   synthetic-ydb:
     needs: validate
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

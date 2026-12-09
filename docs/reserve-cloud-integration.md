@@ -76,3 +76,25 @@ controls, and address cross-system deduplication on Amvera recovery.
 A stored approval is not delivery confirmation or authorization to change
 stock or partner rewards. No retrospective publication or sending is enabled
 by this change.
+
+
+## Separate MAX moderation ingress (disabled; synthetic only)
+
+The `reserve-club-max-ingress.cjs` receiver implements the same reserve
+draft actions through a dedicated MAX webhook contract: a private
+`/rclub ORDER` preview, explicit approval/rejection callbacks, and
+`/rclubtext ORDER REVISION TEXT` editing. It verifies the webhook secret,
+configured human user, dialog and bot identity, timestamps and exact draft
+revision. Only a test-namespace moderation service is accepted. The fixed
+MAX transport is restricted to that private dialog and callback answers.
+It does not publish to partner groups or create a payment.
+
+No route, subscription, cloud deployment, secret or timer is created by
+this code change. Before activation, confirm current MAX provider event
+shapes and subscription delivery semantics using private synthetic events.
+The main Amvera webhook remains authoritative for existing login, stock,
+support and partner-club actions. Do not register a competing subscription
+until its compatibility is confirmed. A separate reserve bot, explicitly
+linked to the moderator and groups, is an alternative if parallel delivery
+to the existing bot cannot be guaranteed. A successful synthetic callback
+is not a live payment/refund check or authorization to publish.
