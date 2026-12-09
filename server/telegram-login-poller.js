@@ -161,13 +161,16 @@ async function syncTelegramBotCommands() {
   finally { commandSyncInFlight = null; }
 }
 
-function scheduleBotMenuRetry() {
+async function scheduleBotMenuRetry(waitMs) {
   if (!polling || commandMenuRetryTimer || commandMenuRetryCount >= 4) return;
   const delays = [60000, 300000, 900000, 1800000];
   // A Telegram 429 can demand a 20+ hour pause. Persist and honour it,
   // including across Amvera redeploys, instead of retrying every minute.
-  const delay = Math.max(delays[commandMenuRetryCount++],
-    botProfileSync.check().waitMs || 0);
+  // Reuse the already computed cooldown after check()/failed(). A manual
+  // command may still need one fresh read of the durable marker.
+  if(waitMs===undefined)waitMs=(await botProfileSync.check()).waitMs;
+  if (!polling || commandMenuRetryTimer || commandMenuRetryCount >= 4) return;
+  const delay = Math.max(delays[commandMenuRetryCount++],waitMs||0);
   commandMenuRetryTimer = setTimeout(async () => {
     commandMenuRetryTimer = null;
     if (!polling) return;
@@ -182,9 +185,9 @@ function scheduleBotMenuRetry() {
 // из этих косметических операций не должна останавливать вход и уведомления.
 async function configureBotProfile() {
   if (!TG_TOKEN) return { ok: false, skipped: true };
-  const plan = botProfileSync.check();
+  const plan = await botProfileSync.check();
   if (!plan.sync) {
-    if (plan.reason === 'cooldown') scheduleBotMenuRetry();
+    if (plan.reason === 'cooldown') await scheduleBotMenuRetry(plan.waitMs);
     return { ok: plan.reason === 'unchanged', skipped: true, reason: plan.reason };
   }
   const operations = [
@@ -207,13 +210,13 @@ async function configureBotProfile() {
   const failures = failed.map(({ method }) => method);
   if (!commands.ok) failures.push(...commands.failed.map(name => 'commands:' + name));
   if (failures.length) {
-    botProfileSync.failed([
+    const waitMs=await botProfileSync.failed([
       ...failed.map(({ result }) => result.reason),
       ...(commands.errors || []),
     ]);
-    scheduleBotMenuRetry();
+    await scheduleBotMenuRetry(waitMs);
   } else {
-    botProfileSync.succeeded();
+    await botProfileSync.succeeded();
     console.log('Telegram: конфигурация сохранена; повторная настройка при обычном деплое не требуется');
   }
   return { ok: failures.length === 0, failed: failures, commands };
@@ -1472,7 +1475,7 @@ async function processUpdate(update) {
       await replyToChat(msg.chat.id,
         '✅ Меню команд Telegram обновлено и проверено. Команды /contact и /ownerpdf опубликованы для личных чатов и русского языка. Закройте и откройте меню бота повторно.');
     } else {
-      scheduleBotMenuRetry();
+      await scheduleBotMenuRetry();
       await replyToChat(msg.chat.id,
         '⚠️ Telegram пока не подтвердил обновление меню ('+result.failed.join(', ')+'). Запланирована повторная попытка. Команду /contact можно отправлять вручную.');
     }
