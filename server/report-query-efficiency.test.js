@@ -219,7 +219,7 @@ test('SQL phone keys match legacy formatted customer numbers and preserve return
 test('business founder monthly sales are grouped in SQL without six full order loads', () => {
   const founderRoute=fs.readFileSync(path.join(__dirname,'routes-business-founders.js'),'utf8');
   const month=founderRoute.split('function monthHistory(now) {')[1]
-    .split('function pointRanking(start) {')[0];
+    .split('function pointRanking(pointSales) {')[0];
   assert.match(month,/GROUP BY month/);
   assert.doesNotMatch(month,/ordersInRange\(/);
   assert.match(month,/strftime\('%Y-%m', created_at, '\+7 hours'\)/);

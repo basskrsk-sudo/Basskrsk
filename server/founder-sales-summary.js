@@ -10,7 +10,7 @@ const { POINT_SALES_TAX_RATE }=require('./point-economics-rates');
 
 function collectCurrentFounderSales(database,period,assumptions,rates,{pageSize=200}={}){
   const reader=createFounderPaidSalesReader(database,period,{pageSize});
-  const payout=createPointPayoutProfitAccumulator(database,assumptions);
+  const payout=createPointPayoutProfitAccumulator(database,assumptions,{ownerRates:rates.owner});
   const totals={
     revenue:0,orders:0,partner:0,manager:0,owner:0,
     missingPartnerRates:0,tax:0,
@@ -28,10 +28,13 @@ function collectCurrentFounderSales(database,period,assumptions,rates,{pageSize=
       totals.manager+=net*(rates.manager.get(order.point_id)||0);
       totals.owner+=net*(rates.owner.get(order.point_id)||0);
       if(order.point_id){
-        const point=pointSales.get(order.point_id)||{revenue:0,orders:0,tax:0};
+        const point=pointSales.get(order.point_id)||{revenue:0,orders:0,tax:0,last_sale:null};
         point.revenue+=net;
         point.orders++;
         point.tax+=Math.round(net*POINT_SALES_TAX_RATE*100)/100;
+        // Reader is ascending by (created_at,id); a fully refunded sale
+        // never reaches this block and cannot advance the last sale.
+        point.last_sale=order.created_at;
         pointSales.set(order.point_id,point);
       }
     }
