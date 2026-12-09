@@ -11,7 +11,7 @@ const json=(statusCode,body)=>({statusCode,headers:{'Content-Type':'application/
 function configuration(env,now){
  if(env.RESERVE_CLUB_SESSION_ONLY!=='1'||env.EMERGENCY_ENABLED!=='0'||env.EMERGENCY_EXPECT_TEST!=='1'||forbidden.some(k=>env[k]))throw Error('disabled_guard');
  const session=env.RESERVE_CLUB_SESSION,expires=Number(env.RESERVE_CLUB_EXPIRES);
- if(!/^[a-f0-9]{32}$/.test(session||'')||!Number.isSafeInteger(expires)||expires-now()>2*60*60*1000||!/^[A-Za-z0-9_-]{32,128}$/.test(env.RESERVE_CLUB_WEBHOOK_SECRET||''))throw Error('invalid_session');
+ if(!/^[a-f0-9]{32}$/.test(session||'')||!Number.isSafeInteger(expires)||expires<=0||expires-now()>2*60*60*1000||!/^[A-Za-z0-9_-]{32,128}$/.test(env.RESERVE_CLUB_WEBHOOK_SECRET||''))throw Error('invalid_session');
  if(!/^grpcs:\/\/ydb\.serverless\.yandexcloud\.net:2135$/.test(env.RESERVE_YDB_ENDPOINT||'')||!/^\/ru-central1\/[a-z0-9]{20}\/etn61avdo771bma82st2$/.test(env.RESERVE_YDB_DATABASE||''))throw Error('invalid_database');
  const binding=validateBinding(JSON.parse(env.RESERVE_CLUB_BINDING||'null'));
  return {session,expires,binding,order:'EM-'+session,paymentId:'probe-'+session,claim:'test:club:session:preview:'+session,secret:env.RESERVE_CLUB_WEBHOOK_SECRET,token:env.RESERVE_CLUB_MAX_TOKEN};
@@ -106,8 +106,11 @@ function createHandler({env=process.env,now=Date.now,open=c=>connect(env,c),tran
        return json(delivered?200:503,{ok:delivered,test:true,preview:delivered});
      }
      // The webhook opens no database connection for unrelated MAX events.
+     // Confirm the human identity before accepting state changes, not only
+     // before sending a reply. This remains a test-only scoped receiver.
      const receive=createWebhook({enabled:true,secret:c.secret,reviewer:c.binding.reviewer,now,
-       open:()=>open(c),deliver:result=>max.deliver(result),ack:(id,text)=>max.ack(id,text)});
+       open:async()=>{if(!await max.verify())throw Error('identity');return open(c);},
+       deliver:result=>max.deliver(result),ack:(id,text)=>max.ack(id,text)});
      return receive(input);
    }catch{return json(503,{ok:false,stage:'session'});}
    finally{try{await resource?.close?.();}catch{}}
