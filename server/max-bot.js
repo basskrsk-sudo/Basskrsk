@@ -207,7 +207,7 @@ async function getClubMaxChat(chatId) {
 async function postClubMaxMessage(chatId, html) {
   try {
     const response=await maxApi('/messages?chat_id='+encodeURIComponent(String(chatId)),{
-      method:'POST',body:JSON.stringify({text:html,format:'html'}),
+      method:'POST',redirect:'error',body:JSON.stringify({text:html,format:'html'}),
     });
     const message=response?.message;
     if(message?.body?.mid && message.recipient?.chat_type==='chat' &&
@@ -224,8 +224,10 @@ async function postClubMaxMessage(chatId, html) {
 // Private previews are confirmed against the explicitly linked dialog.
 async function sendClubMaxReview(chatId,html,attachments){
   try{
+    const chat=await getClubMaxChat(chatId);
+    if(chat?.type!=='dialog'||chat.status!=='active'||String(chat.chat_id)!==String(chatId))return {ok:false};
     const response=await maxApi('/messages?chat_id='+encodeURIComponent(String(chatId)),{
-      method:'POST',redirect:'error',body:JSON.stringify({text:String(html),format:'html',...(attachments?{attachments}:{})})
+      method:'POST',redirect:'error',body:JSON.stringify({text:require('./partner-club-max').maxHtml(html),format:'html',...(attachments?{attachments}:{})})
     });
     const m=response?.message;
     return {ok:!!(m?.body?.mid&&m?.recipient?.chat_type==='dialog'&&String(m.recipient.chat_id)===String(chatId))};
@@ -484,7 +486,7 @@ async function processUpdate(update) {
       const club=require('./routes-partner-club');
       const recipient=message.recipient;
       const actor=callback.user?.user_id;
-      const ownDialog=recipient?.chat_type==='dialog'&&actor!=null&&
+      const ownDialog=recipient?.chat_type==='dialog'&&actor!=null&&callback.user?.is_bot!==true&&
         recipient.user_id!=null&&String(actor)===String(recipient.user_id)&&
         String(recipient.chat_id)===String(chatId)&&
         (typeof actor!=='number'||Number.isSafeInteger(actor))&&
@@ -592,7 +594,7 @@ async function processUpdate(update) {
   // Club commands are private to the configured super-admin. Group IDs
   // are discovered with /chatid, but never used as moderator identities.
   if(/^\/(?:club|clubpost|clubtext|clubcancel|clubmax|clubtg)(?:\s|$)/i.test(cleaned)){
-    if(contactType!=='dialog'||!senderId||!chatId||
+    if(contactType!=='dialog'||!senderId||!chatId||update.message.sender?.is_bot===true||
       (typeof chatId==='number'&&!Number.isSafeInteger(chatId))||
       (typeof senderId==='number'&&!Number.isSafeInteger(senderId)))return;
     const club=require('./routes-partner-club');
@@ -601,8 +603,8 @@ async function processUpdate(update) {
       return;
     }
     let result;
-    if(/^\/club(?:\s|$)/i.test(cleaned))result=await club.showClubDrafts(chatId,'max');
-    else if(/^\/clubmax(?:\s|$)/i.test(cleaned))result=await require('./partner-club-max').control(cleaned,()=>club.isMaxClubModerator(chatId));
+    if(/^\/club(?:\s|$)/i.test(cleaned))result=await club.showClubDrafts(chatId,'max',cleaned.replace(/^\/club\s*/i,'').trim()||null);
+    else if(/^\/clubmax(?:\s|$)/i.test(cleaned))result=await club.controlClubMax(chatId,cleaned,'max');
     else if(/^\/clubtg(?:\s|$)/i.test(cleaned))result=await club.retryClubTelegram(chatId,cleaned,'max');
     else if(/^\/clubtext(?:\s|$)/i.test(cleaned))result=await club.handleMaxClubEdit(chatId,cleaned);
     else if(/^\/clubcancel(?:\s|$)/i.test(cleaned))result=club.cancelMaxClubEdit(chatId);
