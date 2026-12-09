@@ -31,6 +31,7 @@ on:
           - deploy-reconcile
           - deploy-qr-redirect
           - deploy-health-observer
+          - deploy-notice-worker-audit
           - pin-qr-rollback
           - refresh-catalog
 permissions: {}
@@ -114,6 +115,19 @@ jobs:
           cp scripts/reserve-health-observer.cjs "$RUNNER_TEMP/reserve-health-observer/index.js"
           cd "$RUNNER_TEMP/reserve-health-observer"
           zip -q "$RUNNER_TEMP/reserve-health-observer.zip" index.js
+      - name: Assemble isolated notification worker (read-only deployment)
+        if: inputs.mode == 'deploy-notice-worker-audit'
+        run: |
+          set -euo pipefail
+          node --test scripts/reserve-notification-outbox.test.cjs scripts/reserve-notice-worker.test.cjs
+          mkdir -p "$RUNNER_TEMP/reserve-notice-worker"
+          cp scripts/reserve-notice-worker.cjs "$RUNNER_TEMP/reserve-notice-worker/index.js"
+          cp scripts/{reserve-notification-outbox,build-emergency-payment}.cjs "$RUNNER_TEMP/reserve-notice-worker/"
+          cd "$RUNNER_TEMP/reserve-notice-worker"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/reserve-notice-worker.zip" index.js *.cjs package.json package-lock.json
       - name: Assemble isolated YDB probe
         if: inputs.mode == 'deploy-ydb-probe'
         run: |
@@ -171,7 +185,7 @@ jobs:
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
               raise SystemExit("IDs do not match the approved reserve folder and deployment account")
-          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-reconcile","deploy-qr-redirect","deploy-health-observer","pin-qr-rollback","refresh-catalog") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
+          if mode not in ("bootstrap","verify","verify-ydb","deploy-ydb-probe","deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-reconcile","deploy-qr-redirect","deploy-health-observer","deploy-notice-worker-audit","pin-qr-rollback","refresh-catalog") or os.environ["GITHUB_REF"]!="refs/heads/main" or os.environ["GITHUB_REPOSITORY"]!="basskrsk-sudo/Basskrsk":
               raise SystemExit("Refusing to authenticate outside the approved main branch")
           audience="https://github.com/basskrsk-sudo"
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -215,7 +229,7 @@ jobs:
               print("No database created or modified.")
               raise SystemExit(0)
           api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
-          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging","deploy-journal-audit":"hvostmarket-reserve-checkout-staging","deploy-reconcile":"hvostmarket-reserve-checkout-staging","deploy-qr-redirect":"hvostmarket-reserve-qr-router","deploy-health-observer":"hvostmarket-reserve-health-observer"}.get(mode,"hvostmarket-emergency-payment")
+          name={"deploy-ydb-probe":"hvostmarket-reserve-ydb-probe","deploy-checkout-staging":"hvostmarket-reserve-checkout-staging","deploy-yookassa-check":"hvostmarket-reserve-checkout-staging","deploy-test-purchase":"hvostmarket-reserve-checkout-staging","deploy-notify-check":"hvostmarket-reserve-checkout-staging","deploy-journal-audit":"hvostmarket-reserve-checkout-staging","deploy-reconcile":"hvostmarket-reserve-checkout-staging","deploy-qr-redirect":"hvostmarket-reserve-qr-router","deploy-health-observer":"hvostmarket-reserve-health-observer","deploy-notice-worker-audit":"hvostmarket-reserve-notice-worker"}.get(mode,"hvostmarket-emergency-payment")
           
           def yc(path,data=None,label="Cloud Functions"):
               return request(api+path,iam,data,label=label)
@@ -256,6 +270,63 @@ jobs:
               print("Read-only verification complete; no resources changed.")
               raise SystemExit(0)
           
+          if mode=="deploy-notice-worker-audit":
+              # Separate resource: never copy payment or notification credentials,
+              # never publish or attach a trigger, and never replace a sending version.
+              bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-notice-worker.zip"
+              if not bundle.is_file() or bundle.stat().st_size>5_000_000:
+                  raise SystemExit("Missing or oversized worker bundle")
+              database=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
+              if database.get("id")!="etn61avdo771bma82st2" or database.get("folderId")!=folder or database.get("name")!="hvostmarket-reserve-events" or database.get("status")!="RUNNING" or "serverlessDatabase" not in database:
+                  raise SystemExit("Expected running reserve database not found")
+              from urllib.parse import urlsplit, parse_qs
+              ep=urlsplit(database.get("endpoint",""))
+              dbpath=parse_qs(ep.query).get("database",[""])[0]
+              if ep.scheme!="grpcs" or ep.netloc!="ydb.serverless.yandexcloud.net:2135" or not re.fullmatch(r"/ru-central1/[a-z0-9]{20}/etn61avdo771bma82st2",dbpath):
+                  raise SystemExit("Unexpected reserve database endpoint")
+              purpose="reserve-notice-worker"
+              if matches:
+                  f=matches[0]
+                  if f.get("labels",{}).get("purpose")!=purpose:
+                      raise SystemExit("Unexpected existing worker resource")
+              else:
+                  f=wait(yc("/functions",{"folderId":folder,"name":name,"description":"Private reserve notice worker, audit only","labels":{"project":"hvostmarket","purpose":purpose}},label="Create private notice worker"))
+              if f.get("folderId")!=folder or f.get("name")!=name or not re.fullmatch(r"[a-z0-9]{20}",f.get("id","")):
+                  raise SystemExit("Worker identity mismatch")
+              fid=f["id"]
+              previous=yc("/versions?"+urllib.parse.urlencode({"functionId":fid,"pageSize":"100"}))
+              if previous.get("nextPageToken"):
+                  raise SystemExit("Inspect existing worker versions manually")
+              for version in previous.get("versions",[]):
+                  if not str(version.get("description","")).startswith("Read-only notice worker ") or version.get("environment",{}).get("RESERVE_NOTICE_WORKER_MODE")!="audit":
+                      raise SystemExit("Unexpected existing version; refusing to overwrite")
+              rm="https://resource-manager.api.cloud.yandex.net/resource-manager/v1"
+              fi=request(rm+"/folders/"+folder,iam,label="Reserve folder identity")
+              cloud=fi.get("cloudId","")
+              if fi.get("id")!=folder or not re.fullmatch(r"[a-z0-9]{20}",cloud):
+                  raise SystemExit("Reserve folder identity not confirmed")
+              ci=request(rm+"/clouds/"+cloud,iam,label="Reserve cloud identity")
+              org_id=ci.get("organizationId","")
+              if ci.get("id")!=cloud or not re.fullmatch(r"[a-z0-9]{20}",org_id):
+                  raise SystemExit("Reserve cloud identity not confirmed")
+              org="https://organization-manager.api.cloud.yandex.net/organization-manager/v1/organizations/"+org_id
+              for resource,label in [(api+"/functions/"+fid,"Function"),(rm+"/folders/"+folder,"Folder"),(rm+"/clouds/"+cloud,"Cloud"),(org,"Organization")]:
+                  bindings=request(resource+":listAccessBindings?pageSize=100",iam,label=label+" access check")
+                  if bindings.get("nextPageToken") or not isinstance(bindings.get("accessBindings",[]),list):
+                      raise SystemExit("Inspect access bindings manually; no worker version created")
+                  for binding in bindings.get("accessBindings",[]):
+                      subject=binding.get("subject",{})
+                      if not subject.get("id") or not subject.get("type") or subject.get("id") in ("allUsers","allAuthenticatedUsers") or (label=="Function" and subject.get("type")=="system"):
+                          raise SystemExit("Broad or unexpected access; no worker version created")
+              env={"RESERVE_NOTICE_WORKER_ONLY":"1","RESERVE_NOTICE_WORKER_MODE":"audit","EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_YDB_ENDPOINT":ep.scheme+"://"+ep.netloc,"RESERVE_YDB_DATABASE":dbpath}
+              v=wait(yc("/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Read-only notice worker "+os.environ["GITHUB_SHA"][:12],"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":"aje72hustortsrgjrk88","content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":["notice-audit"]},label="Create audit-only worker version"))
+              if v.get("functionId")!=fid or not v.get("id"):
+                  raise SystemExit("Worker version creation not confirmed")
+              print("Private audit-only notice worker deployed. Function ID:",fid)
+              print("Version ID:",v["id"])
+              print('Invoke privately with {"action":"reserve-notice-audit"}. No sends, payment credentials, triggers, or DNS changes.')
+              raise SystemExit(0)
+
           if mode=="deploy-health-observer":
               bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-health-observer.zip"
               if not bundle.is_file() or bundle.stat().st_size>100_000:

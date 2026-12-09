@@ -9,6 +9,12 @@ function fake(){
  const rows=new Map(),calls=[];
  const pool={withSessionRetry:fn=>fn({executeQuery:async(q,p)=>{
    calls.push(q);
+   if(q.includes('ORDER BY event_key LIMIT')){
+     assert.doesNotMatch(q,/payload/);
+     const limit=Number(q.match(/LIMIT (\d+);$/)[1]);
+     return {resultSets:[{rows:[...rows.keys()].filter(k=>k>=p.$start&&k<p.$end&&k>p.$after).sort().slice(0,limit).map(k=>({k}))}]};
+   }
+   if(q.includes('UPSERT')){rows.set(p.$key,p.$value);return {};}
    if(q.includes('INSERT')){
      const pairs=p.$event?[[p.$event,p.$eventValue],[p.$pending,p.$pendingValue]]:[[p.$key,p.$value]];
      if(pairs.some(([k])=>rows.has(k)))throw Object.assign(Error('conflict'),{code:400120});
@@ -85,4 +91,37 @@ test('bad envelopes and storage failures do not send',async()=>{
  await assert.rejects(box.capture(event,'attempt',{...message,code:'bad'}),/Invalid notice event/);
  repo.enqueue=async()=>{throw Error('offline');};
  await assert.rejects(box.capture(event,'attempt',message),/offline/);assert.equal(n,0);
+});
+
+test('pending pages use only scoped primary-key ranges, and cursors persist independently',async()=>{
+ const f=fake(),live=f.repo(),synthetic=f.repo(true);
+ const keys=Array.from({length:12},(_,i)=>'attempt:EM-'+i.toString(16).padStart(32,'0'));
+ for(const k of keys)f.rows.set(noticeKeys(k,false).pending,'{}');
+ f.rows.set(noticeKeys(keys[0],true).pending,'{}');
+ f.rows.set(noticeKeys(keys[0],false).sent,'{}');
+ f.rows.set(keys[0],'{}');
+ const first=await live.listPending();
+ assert.deepEqual(first,{keys:keys.slice(0,10),more:true});
+ assert.deepEqual(await live.listPending(first.keys.at(-1)),{keys:keys.slice(10),more:false});
+ assert.deepEqual(await synthetic.listPending(),{keys:keys.slice(0,1),more:false});
+ assert.equal(await live.readCursor(),null);
+ await live.saveCursor(keys[5]);assert.equal(await f.repo().readCursor(),keys[5]);
+ assert.equal(await synthetic.readCursor(),null);
+ await live.saveCursor(null);assert.equal(await live.readCursor(),null);
+ await assert.rejects(live.listPending('test:'+keys[0]),/Invalid notice cursor/);
+ await assert.rejects(live.listPending(null,11),/Invalid notice page size/);
+});
+test('inspection has no writes or sends, even with a delivered marker and pending cleanup',async()=>{
+ const f=fake(),repo=f.repo();let clock=1000000,n=0;
+ const box=createNotificationOutbox({repository:repo,now:()=>clock,notify:async()=>{n++;return false;}});
+ await box.capture(event,'attempt',message);
+ let before=f.calls.length;
+ assert.deepEqual(await box.inspect(key),{status:'deferred',notified:false});
+ clock+=120000;assert.deepEqual(await box.inspect(key),{status:'due',notified:false});
+ assert.equal(n,1);assert.equal(f.calls.slice(before).every(q=>q.includes('SELECT')),true);
+ f.rows.set(noticeKeys(key,false).sent,JSON.stringify({at:clock,ordinal:0}));
+ before=f.calls.length;
+ assert.deepEqual(await box.inspect(key),{status:'sent',notified:true});
+ assert.equal(f.rows.has(noticeKeys(key,false).pending),true);
+ assert.equal(f.calls.slice(before).every(q=>q.includes('SELECT')),true);
 });
