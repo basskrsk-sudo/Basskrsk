@@ -87,7 +87,6 @@ async function checkAndPayManagerBonus(pointId) {
     if(groomerId)groomerReferrer=db.prepare('SELECT id,full_name FROM partners WHERE id=?').get(groomerId)||null;
     if(ownerId)ownerReferrer=db.prepare('SELECT id,full_name FROM salon_owners WHERE id=?').get(ownerId)||null;
   }
-  const hasReferrer = !!(groomerReferrer || ownerReferrer || alreadyAccruedReferral);
   // Reserve the second half of the launch budget as soon as the inviter is
   // recorded. The owner referral can accrue after the manager's threshold.
   const hasReferrer = !!(groomerReferrer || ownerReferrer || alreadyAccruedReferral);
