@@ -524,12 +524,13 @@ test('failed admin alert wakes at retry deadline without replaying sent messages
 
 
 test('read-only background unpaid-order scan returns routing columns without customer details', async () => {
-  const { readPendingOrderBackgroundRows } = require('./unpaid-order-background-read');
+  const {createPendingOrderSnapshotBroker}=require('./pending-order-snapshot');
+  const broker=createPendingOrderSnapshotBroker();
   const due = order('TG-BG-READER-DUE',null,'-3 minutes');
   const future = order('TG-BG-READER-FRESH',null,'-10 seconds');
   const completed = order('TG-BG-READER-PAID',null,'-3 minutes','paid');
   try {
-    const rows = await readPendingOrderBackgroundRows(db.DB_PATH);
+    const rows = await broker.rows(db.DB_PATH);
     assert.ok(rows.some(row => row.id === due));
     assert.ok(rows.some(row => row.id === future));
     assert.ok(!rows.some(row => row.id === completed));
