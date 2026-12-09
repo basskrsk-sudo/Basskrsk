@@ -5,6 +5,7 @@ const path = require('node:path');
 const http = require('node:http');
 const https = require('node:https');
 const { sendEmail } = require('./email');
+const {writeAtomicJson}=require('./atomic-json-marker');
 const { sendTelegram } = require('./telegram');
 const { releaseChange, statusChange, formatBilingualTelegramChanges } = require('./deployment-release-notes');
 
@@ -17,15 +18,7 @@ async function readJson(file) {
   try { return JSON.parse(await fs.promises.readFile(file, 'utf8')); } catch (_) { return null; }
 }
 async function writeNotificationMarker(file,record){
-  await fs.promises.mkdir(path.dirname(file),{recursive:true});
-  const temporary=file+'.tmp-'+process.pid+'-'+require('node:crypto').randomUUID();
-  try{
-    await fs.promises.writeFile(temporary,JSON.stringify(record),{flag:'wx',mode:0o600});
-    await fs.promises.rename(temporary,file);
-  }finally{
-    try{await fs.promises.unlink(temporary);}
-    catch(error){if(error.code!=='ENOENT')console.warn('Deploy marker cleanup:',error.code||'error');}
-  }
+  await writeAtomicJson(file,record);
 }
 
 function healthCheck(port) {

@@ -168,18 +168,18 @@ const maxCommandSync = createBotConfigSync('max-commands', {
 // Do not block HTTP startup if MAX is temporarily unavailable.
 async function configureMaxCommands() {
   if (!MAX_BOT_TOKEN) return { ok: false, skipped: true };
-  const plan = maxCommandSync.check();
+  const plan = await maxCommandSync.check();
   if (!plan.sync) return { ok: plan.reason === 'unchanged', skipped: true, reason: plan.reason };
   try {
     await maxApi('/me/commands', {
       method: 'PATCH',
       body: JSON.stringify({ commands: MAX_BOT_COMMANDS }),
     });
-    maxCommandSync.succeeded();
+    await maxCommandSync.succeeded();
     console.log('MAX: меню действующих команд обновлено');
     return { ok: true };
   } catch (error) {
-    maxCommandSync.failed([error]);
+    await maxCommandSync.failed([error]);
     console.warn('MAX: не удалось обновить меню команд:', error.message);
     return { ok: false, error: error.message };
   }

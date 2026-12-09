@@ -1,7 +1,8 @@
 'use strict';
 // Avoid re-publishing identical bot profiles on every Amvera release.
 // Only public configuration digests and retry timestamps are persisted in /data.
-const fs = require('node:fs');
+const fs = require('node:fs/promises');
+const {writeAtomicJson}=require('./atomic-json-marker');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 
@@ -35,37 +36,39 @@ function createBotConfigSync(name, configuration, options = {}) {
   const now = options.now || Date.now;
   const refreshMs = options.refreshMs || REFRESH_MS;
   const fingerprint = configFingerprint(configuration);
+  const io=options.io||fs;
+  let readInFlight=null;
   function readState() {
-    try {
-      const state = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      return state && typeof state === 'object' ? state : {};
-    } catch (_) { return {}; }
+    if(readInFlight)return readInFlight;
+    const job=Promise.resolve().then(async()=>{
+      try {
+        const state=JSON.parse(await io.readFile(filePath,'utf8'));
+        return state&&typeof state==='object'?state:{};
+      }catch(_){return {};}
+    }).finally(()=>{if(readInFlight===job)readInFlight=null;});
+    readInFlight=job;
+    return job;
   }
-  function writeState(state) {
-    const tmp = filePath + '.tmp-' + process.pid;
+  async function writeState(state) {
     try {
-      fs.mkdirSync(dataDir, { recursive: true });
-      fs.writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
-      fs.renameSync(tmp, filePath);
+      await writeAtomicJson(filePath,state,{io});
       return true;
     } catch (error) {
       console.warn('[bot-config] Не удалось сохранить отметку настройки ' + name + ':', error.code || error.message);
       return false;
-    } finally {
-      try { fs.unlinkSync(tmp); } catch (_) {}
     }
   }
   return {
-    check() { return planConfigSync(readState(), fingerprint, now(), refreshMs); },
+    async check() { return planConfigSync(await readState(), fingerprint, now(), refreshMs); },
     succeeded() {
       return writeState({ fingerprint, success_at: now(), retry_not_before: 0 });
     },
-    failed(errors = []) {
+    async failed(errors = []) {
       const longest = Math.max(0, ...errors.map(retryAfterSeconds));
       // Honour Telegram's actual retry_after across releases; guard against a
       // pathological timestamp that exceeds Node's 32-bit timeout limit.
       const waitMs = Math.max(RETRY_MS, Math.min(longest * 1000, 20 * 24 * 60 * 60 * 1000));
-      writeState({ ...readState(), retry_not_before: now() + waitMs });
+      await writeState({ ...await readState(), retry_not_before: now() + waitMs });
       return waitMs;
     },
   };
