@@ -247,7 +247,7 @@ async function runPaidOrderSideEffects(order, items) {
 // появления резервов, оставлен прежний путь списания — обновление не ломает
 // платёж, который уже был открыт в браузере на момент деплоя.
 async function finalizePaidOrder(orderId) {
-  const before = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  const before = db.prepare('SELECT id,order_code,status,reservation_status FROM orders WHERE id = ?').get(orderId);
   if (!before || before.status === 'paid') return false;
 
   // Customer counters and loyalty balances are part of the same atomic paid
@@ -280,8 +280,8 @@ async function finalizePaidOrder(orderId) {
         const customer = db.prepare('SELECT id FROM customers WHERE phone = ?').get(normalizePhone(current.customer_phone));
         if (customer) spendBones(customer.id, current.bones_used, current.id, 'Оплата заказа ' + current.order_code);
       }
-      db.prepare("UPDATE orders SET status = 'paid' WHERE id = ?").run(current.id);
-      const paidOrder=db.prepare('SELECT * FROM orders WHERE id = ?').get(current.id);
+      const paidOrder=db.prepare("UPDATE orders SET status = 'paid' WHERE id = ? RETURNING *").get(current.id);
+      if(!paidOrder)throw Error('Order changed inside payment transaction');
       return {
         consumed: true,
         order: paidOrder,
@@ -812,7 +812,9 @@ function registerPaymentRoutes(router) {
   // ЮKassa и завершаем заказ. Экран «Оплата прошла» нельзя показывать только
   // по клиентскому событию — исключительно после статуса paid на сервере.
   router.get('/api/payment-status/:id', async (req, res, ctx) => {
-    let order = db.prepare('SELECT * FROM orders WHERE yookassa_payment_id = ?').get(ctx.params.id);
+    // Polling needs only public status and timing, not customer/order details.
+    const fields='id,order_code,display_number,status,is_partner_self_order,reservation_status,reservation_expires_at,yookassa_payment_id';
+    let order = db.prepare('SELECT '+fields+' FROM orders WHERE yookassa_payment_id = ?').get(ctx.params.id);
     if (!order) return sendJson(res, 200, { paid: false, status: 'unknown' });
 
     if (order.status === 'pending' && yookassa.isConfigured()) {
@@ -826,7 +828,8 @@ function registerPaymentRoutes(router) {
             db.prepare("UPDATE orders SET status = 'failed' WHERE id = ? AND status = 'pending'").run(order.id);
           }
         }
-        order = db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+        order = db.prepare('SELECT '+fields+' FROM orders WHERE id = ?').get(order.id);
+        if(!order)return sendJson(res,200,{paid:false,status:'unknown'});
       } catch (e) {
         // Временный сбой ЮKassa не превращаем в неуспешную оплату: фронтенд
         // продолжит опрос, а вебхук остаётся вторым независимым каналом.
@@ -850,7 +853,10 @@ function registerPaymentRoutes(router) {
   // order code, not the short public order number or the customer's phone.
   router.get('/api/order-payment-status/:orderCode', async (req,res,ctx) => {
     res.setHeader('Cache-Control','no-store, private');
-    let order=db.prepare('SELECT * FROM orders WHERE order_code = ?').get(ctx.params.orderCode);
+    // Redirect continuation additionally validates the stored capability and
+    // authoritative amount. Never select names, phones, addresses or notes.
+    const fields='id,order_code,display_number,status,is_partner_self_order,reservation_status,reservation_expires_at,yookassa_payment_id,payment_method,payment_return_url,total,fulfillment_type';
+    let order=db.prepare('SELECT '+fields+' FROM orders WHERE order_code = ?').get(ctx.params.orderCode);
     if(!order)return sendJson(res,404,{error:'Заказ не найден'});
     let payment=null;
     if(order.status==='pending'&&order.yookassa_payment_id&&yookassa.isConfigured()){
@@ -860,7 +866,8 @@ function registerPaymentRoutes(router) {
         if(redirectPaymentPath(order)&&!paymentMatchesOrder(order,payment))payment=null;
         if(payment?.status==='succeeded')await finalizePaidOrder(order.id);
         else if(payment?.status==='canceled')releaseFailedOrderAndAlert(order.id,'ЮKassa сообщила об отмене платежа');
-        order=db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+        order=db.prepare('SELECT '+fields+' FROM orders WHERE id = ?').get(order.id);
+        if(!order)return sendJson(res,404,{error:'Заказ не найден'});
       }catch(e){
         console.warn('[order-payment-status] Не удалось сверить заказ '+order.order_code+': '+e.message);
       }
@@ -926,8 +933,9 @@ function registerPaymentRoutes(router) {
     // редкую гонку, когда вебхук пришёл сразу после ответа ЮKassa, но раньше,
     // чем сервер успел сохранить payment_id в заказ.
     const verifiedOrderCode = verified.metadata && verified.metadata.order_code;
-    const order = db.prepare('SELECT * FROM orders WHERE yookassa_payment_id = ?').get(object.id)
-      || (verifiedOrderCode ? db.prepare('SELECT * FROM orders WHERE order_code = ?').get(verifiedOrderCode) : null);
+    const fields='id,yookassa_payment_id,status,reservation_status';
+    const order = db.prepare('SELECT '+fields+' FROM orders WHERE yookassa_payment_id = ?').get(object.id)
+      || (verifiedOrderCode ? db.prepare('SELECT '+fields+' FROM orders WHERE order_code = ?').get(verifiedOrderCode) : null);
     if (!order) return sendJson(res, 404, { error: 'Заказ для этого платежа не найден' });
     if (!order.yookassa_payment_id) {
       db.prepare('UPDATE orders SET yookassa_payment_id = ? WHERE id = ?').run(object.id, order.id);
