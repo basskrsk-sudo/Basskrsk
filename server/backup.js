@@ -11,6 +11,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createTemporaryBackupWorkspace, sendTemporaryBackup } = require('./backup-temp-storage');
 const { createDatabaseSnapshot } = require('./database-snapshot');
+const { createBackupScheduleStore } = require('./backup-schedule-storage');
 const { trackAsync } = require('./runtime-diagnostics');
 const db = require('./db');
 const { sendEmail } = require('./email');
@@ -40,22 +41,17 @@ function rememberBackupSchedule(schedule){
     last_success_at:schedule.last_success_at||null};
   cachedBackupScheduleAt=new Date().toISOString();
 }
-function backupScheduleState() {
-  const schedule=db.prepare('SELECT last_attempt_at,last_success_at FROM backup_email_schedule WHERE id=1').get() || {};
+const backupScheduleStore=createBackupScheduleStore(db.DB_PATH);
+async function backupScheduleState() {
+  const schedule=await backupScheduleStore.read();
   rememberBackupSchedule(schedule);
   return schedule;
 }
-function markBackupAttempt() {
-  const at=new Date().toISOString();
-  db.prepare(`INSERT INTO backup_email_schedule(id,last_attempt_at)
-    VALUES(1,?) ON CONFLICT(id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at`).run(at);
-  if(cachedBackupSchedule)rememberBackupSchedule({...cachedBackupSchedule,last_attempt_at:at});
+async function markBackupAttempt() {
+  rememberBackupSchedule(await backupScheduleStore.markAttempt(new Date().toISOString()));
 }
-function markBackupSuccess() {
-  const at=new Date().toISOString();
-  db.prepare(`INSERT INTO backup_email_schedule(id,last_attempt_at,last_success_at)
-    VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,last_success_at=excluded.last_success_at`).run(at,at);
-  rememberBackupSchedule({last_attempt_at:at,last_success_at:at});
+async function markBackupSuccess() {
+  rememberBackupSchedule(await backupScheduleStore.markSuccess(new Date().toISOString()));
 }
 function nextNightBackupAt(earliestAt) {
   const dayMs=24*60*60*1000;
@@ -86,10 +82,8 @@ let backupInFlight = null;
 let backupDiagnostics = {phase:'idle',started_at:null,finished_at:null,
   result:null,duration_ms:null,snapshot_ms:null,email_ms:null,size_kb:null};
 function getBackupRuntimeStatus(includeSchedule=true) {
-  let schedule={};
-  if(includeSchedule===true) {
-    try{schedule=backupScheduleState();}catch(_){schedule=cachedBackupSchedule||{};}
-  } else if(includeSchedule==='cached')schedule=cachedBackupSchedule||{};
+  // Diagnostics must not perform blocking SQLite reads.
+  const schedule=includeSchedule===true||includeSchedule==='cached'?cachedBackupSchedule||{}:{};
   return {configured:Boolean(BACKUP_EMAIL),running:backupDiagnostics.phase!=='idle',
     ...backupDiagnostics,
     last_attempt_at:schedule.last_attempt_at||null,
@@ -117,7 +111,7 @@ async function performDatabaseBackup() {
     workspace = await createTemporaryBackupWorkspace();
     tempPath = workspace.path;
     console.log('[backup] Snapshot started at ' + new Date(startedAt).toISOString());
-    try { markBackupAttempt(); }
+    try { await markBackupAttempt(); }
     catch (error) { console.warn('[backup] Не удалось сохранить время попытки:', error.code || 'unknown'); }
     // VACUUM INTO — создаёт полноценный, консистентный снимок базы отдельным
     // файлом прямо средствами SQLite, безопасно при параллельной работе сервера.
@@ -145,7 +139,7 @@ async function performDatabaseBackup() {
     successful=!!result.ok;
 
     if (result.ok) {
-      try { markBackupSuccess(); }
+      try { await markBackupSuccess(); }
       catch (error) { console.warn('[backup] Не удалось сохранить время успешной отправки:', error.code || 'unknown'); }
       console.log('Резервная копия базы отправлена на почту (' + sizeKb + ' КБ)');
     } else {
@@ -182,45 +176,53 @@ function createBackupScheduler({
   clearTimer = clearTimeout,
   enabled = Boolean(BACKUP_EMAIL),
 } = {}) {
-  let started = false, timer = null, running = false;
-  function scheduleNext() {
-    if (!started) return;
-    let delay = BACKUP_START_DELAY_MS;
-    try { delay = nextBackupDelay(readState(), now()); }
-    catch (error) { console.warn('[backup] Не удалось прочитать расписание:', error.code || 'unknown'); }
-    timer = setTimer(() => {
-      timer = null;
-      return runTick();
-    }, delay);
+  let started=false,timer=null,generation=0,tickInFlight=null;
+  function current(epoch){return started&&generation===epoch;}
+  async function scheduleNext(epoch,observed) {
+    if(!current(epoch))return;
+    let delay=BACKUP_START_DELAY_MS;
+    try{delay=nextBackupDelay(observed===undefined?await readState():observed,now());}
+    catch(error){console.warn('[backup] Не удалось прочитать расписание:',error.code||'unknown');}
+    if(!current(epoch))return;
+    timer=setTimer(()=>{
+      if(!current(epoch))return;
+      timer=null;
+      return runTick(epoch);
+    },delay);
     timer?.unref?.();
   }
-  async function runTick() {
-    if (!started || running) return;
-    running = true;
-    try {
-      // A manual backup might have succeeded while the timer was waiting.
-      // Recheck the database before any expensive snapshot or SMTP upload.
-      if (nextBackupDelay(readState(), now()) <= BACKUP_START_DELAY_MS) {
-        await send();
-      }
-    } catch (error) {
-      console.warn('[backup] Фоновая отправка не удалась:', error.code || error.message);
-    } finally {
-      running = false;
-      if (started) scheduleNext();
+  async function runTick(epoch) {
+    if(!current(epoch)||tickInFlight)return;
+    let observed;
+    const job=(async()=>{
+      try{
+        const state=await readState();
+        if(!current(epoch))return;
+        if(nextBackupDelay(state,now())<=BACKUP_START_DELAY_MS)await send();
+        else observed=state;
+      }catch(error){console.warn('[backup] Фоновая отправка не удалась:',error.code||error.message);}
+    })();
+    tickInFlight=job;
+    try{await job;}
+    finally{
+      if(tickInFlight===job)tickInFlight=null;
+      if(current(epoch))await scheduleNext(epoch,observed);
     }
   }
   return {
-    start() {
-      if (!enabled || started) return;
-      started = true;
-      scheduleNext();
+    async start(){
+      if(!enabled||started)return;
+      started=true;
+      const epoch=++generation;
+      if(tickInFlight)await tickInFlight;
+      await scheduleNext(epoch);
     },
-    stop() {
-      started = false;
-      if (timer) clearTimer(timer);
-      timer = null;
-    },
+    stop(){
+      started=false;
+      generation++;
+      if(timer)clearTimer(timer);
+      timer=null;
+    }
   };
 }
 const scheduledBackup = createBackupScheduler();
@@ -230,7 +232,7 @@ function scheduleBackups() {
     console.warn('Автоматическое резервное копирование выключено — не задан BACKUP_EMAIL/BUSINESS_COPY_EMAIL');
     return;
   }
-  scheduledBackup.start();
+  void scheduledBackup.start().catch(error=>console.warn('[backup] Не удалось запустить расписание:',error.code||error.message));
   console.log('Резервное копирование базы настроено: по факту последней успешной отправки, раз в сутки на ' + BACKUP_EMAIL);
 }
 
@@ -321,6 +323,7 @@ function registerBackupRoutes(router) {
 
 module.exports = {
   sendDatabaseBackup, scheduleBackups, stopBackups, getBackupRuntimeStatus,
+  refreshBackupSchedule:backupScheduleState,
   registerBackupRoutes,
   createBackupScheduler, nextBackupDelay, BACKUP_INTERVAL_MS,
   BACKUP_START_DELAY_MS, BACKUP_RETRY_MS,
