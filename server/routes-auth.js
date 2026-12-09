@@ -264,14 +264,17 @@ function registerAuthRoutes(router) {
     }
     // Tokens issued for an old phone or a disabled account must not link MAX.
     const tableName = maxAccountTables[payload.role];
-    const account = db.prepare(`SELECT phone FROM ${tableName} WHERE id = ? AND active = 1`).get(payload.id);
+    const account = db.prepare(`SELECT phone,max_chat_id FROM ${tableName} WHERE id = ? AND active = 1`).get(payload.id);
     if (!account || normalizePhoneDigits(account.phone) !== normalizePhoneDigits(record.phone)) {
       return sendJson(res, 410, { error: 'Номер телефона изменён или доступ отключён. Подключите MAX повторно.' });
     }
     if (!record.verified || !record.chat_id) return sendJson(res, 200, { verified: false });
 
-    db.prepare(`UPDATE ${tableName} SET max_chat_id = ? WHERE id = ? AND active=1`)
-      .run(String(record.chat_id), payload.id);
+    const chatId=String(record.chat_id);
+    if(account.max_chat_id!==chatId){
+      db.prepare(`UPDATE ${tableName} SET max_chat_id = ? WHERE id = ? AND active=1 AND max_chat_id IS NOT ?`)
+        .run(chatId,payload.id,chatId);
+    }
     sendJson(res, 200, { verified: true, max_connected: true });
   });
 

@@ -99,8 +99,16 @@ function bindTelegramAccount(role,accountId,chatId,options={}){
     !/^[1-9][0-9]{0,19}$/.test(chat)){
     return {changed:false,error:'Некорректные данные Telegram-подключения'};
   }
+  // The overwhelmingly common case is a repeat login with an existing
+  // binding. A read-only check avoids taking SQLite's single writer lock.
+  const current=snapshot(database,role,numericId);
+  if(!current||Number(current.active)!==1)
+    return {changed:false,error:'Аккаунт отсутствует или отключён'};
+  if(String(current.telegram_chat_id||'').trim()===chat)return {changed:false};
   database.exec('BEGIN IMMEDIATE');
   try{
+    // Re-read under the write lock before a real change; never rely on the
+    // earlier snapshot for account activity or creating an outbox event.
     const user=snapshot(database,role,numericId);
     if(!user||Number(user.active)!==1){
       database.exec('ROLLBACK');
