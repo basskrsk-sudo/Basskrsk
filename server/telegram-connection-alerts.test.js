@@ -11,8 +11,7 @@ const {
   flushBotConnectionAlerts,formatConnectionAlert,createBotConnectionAlertScheduler,
 }=require('./telegram-connection-alerts');
 
-function fixture(){
-  const database=new DatabaseSync(':memory:');
+function fixture(database=new DatabaseSync(':memory:')){
   database.exec([
     'PRAGMA foreign_keys=ON;',
     'CREATE TABLE admins (id INTEGER PRIMARY KEY,login TEXT,full_name TEXT,telegram_chat_id TEXT,active INTEGER DEFAULT 1);',
@@ -320,6 +319,30 @@ test('failed connection alerts keep retry polling and defer before the cooldown'
     assert.equal(attempts,4);
     assert.equal(tasks.size,0,'after successful retry the worker parks');
   }finally{scheduler.stop();database.close()}
+});
+
+test('repeat Telegram binding is read-only even while another connection holds the writer lock',()=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hm-repeat-binding-'));
+  const filename=path.join(directory,'test.db');
+  const database=fixture(new DatabaseSync(filename));
+  let competing;
+  try{
+    database.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=1');
+    assert.equal(bindTelegramAccount('partner',10,'10010',settings(database)).changed,true);
+    competing=new DatabaseSync(filename);
+    competing.exec('BEGIN IMMEDIATE');
+    // A repeat check must not try BEGIN IMMEDIATE or create an audit event.
+    assert.deepEqual(bindTelegramAccount('partner',10,'10010',settings(database)),{changed:false});
+    assert.equal(count(database,'bot_connection_events'),1);
+    competing.exec('ROLLBACK');
+    assert.equal(bindTelegramAccount('partner',10,'20010',settings(database)).changed,true);
+    assert.equal(count(database,'bot_connection_events'),2);
+    database.prepare('UPDATE partners SET active=0 WHERE id=10').run();
+    const disabled=bindTelegramAccount('partner',10,'20010',settings(database));
+    assert.equal(disabled.changed,false);
+    assert.ok(disabled.error);
+    assert.equal(count(database,'bot_connection_events'),2);
+  }finally{if(competing)competing.close();database.close();fs.rmSync(directory,{recursive:true,force:true});}
 });
 
 test.after(()=>{

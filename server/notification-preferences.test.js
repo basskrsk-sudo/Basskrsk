@@ -358,3 +358,43 @@ test('one fresh subscription query covers optional recipients, scopes owners and
     delete require.cache[modulePath];
   }
 });
+
+
+test('notification settings read in one query and only actual saved changes are written',()=>{
+  const id=Number(db.prepare(
+    'INSERT INTO managers(mgr_code,login,password_hash,full_name,phone,active) VALUES(?,?,?,?,?,1)'
+  ).run('prefs-noop','prefs-noop','hash','Менеджер','79135558997').lastInsertRowid);
+  const originalPrepare=db.prepare,originalExec=db.exec;
+  const statements=[],transactions=[];
+  db.prepare=function(sql){statements.push(String(sql));return originalPrepare.call(this,sql);};
+  db.exec=function(sql){transactions.push(String(sql));return originalExec.call(this,sql);};
+  const changes=()=>originalPrepare.call(db,'SELECT total_changes() AS n').get().n;
+  const rows=()=>originalPrepare.call(db,'SELECT notification_key,enabled,updated_at FROM notification_preferences WHERE recipient_role=? AND recipient_id=? ORDER BY notification_key').all('manager',id);
+  try{
+    statements.length=0;
+    const defaults=describe('manager',id);
+    assert.equal(defaults.length,4);
+    assert.equal(statements.filter(s=>s.includes('notification_preferences')).length,1);
+    // Persist an explicit opt-in even when that is the current default.
+    const first=savePreferences('manager',id,{sales:true,payouts:false});
+    assert.equal(first.ok,true);
+    assert.equal(rows().length,2);
+    originalPrepare.call(db,"UPDATE notification_preferences SET updated_at='2000-01-01 00:00:00' WHERE recipient_role='manager' AND recipient_id=?").run(id);
+    const before=changes(),saved=rows();
+    transactions.length=0;statements.length=0;
+    const repeated=savePreferences('manager',id,{sales:true,payouts:false});
+    assert.deepEqual(repeated,first);
+    assert.equal(changes(),before);
+    assert.deepEqual(rows(),saved);
+    assert.equal(transactions.length,0);
+    assert.equal(statements.filter(s=>s.includes('notification_preferences')).length,1);
+    const updated=savePreferences('manager',id,{sales:true,payouts:true});
+    assert.equal(updated.ok,true);
+    assert.equal(changes(),before+1);
+    assert.equal(rows().find(row=>row.notification_key==='sales').updated_at,'2000-01-01 00:00:00');
+    assert.equal(rows().find(row=>row.notification_key==='payouts').enabled,1);
+    assert.equal(preference('manager',id,'payouts'),true);
+    originalPrepare.call(db,'UPDATE managers SET active=0 WHERE id=?').run(id);
+    assert.equal(savePreferences('manager',id,{sales:true}).status,403);
+  }finally{db.prepare=originalPrepare;db.exec=originalExec;}
+});

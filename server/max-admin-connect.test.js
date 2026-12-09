@@ -93,9 +93,18 @@ test('MAX own-contact proof grants /stock immediately, never a forwarded contact
   });
   assert.equal(db.prepare('SELECT max_chat_id FROM admins WHERE id=?').get(superId).max_chat_id,'990001');
   assert.equal(stock.resolveMaxStockAccess('990001').all,true);
+  const before=db.prepare('SELECT total_changes() AS n').get().n;
   const check=await api('GET','/api/max/connect/check',{query:{token}});
   assert.equal(check.status,200);
   assert.equal(check.payload.verified,true);
+  const repeat=await api('GET','/api/max/connect/check',{query:{token}});
+  assert.equal(repeat.status,200);
+  assert.equal(repeat.payload.verified,true);
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n,before,'verified MAX checks must not rewrite the saved chat');
+  db.prepare('UPDATE admins SET max_chat_id=NULL WHERE id=?').run(superId);
+  const repaired=await api('GET','/api/max/connect/check',{query:{token}});
+  assert.equal(repaired.status,200);
+  assert.equal(db.prepare('SELECT max_chat_id FROM admins WHERE id=?').get(superId).max_chat_id,'990001');
 });
 
 test('phone changes revoke personal MAX and invalidate previously issued links',async()=>{

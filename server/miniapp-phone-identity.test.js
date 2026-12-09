@@ -443,3 +443,28 @@ test('legacy staff login uses indexed phone candidates and refuses ambiguous acc
     assert.equal(request('GET','/api/partners/telegram/check',{}, {token:pstart.result.token}).status,404);
   }finally{if(old===undefined)delete process.env.TG_TOKEN;else process.env.TG_TOKEN=old;}
 });
+
+
+test('unchanged preferred role does not write or bypass live authorization',()=>{
+  const user=778899398,phone='79135558998';
+  const partner=addPartner(phone);
+  recordVerifiedTelegramContact(msg(user,phone),NOW);
+  const changes=()=>db.prepare('SELECT total_changes() AS n').get().n;
+  const stored=()=>db.prepare('SELECT role,updated_at FROM telegram_miniapp_last_role WHERE telegram_user_id=?').get(String(user));
+  assert.equal(availableTelegramAccounts(user,NOW).preferredRole,'partner');
+  assert.equal(stored(),undefined);
+  assert.equal(rememberTelegramRole(user,'partner',NOW),true);
+  assert.equal(stored().updated_at,NOW);
+  const before=changes();
+  assert.equal(rememberTelegramRole(user,'partner',NOW+60),true);
+  assert.equal(changes(),before);
+  assert.equal(stored().updated_at,NOW);
+  assert.equal(rememberTelegramRole(user,'shop',NOW+61),true);
+  assert.equal(stored().role,'shop');
+  assert.equal(stored().updated_at,NOW+61);
+  assert.equal(rememberTelegramRole(user,'partner',NOW+62),true);
+  db.prepare('UPDATE partners SET active=0 WHERE id=?').run(partner);
+  const disabled=changes();
+  assert.equal(rememberTelegramRole(user,'partner',NOW+63),false);
+  assert.equal(changes(),disabled);
+});

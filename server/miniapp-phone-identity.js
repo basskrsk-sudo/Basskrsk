@@ -176,10 +176,15 @@ function rememberTelegramRole(userId, role, now = Math.floor(Date.now() / 1000))
   const state=availableTelegramAccounts(id,now);
   if (!state.verified || !allowedPreferredRole(role,state.accounts,state.combinedSalon))
     return false;
+  // Preserve the first explicit selection, even if it equals the default.
+  // An unchanged saved role does not refresh its last-change timestamp.
+  const saved=db.prepare('SELECT role FROM telegram_miniapp_last_role WHERE telegram_user_id=?').get(id);
+  if(saved&&saved.role===role)return true;
   db.prepare(
     'INSERT INTO telegram_miniapp_last_role(telegram_user_id,role,updated_at) '+
     'VALUES(?,?,?) ON CONFLICT(telegram_user_id) DO UPDATE SET '+
-    'role=excluded.role,updated_at=excluded.updated_at'
+    'role=excluded.role,updated_at=excluded.updated_at '+
+    'WHERE telegram_miniapp_last_role.role IS NOT excluded.role'
   ).run(id,role,now);
   return true;
 }
