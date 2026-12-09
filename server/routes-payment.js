@@ -314,11 +314,15 @@ function attachQrPayment(order, payment) {
   const expiry = new Date(Date.now() + PAYMENT_ACTIVE_RESERVATION_MINUTES * 60000)
     .toISOString().slice(0, 19).replace('T', ' ');
   // Retrying the same idempotent provider payment must not restart its clock.
-  const updated = db.prepare(
+  // RETURNING can yield a row before SQLite finishes its implicit commit.
+  // In DELETE journal mode a concurrent snapshot reader can block that
+  // commit. Never return the bank link until the explicit COMMIT succeeds.
+  // A busy commit is rolled back and the caller recovers the SAME payment.
+  const updated = withImmediateTransaction(() => db.prepare(
     "UPDATE orders SET reservation_expires_at=CASE WHEN yookassa_payment_id IS NULL THEN ? ELSE reservation_expires_at END, yookassa_payment_id=? " +
     "WHERE id=? AND status='pending' AND reservation_status='active' AND (yookassa_payment_id IS NULL OR yookassa_payment_id=?) " +
     "RETURNING reservation_expires_at"
-  ).get(expiry, payment.id, order.id, payment.id);
+  ).get(expiry, payment.id, order.id, payment.id));
   invalidatePendingOrderSnapshot();
   reservationCleanupScheduler.wake();
   return { attached: !!updated, expiry:updated?.reservation_expires_at||null };
