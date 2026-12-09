@@ -66,7 +66,7 @@ jobs:
         with:
           node-version: '22'
       - name: Stress checkout during 5s, 10s and 20s storage delays
-        run: node --test server/checkout-storage-stress.test.js server/physical-stock-confirmation-ui.test.js
+        run: node --test server/checkout-storage-stress.test.js server/physical-stock-confirmation-ui.test.js server/storefront-checkout-reads.test.js
 
   full-core:
     needs: plan
