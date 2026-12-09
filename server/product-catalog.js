@@ -3,13 +3,16 @@
 // Public stock data stays live on EVERY request; purchase/payment flows are
 // unchanged. Cost prices are only serialized for authenticated administrators.
 const db=require('./db');
-function buildCatalog(rows,includeCost,includeInactive,salesByProduct=new Map(),connection=db) {
+function buildCatalog(rows,includeCost,includeInactive,salesByProduct=new Map(),connection=db,storefront=false) {
   if(!rows.length)return [];
+  // The storefront is always public, regardless of any caller credentials.
+  if(storefront){includeCost=false;includeInactive=false;}
   const selected=new Set(rows.map(r=>Number(r.id)));
   const activeWhere=includeInactive ? '' :
     'WHERE p.active=1 AND p.archived_at IS NULL AND v.active=1';
   const variants=connection.prepare(
-    'SELECT v.id,v.product_id,v.weight,v.price,v.cost_price,v.active,v.sort_order '+
+    'SELECT v.id,v.product_id,v.weight,v.price,'+
+    (includeCost?'v.cost_price,':'')+'v.active,v.sort_order '+
     'FROM product_variants v JOIN products p ON p.id=v.product_id '+
     activeWhere+' ORDER BY v.product_id,v.sort_order'
   ).all();
@@ -24,7 +27,9 @@ function buildCatalog(rows,includeCost,includeInactive,salesByProduct=new Map(),
   const stockRows=connection.prepare(
     'SELECT s.variant_id,s.point_id,s.qty FROM stock s '+
     'JOIN product_variants v ON v.id=s.variant_id '+
-    'JOIN products p ON p.id=v.product_id '+activeWhere
+    'JOIN products p ON p.id=v.product_id '+
+    (storefront?'JOIN points pt ON pt.id=s.point_id ':'')+activeWhere+
+    (storefront?' AND pt.active=1 AND COALESCE(pt.is_hub,0)=0 AND s.qty<>0':'')
   ).all();
   const stock=new Map();
   for(const r of stockRows){
@@ -51,12 +56,12 @@ function buildCatalog(rows,includeCost,includeInactive,salesByProduct=new Map(),
       id:p.id,slug:p.slug,name:p.name,category:p.category,icon:p.icon,
       badge:p.badge,img:p.img,desc:p.desc,comp,
       pet_suitability:p.pet_suitability||'',purpose:p.purpose||'',
-      restrictions:p.restrictions||'',active:!!p.active,
-      archived:!!p.archived_at,archived_at:p.archived_at||null,
+      restrictions:p.restrictions||'',
+      ...(storefront?{}:{active:!!p.active,archived:!!p.archived_at,archived_at:p.archived_at||null}),
       ...(reviews.get(Number(p.id))||{review_count:0,review_avg:null}),
       variants:vs.map(v=>Object.assign({
-        id:v.id,weight:v.weight,price:v.price,active:!!v.active,
-        stock:stock.get(v.id)||{},
+        id:v.id,weight:v.weight,price:v.price,
+        ...(storefront?{}:{active:!!v.active}),stock:stock.get(v.id)||{},
       },includeCost?{cost_price:v.cost_price}:{})),
       sales_count:salesByProduct.get(Number(p.id))||0,
     };
