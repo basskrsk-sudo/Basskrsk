@@ -137,6 +137,14 @@ test('event-loop alerts are based on actual histogram latency and remain quiet o
   assert.equal(nextLoopState(state2,155,900).warning,true,'two high p99 readings trigger');
 });
 
+test('auxiliary capacity checks are skipped on either timed-out data probe',()=>{
+  const {shouldSkipCapacityProbe}=require('./site-health');
+  assert.equal(shouldSkipCapacityProbe({sqlite_probe_timed_out:true,storage_probe_timed_out:false}),true);
+  assert.equal(shouldSkipCapacityProbe({sqlite_probe_timed_out:false,storage_probe_timed_out:true}),true);
+  assert.equal(shouldSkipCapacityProbe({sqlite_probe_timed_out:false,storage_probe_timed_out:false}),false);
+  assert.equal(shouldSkipCapacityProbe(null),false);
+});
+
 test('healthy SQLite checks run every fifteen minutes and anomalies retry after one minute',()=>{
   const now=Date.now();
   assert.equal(DATABASE_PROBE_INTERVAL_MS,900000);

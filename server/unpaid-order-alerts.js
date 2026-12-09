@@ -7,7 +7,7 @@ const db = require('./db');
 const {visibleOrderNumber} = require('./order-display-number');
 const { trackSync, trackAsync } = require('./runtime-diagnostics');
 const { sendToChat } = require('./telegram');
-const { readSharedPendingAlertRows } = require('./pending-order-snapshot');
+const { readSharedPendingAlertRows,pendingSnapshotRetryDelay } = require('./pending-order-snapshot');
 const { connectedChatId, findManagerAndPoint } = require('./order-notifications');
 
 // The operational SLA is fixed: an old Amvera environment override must
@@ -466,6 +466,7 @@ function createUnpaidAlertScheduler({
         delay = nextUnpaidAlertDelay(now(), database);
       }
     } catch (error) {
+      delay=pendingSnapshotRetryDelay(error,POLL_INTERVAL_MS);
       console.warn('Неоплаченные заказы: ошибка проверки:', error.message);
     } finally {
       running = false;

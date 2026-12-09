@@ -5,6 +5,7 @@
 // Delay importing the real database until the production scheduler actually
 // needs it. Test harnesses pass an in-memory database without side effects.
 
+const {pendingSnapshotRetryDelay}=require('./pending-order-snapshot');
 const IDLE_RECHECK_MS = 5 * 60 * 1000;
 const OVERDUE_RETRY_MS = 30 * 1000;
 const FIRST_RUN_MS = 3000;
@@ -86,7 +87,7 @@ function createReservationCleanupScheduler({
     if(!started)return;
     if(running){wakeRequested=true;return;}
     running=true;
-    let expiry=null,ran=false,failed=false;
+    let expiry=null,ran=false,failed=false,failureDelay=OVERDUE_RETRY_MS;
     try{
       if(readExpiry){
         // Read-only SQLite worker: even if /data stalls, checkout still runs.
@@ -102,6 +103,7 @@ function createReservationCleanupScheduler({
       }
     }catch(error){
       failed=true;
+      failureDelay=pendingSnapshotRetryDelay(error,OVERDUE_RETRY_MS);
       onError(error);
     }finally{
       running=false;
@@ -111,7 +113,7 @@ function createReservationCleanupScheduler({
       if(readExpiry){
         // A reservation created while the worker was busy takes priority.
         // Reconciliation itself never releases stock without YooKassa.
-        schedule(wake?0:(failed||ran?OVERDUE_RETRY_MS:
+        schedule(wake?0:(failed?failureDelay:ran?OVERDUE_RETRY_MS:
           nextReservationCleanupDelayFromExpiry(expiry,now())));
       }else schedule(calculateDelay());
     }

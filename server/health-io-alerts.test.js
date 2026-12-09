@@ -52,6 +52,22 @@ test('correlated timeouts yield one alarm after five minutes, and one recovery a
   assert.match(notifications[1][2],/Хранилище восстановлено/);
   assert.equal(records.filter(x=>x[0]==='storage_incident').length,1);
 });
+test('incident context includes the original failure time and current confirmation, not only the idle backup phase',async()=>{
+  const {tracker,notifications,bad,advance}=fixture();
+  const first=bad('database');
+  tracker.observeBatch([first]);
+  advance(300000);
+  let window;
+  tracker.observeBatch([bad('database')],{context:'бэкап: idle',incidentContext:span=>{
+    window=span;return 'Бэкап завершён внутри окна наблюдения; причина не доказана.';
+  }});
+  await flush();
+  assert.deepEqual(window,{startedAt:first.probeAt,at:first.probeAt+300000});
+  assert.equal(notifications.length,1);
+  assert.match(notifications[0][2],/бэкап: idle/);
+  assert.match(notifications[0][2],/Бэкап завершён внутри окна наблюдения; причина не доказана/);
+});
+
 test('short delays and isolated statfs timeout remain in logs and cause no Telegram messages',async()=>{
   const {tracker,records,notifications,bad,good,advance}=fixture();
   tracker.observeBatch([],{capacity:{timed_out:true,cached:false}});

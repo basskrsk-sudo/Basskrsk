@@ -9,7 +9,7 @@ const LABELS={database:'SQLite (чтение)',storage:'/data (запись)'};
 function createIoAlertTracker({record,notify,now=Date.now}){
   const states=new Map();
   let incident=null,capacityUnavailable=false;
-  function observeBatch(observations,{capacity=null,context='',at=now()}={}){
+  function observeBatch(observations,{capacity=null,context='',incidentContext=null,at=now()}={}){
     // statfs is auxiliary: an unavailable reading is not evidence that the
     // disk is full, and never opens a Telegram incident by itself.
     if(capacity&&!capacity.skipped&&!capacity.cached){
@@ -66,15 +66,22 @@ function createIoAlertTracker({record,notify,now=Date.now}){
     if(!incident)return;
     const affected=[...states.entries()].filter(([,state])=>state.affected);
     const hardErrorWasAnnounced=hardError&&!incident.notification;
+    // Evaluate the known backup window against the whole observed incident,
+    // not only the idle phase when the five-minute alarm finally fires.
+    const extraContext=()=>{
+      const extra=typeof incidentContext==='function'?incidentContext({startedAt:incident.startedAt,at}):'';
+      return [context,extra].filter(Boolean).join('\n');
+    };
     if(confirmedNow&&!incident.notification){
       incident.hardReported=hardError;
       const details=affected.map(([type,state])=>LABELS[type]+': '+
         (state.status==='ok'?'ожидается подтверждение восстановления':
           state.timedOut?'таймаут диагностики':'ошибка ввода-вывода'));
       if(capacityUnavailable)details.push('Свободное место: не удалось проверить');
+      const detailsContext=extraContext();
       const message='Задержки хранилища. '+(hardError?'Обнаружена явная ошибка ввода-вывода.':
         'Повторные проверки подтверждают таймаут спустя не менее 5 минут после первого сбоя.')+
-        '\n'+details.join('\n')+(context?'\n'+context:'')+
+        '\n'+details.join('\n')+(detailsContext?'\n'+detailsContext:'')+
         '\nЭто результаты диагностики, не подтверждение остановки всех покупок.';
       record('storage_incident','critical',message);
       incident.notification=Promise.resolve().then(()=>notify('storage_incident','critical',message)).catch(()=>false);
@@ -83,9 +90,10 @@ function createIoAlertTracker({record,notify,now=Date.now}){
       // Escalate once if a previously reported timeout becomes an explicit
       // error, rather than silently hiding a new, more serious failure.
       incident.hardReported=true;
+      const detailsContext=extraContext();
       const message='Задержки хранилища: обнаружена явная ошибка ввода-вывода.\n'+
         affected.filter(([,state])=>state.status==='error'&&!state.timedOut)
-          .map(([type])=>LABELS[type]).join(', ')+(context?'\n'+context:'');
+          .map(([type])=>LABELS[type]).join(', ')+(detailsContext?'\n'+detailsContext:'');
       record('storage_incident','critical',message);
       incident.notification=incident.notification.then(async sent=>{
         const delivered=await notify('storage_incident','critical',message).catch(()=>false);

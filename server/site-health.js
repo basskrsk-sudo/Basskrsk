@@ -147,7 +147,8 @@ async function checkStorageWritable(directory = DATA_DIR) {
   const name = path.join(probeDir, '.hm-health-' + process.pid + '-' +
     Date.now() + '-' + (++healthFileCounter));
   try {
-    await fs.promises.mkdir(probeDir, { recursive: true });
+    // Startup already requires the data directory. Do not issue a redundant
+    // mkdir or silently recreate a missing mount during a readiness probe.
     handle = await fs.promises.open(name, 'wx', 0o600);
     await handle.writeFile('1');
   } catch (_) { storage = 'error'; }
@@ -155,11 +156,16 @@ async function checkStorageWritable(directory = DATA_DIR) {
     if (handle) {
       try { await handle.close(); }
       catch (_) { storage = 'error'; }
+      // Only remove a probe file this attempt actually opened. A failed open
+      // must not issue another I/O request on a stalled filesystem.
+      try { await fs.promises.unlink(name); }
+      catch (error) { if (error.code !== 'ENOENT') storage = 'error'; }
     }
-    try { await fs.promises.unlink(name); }
-    catch (error) { if (error.code !== 'ENOENT') storage = 'error'; }
   }
   return { storage, durationMs: Math.round(performance.now() - started) };
+}
+function shouldSkipCapacityProbe(health){
+  return health?.sqlite_probe_timed_out===true||health?.storage_probe_timed_out===true;
 }
 function shouldProbePersistentStorage(nowMs,lastAt,lastStatus,urgent=false,healthyIntervalMs=PERSISTENT_PROBE_INTERVAL_MS) {
   const interval=urgent||lastStatus!=='ok'?PROBE_RETRY_INTERVAL_MS:healthyIntervalMs;
@@ -246,7 +252,7 @@ function recentEvents(limit = MAX_RECENT_EVENTS) {
 async function metrics() {
   const mem = process.memoryUsage();
   const health=await healthProbe();
-  const capacity=health.storage_probe_timed_out?{free:null}:await storageCapacityProbe();
+  const capacity=shouldSkipCapacityProbe(health)?{free:null}:await storageCapacityProbe();
   const free=capacity.free;
   const memory = memoryMetrics(readContainerMemory({mem}));
   const backup=backupStatus('cached');
@@ -400,7 +406,7 @@ async function runSample() {
         const [tempResult,capacityResult]=await Promise.all([
           shouldProbeTemporaryStorage(Date.now(),lastTemporaryStorageProbeAt,health,
             maxLoopDelayMs,p99LoopDelayMs,delay)?boundedTemporaryStorage():null,
-          health.storage_probe_timed_out
+          shouldSkipCapacityProbe(health)
             ?Promise.resolve({free:null,durationMs:null,cached:true,skipped:true})
             :storageCapacityProbe(forceCapacity&&(!lastCapacityProbeAt||
               Date.now()-lastCapacityProbeAt>=PROBE_RETRY_INTERVAL_MS)),
@@ -496,7 +502,10 @@ async function runSample() {
         detail:health.storage_probe_timed_out?
           '/data: проба записи не завершилась за '+HEALTH_PROBE_TIMEOUT_MS+' мс.':
           'Постоянное хранилище недоступно для записи'},
-    ]:[],{capacity,context:ioContext});
+    ]:[],{capacity,context:ioContext,
+      incidentContext:({startedAt,at})=>describeBackupStall(currentBackup,null,{
+        now:at,windowMs:Math.max(1,at-startedAt),
+      }).trim()});
     transition('memory',container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO,'warning',
       (container.source==='node_rss'?'Память Node.js (RSS, весь контейнер недоступен)':'Рабочая память контейнера')+
       ': '+ram.usage_percent+'% лимита ('+Math.round(container.working/1048576)+' из '+ram.limit_mb+
@@ -583,7 +592,7 @@ module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,
   sample,startHealthWatcher,stopHealthWatcher,limitMemory,storageFreeBytes,
   appendEvent,nextLoopState,shouldProbeTemporaryStorage,TEMP_PROBE_INTERVAL_MS,
   TEMP_COMPARISON_FRESH_MS,isTemporaryProbeFresh,describeIoSpike,
-  shouldProbeDatabase,DATABASE_PROBE_INTERVAL_MS,
+  shouldSkipCapacityProbe,shouldProbeDatabase,DATABASE_PROBE_INTERVAL_MS,
   shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,PROBE_RETRY_INTERVAL_MS,
   MAX_MEMORY_EVENTS,MAX_EVENT_DETAIL,alertCooldownMs,storageCapacityProbe,STORAGE_CAPACITY_INTERVAL_MS,
   HEALTH_PROBE_TIMEOUT_MS,backupFreshness,BACKUP_OVERDUE_MS,PUBLIC_STORAGE_PROBE_INTERVAL_MS};
