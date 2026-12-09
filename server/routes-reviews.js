@@ -29,10 +29,10 @@ function storedPhotos(raw) {
 function photoUrls(raw) {
   return storedPhotos(raw).map(name => '/api/reviews/photo/' + name);
 }
-function removePhotos(files) {
+async function removePhotos(files) {
   for (const name of files) {
     if (PHOTO_NAME.test(name)) {
-      try { fs.unlinkSync(path.join(REVIEW_PHOTO_DIR, name)); } catch (_) {}
+      try { await fs.promises.unlink(path.join(REVIEW_PHOTO_DIR, name)); } catch (_) {}
     }
   }
 }
@@ -248,7 +248,7 @@ function registerReviewRoutes(router,{savePhotos=saveReviewPhotos}={}) {
       // Read the current review AFTER asynchronous image work. Otherwise a
       // concurrent edit/delete could leave obsolete photos or stale row IDs.
       if(addedPhotos&&!db.prepare('SELECT id FROM products WHERE id=?').get(productId)){
-        removePhotos(addedPhotos);
+        await removePhotos(addedPhotos);
         return sendJson(res,404,{error:'Товар не найден'});
       }
       const existing = db.prepare('SELECT id,photos_json FROM product_reviews WHERE product_id = ? AND customer_id = ?').get(productId, payload.id);
@@ -256,14 +256,14 @@ function registerReviewRoutes(router,{savePhotos=saveReviewPhotos}={}) {
         const nextPhotos = addedPhotos || storedPhotos(existing.photos_json);
         db.prepare("UPDATE product_reviews SET rating = ?, text = ?, photos_json=?, status = 'pending', created_at = datetime('now') WHERE id = ?")
           .run(ratingNum, cleanText, JSON.stringify(nextPhotos), existing.id);
-        if (addedPhotos) removePhotos(storedPhotos(existing.photos_json));
+        if (addedPhotos) await removePhotos(storedPhotos(existing.photos_json));
         return sendJson(res, 200, { ok: true, updated: true, message: 'Отзыв и фотографии отправлены на повторную проверку.' });
       }
       db.prepare("INSERT INTO product_reviews (product_id,customer_id,rating,text,photos_json,status) VALUES (?,?,?,?,?,'pending')")
         .run(productId, payload.id, ratingNum, cleanText, JSON.stringify(addedPhotos || []));
       return sendJson(res, 201, { ok: true, message: 'Спасибо! Отзыв с фотографиями появится на сайте после проверки.' });
     } catch (err) {
-      if (addedPhotos) removePhotos(addedPhotos);
+      if (addedPhotos) await removePhotos(addedPhotos);
       console.error('Ошибка сохранения отзыва:', err.message);
       return sendJson(res, 500, { error: 'Не удалось сохранить отзыв.' });
     }
@@ -304,29 +304,28 @@ function registerReviewRoutes(router,{savePhotos=saveReviewPhotos}={}) {
       // the synchronous SQLite insert. Text-only reviews need no recheck.
       if(addedPhotos){
         if(!db.prepare('SELECT id FROM products WHERE id=? AND active=1 AND archived_at IS NULL').get(productId)){
-          removePhotos(addedPhotos);
+          await removePhotos(addedPhotos);
           return sendJson(res,404,{error:'Товар недоступен'});
         }
-        if(rateLimited()){removePhotos(addedPhotos);return rateError();}
+        if(rateLimited()){await removePhotos(addedPhotos);return rateError();}
       }
       db.prepare("INSERT INTO guest_product_reviews(product_id,author_name,rating,text,visitor_hash,photos_json,status) VALUES (?,?,?,?,?,?,'pending')").run(productId,author,rating,reviewText,visitor,JSON.stringify(addedPhotos || []));
       sendJson(res,201,{ok:true,message:'Спасибо! Отзыв и фотографии появятся после проверки модератором.'});
     } catch (err) {
-      if (addedPhotos) removePhotos(addedPhotos);
+      if (addedPhotos) await removePhotos(addedPhotos);
       console.error('Ошибка сохранения гостевого отзыва:', err.message);
       sendJson(res,500,{error:'Не удалось сохранить отзыв.'});
     }
   });
 
   // DELETE /api/products/:id/reviews/me — клиент удаляет свой отзыв
-  router.delete('/api/products/:id/reviews/me', (req, res, ctx) => {
+  router.delete('/api/products/:id/reviews/me', async (req, res, ctx) => {
     const payload = requireAuth(['customer'])(req, res, ctx);
     if (!payload) return;
     const productId = parseInt(ctx.params.id, 10);
     if (!productId) return sendJson(res, 400, { error: 'Некорректный id товара' });
-    const old = db.prepare('SELECT photos_json FROM product_reviews WHERE product_id = ? AND customer_id = ?').get(productId, payload.id);
-    db.prepare('DELETE FROM product_reviews WHERE product_id = ? AND customer_id = ?').run(productId, payload.id);
-    if (old) removePhotos(storedPhotos(old.photos_json));
+    const old = db.prepare('DELETE FROM product_reviews WHERE product_id = ? AND customer_id = ? RETURNING photos_json').get(productId, payload.id);
+    if (old) await removePhotos(storedPhotos(old.photos_json));
     sendJson(res, 200, { ok: true });
   });
 
@@ -369,20 +368,18 @@ function registerReviewRoutes(router,{savePhotos=saveReviewPhotos}={}) {
     }
     const guest=!!ctx.body?.guest;
     const table=guest?'guest_product_reviews':'product_reviews';
-    const existing=db.prepare('SELECT id FROM '+table+' WHERE id=?').get(ctx.params.id);
-    if (!existing) return sendJson(res, 404, { error: 'Отзыв не найден' });
-    db.prepare('UPDATE '+table+' SET status = ? WHERE id = ?').run(status, ctx.params.id);
+    const changed=db.prepare('UPDATE '+table+' SET status = ? WHERE id = ?').run(status, ctx.params.id);
+    if (!changed.changes) return sendJson(res, 404, { error: 'Отзыв не найден' });
     sendJson(res, 200, { ok: true });
   });
 
   // DELETE /api/admin/reviews/:id — удалить отзыв полностью (спам, мат и т.п.)
-  router.delete('/api/admin/reviews/:id', (req, res, ctx) => {
+  router.delete('/api/admin/reviews/:id', async (req, res, ctx) => {
     const payload = requireAuth(['admin'])(req, res, ctx);
     if (!payload) return;
     const table=ctx.query?.guest==='1'?'guest_product_reviews':'product_reviews';
-    const old = db.prepare('SELECT photos_json FROM '+table+' WHERE id = ?').get(ctx.params.id);
-    db.prepare('DELETE FROM '+table+' WHERE id = ?').run(ctx.params.id);
-    if (old) removePhotos(storedPhotos(old.photos_json));
+    const old = db.prepare('DELETE FROM '+table+' WHERE id = ? RETURNING photos_json').get(ctx.params.id);
+    if (old) await removePhotos(storedPhotos(old.photos_json));
     sendJson(res, 200, { ok: true });
   });
 }

@@ -138,3 +138,41 @@ test('registered review edits use the fresh row and remove the current replaced 
   assert.equal(fs.existsSync(path.join(directory,oldName)),false);
   assert.equal(fs.existsSync(path.join(directory,newName)),true);
 });
+
+test('review deletion commits before waiting for slow storage and only removes its own photo',async()=>{
+  const directory=path.join(process.env.DATA_DIR,'review-photos');
+  await fs.promises.mkdir(directory,{recursive:true});
+  const photo='review-'+'d'.repeat(32)+'.webp',other='review-'+'e'.repeat(32)+'.webp';
+  const file=path.join(directory,photo);
+  await fs.promises.writeFile(file,'own');
+  await fs.promises.writeFile(path.join(directory,other),'other');
+  db.prepare('UPDATE product_reviews SET photos_json=? WHERE customer_id=? AND product_id=?')
+    .run(JSON.stringify([photo]),customerIds[1],productId);
+  const original=fs.promises.unlink;
+  let entered,release,task;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  fs.promises.unlink=async function(p,...args){
+    if(p===file){entered();await gate;}
+    return original.call(this,p,...args);
+  };
+  try{
+    const token=signToken({role:'customer',id:customerIds[1]});
+    const url='/api/products/'+productId+'/reviews/me';
+    const router=makeRouter();
+    task=call(router,'DELETE',url,{token});
+    await started;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(db.prepare('SELECT id FROM product_reviews WHERE customer_id=? AND product_id=?').get(customerIds[1],productId),undefined);
+    assert.equal(fs.existsSync(file),true);
+    release();
+    assert.equal((await task).status,200);
+    assert.equal(fs.existsSync(file),false);
+    assert.equal(fs.existsSync(path.join(directory,other)),true);
+    assert.equal((await call(router,'DELETE',url,{token})).status,200);
+  }finally{release();if(task)await task.catch(()=>{});fs.promises.unlink=original;}
+});
+test('review runtime has no synchronous filesystem calls',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'routes-reviews.js'),'utf8');
+  assert.doesNotMatch(source,/fs\.\w+Sync\(/);
+});
