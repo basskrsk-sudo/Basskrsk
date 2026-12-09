@@ -155,7 +155,7 @@ test('payment route forwards validated first purchase promo, and manager totals 
   const orders=fs.readFileSync(path.join(__dirname,'routes-orders.js'),'utf8');
   assert.match(payment,/resolveOrderCommission\(\s*pointId, authoritativePartnerId, customerPhone, advisorSelection, !!promoValidation\?\.valid/);
   assert.match(payment,/commissionRate: orderCommissionRate, isSelfOrder/);
-  assert.match(managers,/SUM\(ROUND\(total \* COALESCE\(commission_rate, \?, 0\)\)\)/);
+  assert.match(managers,/SUM\(ROUND\(o\.total \* COALESCE\(o\.commission_rate,p\.commission_rate,0\)\)\)/);
   assert.match(orders,/SELF_ORDER_PROMO_NO_COMMISSION/);
 });
 

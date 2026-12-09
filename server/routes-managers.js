@@ -8,7 +8,8 @@ const { sendJson } = require('./http-utils');
 const { requireAuth, requireActiveAdmin } = require('./routes-auth');
 const { sendTelegram } = require('./telegram');
 const { logManagerAction } = require('./audit-log');
-const { getUnpaidSummary, listManagerPartnerPayouts } = require('./partner-payouts');
+const { listManagerPartnerPayouts } = require('./partner-payouts');
+const {readStaffOrderItems}=require('./staff-order-items');
 const {readUnpaidSummaries}=require('./payout-read-batches');
 const {
   createManagerCommissionPayout,
@@ -415,9 +416,9 @@ function registerManagerRoutes(router) {
       ORDER BY o.id DESC
       LIMIT ?
     `).all(payload.id, days, limit);
-    const getItems = db.prepare('SELECT variant_id, name, weight, price, qty, is_custom FROM order_items WHERE order_id = ?');
+    const itemsByOrder=readStaffOrderItems(db,orders);
     sendJson(res, 200, {
-      orders: orders.map((order) => ({ ...order, items: getItems.all(order.id) })),
+      orders: orders.map((order) => ({ ...order, items: itemsByOrder.get(order.id) || [] })),
       days,
     });
   });
@@ -565,34 +566,33 @@ function registerManagerRoutes(router) {
     const days = Math.max(1, Math.min(365, parseInt(ctx.query.days, 10) || 30));
 
     const points = db.prepare('SELECT id, name, icon FROM points WHERE manager_id = ? ORDER BY name').all(payload.id);
-    const result = points.map((point) => {
-      const partners = db.prepare(`
-        SELECT id, partner_code, first_purchase_promo_code, full_name, phone, commission_rate, active
-        FROM partners WHERE point_id = ? ORDER BY full_name
-      `).all(point.id);
-      const withStats = partners.map((p) => {
-        const stats = db.prepare(`
-          SELECT COUNT(*) AS orders_count, COALESCE(SUM(total), 0) AS revenue,
-            COALESCE(SUM(ROUND(total * COALESCE(commission_rate, ?, 0))), 0) AS commission_earned
-          FROM orders
-          WHERE partner_id = ? AND status = 'paid' AND created_at >= datetime('now', '-' || ? || ' days')
-        `).get(p.commission_rate, p.id, days);
-        return {
-          id: p.id,
-          partner_code: p.partner_code,
-          first_purchase_promo_code: p.first_purchase_promo_code,
-          full_name: p.full_name,
-          phone: p.phone,
-          commission_rate: p.commission_rate,
-          active: !!p.active,
-          orders_count: stats.orders_count,
-          revenue: stats.revenue,
-          commission_earned: stats.commission_earned,
-          unpaid_earnings: getUnpaidSummary(p.id).amount,
-        };
-      });
-      return { point_id: point.id, point_name: point.name, point_icon: point.icon, first_purchase_promo_code: point.first_purchase_promo_code, partners: withStats };
-    });
+    // Fetch the entire authorized roster and period statistics together.
+    // Preserve the legacy gross period metrics and per-order rounding; the
+    // unpaid balance still uses the canonical refund-aware payout calculation.
+    const partners=db.prepare(`
+      SELECT p.point_id,p.id,p.partner_code,p.first_purchase_promo_code,
+        p.full_name,p.phone,p.commission_rate,p.active,
+        COUNT(o.id) AS orders_count,COALESCE(SUM(o.total),0) AS revenue,
+        COALESCE(SUM(ROUND(o.total * COALESCE(o.commission_rate,p.commission_rate,0))),0) AS commission_earned
+      FROM points pt
+      JOIN partners p ON p.point_id=pt.id
+      LEFT JOIN orders o ON o.partner_id=p.id AND o.status='paid'
+        AND o.created_at>=datetime('now','-' || ? || ' days')
+      WHERE pt.manager_id=?
+      GROUP BY p.id
+      ORDER BY p.point_id,p.full_name
+    `).all(days,payload.id);
+    const unpaid=readUnpaidSummaries(db,'partner',partners.map(p=>Number(p.id)));
+    const byPoint=new Map(points.map(point=>[point.id,[]]));
+    for(const {point_id,...partner} of partners){
+      byPoint.get(point_id)?.push({...partner,active:!!partner.active,
+        unpaid_earnings:unpaid.get(Number(partner.id)).amount});
+    }
+    const result=points.map(point=>({
+      point_id:point.id,point_name:point.name,point_icon:point.icon,
+      first_purchase_promo_code:point.first_purchase_promo_code,
+      partners:byPoint.get(point.id)
+    }));
     sendJson(res, 200, { points: result });
   });
 

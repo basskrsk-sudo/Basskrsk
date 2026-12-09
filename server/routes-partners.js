@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { hashPassword } = require('./auth');
 const { parsePayoutMethod } = require('./payout-methods');
 const {readUnpaidSummaries}=require('./payout-read-batches');
+const {readStaffOrderItems}=require('./staff-order-items');
 const { sendJson } = require('./http-utils');
 const { requireAuth, requireActiveAdmin, tryAuth } = require('./routes-auth');
 const { reverseAndDeleteOrdersBy } = require('./order-reversal');
@@ -788,8 +789,9 @@ function registerPartnerRoutes(router) {
       ORDER BY created_at DESC
     `).all(payload.id, days);
 
+    const itemsByOrder=readStaffOrderItems(db,orders,{catalogOnly:true});
     const result = orders.map((o) => {
-      const items = db.prepare('SELECT name, weight, qty, price FROM order_items WHERE order_id = ? AND is_custom = 0').all(o.id);
+      const items=itemsByOrder.get(o.id)||[];
       const productLabel = items.map((i) => i.name + ' (' + i.weight + ')' + (i.qty > 1 ? ' ×' + i.qty : '')).join(', ') || 'Товар не из каталога';
       const commission = Math.round(o.net_total * (o.commission_rate ?? 0));
       return {
