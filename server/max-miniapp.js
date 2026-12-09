@@ -171,9 +171,9 @@ function maxRoleMatches(role, verified) {
   if (role === 'partner') {
     rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id,point_id FROM partners WHERE active=1 AND phone_last10=? LIMIT 16').all(phone.slice(-10));
   } else if (role === 'owner') {
-    rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id,point_id,groomer_partner_id FROM salon_owners WHERE active=1').all();
+    rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id,point_id,groomer_partner_id FROM salon_owners WHERE active=1 AND phone_last10=?').all(phone.slice(-10));
   } else if (role === 'manager') {
-    rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id FROM managers WHERE active=1').all();
+    rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id FROM managers WHERE active=1 AND phone_last10=?').all(phone.slice(-10));
   } else if (role === 'admin') {
     rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id,role,miniapp_auth_version FROM admins WHERE active=1 AND phone IS NOT NULL').all();
   } else return {allowed:[],ambiguous:false};

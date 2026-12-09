@@ -248,3 +248,32 @@ test('MAX reward reports require active admin, same signed private chat and send
  denyBeforeSend=false;
  assert.equal((await api(optionsPath,{init_data,kind:'unpaid'},token)).status,401);
 });
+
+
+test('MAX staff phone lookup uses indexed owner and manager candidates without weakening eligibility',async()=>{
+  const phone='79135558881',user=823881,chat='8877881';
+  const mgr=manager('8 (913) 555-88-81',chat);
+  const own=owner('+7 (913) 555-88-81',{chat});
+  manager('19135558881',chat);
+  owner('19135558881',{chat});
+  const init_data=signedLaunch(user,chat);
+  assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+  const {availableMaxStaffAccounts}=require('./max-miniapp');
+  const original=db.prepare,reads=[];
+  db.prepare=function(sql){reads.push(String(sql));return original.call(this,sql);};
+  let state;
+  try{state=availableMaxStaffAccounts(user,NOW);}finally{db.prepare=original;}
+  assert.deepEqual(state.accounts.map(x=>[x.role,x.id]),[['owner',own],['manager',mgr]]);
+  for(const table of ['managers','salon_owners']){
+    const query=reads.find(s=>s.includes('FROM '+table)&&s.includes('phone_last10=?'));
+    assert.ok(query);
+    const plan=db.prepare('EXPLAIN QUERY PLAN '+query).all(phone.slice(-10));
+    assert.ok(plan.some(row=>row.detail.includes('idx_'+table+'_phone_last10_active')),JSON.stringify(plan));
+  }
+  const duplicate=owner(phone,{chat});
+  assert.ok(availableMaxStaffAccounts(user,NOW).ambiguousRoles.includes('owner'));
+  db.prepare('UPDATE salon_owners SET active=0 WHERE id=?').run(duplicate);
+  assert.equal(availableMaxStaffAccounts(user,NOW).accounts.find(x=>x.role==='owner').id,own);
+  db.prepare('UPDATE managers SET phone=? WHERE id=?').run('79135558882',mgr);
+  assert.equal(availableMaxStaffAccounts(user,NOW).accounts.some(x=>x.role==='manager'),false);
+});

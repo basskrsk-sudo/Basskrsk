@@ -97,7 +97,13 @@ function accountMatchesForRole(role, phone, userId) {
     : 'SELECT id, login, full_name, phone, telegram_chat_id' +
       (role === 'partner' ? ', partner_type' : '') + ' FROM ' + table +
       (role === 'founder' ? ' WHERE active = 1 AND login IS NOT NULL AND password_hash IS NOT NULL' : ' WHERE active = 1');
-  return db.prepare(select).all()
+  // Founders have a fixed small registry. For growing account tables use
+  // the indexed candidate key, then keep the exact original phone and
+  // Telegram binding checks. Never grant a role on a suffix match alone.
+  const candidates = role === 'founder'
+    ? db.prepare(select).all()
+    : db.prepare(select + (role === 'customer' ? ' WHERE' : ' AND') + ' phone_last10=?').all(phone.slice(-10));
+  return candidates
     .filter(row =>
       registeredPhoneMatch(row.phone, phone) &&
       // Never silently take over an existing account tied to another

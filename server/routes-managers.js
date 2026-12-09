@@ -33,7 +33,7 @@ function nextMgrCode() {
 }
 
 function safeMgr(a) {
-  const { password_hash, telegram_chat_id, max_chat_id, ...rest } = a;
+  const { password_hash, telegram_chat_id, max_chat_id, phone_last10, ...rest } = a;
   return { ...rest, telegram_connected: !!telegram_chat_id, max_connected: !!max_chat_id };
 }
 

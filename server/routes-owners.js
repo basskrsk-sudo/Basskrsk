@@ -29,7 +29,7 @@ const {
 } = require('./payout-reminders');
 
 function safeOwner(o) {
-  const { password_hash, telegram_chat_id, max_chat_id, ...rest } = o;
+  const { password_hash, telegram_chat_id, max_chat_id, phone_last10, ...rest } = o;
   return { ...rest, telegram_connected: !!telegram_chat_id, max_connected: !!max_chat_id };
 }
 
