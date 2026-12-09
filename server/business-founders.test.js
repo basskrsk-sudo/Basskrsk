@@ -413,3 +413,53 @@ test('founder-only receipt drilldown paginates sales and excludes customer perso
   assert.ok(first.body.orders.every(order=>Number.isFinite(order.founder_profit_est)));
   assert.ok(first.body.orders.every(order=>order.items_missing));
 });
+
+
+test('founder ranking reuses bounded paid sales and one live owner-rate snapshot',()=>{
+  const now=new Date('2026-12-23T12:00:00Z'),bounds=periodBounds('30d',now);
+  db.exec('SAVEPOINT founder_rank_reuse');
+  const original=db.prepare,sql=[];
+  try{
+    const addPoint=original.call(db,'INSERT INTO points(id,name,addr,icon,active,is_hub) VALUES(?,?,?,?,?,?)');
+    for(const [id,name,active,hub] of [
+      ['rank-reuse-a','Rank A',1,0],['rank-reuse-b','Rank B',1,0],
+      ['rank-reuse-silent','Rank Silent',1,0],['rank-reuse-hub','Rank Hub',1,1],
+      ['rank-reuse-inactive','Rank Inactive',0,0],
+    ])addPoint.run(id,name,'Test','P',active,hub);
+    const add=original.call(db,
+      'INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,subtotal,total,payment_method,status,commission_rate,refund_status,refunded_amount,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    function sale(code,point,total,status,refund,returned,created){
+      add.run('RANK-REUSE-'+code,'Test','70000000000',point||'Other',point,total,total,'sbp',status,0.15,refund,returned,created);
+    }
+    const last='2026-12-22 09:00:00';
+    sale('a-start','rank-reuse-a',400,'paid','none',0,bounds.from);
+    sale('a-partial','rank-reuse-a',700,'paid','refunded',100,last);
+    sale('a-full','rank-reuse-a',500,'paid','refunded',500,'2026-12-22 10:00:00');
+    sale('a-end','rank-reuse-a',4000,'paid','none',0,bounds.to);
+    sale('a-future','rank-reuse-a',5000,'paid','none',0,'2026-12-24 09:00:00');
+    sale('a-pending','rank-reuse-a',3000,'pending','none',0,'2026-12-22 11:00:00');
+    sale('b','rank-reuse-b',1000,'paid','none',0,'2026-12-01 09:00:00');
+    sale('hub','rank-reuse-hub',7000,'paid','none',0,last);
+    sale('inactive','rank-reuse-inactive',6000,'paid','none',0,last);
+    sale('unassigned',null,5000,'paid','none',0,last);
+    db.prepare=function(q){sql.push(String(q));return Reflect.apply(original,this,[q]);};
+    const d=collectFounderDashboard(getFounder(1),'30d',now);
+    const top=d.network.top_points.filter(p=>p.id.startsWith('rank-reuse-'));
+    assert.deepEqual(top.map(p=>({id:p.id,revenue:p.revenue,orders:p.orders,last_sale:p.last_sale})),[
+      {id:'rank-reuse-a',revenue:1000,orders:2,last_sale:last},
+      {id:'rank-reuse-b',revenue:1000,orders:1,last_sale:'2026-12-01 09:00:00'},
+    ]);
+    const active=original.call(db,'SELECT COUNT(*) AS n FROM points WHERE active=1 AND COALESCE(is_hub,0)=0').get().n;
+    assert.equal(d.network.active_points,active);
+    assert.equal(d.network.silent_points_count,active-d.network.sold_points_period);
+    const p=d.point_economics.points.find(p=>p.point_id==='rank-reuse-a');
+    assert.equal(p.period_revenue,1000);
+    assert.equal(p.period_orders,2);
+    assert.ok(!sql.some(q=>/SELECT point_id,MAX\(CASE WHEN/.test(q)),'ranking must not rescan order history');
+    assert.equal(sql.filter(q=>/SELECT point_id,\s*commission_rate FROM salon_owners WHERE/.test(q)).length,1,
+      'economics and finance reuse the same owner-rate snapshot');
+  }finally{
+    db.prepare=original;
+    db.exec('ROLLBACK TO founder_rank_reuse; RELEASE founder_rank_reuse');
+  }
+});

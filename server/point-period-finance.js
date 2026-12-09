@@ -20,7 +20,7 @@ const empty = () => ({
   commission_refund_review_orders:0,
 });
 
-function loadCommissionRateMaps(database,selectedOrders=null){
+function loadCommissionRateMaps(database,selectedOrders=null,sharedOwnerRates=null){
   // The full-network accumulator intentionally shares its snapshot across
   // pages. Small, standalone drilldowns need only the selected point(s)
   // and partners whose old orders lack a frozen commission rate.
@@ -34,6 +34,7 @@ function loadCommissionRateMaps(database,selectedOrders=null){
     (scoped?' WHERE id IN ('+partnerIds.map(()=>'?').join(',')+')':'')
   ).all(...partnerIds):[];
   const partnerRates=new Map(partners.map(r=>[Number(r.id),number(r.commission_rate)]));
+  if(sharedOwnerRates!==null)return {partnerRates,ownerRates:sharedOwnerRates};
   const ownerRates=new Map();
   // Newest active owner is the expected recipient of pending commission.
   const owners=!scoped||pointIds.length?database.prepare(
@@ -239,8 +240,8 @@ function finalizePointProfit(results) {
 
 // Accumulate raw per-sale amounts across bounded pages, and only round once
 // per point. This preserves the old annual/full-period arithmetic exactly.
-function createPointPayoutProfitAccumulator(database,assumptions){
-  const rateMaps=loadCommissionRateMaps(database);
+function createPointPayoutProfitAccumulator(database,assumptions,{ownerRates=null}={}){
+  const rateMaps=loadCommissionRateMaps(database,null,ownerRates);
   const totals=new Map();
   return {
     addPage(page){

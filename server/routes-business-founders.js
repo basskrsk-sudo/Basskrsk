@@ -168,26 +168,22 @@ function monthHistory(now) {
   return results;
 }
 
-function pointRanking(start) {
+function pointRanking(pointSales) {
+  // Ranking uses the same bounded sales stream as the headline and point
+  // economics. Keep every active retail point, including silent ones.
   const points = db.prepare(
-    'SELECT id,name,addr,city_id,created_at FROM points WHERE active = 1 AND COALESCE(is_hub,0) = 0 ORDER BY name'
+    'SELECT id,name,city_id FROM points WHERE active = 1 AND COALESCE(is_hub,0) = 0 ORDER BY name'
   ).all();
-  const sales = db.prepare(
-    'SELECT point_id,MAX(CASE WHEN '+NET_PAID_REVENUE_SQL+'>0 THEN created_at END) AS last_paid,' +
-    ' SUM(CASE WHEN '+NET_PAID_REVENUE_SQL+'>0 THEN 1 ELSE 0 END) AS n,' +
-    ' SUM('+NET_PAID_REVENUE_SQL+') AS net ' +
-    'FROM orders WHERE status = ? AND created_at >= ? GROUP BY point_id'
-  ).all('paid',start);
-  const map = new Map(sales.map(r=>[r.point_id,r]));
   return points.map(p=>{
-    const s=map.get(p.id);
+    const s=pointSales.get(p.id);
     return {
       id:p.id,name:p.name,city_id:p.city_id,
-      revenue:s?Math.round(safeNumber(s.net)):0,orders:s?Number(s.n):0,
-      last_sale:s?s.last_paid:null,
+      revenue:s?Math.round(safeNumber(s.revenue)):0,orders:s?Number(s.orders):0,
+      last_sale:s?s.last_sale:null,
     };
   }).sort((a,b)=>b.revenue-a.revenue);
 }
+
 function founderTasks(founder) {
   const name = founder.full_name || '';
   const first = name.split(' ')[1] || name.split(' ')[0] || '';
@@ -300,7 +296,7 @@ function collectSharedFounderNetwork(bounds,date){
     collectCurrentFounderSales(db,bounds,pointSettings.assumptions,mapOfRates()));
   const cur=streamed.sales;
   const prev=summarizePreviousPeriod(bounds.previous_from,bounds.previous_to);
-  const pointRows=pointRanking(bounds.from);
+  const pointRows=pointRanking(streamed.pointSales);
   const operations=getCachedOperationsCenter();
   const pointContribution=calculateUnitEconomics(pointSettings.assumptions);
   const pointEconomics=buildPointEquipmentEconomics(db,pointSettings.assumptions,
