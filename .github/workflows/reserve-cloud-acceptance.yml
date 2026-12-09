@@ -1,0 +1,62 @@
+name: Reserve cloud private acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/reserve-cloud-acceptance.yml'
+  pull_request:
+    paths:
+      - '.github/workflows/reserve-cloud-acceptance.yml'
+      - '.github/workflows/reserve-cloud-bootstrap.yml'
+permissions: {}
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate embedded deployment Python without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import textwrap
+          workflow = Path(".github/workflows/reserve-cloud-bootstrap.yml").read_text()
+          start = "          python3 - <<'PY'\n"
+          end = "\n          PY"
+          assert workflow.count(start) == 1
+          script = workflow.split(start, 1)[1].split(end, 1)[0]
+          compile(textwrap.dedent(script), "reserve-cloud-bootstrap.py", "exec")
+          print("Embedded cloud deployment Python compiles")
+          PY
+          node --check scripts/reserve-ydb-probe.cjs
+          node --test scripts/reserve-ydb-store.test.cjs scripts/reserve-notification-outbox.test.cjs scripts/reserve-notice-worker.test.cjs
+  synthetic-ydb:
+    needs: validate
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reserve-cloud-bootstrap.yml
+    with:
+      mode: deploy-ydb-probe
+      acceptance: true
+  read-only-notice-audit:
+    needs: [validate, synthetic-ydb]
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reserve-cloud-bootstrap.yml
+    with:
+      mode: deploy-notice-worker-audit
+      acceptance: true

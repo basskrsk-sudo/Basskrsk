@@ -1,5 +1,13 @@
 name: Yandex Cloud — reserve checkout setup
 on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      acceptance:
+        type: boolean
+        required: true
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
@@ -40,7 +48,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   bootstrap:
-    if: github.ref == 'refs/heads/main' && github.repository == 'basskrsk-sudo/Basskrsk' && (github.event_name != 'schedule' || vars.RESERVE_CATALOG_SYNC_ENABLED == '1')
+    if: github.ref == 'refs/heads/main' && github.repository == 'basskrsk-sudo/Basskrsk' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.RESERVE_CATALOG_SYNC_ENABLED == '1') || (github.event_name == 'push' && inputs.acceptance && (inputs.mode == 'deploy-ydb-probe' || inputs.mode == 'deploy-notice-worker-audit')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -155,6 +163,7 @@ jobs:
           YC_FOLDER_ID: ${{ inputs.folder_id || 'b1ga2ubagm7oghmjb5i1' }}
           YC_SERVICE_ACCOUNT_ID: ${{ inputs.service_account_id || 'aje0incu0mskuknm4jf0' }}
           SETUP_MODE: ${{ github.event_name == 'schedule' && 'refresh-catalog' || inputs.mode }}
+          RESERVE_ACCEPTANCE: ${{ inputs.acceptance && '1' || '0' }}
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_MAX_CHAT_ID: ${{ secrets.RESERVE_MAX_CHAT_ID }}
         run: |
@@ -181,6 +190,11 @@ jobs:
           folder=os.environ["YC_FOLDER_ID"].strip()
           account=os.environ["YC_SERVICE_ACCOUNT_ID"].strip()
           mode=os.environ["SETUP_MODE"]
+          acceptance=os.environ["RESERVE_ACCEPTANCE"]=="1"
+          if acceptance and (mode not in ("deploy-ydb-probe","deploy-notice-worker-audit") or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-cloud-acceptance.yml@refs/heads/main"):
+              raise SystemExit("Acceptance only permits the approved private probe and audit caller")
+          if os.environ.get("GITHUB_EVENT_NAME")=="push" and not acceptance:
+              raise SystemExit("Push cannot deploy without private acceptance mode")
           if not all(re.fullmatch(r"[a-z0-9]{20}", x) for x in (folder,account)):
               raise SystemExit("Check the two Yandex Cloud resource IDs")
           if folder!="b1ga2ubagm7oghmjb5i1" or account!="aje0incu0mskuknm4jf0":
@@ -246,6 +260,75 @@ jobs:
                   raise SystemExit("Cloud operation failed; inspect operation in console")
               return operation.get("response",{})
           
+          def check_private(fid):
+              # Fail closed: never broaden IAM to make automated acceptance pass.
+              rm="https://resource-manager.api.cloud.yandex.net/resource-manager/v1"
+              fi=request(rm+"/folders/"+folder,iam,label="Acceptance folder identity")
+              cloud=fi.get("cloudId","")
+              if fi.get("id")!=folder or not re.fullmatch(r"[a-z0-9]{20}",cloud):
+                  raise SystemExit("Unexpected acceptance folder")
+              ci=request(rm+"/clouds/"+cloud,iam,label="Acceptance cloud identity")
+              org_id=ci.get("organizationId","")
+              if ci.get("id")!=cloud or not re.fullmatch(r"[a-z0-9]{20}",org_id):
+                  raise SystemExit("Unexpected acceptance cloud")
+              org="https://organization-manager.api.cloud.yandex.net/organization-manager/v1/organizations/"+org_id
+              for resource,label in [(api+"/functions/"+fid,"Function"),(rm+"/folders/"+folder,"Folder"),(rm+"/clouds/"+cloud,"Cloud"),(org,"Organization")]:
+                  bindings=request(resource+":listAccessBindings?pageSize=100",iam,label=label+" acceptance access check")
+                  if bindings.get("nextPageToken") or not isinstance(bindings.get("accessBindings",[]),list):
+                      raise SystemExit("Incomplete acceptance access inspection")
+                  for binding in bindings.get("accessBindings",[]):
+                      subject=binding.get("subject",{})
+                      if not subject.get("id") or not subject.get("type") or subject.get("id") in ("allUsers","allAuthenticatedUsers") or (label=="Function" and subject.get("type")=="system"):
+                          raise SystemExit("Unexpected or broad acceptance access")
+              print("Acceptance: direct and inherited public-access checks passed")
+
+          def invoke_acceptance(fid,version,tag,expected_env,action):
+              check_private(fid)
+              active=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":fid,"tag":tag}),label="Acceptance version identity")
+              if active.get("id")!=version or active.get("functionId")!=fid or active.get("status")!="ACTIVE" or active.get("environment")!=expected_env or active.get("secrets") or active.get("serviceAccountId")!="aje72hustortsrgjrk88" or active.get("entrypoint")!="index.handler":
+                  raise SystemExit("Acceptance version or configuration mismatch")
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*args,**kwargs):
+                      return None
+              url="https://functions.yandexcloud.net/"+fid+"?"+urllib.parse.urlencode({"tag":tag,"integration":"raw"})
+              req=urllib.request.Request(url,data=json.dumps({"action":action}).encode(),headers={"Content-Type":"application/json","Authorization":"Bearer "+iam},method="POST")
+              try:
+                  with urllib.request.build_opener(NoRedirect).open(req,timeout=85) as response:
+                      raw=response.read(32769)
+                  if len(raw)>32768:
+                      raise ValueError("Oversized acceptance result")
+                  envelope=json.loads(raw)
+                  if not isinstance(envelope,dict) or not isinstance(envelope.get("body"),str):
+                      raise ValueError("Invalid raw response")
+                  report=json.loads(envelope["body"])
+                  if not isinstance(report,dict):
+                      raise ValueError("Invalid acceptance report")
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"Private invocation: HTTP {e.code}; no access changes made") from None
+              except Exception as e:
+                  raise SystemExit(f"Private invocation: {type(e).__name__}") from None
+              if action=="reserve-outbox-probe":
+                  flags=("ok","insert","duplicate","cleanup","outbox","simulatedDelivery")
+                  checks={k:report.get(k) is True for k in flags}
+                  print("Synthetic YDB acceptance:",json.dumps(checks))
+                  if envelope.get("statusCode")!=200 or not all(checks.values()):
+                      stage=report.get("stage")
+                      print("Probe stage:",stage if stage in ("configuration","metadata","driver","insert","duplicate","outbox","cleanup") else "unknown")
+                      key=report.get("probeKey")
+                      if isinstance(key,str) and re.fullmatch(r"test:attempt:EM-[a-f0-9]{32}",key):
+                          print("Synthetic cleanup reference:",key)
+                      raise SystemExit("Synthetic YDB acceptance failed")
+              elif action=="reserve-notice-audit":
+                  processed=report.get("processed")
+                  counts=report.get("counts")
+                  expected={"due","deferred","sent","not_queued","exhausted","busy","failed","uncertain","error"}
+                  if envelope.get("statusCode")!=200 or report.get("ok") is not True or report.get("mode")!="audit" or report.get("paymentsEnabled") is not False or report.get("readOnly") is not True or report.get("retries")!=0 or report.get("partial") is not False or type(processed) is not int or not 0<=processed<=10 or type(report.get("more")) is not bool or not isinstance(counts,dict) or set(counts)!=expected or any(type(v) is not int or v<0 or v>10 for v in counts.values()) or sum(counts.values())!=processed or counts["error"]!=0:
+                      raise SystemExit("Read-only notice audit failed")
+                  # Never print the cursor, customer data or raw response.
+                  print("Read-only notice audit:",json.dumps({"processed":processed,"counts":counts,"more":report["more"]}))
+              else:
+                  raise SystemExit("Unexpected acceptance action")
+
           functions=[]
           page=""
           while True:
@@ -325,6 +408,8 @@ jobs:
               print("Private audit-only notice worker deployed. Function ID:",fid)
               print("Version ID:",v["id"])
               print('Invoke privately with {"action":"reserve-notice-audit"}. No sends, payment credentials, triggers, or DNS changes.')
+              if acceptance:
+                  invoke_acceptance(fid,v["id"],"notice-audit",env,"reserve-notice-audit")
               raise SystemExit(0)
 
           if mode=="deploy-health-observer":
@@ -413,6 +498,15 @@ jobs:
                   f=wait(yc("/functions",{"folderId":folder,"name":name,"description":"Private disabled checkout staging" if staging else "Private synthetic YDB integration probe; no payments","labels":{"project":"hvostmarket","purpose":purpose}},label="Create private probe function"))
               if f.get("folderId")!=folder or f.get("name")!=name or not re.fullmatch(r"[a-z0-9]{20}",f.get("id","")): raise SystemExit("Probe identity mismatch")
               fid=f["id"]
+              if acceptance and not staging:
+                  check_private(fid)
+                  previous=yc("/versions?"+urllib.parse.urlencode({"functionId":fid,"pageSize":"100"}))
+                  if previous.get("nextPageToken"):
+                      raise SystemExit("Inspect existing probe versions manually")
+                  for version in previous.get("versions",[]):
+                      ve=version.get("environment",{})
+                      if not str(version.get("description","")).startswith("YDB probe ") or ve.get("RESERVE_PROBE_ONLY")!="1" or ve.get("EMERGENCY_ENABLED")!="0" or ve.get("EMERGENCY_EXPECT_TEST")!="1" or version.get("secrets"):
+                          raise SystemExit("Unexpected existing probe version")
               if staging:
                   previous=yc("/versions?"+urllib.parse.urlencode({"functionId":fid,"pageSize":"100"}))
                   if previous.get("nextPageToken"): raise SystemExit("Inspect existing staging versions manually")
@@ -550,6 +644,8 @@ jobs:
                   print('Run the private check with {"action":"reserve-yookassa-check"}.')
               else:
                   print('Run the private readiness check with {"action":"reserve-readiness"}.' if staging else "Run the private probe in the console testing tab.")
+              if acceptance and not staging:
+                  invoke_acceptance(fid,v["id"],"probe",env,"reserve-outbox-probe")
               print("No payment or DNS configuration changed.")
               raise SystemExit(0)
           bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-function.zip"
