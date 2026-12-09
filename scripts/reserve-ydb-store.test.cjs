@@ -105,3 +105,25 @@ test('journal audit rejects an unexpected query response rather than reporting z
  const pool={withSessionRetry:fn=>fn({executeQuery:async()=>({})})};
  await assert.rejects(auditJournal(pool,{utf8:x=>x}),/Unexpected query result/);
 });
+
+test('period reconciliation looks up only exact live keys in one bounded parameterized read',async()=>{
+ const {lookupJournalPresence}=require('./reserve-ydb-store.cjs');
+ const present='paid:payment-123456',absent=key;
+ let calls=0;
+ const pool={withSessionRetry:fn=>fn({executeQuery:async(q,p)=>{
+   calls++;
+   assert.equal(q,(["DECLARE $k0 AS Utf8;","DECLARE $k1 AS Utf8;","SELECT event_key FROM reserve_events WHERE event_key=$k0;","SELECT event_key FROM reserve_events WHERE event_key=$k1;"]).join(' '));
+   assert.deepEqual(p,{'$k0':present,'$k1':absent});
+   assert.doesNotMatch(q,/payload|INSERT|UPSERT|UPDATE|DELETE/);
+   return {resultSets:[{rows:[{}]},{rows:[]}]};
+ }})};
+ const typed={utf8:x=>x};
+ assert.deepEqual(await lookupJournalPresence(pool,typed,[present,absent,present]),new Map([[present,true],[absent,false]]));
+ assert.equal(calls,1);
+ assert.deepEqual(await lookupJournalPresence(pool,typed,[]),new Map());
+ await assert.rejects(lookupJournalPresence(pool,typed,['test:'+key]),/Invalid event keys/);
+ await assert.rejects(lookupJournalPresence(pool,typed,Array(41).fill(key)),/Invalid event keys/);
+ assert.equal(calls,1);
+ const broken={withSessionRetry:fn=>fn({executeQuery:async()=>({resultSets:[]})})};
+ await assert.rejects(lookupJournalPresence(broken,typed,[key]),/Unexpected query result/);
+});

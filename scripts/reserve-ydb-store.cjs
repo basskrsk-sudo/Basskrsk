@@ -72,4 +72,25 @@ async function auditJournal(pool,typed,{order,paymentId}={}){
     return summary;
   });
 }
-module.exports={SCHEMA,createStore,auditJournal};
+// Bounded existence checks against the primary key. Use separate SELECT
+// result sets in one parameterized request: no payload decoding, full scans,
+// mutations or test-namespace keys. The SDK response shape is checked strictly.
+async function lookupJournalPresence(pool,typed,keys){
+  if(!pool||typeof pool.withSessionRetry!=='function'||typeof typed?.utf8!=='function')throw Error('YDB session pool required');
+  if(!Array.isArray(keys)||keys.length>40||keys.some(k=>typeof k!=='string'||! /^(attempt:EM-[a-f0-9]{32}|paid:[a-zA-Z0-9-]{10,100})$/.test(k)))throw Error('Invalid event keys');
+  const unique=[...new Set(keys)];
+  if(!unique.length)return new Map();
+  const params={},declarations=[],selects=[];
+  for(const [i,key] of unique.entries()){
+    const name='$k'+i;
+    params[name]=typed.utf8(key);
+    declarations.push('DECLARE '+name+' AS Utf8;');
+    selects.push('SELECT event_key FROM reserve_events WHERE event_key='+name+';');
+  }
+  const result=await pool.withSessionRetry(session=>session.executeQuery([...declarations,...selects].join(' '),params));
+  const sets=result?.resultSets;
+  if(!Array.isArray(sets)||sets.length!==unique.length||
+     sets.some(s=>!Array.isArray(s?.rows)||s.rows.length>1))throw Error('Unexpected query result');
+  return new Map(unique.map((key,i)=>[key,sets[i].rows.length===1]));
+}
+module.exports={SCHEMA,createStore,auditJournal,lookupJournalPresence};
