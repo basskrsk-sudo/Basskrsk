@@ -108,6 +108,39 @@ function registerOrderRoutes(router) {
     });
   });
 
+  // Compact MAX admin overview. Preserve the existing window of the last
+  // 100 orders by id (all statuses), counting only positive net paid sales.
+  // Never read order contents, customer contacts or payment identifiers.
+  router.get('/api/admin/miniapp-summary', (req,res,ctx)=>{
+    const actor=requireAuth(['admin'])(req,res,ctx);
+    if(!actor)return;
+    if(!db.prepare('SELECT id FROM admins WHERE id=? AND active=1').get(actor.id))
+      return sendJson(res,401,{error:'Учётная запись администратора отключена'});
+    const metrics=db.prepare(`
+      WITH recent AS (
+        SELECT status,total,refund_status,refunded_amount
+        FROM orders ORDER BY id DESC LIMIT 100
+      ), amounts AS (
+        SELECT CASE WHEN status <> 'paid' THEN 0
+          WHEN refund_status='refunded' AND refunded_amount IS NULL THEN 0
+          ELSE MAX(0,COALESCE(total,0)-COALESCE(refunded_amount,0))
+        END AS net FROM recent
+      )
+      SELECT COUNT(CASE WHEN net>0 THEN 1 END) AS paid_orders_count,
+        COALESCE(SUM(net),0) AS revenue FROM amounts
+    `).get();
+    const points=db.prepare(
+      'SELECT COUNT(*) AS count FROM points WHERE active=1 AND COALESCE(is_hub,0)=0'
+    ).get();
+    const orders=db.prepare(
+      'SELECT pickup_point,created_at,status,total,refund_status,refunded_amount '+
+      'FROM orders ORDER BY id DESC LIMIT 8'
+    ).all();
+    res.setHeader('Cache-Control','private, no-store');
+    return sendJson(res,200,{active_points_count:points.count,
+      paid_orders_count:metrics.paid_orders_count,revenue:metrics.revenue,orders});
+  });
+
   // Lightweight superadmin-only reference data for historical recovery and
   // attribution correction. Never calculate commissions or transfer a ledger.
   router.get('/api/orders/partner-options', (req,res,ctx)=>{

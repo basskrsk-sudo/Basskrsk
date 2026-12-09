@@ -219,3 +219,53 @@ test.after(() => {
   try { db.close(); } catch (_) {}
   fs.rmSync(dir, { recursive:true, force:true });
 });
+
+
+test('MAX admin summary preserves the last 100 order window, exact refund rules and eight compact rows',()=>{
+  const adminId=Number(db.prepare("INSERT INTO admins(login,password_hash,role,active) VALUES(?,?,?,1)")
+    .run('compact-summary-test','hash','admin').lastInsertRowid);
+  const adminToken=signToken({role:'admin',id:adminId});
+  function summary(token=adminToken){
+    const res={statusCode:0,payload:null,setHeader(){},writeHead(s){this.statusCode=s;},end(raw){this.payload=JSON.parse(raw);}};
+    routes.get('GET /api/admin/miniapp-summary')({headers:token?{authorization:'Bearer '+token}:{}},res,{query:{limit:'1'},params:{}});
+    return res;
+  }
+  const created=[];
+  const pointIds=['compact-live','compact-hub','compact-disabled'];
+  try{
+    const addPoint=db.prepare('INSERT INTO points(id,name,addr,icon,active,is_hub) VALUES(?,?,?,?,?,?)');
+    addPoint.run(pointIds[0],'Live','Address','P',1,0);
+    addPoint.run(pointIds[1],'Hub','Address','P',1,1);
+    addPoint.run(pointIds[2],'Off','Address','P',0,0);
+    for(let i=0;i<105;i++)created.push(order('compact-test-'+i,'paid',['Не передавать']));
+    const update=db.prepare('UPDATE orders SET status=?,total=?,refund_status=?,refunded_amount=? WHERE id=?');
+    update.run('pending',900,'none',null,created[104]);
+    update.run('paid',250,'refunded',100,created[103]);
+    update.run('paid',250,'refunded',250,created[102]);
+    update.run('paid',250,'refunded',null,created[101]);
+    update.run('paid',250,'refunded',0,created[100]);
+    update.run('paid',250,'refunded',350,created[99]);
+    const old=list({limit:'100'},adminToken).payload.orders;
+    const net=o=>o.status!=='paid'||(o.refund_status==='refunded'&&o.refunded_amount==null)?0:Math.max(0,Number(o.total||0)-Number(o.refunded_amount||0));
+    const expected=old.map(net);
+    const result=summary();
+    assert.equal(result.statusCode,200);
+    assert.equal(result.payload.paid_orders_count,expected.filter(n=>n>0).length);
+    assert.equal(result.payload.revenue,expected.reduce((a,b)=>a+b,0));
+    assert.equal(result.payload.active_points_count,db.prepare('SELECT COUNT(*) AS n FROM points WHERE active=1 AND COALESCE(is_hub,0)=0').get().n);
+    assert.deepEqual(result.payload.orders,old.slice(0,8).map(o=>({
+      pickup_point:o.pickup_point,created_at:o.created_at,status:o.status,total:o.total,
+      refund_status:o.refund_status,refunded_amount:o.refunded_amount
+    })));
+    assert.ok(JSON.stringify(result.payload).length<JSON.stringify(old).length);
+    assert.equal(summary('').statusCode,401);
+    assert.equal(summary(signToken({role:'manager',id:adminId})).statusCode,401);
+    db.prepare('UPDATE admins SET active=0 WHERE id=?').run(adminId);
+    assert.equal(summary().statusCode,401);
+  }finally{
+    db.prepare("DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE order_code LIKE 'compact-test-%')").run();
+    db.prepare("DELETE FROM orders WHERE order_code LIKE 'compact-test-%'").run();
+    for(const id of pointIds)db.prepare('DELETE FROM points WHERE id=?').run(id);
+    db.prepare('DELETE FROM admins WHERE id=?').run(adminId);
+  }
+});

@@ -1302,7 +1302,7 @@ test('admin optional warehouse script loads only on request, and cannot open aft
   }};
   h=createHarness({
     '/api/admin/me':{admin:{id:1,full_name:'Администратор',active:1,role:'admin'}},
-    '/api/points':{points:[]},'/api/orders?limit=100':{orders:[]},
+    '/api/admin/miniapp-summary':{active_points_count:0,paid_orders_count:0,revenue:0,orders:[]},
     '/api/owner/me':{owner:{id:2,full_name:'Владелец',active:1}},
     '/api/owner/dashboard':{},
   },{hm_max_taiga_admin_token:'admin-token',hm_max_taiga_owner_token:'owner-token'},null,
@@ -1339,8 +1339,7 @@ test('key treat stock is lazy, role scoped and refreshable in MAX',async()=>{
           {point_id:'off',point_name:'Старая точка',active:0,items:[]}
         ]},
         '/api/admin/me':{admin:{id:1,active:1,role:'admin',full_name:'Admin'}},
-        '/api/points':{points:[{id:'mine',name:'Моя точка',city_id:'krsk',active:1},{id:'other',name:'Другая точка',city_id:'krsk',active:1}]},
-        '/api/orders?limit=100':{orders:[]},
+        '/api/admin/miniapp-summary':{active_points_count:2,paid_orders_count:0,revenue:0,orders:[]},
         '/api/staff/key-treat-stock':api.buildSummary([
           {id:'mine',name:'Моя точка',stock:{1:2}},
           ...(role==='admin'?[{id:'other',name:'Другая точка',city:'Красноярск',stock:{}}]:[])
@@ -1420,4 +1419,21 @@ test('MAX referral-only dashboard uses the verified profile and skips salon-only
   assert.match(h.root.innerHTML,/Ваши рекомендации/);
   assert.match(h.root.innerHTML,/REF-99/);
   assert.doesNotMatch(h.root.innerHTML,/Часть данных временно недоступна/);
+});
+
+
+test('MAX admin renders compact live metrics without downloading the point directory or full orders',async()=>{
+  const h=createHarness({
+    '/api/admin/me':{admin:{id:1,full_name:'Администратор',active:1,role:'admin'}},
+    '/api/admin/miniapp-summary':{active_points_count:10,paid_orders_count:95,revenue:24350,
+      orders:[{pickup_point:'БаркЛай',created_at:'2026-12-01 11:00:00',status:'paid',total:250,refund_status:'refunded',refunded_amount:100}]}
+  },{hm_max_taiga_admin_token:'admin-summary-token'},null,{HvostMiniAppPlatform:'max'});
+  await h.window.HvostMiniAppWork.chooseRole('admin');
+  assert.match(h.root.innerHTML,/<small>Активных точек<\/small><strong>10<\/strong>/);
+  assert.match(h.root.innerHTML,/<small>Последние покупки<\/small><strong>95<\/strong>/);
+  assert.match(h.root.innerHTML,/24\s350 ₽/);
+  assert.match(h.root.innerHTML,/150 ₽/);
+  assert.match(h.root.innerHTML,/БаркЛай/);
+  assert.deepEqual(h.calls.map(c=>c.url),['/api/admin/me','/api/admin/miniapp-summary']);
+  assert.ok(h.calls.every(c=>c.opts.headers.Authorization==='Bearer admin-summary-token'));
 });
