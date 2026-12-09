@@ -1,0 +1,252 @@
+name: Reserve notification private acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/reserve-notify-acceptance.yml'
+  pull_request:
+    paths:
+      - '.github/workflows/reserve-notify-acceptance.yml'
+      - 'scripts/reserve-notify-inspect.cjs'
+      - 'scripts/reserve-notify-inspect.test.cjs'
+permissions: {}
+concurrency:
+  group: reserve-notification-acceptance
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate read-only handler and deployment syntax
+        run: |
+          set -euo pipefail
+          node --test scripts/reserve-notify-inspect.test.cjs scripts/reserve-cloud-entry.test.cjs
+          python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-notify-acceptance.yml").read_text(); compile(textwrap.dedent(s.split("          # reserve-notify-deploy-v1\n",1)[1].split("          # reserve-notify-deploy-end",1)[0]),"notify-deploy.py","exec"); print("Notification deployment syntax OK")'
+  inspect:
+    needs: validate
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Assemble isolated inspection code
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/notify-inspect"
+          cp scripts/reserve-notify-inspect.cjs "$RUNNER_TEMP/notify-inspect/index.js"
+          cp scripts/{reserve-cloud-entry,build-emergency-payment,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox}.cjs "$RUNNER_TEMP/notify-inspect/"
+          cd "$RUNNER_TEMP/notify-inspect"
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1); require("./reserve-cloud-entry.cjs")'
+          zip -q "$RUNNER_TEMP/reserve-notify-inspect.zip" index.js *.cjs
+      - name: Deploy and invoke private notification inspection
+        env:
+          RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
+          RESERVE_MAX_CHAT_ID: ${{ secrets.RESERVE_MAX_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          # reserve-notify-deploy-v1
+          import os,re,json,base64,time,urllib.request,urllib.error,urllib.parse
+          from pathlib import Path
+
+          folder="b1ga2ubagm7oghmjb5i1"
+          account="aje0incu0mskuknm4jf0"
+          name="hvostmarket-reserve-notify-inspect"
+          audience="https://github.com/basskrsk-sudo"
+          if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-notify-acceptance.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch"):
+              raise SystemExit("Unexpected notification acceptance caller")
+          def valid_id(value):
+              return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def request(url,token=None,data=None,form=False,label="API"):
+              headers={"Accept":"application/json"}
+              if token:
+                  headers["Authorization"]="Bearer "+token
+              body=None
+              if data is not None:
+                  headers["Content-Type"]="application/x-www-form-urlencoded" if form else "application/json"
+                  body=(urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
+              try:
+                  with opener.open(urllib.request.Request(url,data=body,headers=headers),timeout=45) as r:
+                      raw=r.read(8_000_001)
+                  if len(raw)>8_000_000:
+                      raise ValueError("Oversized response")
+                  result=json.loads(raw)
+                  if not isinstance(result,dict):
+                      raise ValueError("Unexpected response")
+                  return result
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"{label}: HTTP {e.code}") from None
+              except Exception as e:
+                  raise SystemExit(f"{label}: {type(e).__name__}") from None
+
+          url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          url+=("&" if "?" in url else "?")+urllib.parse.urlencode({"audience":audience})
+          jwt=request(url,os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],label="GitHub OIDC")["value"]
+          print("::add-mask::"+jwt,flush=True)
+          part=jwt.split(".")[1]
+          claims=json.loads(base64.urlsafe_b64decode(part+"="*(-len(part)%4)))
+          expected={"iss":"https://token.actions.githubusercontent.com","sub":"repo:basskrsk-sudo@331745451/Basskrsk@1378691703:ref:refs/heads/main","aud":audience,"ref":"refs/heads/main","repository":"basskrsk-sudo/Basskrsk","repository_id":"1378691703","repository_owner_id":"331745451"}
+          if any(claims.get(k)!=v for k,v in expected.items()):
+              raise SystemExit("Unexpected OIDC identity")
+          iam=request("https://auth.yandex.cloud/oauth/token",data={"grant_type":"urn:ietf:params:oauth:grant-type:token-exchange","requested_token_type":"urn:ietf:params:oauth:token-type:access_token","audience":account,"subject_token":jwt,"subject_token_type":"urn:ietf:params:oauth:token-type:id_token"},form=True,label="Yandex OIDC exchange")["access_token"]
+          print("::add-mask::"+iam,flush=True)
+          print("Verified OIDC identity and cloud authentication")
+          api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
+          rm="https://resource-manager.api.cloud.yandex.net/resource-manager/v1"
+          def yc(path,data=None,label="Cloud Functions"):
+              return request(api+path,iam,data,label=label)
+          def wait(op):
+              deadline=time.monotonic()+120
+              while not op.get("done"):
+                  if time.monotonic()>deadline or not re.fullmatch(r"[a-z0-9-]+",op.get("id","")):
+                      raise SystemExit("Cloud operation not confirmed")
+                  time.sleep(3)
+                  op=request("https://operation.api.cloud.yandex.net/operations/"+op["id"],iam,label="Cloud operation")
+              if op.get("error"):
+                  raise SystemExit("Cloud operation failed; inspect console")
+              return op.get("response",{})
+          def private(fid=None):
+              fi=request(rm+"/folders/"+folder,iam,label="Folder identity")
+              cloud=fi.get("cloudId")
+              if fi.get("id")!=folder or not valid_id(cloud):
+                  raise SystemExit("Unexpected folder identity")
+              ci=request(rm+"/clouds/"+cloud,iam,label="Cloud identity")
+              org=ci.get("organizationId")
+              if ci.get("id")!=cloud or not valid_id(org):
+                  raise SystemExit("Unexpected cloud identity")
+              scopes=[(rm+"/folders/"+folder,"Folder"),(rm+"/clouds/"+cloud,"Cloud"),("https://organization-manager.api.cloud.yandex.net/organization-manager/v1/organizations/"+org,"Organization")]
+              if fid:
+                  scopes.insert(0,(api+"/functions/"+fid,"Function"))
+              for path,label in scopes:
+                  bindings=request(path+":listAccessBindings?pageSize=100",iam,label=label+" access")
+                  if bindings.get("nextPageToken") or not isinstance(bindings.get("accessBindings",[]),list):
+                      raise SystemExit("Incomplete access inspection")
+                  for binding in bindings.get("accessBindings",[]):
+                      subject=binding.get("subject",{})
+                      if not subject.get("id") or not subject.get("type") or subject["id"] in ("allUsers","allAuthenticatedUsers") or (label=="Function" and subject["type"]=="system"):
+                          raise SystemExit("Unexpected or broad inspection access")
+              print("Private access checks passed")
+          def by_name(functions,n):
+              matches=[f for f in functions if f.get("name")==n]
+              if len(matches)>1:
+                  raise SystemExit("Duplicate cloud function name")
+              return matches[0] if matches else None
+          private()
+          result=yc("/functions?"+urllib.parse.urlencode({"folderId":folder,"pageSize":"100"}))
+          if result.get("nextPageToken") or not isinstance(result.get("functions",[]),list):
+              raise SystemExit("Incomplete function listing")
+          functions=result.get("functions",[])
+          source=by_name(functions,"hvostmarket-emergency-payment")
+          if not source or source.get("folderId")!=folder or not valid_id(source.get("id")):
+              raise SystemExit("Reserve configuration source not found")
+          f=by_name(functions,name)
+          if f:
+              if f.get("folderId")!=folder or not valid_id(f.get("id")) or f.get("labels",{}).get("purpose")!="reserve-notify-inspect" or f["id"]==source["id"]:
+                  raise SystemExit("Unexpected inspection resource")
+              private(f["id"])
+              versions=yc("/versions?"+urllib.parse.urlencode({"functionId":f["id"],"pageSize":"100"}))
+              if versions.get("nextPageToken"):
+                  raise SystemExit("Incomplete inspection version listing")
+              for v in versions.get("versions",[]):
+                  ve=v.get("environment",{})
+                  if not str(v.get("description","")).startswith("Read-only notification inspection ") or ve.get("RESERVE_NOTIFY_INSPECT_ONLY")!="1" or ve.get("EMERGENCY_ENABLED")!="0" or ve.get("EMERGENCY_EXPECT_TEST")!="1" or v.get("serviceAccountId") or v.get("secrets"):
+                      raise SystemExit("Unexpected existing inspection version")
+          active=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":source["id"],"tag":"$latest"}),label="Read existing reserve notification configuration")
+          if active.get("functionId")!=source["id"] or active.get("status")!="ACTIVE":
+              raise SystemExit("Reserve configuration source not active")
+          settings=active.get("environment",{})
+          if not isinstance(settings,dict):
+              raise SystemExit("Unexpected source configuration")
+          def status(key,pattern):
+              if key not in settings:
+                  return "lockbox_reference" if any(isinstance(x,dict) and x.get("environmentVariable")==key for x in active.get("secrets",[])) else "missing"
+              value=settings[key]
+              if not isinstance(value,str) or not value.strip():
+                  return "empty_or_invalid"
+              if value.strip()!=value or re.fullmatch(r"\*+",value) or not re.fullmatch(pattern,value):
+                  return "invalid_or_masked"
+              return "valid_format"
+          tg_token=status("EMERGENCY_TELEGRAM_BOT_TOKEN",r"\d+:[A-Za-z0-9_-]+")
+          tg_chat=status("EMERGENCY_TELEGRAM_CHAT_ID",r"-?\d+")
+          tg_ready=tg_token==tg_chat=="valid_format"
+          max_token=os.environ.get("RESERVE_MAX_BOT_TOKEN","")
+          max_chat=os.environ.get("RESERVE_MAX_CHAT_ID","")
+          max_ready=bool(re.fullmatch(r"[!-~]{1,512}",max_token) and not re.fullmatch(r"\*+",max_token) and re.fullmatch(r"-?[1-9]\d{0,15}",max_chat) and abs(int(max_chat))<=9007199254740991)
+          print("Telegram configuration: token="+tg_token+"; chat="+tg_chat)
+          print("MAX configuration: "+("valid_format" if max_ready else "invalid_or_incomplete" if max_token or max_chat else "not_configured"))
+          if not (tg_ready or max_ready):
+              raise SystemExit("Neither notification channel is configured; no inspection version created")
+          env={"RESERVE_NOTIFY_INSPECT_ONLY":"1","RESERVE_NOTIFY_CHECK":"1","EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_NOTIFY_EXPIRES":str(int(time.time()*1000)+15*60*1000)}
+          if tg_ready:
+              env.update({"EMERGENCY_TELEGRAM_BOT_TOKEN":settings["EMERGENCY_TELEGRAM_BOT_TOKEN"],"EMERGENCY_TELEGRAM_CHAT_ID":settings["EMERGENCY_TELEGRAM_CHAT_ID"]})
+              print("::add-mask::"+env["EMERGENCY_TELEGRAM_BOT_TOKEN"],flush=True)
+          if max_ready:
+              env.update({"EMERGENCY_MAX_BOT_TOKEN":max_token,"EMERGENCY_MAX_CHAT_ID":max_chat})
+              print("::add-mask::"+max_token,flush=True)
+          bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-notify-inspect.zip"
+          if not bundle.is_file() or bundle.stat().st_size>500_000:
+              raise SystemExit("Unexpected inspection package")
+          if not f:
+              f=wait(yc("/functions",{"folderId":folder,"name":name,"description":"Private read-only notification acceptance","labels":{"project":"hvostmarket","purpose":"reserve-notify-inspect"}},label="Create private inspector"))
+          if f.get("folderId")!=folder or f.get("name")!=name or not valid_id(f.get("id")) or f["id"]==source["id"]:
+              raise SystemExit("Unexpected inspector identity")
+          fid=f["id"]
+          private(fid)
+          v=wait(yc("/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Read-only notification inspection "+os.environ["GITHUB_SHA"][:12],"resources":{"memory":"134217728"},"executionTimeout":"30s","content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":["notify-inspect"]},label="Create private read-only inspection version"))
+          if v.get("functionId")!=fid or not valid_id(v.get("id")):
+              raise SystemExit("Inspection version not confirmed")
+          private(fid)
+          current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":fid,"tag":"notify-inspect"}),label="Verify inspection version")
+          if current.get("id")!=v["id"] or current.get("functionId")!=fid or current.get("status")!="ACTIVE" or current.get("environment")!=env or current.get("serviceAccountId") or current.get("secrets") or current.get("entrypoint")!="index.handler":
+              raise SystemExit("Inspection version configuration mismatch")
+          print("Private inspector deployed; 15-minute inspection window; no send actions")
+          outcomes={}
+          stages={"bot","chat","guard","configuration","notification_credentials","test_session","disabled_guard","invalid_request","request"}
+          reasons={"unauthorized","forbidden","bad_request","rate_limited","upstream_unavailable","http_error","timeout","network_error","invalid_response","unexpected_response","unexpected_identity","tls_certificate","not_found","notification_credentials","test_session","disabled_guard","invalid_request"}
+          for channel,ready,action,chat_key,types in (("Telegram",tg_ready,"reserve-notify-check","EMERGENCY_TELEGRAM_CHAT_ID",("private","group","supergroup","channel")),("MAX",max_ready,"reserve-notify-max-check","EMERGENCY_MAX_CHAT_ID",("chat","channel","dialog"))):
+              if not ready:
+                  outcomes[channel]="not_configured"
+                  continue
+              try:
+                  report=request("https://functions.yandexcloud.net/"+fid+"?tag=notify-inspect&integration=raw",iam,{"action":action},label=channel+" private invocation")
+                  body=json.loads(report["body"])
+                  ok=report.get("statusCode")==200 and body.get("ok") is True and body.get("paymentsEnabled") is False and (channel=="Telegram" or body.get("channel")=="max") and isinstance(body.get("bot"),str) and bool(body["bot"]) and body.get("chatId")==env[chat_key] and body.get("chatType") in types
+                  outcomes[channel]="passed" if ok else "failed"
+                  if ok:
+                      print(channel+" private identity check: passed; chat type="+body["chatType"])
+                  else:
+                      s=body.get("stage")
+                      why=body.get("reason")
+                      print(channel+" private identity check: failed; stage="+(s if isinstance(s,str) and s in stages else "unknown")+"; reason="+(why if isinstance(why,str) and why in reasons else "unknown"))
+              except SystemExit as exc:
+                  print(str(exc))
+                  outcomes[channel]="failed"
+              except Exception as exc:
+                  print(channel+" private result invalid: "+type(exc).__name__)
+                  outcomes[channel]="failed"
+          print("Independent notification identity checks: "+json.dumps(outcomes))
+          if any(v!="passed" for v in outcomes.values()):
+              raise SystemExit("One or more notification channels are not ready")
+          # reserve-notify-deploy-end
+          PY
