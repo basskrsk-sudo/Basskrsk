@@ -31,11 +31,10 @@ function isActivePartnerPhone(digits) {
 // текущего (0 — это будет первый заказ, кэшбэка лояльности ещё нет).
 // Пороги настраиваются из админки (site_settings) — см. settings.js;
 // дефолты там СОЗНАТЕЛЬНО совпадают с личным кабинетом (1/3/6 заказов).
-// phone (необязательный) — если это номер активного партнёра, всегда
-// возвращаем максимальный (Gold) уровень, независимо от числа заказов.
-function getLoyaltyPercent(ordersCount, phone) {
-  const s = getDiscountSettings();
-  if (phone && isActivePartnerPhone(phone)) return s.loyalty_gold_percent;
+// Reuse a fresh settings snapshot and partner entitlement within one
+// operation. The calculation itself does not read SQLite.
+function getLoyaltyPercent(ordersCount, s, isPartner = false) {
+  if (isPartner) return s.loyalty_gold_percent;
   if (ordersCount >= s.loyalty_gold_min_orders) return s.loyalty_gold_percent;
   if (ordersCount >= s.loyalty_silver_min_orders) return s.loyalty_silver_percent;
   if (ordersCount >= s.loyalty_bronze_min_orders) return s.loyalty_bronze_percent;
@@ -65,7 +64,9 @@ function registerCustomerRoutes(router) {
     // Кэшбэки не складываются — если сегодня ДР питомца, действует более
     // выгодный из двух (обычно ДР даёт больше, но на всякий случай берём
     // максимум, а не просто подменяем).
-    const loyaltyPercent = Math.max(getLoyaltyPercent(ordersCount, phone), isBirthday ? getDiscountSettings().pet_birthday_percent : 0);
+    const s = getDiscountSettings();
+    const isPartner = isActivePartnerPhone(phone);
+    const loyaltyPercent = Math.max(getLoyaltyPercent(ordersCount, s, isPartner), isBirthday ? s.pet_birthday_percent : 0);
     sendJson(res, 200, {
       is_new: !existing,
       loyalty_percent: loyaltyPercent,
@@ -201,8 +202,7 @@ function registerCustomerRoutes(router) {
   // Строится из тех же настроек (site_settings), что и getLoyaltyPercent выше —
   // раньше здесь были захардкожены отдельные числа, из-за чего бейдж уровня
   // в личном кабинете мог разъехаться с реальной скидкой в чекауте.
-  function getTierNames() {
-    const s = getDiscountSettings();
+  function getTierNames(s) {
     return [
       { minOrders: s.loyalty_gold_min_orders, key: 'gold', name: 'Лучший друг' },
       { minOrders: s.loyalty_silver_min_orders, key: 'silver', name: 'Близкий друг' },
@@ -210,7 +210,8 @@ function registerCustomerRoutes(router) {
     ];
   }
   function getTierInfo(ordersCount, phone) {
-    const TIER_NAMES = getTierNames();
+    const s = getDiscountSettings();
+    const TIER_NAMES = getTierNames(s);
     const isPartner = phone && isActivePartnerPhone(phone);
     const tier = isPartner ? TIER_NAMES[0] : TIER_NAMES.find((t) => ordersCount >= t.minOrders);
     const idx = tier ? TIER_NAMES.indexOf(tier) : TIER_NAMES.length;
@@ -218,10 +219,10 @@ function registerCustomerRoutes(router) {
     return {
       key: tier ? tier.key : 'none',
       name: tier ? tier.name : 'Новый друг',
-      percent: getLoyaltyPercent(ordersCount, phone),
+      percent: getLoyaltyPercent(ordersCount, s, isPartner),
       current_tier_min_orders: tier ? tier.minOrders : 0,
       next_tier_name: nextTier ? nextTier.name : null,
-      next_tier_percent: nextTier ? getLoyaltyPercent(nextTier.minOrders) : null,
+      next_tier_percent: nextTier ? getLoyaltyPercent(nextTier.minOrders, s) : null,
       next_tier_min_orders: nextTier ? nextTier.minOrders : null,
       orders_to_next_tier: nextTier ? Math.max(0, nextTier.minOrders - ordersCount) : 0,
     };
@@ -467,11 +468,11 @@ function generateUniqueReferralCode() {
 function recordCustomerOrder(phone, name, lname, total, email, referralCode, bonesUsed, suppressBones, {deferNotification}={}) {
   const normalized = normalizePhone(phone);
   if (!normalized) return;
-  const existing = db.prepare('SELECT * FROM customers WHERE phone = ?').get(normalized);
+  const existing = db.prepare('SELECT id,phone,orders_count,pet_birthday FROM customers WHERE phone = ?').get(normalized);
   if (!existing) {
     let referredBy = null;
     if (referralCode && !suppressBones) {
-      const referrer = db.prepare('SELECT * FROM customers WHERE referral_code = ?').get(String(referralCode).trim().toUpperCase());
+      const referrer = db.prepare('SELECT id,phone FROM customers WHERE referral_code = ?').get(String(referralCode).trim().toUpperCase());
       if (referrer && referrer.phone !== normalized) referredBy = referrer.id;
     }
     const info = db.prepare(`
@@ -487,9 +488,10 @@ function recordCustomerOrder(phone, name, lname, total, email, referralCode, bon
     // Если клиент в этом же заказе списал косточки — кэшбэк не начисляем:
     // либо тратим, либо зарабатываем, не одновременно.
     const usedBonesThisOrder = Number(bonesUsed) > 0 || !!suppressBones;
-    const loyaltyPercent = usedBonesThisOrder ? 0 : getLoyaltyPercent(existing.orders_count, existing.phone);
+    const s = usedBonesThisOrder ? null : getDiscountSettings();
+    const loyaltyPercent = s ? getLoyaltyPercent(existing.orders_count, s, isActivePartnerPhone(existing.phone)) : 0;
     const isBirthday = usedBonesThisOrder ? false : isPetBirthdayToday(existing.pet_birthday);
-    const birthdayPercent = getDiscountSettings().pet_birthday_percent;
+    const birthdayPercent = s ? s.pet_birthday_percent : 0;
     const cashbackPercent = Math.max(loyaltyPercent, isBirthday ? birthdayPercent : 0);
 
     // winback_sent_at сбрасываем в NULL — раз клиент вернулся и заказал сам,
@@ -526,7 +528,7 @@ function recordCustomerOrder(phone, name, lname, total, email, referralCode, bon
 // (у нас остался его chat_id) — иначе награда просто ждёт его в кабинете.
 function rewardReferralPair(referrerId, friendCustomerId, friendName, deferNotification) {
   const { awardBones } = require('./bones');
-  const referrer = db.prepare('SELECT * FROM customers WHERE id = ?').get(referrerId);
+  const referrer = db.prepare('SELECT id,phone,name FROM customers WHERE id = ?').get(referrerId);
   if (!referrer) return;
 
   const s = getDiscountSettings();
