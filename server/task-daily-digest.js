@@ -2,7 +2,7 @@
 // Snapshot and ownership are taken directly from SQLite for each send.
 'use strict';
 const db = require('./db');
-const { renderTaskDailyDigestPdf } = require('./task-daily-digest-pdf');
+const {assigneeByTelegram}=require('./report-access');
 const { taskListMarkup } = require('./task-bot-actions');
 
 const TZ = 'Asia/Krasnoyarsk';
@@ -51,13 +51,7 @@ function tasksForAssignee(assigneeId){
     "ORDER BY due_date,id",
   ].filter(Boolean).join(' ')).all(assigneeId);
 }
-function assigneeByTelegram(chatId){
-  if(!chatId)return null;
-  return db.prepare(
-    'SELECT id,full_name,telegram_chat_id,max_chat_id FROM task_assignees '+
-    'WHERE active=1 AND telegram_chat_id=? LIMIT 1'
-  ).get(String(chatId));
-}
+
 async function sendTelegramTaskPdf(chatId,report,bytes){
   if(!TG_TOKEN)throw Error('Telegram token is not configured');
   const blob=new Blob([bytes],{type:'application/pdf'});
@@ -107,7 +101,7 @@ async function sendManualTaskPdf(chatId,now=new Date(),deps={}){
   if(!assignee)return {ok:false,message:'Telegram не подключён к ответственному за поручения.'};
   try{
     const report=buildTaskDigest(assignee,tasksForAssignee(assignee.id),now);
-    const render=deps.renderPdf||renderTaskDailyDigestPdf;
+    const render=deps.renderPdf||require('./task-daily-digest-pdf').renderTaskDailyDigestPdf;
     const send=deps.sendTelegram||sendTelegramTaskPdf;
     const pdf=await render(report);
     const delivery=await send(assignee.telegram_chat_id,report,pdf);

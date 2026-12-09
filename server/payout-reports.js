@@ -337,5 +337,6 @@ function legacyPrintableReport(r) {
   <p class="note">Сформировано ${e(r.generated_at)}. ${r.warnings.map(e).join(' ')}</p></html>`;
 }
 
-const printableReport = require('./payout-report-compact').printableReport;
+// Schema initialization and payout accounting do not need HTML presentation.
+const printableReport = (...args) => require('./payout-report-compact').printableReport(...args);
 module.exports = { ROLES, roleConfig, initializeReports, validDate, validatePeriod, metadata, buildReport, generatePeriodReport, saveReport, snapshotPayout, snapshotBonusPayout, fromPayout, printableReport, enrichReportOrders };

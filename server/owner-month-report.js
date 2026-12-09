@@ -44,10 +44,7 @@ async function readOwnerMonthReport(source,period){
   if(result.failed||result.value?.period?.key!==period.key)throw new Error('OWNER_MONTH_READ_FAILED');
   return result.value;
 }
-function mayReadOwnerReport(chatId,senderId){
-  // Use exactly the existing private super-admin access rule.
-  return require('./owner-report-20261116').mayReadOwnerReport(chatId,senderId);
-}
+const {mayReadOwnerReport}=require('./report-access');
 async function uploadMonthPdf(chatId,filePath,period,fetchImpl=fetch,token=process.env.TG_TOKEN){
   if(!token)throw new Error('Telegram not configured');
   const stat=await fs.promises.stat(filePath);

@@ -46,7 +46,7 @@ const lazyReport = (file, name) => (...args) => require(file)[name](...args);
 const collectSalesWeekReport = lazyReport('./sales-week-report','collectSalesWeekReport');
 const formatSalesWeekReport = lazyReport('./sales-week-report','formatSalesWeekReport');
 const buildSalesWeekCsv = lazyReport('./sales-week-report','buildSalesWeekCsv');
-const adminCanReadSales = lazyReport('./sales-week-report','adminCanReadSales');
+const {adminCanReadSales,mayReadOwnerReport}=require('./report-access');
 const currentKrasnoyarskYear = lazyReport('./business-year-report','currentKrasnoyarskYear');
 const collectBusinessYearReport = lazyReport('./business-year-report','collectBusinessYearReport');
 const formatBusinessYearReport = lazyReport('./business-year-report','formatBusinessYearReport');
@@ -280,7 +280,7 @@ function botActionButtons(chatId) {
   )) {
     keyboard.push([{ text: '📊 Отчёты · 7 разделов', callback_data: 'report:menu' }]);
   }
-  if (chatId && require('./owner-report-20261116').mayReadOwnerReport(chatId,chatId)) {
+  if (chatId && mayReadOwnerReport(chatId,chatId)) {
     keyboard.push([{ text: '📄 Итоги месяца собственникам', callback_data: 'ownerpdf:send' }]);
   }
   if (chatId && tierApprovals.activeSuperAdmin(chatId)) {
@@ -865,8 +865,7 @@ async function processUpdate(update) {
       const chat=callback.message && callback.message.chat;
       const ownsChat=chat && chat.type === 'private' &&
         String(chat.id) === String(callback.from && callback.from.id);
-      const allowed=ownsChat && require('./owner-report-20261116')
-        .mayReadOwnerReport(chat.id,callback.from.id);
+      const allowed=ownsChat && mayReadOwnerReport(chat.id,callback.from.id);
       try{
         await callBotApi('answerCallbackQuery',{
           callback_query_id:callback.id,
