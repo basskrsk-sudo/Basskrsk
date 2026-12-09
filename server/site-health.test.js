@@ -49,6 +49,33 @@ test('liveness is lightweight, readiness actually checks SQLite and persistent d
   assert.ok(!JSON.stringify(ready.data).includes(dir),'never leak data path');
   assert.equal((await healthProbe(true)).status,'ok');
 });
+test('public readiness reuses the actual healthy SQLite observation and reports cached timing honestly',async()=>{
+  const {shouldProbePublicDatabase,PUBLIC_DATABASE_PROBE_INTERVAL_MS,PUBLIC_DATABASE_RETRY_MS}=require('./site-health');
+  const now=1000000;
+  assert.equal(PUBLIC_DATABASE_PROBE_INTERVAL_MS,60000);
+  assert.equal(PUBLIC_DATABASE_RETRY_MS,10000);
+  assert.equal(shouldProbePublicDatabase(now,0,'ok'),true);
+  assert.equal(shouldProbePublicDatabase(now,now-59999,'ok'),false);
+  assert.equal(shouldProbePublicDatabase(now,now-60000,'ok'),true);
+  assert.equal(shouldProbePublicDatabase(now,now-9999,'error'),false);
+  assert.equal(shouldProbePublicDatabase(now,now-10000,'error'),true);
+  assert.equal(shouldProbePublicDatabase(now,now-10000,'ok',true),true);
+  assert.equal(shouldProbePublicDatabase(now,now+1,'ok'),true);
+  const first=await healthProbe(true);
+  assert.equal(first.sqlite_probe_cached,false);
+  const replies=await Promise.all([call('/api/health'),call('/api/health')]);
+  for(const reply of replies){
+    assert.equal(reply.code,200);
+    assert.equal(reply.data.sqlite_probe_cached,true);
+    assert.equal(reply.data.probe_sqlite_ms,null);
+    assert.equal(reply.data.sqlite_probe_at_ms,first.sqlite_probe_at_ms);
+    assert.ok(reply.data.sqlite_probe_age_ms>=0);
+  }
+  const forced=await healthProbe(true);
+  assert.equal(forced.sqlite_probe_cached,false);
+  assert.ok(Number.isFinite(forced.probe_sqlite_ms));
+});
+
 test('readiness becomes HTTP 503 if disk cannot be written, while liveness survives',async()=>{
   const original=fs.promises.open;
   fs.promises.open=async function(file,...rest) {
