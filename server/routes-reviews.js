@@ -89,7 +89,7 @@ function createReviewPhotoSaver(convert=convertImage,{directory=REVIEW_PHOTO_DIR
           temp, '-auto-orient', '-strip', '-resize', '1280x1280>', '-quality', '80', dest];
         await convert(args);
         const size = (await fs.promises.stat(dest)).size;
-        if (!size || existingBytes + size > PHOTO_DISK_CAP) {
+        if (!size || existingBytes + size > diskCap) {
           throw photoInputError('Хранилище фотографий заполнено.', 507);
         }
         existingBytes += size;
