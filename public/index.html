@@ -5653,8 +5653,8 @@ async function openModal() {
   await prefillCheckoutFromAccount();
 }
 function closeModal() {
-  clearCheckoutReadSlots();
   stopCatalogPaymentCountdown();
+  clearCheckoutReadSlots();
   document.getElementById('checkoutModal').classList.remove('open');
   const reservationNote = document.getElementById('payment-reservation-note');
   if (reservationNote) reservationNote.style.display = 'none';

@@ -91,5 +91,5 @@ test('all storefront inline scripts compile and payment retains fresh self-order
   for(const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi))if(m[1].trim())new vm.Script(m[1]);
   assert.match(slice('async function launchYooKassaPaymentImpl()', 'const percentBeforeValidation'),/await checkSelfOrderWarning\(true\)/);
   assert.match(html,/function resetCheckoutForm\(\) \{\s*clearCheckoutReadSlots\(\)/);
-  assert.match(html,/function closeModal\(\) \{\s*clearCheckoutReadSlots\(\)/);
+  assert.match(html,/function closeModal\(\) \{\s*stopCatalogPaymentCountdown\(\);\s*clearCheckoutReadSlots\(\)/);
 });
