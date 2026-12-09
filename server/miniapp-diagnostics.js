@@ -6,6 +6,7 @@
 const db = require('./db');
 const {sendJson} = require('./http-utils');
 const {requireActiveAdmin} = require('./routes-auth');
+const {createDiagnosticWriter}=require('./miniapp-diagnostic-writer');
 
 db.exec("CREATE TABLE IF NOT EXISTS miniapp_diagnostic_aggregate (" +
   "day TEXT NOT NULL,stage TEXT NOT NULL,result TEXT NOT NULL," +
@@ -19,7 +20,8 @@ const CODES=new Set(['ok','timeout','offline','network','server','forbidden','ru
 const PLATFORMS=new Set(['ios','android','desktop','unknown']);
 const ALLOWED=new Set(['stage','result','code','platform','build','telegram_version','duration_ms']);
 // Global admission rate limiting for public, anonymous telemetry (not per user).
-let windowStart=0, windowEvents=0, lastPrunedDay='';
+let windowStart=0, windowEvents=0;
+const diagnosticWriter=createDiagnosticWriter(db.DB_PATH);
 function validPayload(body){
   if (!body || typeof body!=='object' || Array.isArray(body) ||
       Object.keys(body).some(k=>!ALLOWED.has(k)))return null;
@@ -30,25 +32,21 @@ function validPayload(body){
   if(!Number.isInteger(duration_ms)||duration_ms<0||duration_ms>120000)return null;
   return {stage,result,code,platform,build,telegram_version,duration_ms};
 }
-function registerMiniAppDiagnosticRoutes(router) {
-  router.post('/api/miniapp/diagnostics',(req,res,ctx)=>{
+function registerMiniAppDiagnosticRoutes(router,{writer=diagnosticWriter}={}) {
+  router.post('/api/miniapp/diagnostics',async(req,res,ctx)=>{
     const body=validPayload(ctx.body);
     if(!body)return sendJson(res,400,{error:'Некорректная диагностическая метрика'});
     const now=Date.now();
     if(now-windowStart>=60000){windowStart=now;windowEvents=0;}
     if(++windowEvents>1200)return sendJson(res,429,{error:'Превышен лимит телеметрии'});
     const day=new Date(now).toISOString().slice(0,10);
-    if(lastPrunedDay!==day){
-      db.prepare("DELETE FROM miniapp_diagnostic_aggregate WHERE day<date('now','-30 days')").run();
-      lastPrunedDay=day;
+    try{
+      await writer.enqueue({day,...body});
+    }catch(error){
+      // A stalled volume must not allow an unbounded telemetry queue, nor
+      // return success for a batch that was not durably committed.
+      return sendJson(res,503,{error:'Диагностические данные временно не сохранены'});
     }
-    db.prepare(
-      'INSERT INTO miniapp_diagnostic_aggregate '+
-      '(day,stage,result,code,platform,build,telegram_version,occurrences,duration_sum_ms) '+
-      'VALUES (?,?,?,?,?,?,?,1,?) '+
-      'ON CONFLICT(day,stage,result,code,platform,build,telegram_version) DO UPDATE SET '+
-      'occurrences=occurrences+1,duration_sum_ms=duration_sum_ms+excluded.duration_sum_ms'
-    ).run(day,body.stage,body.result,body.code,body.platform,body.build,body.telegram_version,body.duration_ms);
     sendJson(res,200,{ok:true});
   });
   router.get('/api/miniapp/diagnostics-summary',(req,res,ctx)=>{
