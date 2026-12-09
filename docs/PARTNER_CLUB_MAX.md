@@ -22,3 +22,20 @@
 
 ## Safety
 Both messengers share a persistent moderation record. Versioned approvals bind the text and destinations. Independent, durable provider claims prevent blind retries after ambiguous network results. MAX commands require the linked moderator in a private dialog. No retroactive group publication and no test post during group binding.
+
+## Резервный контур: подготовка привязки
+
+После установки версии с командой `/reserveclubid` отправьте её в личном MAX
+назначенного модератора. Ответ содержит JSON с идентификаторами модератора,
+бота и двух групп, без токенов. Скопируйте только JSON в секрет GitHub Actions
+`RESERVE_CLUB_BINDING`. Уже существующий `RESERVE_MAX_BOT_TOKEN` используется
+для отдельной закрытой проверки; не подменяйте технический
+`RESERVE_MAX_CHAT_ID` группой партнёров.
+
+Запустите Reserve notification private acceptance на main. В журнале
+Reserve club readiness означает: binding_pending — бот и текущая подписка
+проверены, привязка ещё отсутствует; binding_verified — проверены также
+личный диалог, группа и заявленные права. Это не подтверждает реальную
+публикацию, доставку двух webhook-подписок или работоспособность Telegram.
+Старые технические проверки сохраняются отдельно и могут не пройти.
+Никакие подписки, права, секреты оплаты или публикации этот сценарий не меняет.
