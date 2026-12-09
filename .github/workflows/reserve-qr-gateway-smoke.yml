@@ -1,0 +1,94 @@
+name: Reserve QR gateway smoke (read only)
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/reserve-qr-gateway-smoke.yml'
+      - 'scripts/reserve-qr-redirect.cjs'
+permissions: {}
+jobs:
+  public-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check public QR redirects without following them
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import http.client
+          import ssl
+          import sys
+          from urllib.parse import quote, urlencode
+
+          gateway = "d5dq1bmrrc88057n5bub.wnq2w1o5.apigw.yandexcloud.net"
+          checkout = "pay." + "хвостмаркет.рф".encode("idna").decode("ascii")
+          base = "https://" + checkout
+          point, product = "test-point", "test-product"
+          path = "/p/" + point + "/" + product
+          unicode_path = "/p/" + point + "/" + quote("корм", safe="")
+          legacy = "/?" + urlencode({"ref": point, "product": product})
+          tests = [
+              ("manual QR", "/", base + "/"),
+              ("product QR", path, base + path),
+              ("legacy QR", legacy, base + path),
+              ("point QR", "/point/" + point, base + "/point/" + point),
+              ("encoded product QR", unicode_path, base + unicode_path),
+              ("reject unexpected query", legacy + "&token=synthetic-smoke", None),
+              ("reject repeated point", legacy + "&ref=another", None),
+              ("reject private route", "/admin", None),
+          ]
+          context = ssl.create_default_context()
+          failures = 0
+
+          def get(host, request_path):
+              # HTTPSConnection never follows redirects.
+              conn = http.client.HTTPSConnection(host, timeout=10, context=context)
+              try:
+                  conn.request("GET", request_path, headers={
+                      "User-Agent": "HvostMarket-reserve-readonly-smoke/1",
+                      "Cache-Control": "no-cache",
+                      "Accept": "text/html,text/plain;q=0.9,*/*;q=0.1",
+                  })
+                  response = conn.getresponse()
+                  return response.status, response.getheaders()
+              finally:
+                  conn.close()
+
+          for name, request_path, expected in tests:
+              try:
+                  status, raw = get(gateway, request_path)
+                  headers = {}
+                  for key, value in raw:
+                      headers.setdefault(key.lower(), []).append(value)
+                  locations = headers.get("location", [])
+                  cache = ",".join(headers.get("cache-control", [])).lower()
+                  if expected is not None:
+                      ok = status == 302 and locations == [expected] and "no-store" in cache
+                  else:
+                      ok = status in (400, 503) and not locations
+                  reasons = headers.get("x-reserve-route-result", [])
+                  reason = reasons[0] if len(reasons) == 1 and reasons[0] in {
+                      "router-disabled", "event-format", "method", "root-query",
+                      "path-query", "route"
+                  } else "not-reported"
+                  print(f"{'PASS' if ok else 'FAIL'} {name}: HTTP {status}, location-match={locations == [expected] if expected is not None else not locations}, no-store={'no-store' in cache}, reason={reason}")
+                  failures += int(not ok)
+              except Exception as exc:
+                  # Avoid dumping response bodies or arbitrary headers.
+                  print(f"FAIL {name}: {type(exc).__name__}")
+                  failures += 1
+
+          try:
+              # A separate GET of checkout root; no forms or orders.
+              status, _ = get(checkout, "/")
+              ok = status == 200
+              print(f"{'PASS' if ok else 'FAIL'} manual checkout root: HTTP {status}")
+              failures += int(not ok)
+          except Exception as exc:
+              print(f"FAIL manual checkout root: {type(exc).__name__}")
+              failures += 1
+
+          print(f"Read-only smoke: {len(tests) + 1 - failures}/{len(tests) + 1} checks passed")
+          sys.exit(1 if failures else 0)
+          PY
