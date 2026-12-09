@@ -28,6 +28,9 @@ function jobFor(event,kind,message,test,now){
 function createNotificationRepository(pool,typed,decode,{testNamespace=false}={}){
  if(typeof testNamespace!=='boolean'||typeof pool?.withSessionRetry!=='function'||typeof typed?.utf8!=='function'||typeof decode!=='function')throw Error('Invalid notice repository');
  const keys=k=>noticeKeys(k,testNamespace);
+ const prefix=(testNamespace?'test:':'')+'notice:pending:';
+ const cursorKey=(testNamespace?'test:':'')+'notice:worker:cursor';
+ function cursor(value){if(value!==null&&(typeof value!=='string'||!KEY.test(value)))throw Error('Invalid notice cursor');return value;}
  const query=(sql,values)=>pool.withSessionRetry(session=>session.executeQuery(sql,Object.fromEntries(Object.entries(values).map(([k,v])=>[k,typed.utf8(v)]))));
  function payload(v){const s=JSON.stringify(v);if(Buffer.byteLength(s)>32768)throw Error('Notice payload too large');return s;}
  function duplicate(e){return [e?.constructor?.status,e?.code,e?.status].includes(400120);}
@@ -52,6 +55,36 @@ function createNotificationRepository(pool,typed,decode,{testNamespace=false}={}
  }
  const removePending=key=>query('DECLARE $key AS Utf8; DELETE FROM reserve_events WHERE event_key=$key;',{'$key':keys(key).pending});
  return {testNamespace,removePending,
+   async listPending(after=null,limit=10){
+     cursor(after);
+     if(!Number.isInteger(limit)||limit<1||limit>10)throw Error('Invalid notice page size');
+     const boundary=after===null?prefix:prefix+after;
+     const end=prefix.slice(0,-1)+';';
+     const result=await query('DECLARE $start AS Utf8; DECLARE $end AS Utf8; DECLARE $after AS Utf8; SELECT event_key AS k FROM reserve_events WHERE event_key >= $start AND event_key < $end AND event_key > $after ORDER BY event_key LIMIT '+(limit+1)+';',
+       {'$start':prefix,'$end':end,'$after':boundary});
+     const set=result?.resultSets?.[0];
+     if(!Array.isArray(set?.rows)||set.rows.length>limit+1||set.truncated)throw Error('Invalid notice page');
+     const rows=decode(set);
+     if(!Array.isArray(rows)||rows.length!==set.rows.length)throw Error('Invalid notice page decode');
+     let previous=boundary;
+     const found=rows.map(row=>{
+       if(typeof row.k!=='string'||!row.k.startsWith(prefix)||row.k<=previous||row.k>=end||!KEY.test(row.k.slice(prefix.length)))throw Error('Invalid notice page key');
+       previous=row.k;return row.k.slice(prefix.length);
+     });
+     return {keys:found.slice(0,limit),more:found.length>limit};
+   },
+   async readCursor(){
+     const rows=await readRows([cursorKey]);
+     if(!rows.has(cursorKey))return null;
+     const value=rows.get(cursorKey);
+     if(value?.v!==1||!Object.hasOwn(value,'after'))throw Error('Invalid stored notice cursor');
+     return cursor(value.after);
+   },
+   async saveCursor(after){
+     cursor(after);
+     await query('DECLARE $key AS Utf8; DECLARE $value AS Utf8; UPSERT INTO reserve_events (event_key,payload) VALUES ($key,$value);',
+       {'$key':cursorKey,'$value':payload({v:1,after})});
+   },
    async enqueue(event,job){
      const k=keys(event.key);
      validate(job,event.key,testNamespace);
@@ -83,13 +116,8 @@ function createNotificationRepository(pool,typed,decode,{testNamespace=false}={}
 function createNotificationOutbox({repository,notify,now=Date.now,reportError=()=>{}}){
  if(typeof repository?.testNamespace!=='boolean'||typeof notify!=='function')throw Error('Invalid outbox configuration');
  const result=(status,notified=false)=>({status,notified});
- async function retry(key){
-   noticeKeys(key,repository.testNamespace);
-   const state=await repository.read(key);
-   if(state.sent){
-     if(state.job)try{await repository.removePending(key);}catch{reportError('notice_cleanup_failed');}
-     return result('sent',true);
-   }
+ function classify(state,key){
+   if(state.sent)return result('sent',true);
    if(!state.job)return result('not_queued'); // never replay legacy events
    validate(state.job,key,repository.testNamespace);
    const claims=state.claims;
@@ -104,6 +132,21 @@ function createNotificationOutbox({repository,notify,now=Date.now,reportError=()
    if(ordinal===-1)return result('exhausted');
    const at=time(now());
    if(at<last+DELAYS[ordinal])return result('deferred');
+   return {status:'due',notified:false,ordinal,at};
+ }
+ async function inspect(key){
+   noticeKeys(key,repository.testNamespace);
+   const {status,notified}=classify(await repository.read(key),key);
+   return {status,notified};
+ }
+ async function retry(key){
+   noticeKeys(key,repository.testNamespace);
+   const state=await repository.read(key),decision=classify(state,key);
+   if(decision.status==='sent'&&state.job){
+     try{await repository.removePending(key);}catch{reportError('notice_cleanup_failed');}
+   }
+   if(decision.status!=='due')return decision;
+   const {ordinal,at}=decision;
    if(!await repository.claim(key,ordinal,at))return result('busy');
    const fresh=await repository.read(key);
    if(fresh.sent)return result('sent',true);
@@ -116,7 +159,7 @@ function createNotificationOutbox({repository,notify,now=Date.now,reportError=()
    await repository.complete(key,ordinal,time(now()));
    return result('sent',true);
  }
- return {retry,async capture(event,kind,message){
+ return {inspect,retry,async capture(event,kind,message){
    const recorded=await repository.enqueue(event,jobFor(event,kind,message,repository.testNamespace,now()));
    let delivery;
    try{delivery=await retry(event.key);}
