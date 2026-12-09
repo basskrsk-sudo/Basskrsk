@@ -7,19 +7,15 @@ const db = require('./db');
 const {netOrder,isPayable,planCommission,verifyPlan,recordOffsets}=require('./commission-refunds');
 const { snapshotPayout } = require('./payout-reports');
 const {parseActualPayoutMethod}=require('./payout-methods');
-const {unpaidOrderQuery}=require('./payout-read-batches');
+const {unpaidOrderQuery,readUnpaidSummary}=require('./payout-read-batches');
 
 function getOwnerUnpaidOrders(ownerId) {
   return db.prepare(unpaidOrderQuery('owner')).all(ownerId).map(netOrder);
 }
 
 function getOwnerUnpaidSummary(ownerId) {
-  const orders = getOwnerUnpaidOrders(ownerId).filter(isPayable);
-  const plan=planCommission(db,'owner',ownerId,orders);
-  return {
-    amount: plan.amount,
-    orders_count: orders.length,
-  };
+  const {amount,orders_count}=readUnpaidSummary(db,'owner',ownerId);
+  return {amount,orders_count};
 }
 
 function payoutSelect(whereClause) {

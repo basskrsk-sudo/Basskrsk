@@ -388,19 +388,27 @@ test('order items are read once in bounded batches, not once per order or recipi
 test('registry balances stream in batches and exactly match individual summaries across roles',()=>{
   const {readUnpaidSummaries}=require('./payout-read-batches');
   const {getUnpaidSummary,getUnpaidOrders}=require('./partner-payouts');
-  const {getManagerUnpaidSummary}=require('./manager-payouts');
+  const {getManagerUnpaidSummary,getManagerPayableOrders}=require('./manager-payouts');
   const {isPayable,planCommission}=require('./commission-refunds');
-  const {getOwnerUnpaidOrders}=require('./owner-payouts');
+  const {getOwnerUnpaidOrders,getOwnerUnpaidSummary}=require('./owner-payouts');
   const roles=[
     ['partner','partners',id=>{
-      const s=getUnpaidSummary(id);
       const orders=getUnpaidOrders(id).filter(isPayable);
-      return {...s,revenue:orders.reduce((sum,row)=>sum+Number(row.total||0),0)};
+      const expected={amount:planCommission(db,'partner',id,orders).amount,orders_count:orders.length};
+      assert.deepEqual(getUnpaidSummary(String(id)),expected);
+      return {...expected,revenue:orders.reduce((sum,row)=>sum+Number(row.total||0),0)};
     }],
-    ['manager','managers',getManagerUnpaidSummary],
+    ['manager','managers',id=>{
+      const orders=getManagerPayableOrders(id);
+      const expected={amount:planCommission(db,'manager',id,orders).amount,revenue:orders.reduce((sum,row)=>sum+Number(row.total||0),0),orders_count:orders.length};
+      assert.deepEqual(getManagerUnpaidSummary(String(id)),expected);
+      return expected;
+    }],
     ['owner','salon_owners',id=>{
       const orders=getOwnerUnpaidOrders(id).filter(isPayable);
-      return {amount:planCommission(db,'owner',id,orders).amount,revenue:orders.reduce((sum,row)=>sum+Number(row.total||0),0),orders_count:orders.length};
+      const expected={amount:planCommission(db,'owner',id,orders).amount,orders_count:orders.length};
+      assert.deepEqual(getOwnerUnpaidSummary(String(id)),expected);
+      return {...expected,revenue:orders.reduce((sum,row)=>sum+Number(row.total||0),0)};
     }],
   ];
   for(const [role,table,individual] of roles){
@@ -410,7 +418,8 @@ test('registry balances stream in batches and exactly match individual summaries
     const counted={prepare(sql){
       stats.queries++;
       const stmt=db.prepare(sql);
-      if(!/AS recipient_id,\s*o.id/.test(sql))return stmt;
+      if(!/AS recipient_id,\s*o.total/.test(sql))return stmt;
+      assert.doesNotMatch(sql.split(/\bFROM (?:orders|salon_owners)\b/)[0],/\bo\.order_code\b|\bo\.created_at\b|\bo\.point_id\b|\bp\.name AS point_name\b/);
       return {all(){assert.fail('Unpaid order history must stream');},
         *iterate(...args){
           stats.iterators++;

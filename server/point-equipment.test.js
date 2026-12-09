@@ -433,4 +433,24 @@ test('point economics UI exists only in the company founder dashboard',()=>{
   assert.doesNotMatch(editor,/renderEconomics|\/api\/economics\/point-launch/);
   assert.doesNotMatch(salon,/point_economics|estimated_investment/);
 });
+test('initial delivery valuation uses indexed first-sale seeks and keeps historical amounts',()=>{
+  const statements=[],original=db.prepare;
+  db.prepare=function(sql){statements.push(String(sql));return Reflect.apply(original,this,[sql]);};
+  try{
+    const assumptions=getUnitEconomicsSettings().assumptions;
+    buildPointEquipmentEconomics(db,assumptions,calculateUnitEconomics(assumptions));
+    const queries=statements.filter(q=>q.includes('WITH first_sale AS MATERIALIZED'));
+    assert.equal(queries.length,1);
+    const sql=queries[0];
+    const plan=original.call(db,'EXPLAIN QUERY PLAN '+sql).all().map(row=>row.detail).join('\n');
+    assert.match(plan,/SEARCH o USING (?:COVERING )?INDEX idx_orders_point_status_created/);
+    const legacy=sql.replace(/WITH first_sale AS MATERIALIZED \([\s\S]*?\n    \)\s+SELECT sm.point_id,/,'SELECT sm.point_id,')
+      .replace('LEFT JOIN first_sale ON first_sale.point_id=sm.point_id',
+        "LEFT JOIN (SELECT point_id,MIN(created_at) AS first_paid_at FROM orders WHERE status='paid' GROUP BY point_id) first_sale ON first_sale.point_id=sm.point_id");
+    assert.notEqual(legacy,sql);
+    assert.doesNotMatch(legacy,/MATERIALIZED/);
+    const read=q=>original.call(db,q).all().sort((a,b)=>a.point_id.localeCompare(b.point_id));
+    assert.deepEqual(read(sql),read(legacy));
+  }finally{db.prepare=original;}
+});
 test.after(()=>{try{db.close();}catch(_){}fs.rmSync(dir,{recursive:true,force:true});});

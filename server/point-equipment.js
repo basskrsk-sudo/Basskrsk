@@ -191,6 +191,11 @@ function loadPointLaunchBonusAllocations(database,assumptions){
 // as half current retail price (not a historical supplier invoice).
 function loadInitialGoodsValuation(database){
   return new Map(database.prepare(`
+    WITH first_sale AS MATERIALIZED (
+      SELECT sm0.point_id,(SELECT MIN(o.created_at) FROM orders o
+        WHERE o.point_id=sm0.point_id AND o.status='paid') AS first_paid_at
+      FROM stock_movements sm0 WHERE sm0.status='approved' GROUP BY sm0.point_id
+    )
     SELECT sm.point_id,
       COUNT(DISTINCT sm.id) AS movement_count,
       ROUND(SUM(CASE WHEN v.cost_price IS NOT NULL AND v.cost_price >= 0
@@ -207,10 +212,7 @@ function loadInitialGoodsValuation(database){
     FROM stock_movements sm
     JOIN stock_movement_items smi ON smi.movement_id=sm.id
     LEFT JOIN product_variants v ON v.id=smi.variant_id
-    LEFT JOIN (
-      SELECT point_id,MIN(created_at) AS first_paid_at
-      FROM orders WHERE status='paid' GROUP BY point_id
-    ) first_sale ON first_sale.point_id=sm.point_id
+    LEFT JOIN first_sale ON first_sale.point_id=sm.point_id
     WHERE sm.status='approved' AND smi.qty>0
       AND (first_sale.first_paid_at IS NULL OR sm.reported_at<first_sale.first_paid_at)
     GROUP BY sm.point_id
