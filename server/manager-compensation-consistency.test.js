@@ -126,3 +126,101 @@ test('full manager screen only shows actual pending payouts, period accrual and 
  assert.doesNotMatch(html,/residual\+bonuses/);
  assert.match(html,/Заявка автоматически не отправлялась/);
 });
+
+
+test('staff order history reads selected item batches and manager roster preserves financial metrics',()=>{
+ const {registerPartnerRoutes}=require('./routes-partners');
+ const {getUnpaidSummary}=require('./partner-payouts');
+ const {readStaffOrderItems}=require('./staff-order-items');
+ const managerId=mgr('batch-manager');
+ const outsideId=mgr('batch-other-manager');
+ salon('batch-mine','Моя точка',managerId);
+ salon('batch-empty','Пустая точка',managerId);
+ salon('batch-other','Чужая точка',outsideId);
+ const addPartner=db.prepare('INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_name,point_id,commission_rate,active) VALUES(?,?,?,?,?,?,?,?,?)');
+ function groomer(code,pointId,rate,active=1){
+   return Number(addPartner.run(code,code,'hash',code,'79130000009','Салон',pointId,rate,active).lastInsertRowid);
+ }
+ const groomerId=groomer('batch-groomer','batch-mine',0.15);
+ const emptyId=groomer('batch-empty-groomer','batch-mine',0.20,0);
+ const outsideGroomer=groomer('batch-foreign-groomer','batch-other',0.20);
+ const addOrder=db.prepare(`INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,
+   subtotal,total,payment_method,status,refund_status,refunded_amount,commission_rate,created_at)
+   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))`);
+ const addItem=db.prepare('INSERT INTO order_items(order_id,name,weight,price,qty,is_custom) VALUES(?,?,?,?,?,?)');
+ const ids=[];
+ function add(code,pointId,partnerId,status='paid',refund='none',returned=null,rate=0.15){
+   return Number(addOrder.run(code,'Покупатель','79130000100','Салон',pointId,partnerId,
+     250,250,'sbp',status,refund,returned,rate).lastInsertRowid);
+ }
+ db.exec('BEGIN IMMEDIATE');
+ try{
+   for(let i=0;i<510;i++){
+     const id=add('staff-batch-'+i,'batch-mine',groomerId);
+     ids.push(id);
+     if(i%3===0){addItem.run(id,'Лёгкое','50 г',100,1,0);addItem.run(id,'Сердце','50 г',50,2,0);}
+     if(i%4===0)addItem.run(id,'Вне каталога','1 шт.',50,1,1);
+   }
+   const partial=add('staff-partial','batch-mine',groomerId,'paid','refunded',100,null);
+   ids.push(partial);
+   addItem.run(partial,'Печень','50 г',250,1,0);
+   add('staff-full-return','batch-mine',groomerId,'paid','refunded',250);
+   add('staff-pending','batch-mine',groomerId,'pending');
+   const foreign=add('staff-foreign','batch-other',outsideGroomer);
+   addItem.run(foreign,'Чужой товар','50 г',250,1,0);
+   db.exec('COMMIT');
+ }catch(error){db.exec('ROLLBACK');throw error;}
+ const routes=new Map(),router={};
+ for(const verb of ['get','post','put','delete','patch'])router[verb]=(url,fn)=>routes.set(verb.toUpperCase()+' '+url,fn);
+ registerManagerRoutes(router);registerPartnerRoutes(router);
+ function call(url,role,id,query={}){
+   const response={status:0,writeHead(code){this.status=code;return this;},end(raw){this.body=JSON.parse(raw);}};
+   routes.get('GET '+url)({headers:{authorization:'Bearer '+signToken({role,id})}},response,{query,params:{}});
+   return response;
+ }
+ function countReads(fn){
+   const original=db.prepare,sql=[];
+   db.prepare=function(query){sql.push(String(query));return original.call(this,query);};
+   try{return {value:fn(),sql};}finally{db.prepare=original;}
+ }
+ const noItems=countReads(()=>readStaffOrderItems(db,[]));
+ assert.equal(noItems.value.size,0);assert.equal(noItems.sql.length,0);
+ const managerHistory=countReads(()=>call('/api/managers/me/orders','manager',managerId,{days:'30',limit:'500'}));
+ assert.equal(managerHistory.value.status,200);
+ const orders=managerHistory.value.body.orders;
+ assert.equal(orders.length,500);
+ assert.ok(orders.every(o=>o.point_id==='batch-mine'));
+ assert.equal(managerHistory.sql.filter(s=>/FROM order_items\b/i.test(s)).length,1);
+ for(const order of orders){
+   assert.deepEqual(order.items,db.prepare('SELECT variant_id,name,weight,price,qty,is_custom FROM order_items WHERE order_id=? ORDER BY id').all(order.id).map(row=>({...row})));
+ }
+ const partnerHistory=countReads(()=>call('/api/partners/me/orders','partner',groomerId,{days:'30'}));
+ assert.equal(partnerHistory.value.status,200);
+ assert.equal(partnerHistory.value.body.orders.length,511);
+ assert.equal(partnerHistory.sql.filter(s=>/FROM order_items\b/i.test(s)).length,2);
+ for(const order of partnerHistory.value.body.orders){
+   const old=db.prepare('SELECT name,weight,qty,price FROM order_items WHERE order_id=? AND is_custom=0 ORDER BY id').all(order.id);
+   assert.deepEqual(order.items,old.map(i=>({name:i.name,qty:i.qty,commission:Math.round(i.price*i.qty*(order.order_code==='staff-partial'?0:0.15))})));
+   assert.ok(order.order_code!=='staff-foreign');
+ }
+ assert.equal(partnerHistory.value.body.orders.find(o=>o.order_code==='staff-partial').sum,150);
+ const roster=countReads(()=>call('/api/managers/me/partners','manager',managerId,{days:'30'}));
+ assert.equal(roster.value.status,200);
+ assert.equal(roster.sql.filter(s=>/COUNT\(o.id\) AS orders_count/.test(s)).length,1);
+ assert.equal(roster.sql.filter(s=>/FROM orders o[\s\S]*LEFT JOIN partner_payout_items pi/.test(s)).length,1);
+ assert.deepEqual(roster.value.body.points.map(p=>p.point_id).sort(),['batch-empty','batch-mine']);
+ assert.deepEqual(roster.value.body.points.find(p=>p.point_id==='batch-empty').partners,[]);
+ const partners=roster.value.body.points.find(p=>p.point_id==='batch-mine').partners;
+ assert.deepEqual(partners.map(p=>p.id).sort((a,b)=>a-b),[groomerId,emptyId].sort((a,b)=>a-b));
+ for(const partner of partners){
+   const stats=db.prepare(`SELECT COUNT(*) AS orders_count,COALESCE(SUM(total),0) AS revenue,
+     COALESCE(SUM(ROUND(total*COALESCE(commission_rate,?,0))),0) AS commission_earned
+     FROM orders WHERE partner_id=? AND status='paid' AND created_at>=datetime('now','-30 days')`).get(partner.commission_rate,partner.id);
+   assert.equal(partner.orders_count,stats.orders_count);
+   assert.equal(partner.revenue,stats.revenue);
+   assert.equal(partner.commission_earned,stats.commission_earned);
+   assert.equal(partner.unpaid_earnings,getUnpaidSummary(partner.id).amount);
+ }
+ assert.equal(partners.find(p=>p.id===emptyId).active,false);
+ assert.equal(call('/api/managers/me/partners','partner',groomerId).status,401);
+});
