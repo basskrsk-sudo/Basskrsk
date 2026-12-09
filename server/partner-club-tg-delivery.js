@@ -35,8 +35,6 @@ async function control(text,authorized,destination){
  const m=arg.match(/^retry\s+(\d{1,12})$/);
  if(!m)return {ok:false,message:'Формат: /clubtg retry ID'};
  const id=Number(m[1]);
- const result=await deliver(id,destination);
- if(result.ok)db.prepare("INSERT OR IGNORE INTO partner_club_delivery_log(event_id) VALUES(?)").run(id);
- return result;
+ return deliver(id,destination);
 }
 module.exports={queue,deliver,control};
