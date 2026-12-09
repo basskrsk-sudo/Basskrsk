@@ -281,7 +281,7 @@ function cookie(event,name){
 // Notification transport only. Durable deduplication belongs to the reserve outbox.
 function notificationText(kind,order){
   const title=kind==="paid"?"🟢 Успешная продажа | Резерв":"🟡 Попытка покупки | Резерв";
-  return [(order.test===true?"ТЕСТ — ":"")+title,"Точка: "+order.point,"Грумер: "+(order.advisor||"Не назначен"),"Товары: "+order.items,"Сумма: "+order.amount+" ₽","Заказ: "+order.code,"Yandex Cloud",order.test===true?"Проверка уведомлений. Не является реальной продажей.":kind==="paid"?"Ожидает восстановления учёта":""].filter(Boolean).join("\n").slice(0,3900);
+  return [(order.test===true?"ТЕСТ — ":"")+title,"Точка: "+order.point,"Грумер: "+(order.advisor||"Не назначен"),"Товары: "+order.items,"Сумма: "+order.amount+" ₽","Заказ: "+order.code,"Yandex Cloud",order.retry===true?"Повторное уведомление: статус на момент события; проверьте актуальные данные.":"",order.test===true?"Проверка уведомлений. Не является реальной продажей.":kind==="paid"?"Ожидает восстановления учёта":""].filter(Boolean).join("\n").slice(0,3900);
 }
 async function sendReserveTelegramNotification(kind,order,env=process.env,transport=fetch){
   const token=env.EMERGENCY_TELEGRAM_BOT_TOKEN,chat=env.EMERGENCY_TELEGRAM_CHAT_ID;

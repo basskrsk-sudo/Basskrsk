@@ -1,11 +1,12 @@
 'use strict';
 const {paidEvent,attemptEvent}=require('./reserve-event-journal.cjs');
 // Orchestrates durable event capture and notification. A notification failure
-// never changes the payment result. Delivery retries require a durable outbox.
-function createReserveFlow({store,notify,fetchPayment,expectedTest,expectedSource='hvostmarket_emergency_v2',reportError=()=>{}}){
+// never changes the payment result. Durable delivery is opt-in until cloud acceptance.
+function createReserveFlow({store,notify,outbox,fetchPayment,expectedTest,expectedSource='hvostmarket_emergency_v2',reportError=()=>{}}){
   if(typeof expectedTest!=='boolean')throw Error('Explicit payment environment required');
   async function capture(event,kind,message){
     try{
+      if(outbox)return await outbox.capture(event,kind,message);
       if(!await store.insertIfAbsent(event.key,event))return {recorded:false,duplicate:true};
       let notified=false;
       try{notified=await notify(kind,message)===true;}catch{reportError('notification_failed');}
