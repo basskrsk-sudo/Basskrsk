@@ -5,6 +5,7 @@ const {Worker,isMainThread,workerData,parentPort}=require('node:worker_threads')
 const FLUSH_DELAY_MS=500;
 const MAX_BATCH=128;
 const MAX_PENDING=256;
+const WORKER_IDLE_MS=2000;
 const columns=['day','stage','result','code','platform','build','telegram_version'];
 
 function aggregateEvents(events){
@@ -19,14 +20,15 @@ function aggregateEvents(events){
   }
   return [...groups.values()];
 }
-if(!isMainThread&&workerData?.kind==='miniapp-diagnostic-batch'){
-  let db,ok=false,error;
+// Reuse only the thread, never the SQLite connection or transaction.
+function writeBatch(job){
+  let db,ok=false,error,retire=false;
   try{
     const {DatabaseSync}=require('node:sqlite');
-    db=new DatabaseSync(workerData.source);
+    db=new DatabaseSync(job.source);
     db.exec('PRAGMA busy_timeout=2000');
     db.exec('BEGIN IMMEDIATE');
-    if(workerData.prune)db.prepare("DELETE FROM miniapp_diagnostic_aggregate WHERE day<date('now','-30 days')").run();
+    if(job.prune)db.prepare("DELETE FROM miniapp_diagnostic_aggregate WHERE day<date('now','-30 days')").run();
     const upsert=db.prepare(
       'INSERT INTO miniapp_diagnostic_aggregate '+
       '(day,stage,result,code,platform,build,telegram_version,occurrences,duration_sum_ms) '+
@@ -34,30 +36,120 @@ if(!isMainThread&&workerData?.kind==='miniapp-diagnostic-batch'){
       'ON CONFLICT(day,stage,result,code,platform,build,telegram_version) DO UPDATE SET '+
       'occurrences=occurrences+excluded.occurrences,duration_sum_ms=duration_sum_ms+excluded.duration_sum_ms'
     );
-    for(const row of workerData.rows)upsert.run(...row.values,row.occurrences,row.duration_sum_ms);
+    for(const row of job.rows)upsert.run(...row.values,row.occurrences,row.duration_sum_ms);
     db.exec('COMMIT');
     ok=true;
   }catch(e){
     error=String(e.code||'DIAGNOSTIC_BATCH_FAILED');
     try{db?.exec('ROLLBACK');}catch(_){}
-  }finally{try{db?.close();}catch(_){}}
-  parentPort.postMessage({ok,error});
+  }finally{try{db?.close();}catch(_){retire=true;}}
+  return {id:job.id,ok,error,retire};
 }
-function persistBatch(source,rows,prune){
-  return new Promise((resolve,reject)=>{
-    const worker=new Worker(__filename,{workerData:{kind:'miniapp-diagnostic-batch',source,rows,prune},
-      resourceLimits:{maxOldGenerationSizeMb:32},execArgv:['--disable-warning=ExperimentalWarning']});
-    let message,failure;
-    worker.once('message',value=>{message=value;});
-    worker.once('error',error=>{failure=error;});
-    // A native I/O stall must not create another concurrent writer.
-    worker.once('exit',code=>{
-      if(!failure&&code===0&&message?.ok)resolve();
-      else reject(failure||Error(message?.error||'DIAGNOSTIC_BATCH_WORKER_FAILED'));
-    });
+if(!isMainThread&&workerData?.kind==='miniapp-diagnostic-batch'){
+  parentPort.on('message',job=>{
+    const result=writeBatch(job);
+    parentPort.postMessage(result);
+    // If closing a connection failed, do not attempt another batch in this
+    // thread. The parent waits for its exit before releasing the slot.
+    if(result.retire)parentPort.close();
   });
 }
-function createDiagnosticWriter(source,{persist=persistBatch,delayMs=FLUSH_DELAY_MS,
+
+function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_MS}={}){
+  if(!Number.isFinite(idleMs)||idleMs<0||idleMs>WORKER_IDLE_MS)
+    throw Error('Invalid diagnostic worker idle timeout');
+  let slot=null,nextId=0;
+
+  function clearIdle(entry){
+    if(entry.timer!==null)clearTimeout(entry.timer);
+    entry.timer=null;
+  }
+  function retire(entry){
+    if(entry.retiring)return;
+    entry.retiring=true;
+    clearIdle(entry);
+    // A native I/O stall can outlive terminate(). Only the exit event may
+    // free this slot; never create a second writer while it is still alive.
+    void Promise.resolve().then(()=>entry.worker.terminate()).catch(()=>{});
+  }
+  function armIdle(entry){
+    entry.timer=setTimeout(()=>{
+      entry.timer=null;
+      if(slot===entry&&!entry.active)retire(entry);
+    },idleMs);
+    entry.timer.unref?.();
+    // Pending writes keep Node alive. An idle diagnostic thread must not.
+    entry.worker.unref?.();
+  }
+  function settle(task,message,failure){
+    if(!task)return;
+    if(!failure&&message?.ok===true)task.resolve();
+    else task.reject(failure||Error(message?.error||'DIAGNOSTIC_BATCH_WORKER_FAILED'));
+  }
+  function start(){
+    const worker=new WorkerClass(__filename,{
+      workerData:{kind:'miniapp-diagnostic-batch'},
+      resourceLimits:{maxOldGenerationSizeMb:32},execArgv:['--disable-warning=ExperimentalWarning']
+    });
+    let signalExit;
+    const exited=new Promise(resolve=>{signalExit=resolve;});
+    const entry={worker,exited,active:null,timer:null,retiring:false,failure:null,terminal:null};
+    slot=entry;
+    worker.on('message',message=>{
+      const task=entry.active;
+      if(!task||entry.retiring||message?.id!==task.id||typeof message.ok!=='boolean'){
+        entry.failure=Error('DIAGNOSTIC_BATCH_INVALID_RESPONSE');
+        retire(entry);
+        return;
+      }
+      if(message.retire){
+        entry.retiring=true;
+        entry.terminal=message;
+        return;
+      }
+      entry.active=null;
+      // The reply follows COMMIT/ROLLBACK and connection.close().
+      // A settled batch may safely reuse the same thread for the next one.
+      armIdle(entry);
+      settle(task,message);
+    });
+    worker.once('error',error=>{
+      entry.failure=error;
+      entry.retiring=true;
+      clearIdle(entry);
+    });
+    worker.once('exit',code=>{
+      clearIdle(entry);
+      if(slot===entry)slot=null;
+      const task=entry.active;
+      entry.active=null;
+      settle(task,entry.terminal,entry.failure||
+        (code!==0||!entry.terminal?Error('DIAGNOSTIC_BATCH_WORKER_FAILED'):null));
+      signalExit();
+    });
+    return entry;
+  }
+  return async function persist(source,rows,prune){
+    // A batch arriving just as the idle timer expires must wait for actual
+    // worker exit, even if termination takes longer than expected.
+    while(slot?.retiring){
+      const previous=slot;
+      previous.worker.ref?.();
+      await previous.exited;
+    }
+    const entry=slot||start();
+    if(entry.active)throw Error('DIAGNOSTIC_BATCH_ALREADY_ACTIVE');
+    clearIdle(entry);
+    entry.worker.ref?.();
+    return new Promise((resolve,reject)=>{
+      const id=++nextId;
+      entry.active={id,resolve,reject};
+      try{entry.worker.postMessage({id,source,rows,prune});}
+      catch(error){entry.failure=error;retire(entry);}
+    });
+  };
+}
+function createDiagnosticWriter(source,{persist=createDiagnosticBatchPersister(),delayMs=FLUSH_DELAY_MS,
   maxBatch=MAX_BATCH,maxPending=MAX_PENDING,now=Date.now}={}){
   if(!Number.isInteger(maxBatch)||maxBatch<1||maxBatch>MAX_BATCH||
      !Number.isInteger(maxPending)||maxPending<maxBatch||maxPending>MAX_PENDING||
@@ -94,4 +186,4 @@ function createDiagnosticWriter(source,{persist=persistBatch,delayMs=FLUSH_DELAY
   }
   return {enqueue};
 }
-module.exports={createDiagnosticWriter,aggregateEvents,FLUSH_DELAY_MS,MAX_BATCH,MAX_PENDING};
+module.exports={createDiagnosticWriter,createDiagnosticBatchPersister,aggregateEvents,FLUSH_DELAY_MS,MAX_BATCH,MAX_PENDING,WORKER_IDLE_MS};
