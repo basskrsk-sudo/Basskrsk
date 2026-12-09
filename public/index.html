@@ -2967,8 +2967,60 @@ function submitInterest() {
 
 let cart = [];
 
+// Checkout previews are read-only and scoped to the current form. Share an
+// in-flight request, briefly reuse successful previews, and discard late
+// responses after a context change or reset. Never persist phone-keyed data.
+function createCheckoutReadSlot(ttlMs) {
+  let current = null;
+  return {
+    clear() { current = null; },
+    isCurrent(entry) { return current === entry; },
+    read(key, load, force = false) {
+      if (current && current.key === key &&
+          (current.pending || (!current.failed && !force && Date.now() - current.loadedAt < ttlMs))) return current;
+      const entry = { key, pending: true, loadedAt: 0 };
+      current = entry;
+      entry.promise = Promise.resolve().then(load).then(data => {
+        entry.pending = false;
+        entry.loadedAt = Date.now();
+        return data;
+      }, error => {
+        entry.pending = false;
+        entry.failed = true;
+        throw error;
+      });
+      return entry;
+    }
+  };
+}
+async function readCheckoutJson(url) {
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error('Checkout preview unavailable');
+  return res.json();
+}
+const loyaltyReadSlot = createCheckoutReadSlot(30000);
+const referralReadSlot = createCheckoutReadSlot(30000);
+const selfOrderReadSlot = createCheckoutReadSlot(5000);
+function clearCheckoutReadSlots() {
+  loyaltyReadSlot.clear();
+  referralReadSlot.clear();
+  selfOrderReadSlot.clear();
+}
+function checkoutPhoneDigits() {
+  return (document.getElementById('oPhone')?.value || '').replace(/\D/g, '');
+}
+function checkoutReferralKey() {
+  const code = (document.getElementById('oReferralCode')?.value || '').trim().toUpperCase();
+  const digits = checkoutPhoneDigits();
+  return code && digits.length >= 10 ? code + ':' + digits : '';
+}
+function checkoutSelfOrderKey() {
+  const point = document.getElementById('oPickupSelect')?.value || '';
+  const digits = checkoutPhoneDigits();
+  return point && point !== 'other' && digits.length >= 10 ? JSON.stringify([point, digits]) : '';
+}
+
 let loyaltyPercent = 0; // % кэшбэка постоянного клиента/ДР питомца — начисляется косточками ПОСЛЕ оплаты, сумму заказа не уменьшает
-let lastCheckedLoyaltyPhone = '';
 let lastKnownOrdersCount = 0; // сколько заказов было У ЭТОГО номера ДО текущего — для определения уровня и поздравления с повышением
 let isPetBirthdayCheckout = false; // сегодня ли ДР питомца у этого телефона (влияет на подпись кэшбэка в чекауте/чеке — 🎂 вместо 🎉)
 let petNameCheckout = '';
@@ -3806,68 +3858,71 @@ async function checkLoyaltyByPhone() {
   const phoneInput = document.getElementById('oPhone');
   const msgEl = document.getElementById('loyalty-msg');
   if (!phoneInput) return;
-  checkReferralCode(); // у неё свой дедап по паре код+телефон, не блокирует и не блокируется этой функцией
-  const digits = phoneInput.value.replace(/\D/g, '');
-  if (digits.length < 10) return;
-  if (digits === lastCheckedLoyaltyPhone) return; // не дёргаем сервер повторно на тот же номер
-  lastCheckedLoyaltyPhone = digits;
-  let isPetBirthday = false, petName = '';
+  const referralCheck = checkReferralCode();
+  const digits = checkoutPhoneDigits();
+  if (digits.length < 10) {
+    loyaltyReadSlot.clear();
+    loyaltyPercent = 0;
+    lastKnownOrdersCount = 0;
+    isPetBirthdayCheckout = false;
+    petNameCheckout = '';
+    if (msgEl) msgEl.textContent = '';
+    renderBonesBlock();
+    await referralCheck;
+    return;
+  }
+  const entry = loyaltyReadSlot.read(digits, () =>
+    readCheckoutJson('/api/customers/check?phone=' + encodeURIComponent(digits)));
+  const stillCurrent = () => loyaltyReadSlot.isCurrent(entry) && checkoutPhoneDigits() === digits;
   try {
-    const res = await fetch('/api/customers/check?phone=' + encodeURIComponent(digits));
-    const data = await res.json();
+    const data = await entry.promise;
+    if (!stillCurrent()) return;
     loyaltyPercent = data.loyalty_percent || 0;
     lastKnownOrdersCount = data.orders_count || 0;
-    isPetBirthday = !!data.is_pet_birthday;
-    petName = data.pet_name || '';
-    isPetBirthdayCheckout = isPetBirthday;
-    petNameCheckout = petName;
-
-    // Автозаполнение имени/фамилии для уже знакомого клиента — только если
-    // поля ещё пустые, чтобы не затереть то, что человек уже сам вписал.
+    isPetBirthdayCheckout = !!data.is_pet_birthday;
+    petNameCheckout = data.pet_name || '';
     const nameEl = document.getElementById('oName');
     const lnameEl = document.getElementById('oLname');
     if (data.name && nameEl && !nameEl.value.trim()) nameEl.value = data.name;
     if (data.lname && lnameEl && !lnameEl.value.trim()) lnameEl.value = data.lname;
   } catch (e) {
+    if (!stillCurrent()) return;
+    loyaltyReadSlot.clear();
     loyaltyPercent = 0;
     lastKnownOrdersCount = 0;
     isPetBirthdayCheckout = false;
     petNameCheckout = '';
   }
   if (msgEl) {
-    if (isPetBirthday) {
-      msgEl.textContent = '🎂 С днём рождения' + (petName ? ', ' + petName : ', питомец') + '! Начислим кэшбэк ' + loyaltyPercent + '% косточками после оплаты';
+    if (isPetBirthdayCheckout) {
+      msgEl.textContent = '🎂 С днём рождения' + (petNameCheckout ? ', ' + petNameCheckout : ', питомец') + '! Начислим кэшбэк ' + loyaltyPercent + '% косточками после оплаты';
     } else {
       msgEl.textContent = loyaltyPercent > 0 ? '🎉 Кэшбэк постоянного клиента ' + loyaltyPercent + '% — косточками после оплаты' : '';
     }
   }
-  renderBonesBlock(); // сумма могла измениться — пересчитываем доступный лимит косточек
+  renderBonesBlock();
+  await referralCheck;
 }
 
-let lastCheckedReferralKey = '';
-
 async function checkReferralCode() {
-  const codeInput = document.getElementById('oReferralCode');
-  const phoneInput = document.getElementById('oPhone');
   const msgEl = document.getElementById('referral-msg');
-  if (!codeInput || !phoneInput) return;
-
-  const code = codeInput.value.trim().toUpperCase();
-  const digits = phoneInput.value.replace(/\D/g, '');
-  referralCodeValid = false;
-  referralBonesAwarded = 0;
-  referralReferrerName = '';
-
-  if (!code) { if (msgEl) msgEl.textContent = ''; return; }
-  if (digits.length < 10) return;
-
-  const key = code + ':' + digits;
-  if (key === lastCheckedReferralKey && msgEl.textContent) return; // не дёргаем сервер повторно на ту же пару
-  lastCheckedReferralKey = key;
-
+  const key = checkoutReferralKey();
+  function clearReferral() {
+    referralCodeValid = false;
+    referralBonesAwarded = 0;
+    referralReferrerName = '';
+    if (msgEl) msgEl.textContent = '';
+  }
+  if (!key) { referralReadSlot.clear(); clearReferral(); return; }
+  const code = document.getElementById('oReferralCode').value.trim().toUpperCase();
+  const digits = checkoutPhoneDigits();
+  const entry = referralReadSlot.read(key, () => readCheckoutJson(
+    '/api/referral/validate?code=' + encodeURIComponent(code) + '&phone=' + encodeURIComponent(digits)));
+  const stillCurrent = () => referralReadSlot.isCurrent(entry) && checkoutReferralKey() === key;
   try {
-    const res = await fetch('/api/referral/validate?code=' + encodeURIComponent(code) + '&phone=' + encodeURIComponent(digits));
-    const data = await res.json();
+    const data = await entry.promise;
+    if (!stillCurrent()) return;
+    clearReferral();
     if (data.valid) {
       referralCodeValid = true;
       referralBonesAwarded = data.bones_awarded;
@@ -3877,7 +3932,9 @@ async function checkReferralCode() {
       if (msgEl) { msgEl.textContent = '⚠ ' + (data.error || 'Код недействителен'); msgEl.style.color = '#9B2335'; }
     }
   } catch (e) {
-    if (msgEl) { msgEl.textContent = ''; }
+    if (!stillCurrent()) return;
+    referralReadSlot.clear();
+    clearReferral();
   }
 }
 
@@ -5569,14 +5626,12 @@ async function openModal() {
   backToStep1();          // всегда открываем со свежего шага 1, а не с прошлого состояния
   resetCheckoutForm();    // подстраховка: браузер иногда подставляет старые значения обратно после JS-сброса
   loyaltyPercent = 0;
-  lastCheckedLoyaltyPhone = '';
   lastKnownOrdersCount = 0;
   isPetBirthdayCheckout = false;
   petNameCheckout = '';
   referralCodeValid = false;
   referralBonesAwarded = 0;
   referralReferrerName = '';
-  lastCheckedReferralKey = '';
   firstPurchasePromoValid = false;
   firstPurchasePromoPercent = 0;
   firstPurchasePromoPartnerName = '';
@@ -5598,6 +5653,7 @@ async function openModal() {
   await prefillCheckoutFromAccount();
 }
 function closeModal() {
+  clearCheckoutReadSlots();
   stopCatalogPaymentCountdown();
   document.getElementById('checkoutModal').classList.remove('open');
   const reservationNote = document.getElementById('payment-reservation-note');
@@ -5778,27 +5834,34 @@ function getGroomerPartnerId() {
 // вознаграждение идёт по тарифу, а косточки отключаются. Нужны
 // оба значения — точка и телефон, поэтому вызывается и при смене точки,
 // и при вводе телефона; если чего-то не хватает, просто прячет баннер.
-async function checkSelfOrderWarning() {
+async function checkSelfOrderWarning(force = false) {
   const banner = document.getElementById('oSelfOrderBanner');
   if (!banner) return;
-  const pointSel = document.getElementById('oPickupSelect');
-  const pointId = pointSel ? pointSel.value : '';
-  const phoneDigits = document.getElementById('oPhone').value.replace(/\D/g, '');
-  if (!pointId || pointId === 'other' || phoneDigits.length < 10) {
+  const key = checkoutSelfOrderKey();
+  if (!key) {
+    selfOrderReadSlot.clear();
     banner.style.display = 'none';
     if (isCurrentOrderSelfOrder) { isCurrentOrderSelfOrder = false; renderBonesBlock(); }
     return;
   }
+  const [pointId, phoneDigits] = JSON.parse(key);
+  const entry = selfOrderReadSlot.read(key, () => readCheckoutJson(
+    '/api/points/' + encodeURIComponent(pointId) + '/is-self-order?phone=' + encodeURIComponent(phoneDigits)), force);
+  const stillCurrent = () => selfOrderReadSlot.isCurrent(entry) && checkoutSelfOrderKey() === key;
   try {
-    const res = await fetch('/api/points/' + encodeURIComponent(pointId) + '/is-self-order?phone=' + encodeURIComponent(phoneDigits));
-    const data = await res.json();
-    banner.style.display = data.isSelfOrder ? 'block' : 'none';
-    if (isCurrentOrderSelfOrder !== data.isSelfOrder) {
-      isCurrentOrderSelfOrder = data.isSelfOrder;
-      renderBonesBlock(); // лимит списания косточками зависит от самозаказа — пересчитываем отображение
+    const data = await entry.promise;
+    if (!stillCurrent()) return;
+    const selfOrder = !!data.isSelfOrder;
+    banner.style.display = selfOrder ? 'block' : 'none';
+    if (isCurrentOrderSelfOrder !== selfOrder) {
+      isCurrentOrderSelfOrder = selfOrder;
+      renderBonesBlock();
     }
   } catch (e) {
+    if (!stillCurrent()) return;
+    selfOrderReadSlot.clear();
     banner.style.display = 'none';
+    if (isCurrentOrderSelfOrder) { isCurrentOrderSelfOrder = false; renderBonesBlock(); }
   }
 }
 
@@ -6142,7 +6205,7 @@ async function launchYooKassaPaymentImpl() {
   const phone   = document.getElementById('oPhone').value.trim();
   const email   = document.getElementById('oEmail').value.trim();
   rememberPhone(phone);
-  await checkSelfOrderWarning();
+  await checkSelfOrderWarning(true); // Fresh read before payment; server validates again.
   const promoInput = document.getElementById('oFirstPurchasePromo');
   const percentBeforeValidation = firstPurchasePromoPercent;
   if (promoInput && promoInput.value.trim() && !(await validateFirstPurchasePromo())) {
@@ -6643,14 +6706,12 @@ function onPaymentSuccess(orderId, name, lname, phone, pickup, subtotal, comment
 
   // Сбрасываем состояние — следующий заказ в этой же вкладке начнётся с чистого листа.
   loyaltyPercent = 0;
-  lastCheckedLoyaltyPhone = '';
   lastKnownOrdersCount = 0;
   isPetBirthdayCheckout = false;
   petNameCheckout = '';
   referralCodeValid = false;
   referralBonesAwarded = 0;
   referralReferrerName = '';
-  lastCheckedReferralKey = '';
   firstPurchasePromoValid = false;
   firstPurchasePromoPercent = 0;
   firstPurchasePromoPartnerName = '';
@@ -6677,6 +6738,7 @@ function onPaymentSuccess(orderId, name, lname, phone, pickup, subtotal, comment
 // чтобы данные предыдущего покупателя не оставались в полях для следующего заказа
 // в этой же вкладке (без обновления страницы).
 function resetCheckoutForm() {
+  clearCheckoutReadSlots();
   ['oName', 'oLname', 'oPhone', 'oComment', 'oEmail', 'oFirstPurchasePromo'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.value = '';
