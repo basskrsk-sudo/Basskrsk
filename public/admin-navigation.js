@@ -218,7 +218,7 @@ const adminSectionScripts=Object.freeze({
   'max':{src:'/max-admin.js?v=3',ready:()=>typeof loadMaxAdmin==='function'},
   'telegram-connections':{src:'/telegram-connections.js?v=1',ready:()=>typeof loadTelegramConnections==='function'},
   'referrals':{src:'/admin-referral-control.js?v=3',ready:()=>!!window.HvostAdminReferralControl},
-  'qr':{src:'/admin-qr.js?v=1',ready:()=>window.HvostAdminQrReady===true&&typeof qrInitSection==='function'},
+  'qr':{src:'/admin-qr.js?v=2',ready:()=>window.HvostAdminQrReady===true&&typeof qrInitSection==='function'},
 });
 const adminSectionScriptPromises=new Map();
 function loadAdminSectionScript(id){

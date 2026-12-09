@@ -1575,7 +1575,8 @@ function qrLoadLibrary() {
 async function qrInitSection() {
   try {
     if (!QR_PRODUCTS.length) {
-      const res = await fetch('/api/products');
+      const res = await fetch('/api/products/directory');
+      if(!res.ok)throw new Error('Не удалось загрузить справочник товаров');
       const data = await res.json();
       QR_PRODUCTS = (data.products || [])
         .filter(p => (p.variants || []).length > 0)
@@ -2301,7 +2302,13 @@ function renderManagerPartnerPayoutHistory(payouts) {
 }
 
 async function renderRestock() {
-  const prodRes = await fetch('/api/products');
+  const prodRes = await fetch('/api/products/directory');
+  if(!prodRes.ok){
+    const items=document.getElementById('restock-form-items');
+    restockProducts=[];
+    if(items)items.textContent='Не удалось загрузить товары. Откройте раздел повторно.';
+    return;
+  }
   const prodData = await prodRes.json();
   restockProducts = [];
   (prodData.products || []).forEach(function(p) {

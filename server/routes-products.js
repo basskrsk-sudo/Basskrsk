@@ -9,7 +9,7 @@ const db = require('./db');
 const { sendJson } = require('./http-utils');
 const { requireAuth, requireActiveAdmin, requireSuperAdmin, tryAuth } = require('./routes-auth');
 const { reverseAndDeleteOrdersBy } = require('./order-reversal');
-const { buildCatalog } = require('./product-catalog');
+const { buildCatalog, buildProductDirectory } = require('./product-catalog');
 const { loadQrPreview, loadQrCartPreview } = require('./qr-fast-preview');
 const { findDefaultGroomer } = require('./auto-groomer');
 const { createSalesCountCache } = require('./product-sales-cache');
@@ -148,7 +148,14 @@ function registerProductRoutes(router) {
     sendJson(res, 201, { ok: true, path: 'images/uploads/' + finalName });
   });
 
-  // GET /api/products — публичный каталог (для index.html, а также для генератора QR-кодов в кабинетах менеджера/администратора), только активные товары и веса
+  // GET /api/products/directory — lightweight active product/variant directory.
+  // Public fields only, even when called with an admin token or all=1.
+  // Always read current metadata; stock availability is checked separately.
+  router.get('/api/products/directory', (req, res) => {
+    sendJson(res, 200, { products: buildProductDirectory() });
+  });
+
+  // GET /api/products — полный публичный каталог, включая актуальные остатки.
   router.get('/api/products', (req, res, ctx) => {
     const adminPayload = tryAuth(['admin'])(req);
     const includeInactive = ctx.query.all === '1' && !!adminPayload;

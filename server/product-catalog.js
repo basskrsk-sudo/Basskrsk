@@ -62,4 +62,22 @@ function buildCatalog(rows,includeCost,includeInactive,salesByProduct=new Map(),
     };
   }).filter(p=>includeInactive||p.variants.length>0);
 }
-module.exports={buildCatalog};
+// QR printing and warehouse forms only need the public product identity,
+// active variants and prices. No stock, reviews or sales-history reads.
+function buildProductDirectory(connection=db) {
+  const rows=connection.prepare(
+    'SELECT p.id AS product_id,p.slug,p.name,p.icon,v.id AS variant_id,v.weight,v.price '+
+    'FROM products p JOIN product_variants v ON v.product_id=p.id '+
+    'WHERE p.active=1 AND p.archived_at IS NULL AND v.active=1 '+
+    'ORDER BY p.id,v.sort_order,v.id'
+  ).all();
+  const products=new Map();
+  for(const row of rows){
+    if(!products.has(row.product_id))products.set(row.product_id,{
+      id:row.product_id,slug:row.slug,name:row.name,icon:row.icon,variants:[]
+    });
+    products.get(row.product_id).variants.push({id:row.variant_id,weight:row.weight,price:row.price});
+  }
+  return [...products.values()];
+}
+module.exports={buildCatalog,buildProductDirectory};
