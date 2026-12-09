@@ -6052,6 +6052,14 @@ async function checkConfirmedPayment(paymentId) {
   }
 }
 
+// Slow only automatic widget polling after the initial interactive period.
+ // Bank return, provider UI events and the explicit check button still call
+ // refreshPaymentStatus immediately; no payment result is inferred here.
+function shouldAutomaticallyCheckPayment(now,startedAt,lastCheckAt,hidden) {
+  if(hidden)return false;
+  return now-startedAt<30000||now-lastCheckAt>=5000;
+}
+
 function successItemsFromCart() {
   return cart.map(function(item) {
     const product = products.find(function(p) { return String(p.id) === String(item.id); });
@@ -6340,6 +6348,7 @@ async function launchYooKassaPaymentImpl() {
     let paymentUiFinished = false;
     let paymentStatusTimer = null;
     let paymentStatusCheckRunning = false;
+    let lastPaymentStatusCheckAt = 0;
 
     const stopPaymentStatusPolling = function() {
       if (paymentStatusTimer) clearInterval(paymentStatusTimer);
@@ -6394,6 +6403,7 @@ async function launchYooKassaPaymentImpl() {
     const refreshPaymentStatus = async function() {
       if (paymentUiFinished || paymentStatusCheckRunning) return;
       paymentStatusCheckRunning = true;
+      lastPaymentStatusCheckAt = Date.now();
       const confirmed = await checkConfirmedPayment(data.payment_id);
       paymentStatusCheckRunning = false;
       if (confirmed.paid) {
@@ -6444,9 +6454,13 @@ async function launchYooKassaPaymentImpl() {
     // Основной канал показа результата: опрашиваем наш сервер независимо от
     // того, прислал ли iframe ЮKassa событие success. Сервер, в свою очередь,
     // сверяет платёж непосредственно с ЮKassa и только после этого отвечает paid.
+    const pollingStartedAt=Date.now();
     await refreshPaymentStatus();
     if (!paymentUiFinished) {
-      paymentStatusTimer = setInterval(refreshPaymentStatus, 2500);
+      paymentStatusTimer = setInterval(function(){
+        if(shouldAutomaticallyCheckPayment(Date.now(),pollingStartedAt,lastPaymentStatusCheckAt,
+          document.visibilityState==='hidden'))refreshPaymentStatus();
+      },2500);
 
       // После срока резерва бессрочный опрос не нужен. Если платёж всё ещё в
       // обработке, пользователь сможет обновить страницу или проверить заказ.

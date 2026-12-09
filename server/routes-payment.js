@@ -12,7 +12,7 @@ const {enqueuePaidClubSale,signalPaidClubSaleQueued}=require('./partner-club-sal
 const { readExpiredReservationsBatch } = require('./reservation-cleanup-reader');
 const { readSharedReservationExpiry, invalidatePendingOrderSnapshot } = require('./pending-order-snapshot');
 const { createReservationCleanupScheduler } = require('./reservation-cleanup-scheduler');
-const { createSingleFlightJob } = require('./single-flight-job');
+const { createSingleFlightJob, createKeyedSingleFlight } = require('./single-flight-job');
 const { assignDisplayNumber } = require('./order-display-number');
 const { resolveCheckoutGroomer } = require('./auto-groomer');
 const yookassa = require('./yookassa');
@@ -415,6 +415,10 @@ function startReservationCleanup() {
 
 function registerPaymentRoutes(router) {
   startReservationCleanup();
+  // Only the two browser status endpoints share an in-flight provider read.
+  // Webhooks, recovery, cancellation and creation keep independent checks.
+  // No completed status is cached (including pending or failed reads).
+  const readPolledPaymentStatus=createKeyedSingleFlight(id=>yookassa.getPayment(id));
   router.get('/api/first-purchase-promo/policy', (req, res) => {
     const { UNIVERSAL_PROMO_CODE } = require('./first-purchase-promo-policy');
     const policy = getFirstPurchasePromoPolicy(undefined, UNIVERSAL_PROMO_CODE);
@@ -813,7 +817,7 @@ function registerPaymentRoutes(router) {
 
     if (order.status === 'pending' && yookassa.isConfigured()) {
       try {
-        const payment = await yookassa.getPayment(ctx.params.id);
+        const payment = await readPolledPaymentStatus(ctx.params.id);
         if (payment.status === 'succeeded') {
           await finalizePaidOrder(order.id);
         } else if (payment.status === 'canceled') {
@@ -851,7 +855,7 @@ function registerPaymentRoutes(router) {
     let payment=null;
     if(order.status==='pending'&&order.yookassa_payment_id&&yookassa.isConfigured()){
       try{
-        payment=await yookassa.getPayment(order.yookassa_payment_id);
+        payment=await readPolledPaymentStatus(order.yookassa_payment_id);
         // The link/receipt belongs only to the exact provider payment.
         if(redirectPaymentPath(order)&&!paymentMatchesOrder(order,payment))payment=null;
         if(payment?.status==='succeeded')await finalizePaidOrder(order.id);

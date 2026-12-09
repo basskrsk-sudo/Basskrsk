@@ -20,4 +20,19 @@ function createSingleFlightJob(job, onError = () => {}) {
   };
 }
 
-module.exports={createSingleFlightJob};
+// Share only concurrent reads of the same key. Never reuse a settled
+// result or suppress an error: the next caller must read the live state.
+function createKeyedSingleFlight(read){
+  if(typeof read!=='function')throw new TypeError('read must be a function');
+  const pending=new Map();
+  return key=>{
+    if(pending.has(key))return pending.get(key);
+    const shared=Promise.resolve().then(()=>read(key)).finally(()=>{
+      if(pending.get(key)===shared)pending.delete(key);
+    });
+    pending.set(key,shared);
+    return shared;
+  };
+}
+
+module.exports={createSingleFlightJob,createKeyedSingleFlight};

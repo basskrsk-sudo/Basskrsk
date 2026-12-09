@@ -112,3 +112,67 @@ test('QR возврат проверяет оплату даже после пр
   await context.boot();
   assert.deepEqual(returned, ['TG-last']);
 });
+
+
+test('automatic widget polling slows after thirty seconds and skips hidden tabs, without throttling explicit checks',()=>{
+  const context=vm.createContext({});
+  vm.runInContext(source('index.html','function shouldAutomaticallyCheckPayment(','\nfunction successItemsFromCart('),context);
+  const allow=context.shouldAutomaticallyCheckPayment;
+  assert.equal(allow(2500,0,0,false),true);
+  assert.equal(allow(29999,0,27500,false),true);
+  assert.equal(allow(30000,0,27500,false),false);
+  assert.equal(allow(32500,0,27500,false),true);
+  assert.equal(allow(90000,0,0,true),false);
+  const block=source('index.html','    let paymentUiFinished = false;','    }\n  } catch (e) {\n    stopCatalogPaymentCountdown();');
+  assert.match(block,/if\(shouldAutomaticallyCheckPayment\(Date\.now\(\),pollingStartedAt,lastPaymentStatusCheckAt,/);
+  assert.match(block,/const resumeWidgetPayment = function\(\)[\s\S]*?refreshPaymentStatus\(\);/);
+  assert.match(block,/checkout\.on\('success',[\s\S]*?await refreshPaymentStatus\(\);/);
+  assert.match(block,/recheck\.onclick=refreshPaymentStatus/);
+  assert.match(block,/setTimeout\(stopPaymentStatusPolling, pollingLifetime\)/);
+});
+
+test('both status routes coalesce simultaneous provider reads, but never cache completed results or change webhook verification',async()=>{
+  const text=fs.readFileSync(path.join(__dirname,'routes-payment.js'),'utf8');
+  const start=text.indexOf("  router.get('/api/payment-status/:id'");
+  const end=text.indexOf("  // Explicit user action after a lost provider response",start);
+  assert.ok(start>=0&&end>start);
+  assert.match(text,/const readPolledPaymentStatus=createKeyedSingleFlight\(id=>yookassa\.getPayment\(id\)\)/);
+  assert.match(text.slice(text.indexOf("router.post('/api/yookassa-webhook'")),/verified = await yookassa\.getPayment\(object\.id\)/);
+  const {createKeyedSingleFlight}=require('./single-flight-job');
+  const order={id:1,yookassa_payment_id:'payment-a',order_code:'TG-test',status:'pending',reservation_status:'active'};
+  const handlers=new Map();
+  let providerCalls=0,release;
+  const read=createKeyedSingleFlight(id=>{
+    assert.equal(id,'payment-a');
+    providerCalls++;
+    return new Promise(resolve=>{release=resolve;});
+  });
+  const context=vm.createContext({
+    router:{get:(url,fn)=>handlers.set(url,fn)},
+    db:{prepare:()=>({get:()=>({...order}),all:()=>[]})},
+    yookassa:{isConfigured:()=>true},
+    readPolledPaymentStatus:read,
+    redirectPaymentPath:()=>null,redirectContinuation:()=>({}),paymentTiming:()=>({}),
+    sendJson:(res,status,body)=>{res.status=status;res.body=body;},
+    console,
+    finalizePaidOrder:()=>{throw Error('pending must not finalize');},
+    releaseFailedOrderAndAlert:()=>{throw Error('pending must not release stock');}
+  });
+  vm.runInContext(text.slice(start,end),context);
+  const widget={},qr={};
+  const first=handlers.get('/api/payment-status/:id')({},widget,{params:{id:'payment-a'}});
+  const second=handlers.get('/api/order-payment-status/:orderCode')({},Object.assign(qr,{setHeader(){}}),{params:{orderCode:'TG-test'}});
+  await Promise.resolve();
+  assert.equal(providerCalls,1);
+  release({status:'pending'});
+  await Promise.all([first,second]);
+  assert.equal(widget.body.paid,false);
+  assert.equal(qr.body.paid,false);
+  assert.equal(widget.body.status,'pending');
+  assert.equal(qr.body.status,'pending');
+  const third=handlers.get('/api/payment-status/:id')({},widget,{params:{id:'payment-a'}});
+  await Promise.resolve();
+  assert.equal(providerCalls,2);
+  release({status:'pending'});
+  await third;
+});
