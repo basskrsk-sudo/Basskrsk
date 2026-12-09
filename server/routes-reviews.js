@@ -6,7 +6,8 @@ const db = require('./db');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { convertImage } = require('./image-converter');
+const { PAID_PHONE_KEY_SQL } = require('./report-phone-key');
 const { sendJson } = require('./http-utils');
 const { requireAuth, tryAuth } = require('./routes-auth');
 
@@ -40,19 +41,28 @@ function photoInputError(message, code = 400) {
   err.statusCode = code;
   return err;
 }
-function saveReviewPhotos(photos) {
+// One review-photo batch at a time: the storage-cap scan and reservations
+// cannot race another review upload, and base64 buffers cannot pile up.
+function createReviewPhotoSaver(convert=convertImage,{directory=REVIEW_PHOTO_DIR,diskCap=PHOTO_DISK_CAP}={}) {
+  let busy=false;
+  return async function saveReviewPhotos(photos) {
   if (!Array.isArray(photos) || photos.length > PHOTO_LIMIT) {
     throw photoInputError('Можно добавить не более 3 фотографий к отзыву.');
   }
   if (!photos.length) return [];
-  fs.mkdirSync(REVIEW_PHOTO_DIR, { recursive: true });
-  // No database blobs: images are compressed to WebP in the persistent storage.
-  let existingBytes = fs.readdirSync(REVIEW_PHOTO_DIR).filter(name => PHOTO_NAME.test(name))
-    .reduce((sum, name) => {
-      try { return sum + fs.statSync(path.join(REVIEW_PHOTO_DIR, name)).size; } catch (_) { return sum; }
-    }, 0);
+  if(busy)throw photoInputError('Обработка фотографий отзыва занята. Попробуйте позже.',503);
+  busy=true;
   const saved = [];
   try {
+    await fs.promises.mkdir(directory,{recursive:true});
+    // Asynchronous, bounded traversal; fail closed on storage errors other
+    // than a concurrently removed file, never underestimate the disk cap.
+    let existingBytes=0;
+    for(const name of await fs.promises.readdir(directory)){
+      if(!PHOTO_NAME.test(name))continue;
+      try{existingBytes+=(await fs.promises.stat(path.join(directory,name))).size;}
+      catch(err){if(err.code!=='ENOENT')throw err;}
+    }
     for (const input of photos) {
       if (typeof input !== 'string' || input.length > 5_700_000) {
         throw photoInputError('Фотография слишком большая. Максимум 4 МБ.');
@@ -70,43 +80,41 @@ function saveReviewPhotos(photos) {
         throw photoInputError('Формат фотографии не соответствует содержимому файла.');
       }
       const id = crypto.randomBytes(16).toString('hex');
-      const temp = path.join(REVIEW_PHOTO_DIR, 'temp-' + id + '.' + (match[1] === 'jpeg' ? 'jpg' : match[1]));
+      const temp = path.join(directory, 'temp-' + id + '.' + (match[1] === 'jpeg' ? 'jpg' : match[1]));
       const name = 'review-' + id + '.webp';
-      const dest = path.join(REVIEW_PHOTO_DIR, name);
+      const dest = path.join(directory, name);
       try {
-        fs.writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 });
+        await fs.promises.writeFile(temp, bytes, { flag: 'wx', mode: 0o600 });
         const args = ['-limit', 'memory', '64MiB', '-limit', 'map', '128MiB',
           temp, '-auto-orient', '-strip', '-resize', '1280x1280>', '-quality', '80', dest];
-        try { execFileSync('magick', args, { timeout: 25000, maxBuffer: 65536 }); }
-        catch (err) {
-          if (err.code !== 'ENOENT') throw err;
-          execFileSync('convert', args, { timeout: 25000, maxBuffer: 65536 });
-        }
-        const size = fs.statSync(dest).size;
-        if (!size || existingBytes + size > PHOTO_DISK_CAP) {
+        await convert(args);
+        const size = (await fs.promises.stat(dest)).size;
+        if (!size || existingBytes + size > diskCap) {
           throw photoInputError('Хранилище фотографий заполнено.', 507);
         }
         existingBytes += size;
         saved.push(name);
       } catch (err) {
-        try { fs.unlinkSync(dest); } catch (_) {}
+        try { await fs.promises.unlink(dest); } catch (_) {}
         if (err.statusCode) throw err;
         console.warn('Не удалось обработать фотографию отзыва:', err.message);
         throw photoInputError('Не удалось обработать фотографию. Используйте JPG, PNG или WebP.', 415);
       } finally {
-        try { fs.unlinkSync(temp); } catch (_) {}
+        try { await fs.promises.unlink(temp); } catch (_) {}
       }
     }
     return saved;
   } catch (err) {
-    removePhotos(saved);
+    for(const name of saved){try{await fs.promises.unlink(path.join(directory,name));}catch(_){}}
     throw err;
-  }
+  } finally {busy=false;}
+  };
 }
-function getSubmittedPhotos(body) {
+const saveReviewPhotos=createReviewPhotoSaver();
+function getSubmittedPhotos(body,savePhotos=saveReviewPhotos) {
   if (!Object.prototype.hasOwnProperty.call(body || {}, 'photos')) return null;
   if (!Array.isArray(body.photos)) throw photoInputError('Некорректный список фотографий.');
-  return body.photos.length ? saveReviewPhotos(body.photos) : null;
+  return body.photos.length ? savePhotos(body.photos) : null;
 }
 function serveReviewPhoto(req, res, filename) {
   if (!PHOTO_NAME.test(filename)) return sendJson(res, 404, { error: 'Фото не найдено' });
@@ -155,18 +163,26 @@ function getReviewSummary(productId) {
 // «Подтверждённая покупка» — реально ли этот телефон заказывал этот товар
 // (по названию: order_items хранит name текстом, а не product_id, т.к. там
 // же лежат и вручную вписанные позиции без товара в каталоге).
-function hasVerifiedPurchase(customerPhone, productName) {
-  if (!customerPhone || !productName) return false;
-  const row = db.prepare(`
-    SELECT 1 FROM orders o
-    JOIN order_items oi ON oi.order_id = o.id
-    WHERE o.customer_phone = ? AND oi.name = ? AND o.status = 'paid'
-    LIMIT 1
-  `).get(customerPhone, productName);
-  return !!row;
+// One prepared SQL statement for all registered reviews. The normalized
+// paid-phone expression narrows the indexed lookup; exact phone equality
+// remains mandatory, preserving the old badge semantics for legacy formats.
+function loadRegisteredReviews(connection,productId,productName) {
+  const customerKey=PAID_PHONE_KEY_SQL.replaceAll('customer_phone','c.phone');
+  return connection.prepare(`
+    SELECT r.id,r.rating,r.text,r.created_at,r.customer_id,r.photos_json,
+           c.name AS customer_name,
+           CASE WHEN c.phone<>'' AND ?<>'' THEN EXISTS(
+             SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id=o.id
+             WHERE o.status='paid' AND ${PAID_PHONE_KEY_SQL}=${customerKey}
+               AND o.customer_phone=c.phone AND oi.name=?
+           ) ELSE 0 END AS verified_purchase
+    FROM product_reviews r JOIN customers c ON c.id=r.customer_id
+    WHERE r.product_id=? AND r.status='approved'
+    ORDER BY r.created_at DESC
+  `).all(productName,productName,productId);
 }
 
-function registerReviewRoutes(router) {
+function registerReviewRoutes(router,{savePhotos=saveReviewPhotos}={}) {
   router.get('/api/reviews/photo/:filename', (req, res, ctx) => serveReviewPhoto(req, res, ctx.params.filename));
   // GET /api/products/:id/reviews — публичный список одобренных отзывов + агрегат
   router.get('/api/products/:id/reviews', (req, res, ctx) => {
@@ -177,14 +193,7 @@ function registerReviewRoutes(router) {
     if (!product) return sendJson(res, 404, { error: 'Товар не найден' });
 
     const payload = tryAuth(['customer'])(req);
-    const rows = db.prepare(`
-      SELECT r.id, r.rating, r.text, r.created_at, r.customer_id, r.photos_json,
-             c.name AS customer_name, c.phone AS customer_phone
-      FROM product_reviews r
-      JOIN customers c ON c.id = r.customer_id
-      WHERE r.product_id = ? AND r.status = 'approved'
-      ORDER BY r.created_at DESC
-    `).all(productId);
+    const rows = loadRegisteredReviews(db,productId,product.name);
 
     const reviews = rows.map((r) => ({
       id: r.id,
@@ -192,7 +201,7 @@ function registerReviewRoutes(router) {
       text: r.text,
       created_at: r.created_at,
       author: r.customer_name || 'Покупатель',
-      verified_purchase: hasVerifiedPurchase(r.customer_phone, product.name),
+      verified_purchase: !!r.verified_purchase,
       is_own: !!(payload && payload.id === r.customer_id),
       photos: photoUrls(r.photos_json),
     }));
@@ -214,7 +223,7 @@ function registerReviewRoutes(router) {
   });
 
   // POST /api/products/:id/reviews — оставить/обновить свой отзыв (нужен вход в кабинет клиента)
-  router.post('/api/products/:id/reviews', (req, res, ctx) => {
+  router.post('/api/products/:id/reviews', async (req, res, ctx) => {
     const payload = requireAuth(['customer'])(req, res, ctx);
     if (!payload) return;
     const productId = parseInt(ctx.params.id, 10);
@@ -230,11 +239,19 @@ function registerReviewRoutes(router) {
     }
     const cleanText = String(text || '').trim().slice(0, 2000);
 
-    const existing = db.prepare('SELECT id,photos_json FROM product_reviews WHERE product_id = ? AND customer_id = ?').get(productId, payload.id);
     let addedPhotos;
-    try { addedPhotos = getSubmittedPhotos(ctx.body || {}); }
-    catch (err) { return sendJson(res, err.statusCode || 400, { error: err.message }); }
     try {
+      const upload=getSubmittedPhotos(ctx.body||{},savePhotos);
+      if(upload)addedPhotos=await upload;
+    } catch (err) { return sendJson(res, err.statusCode || 400, { error: err.message }); }
+    try {
+      // Read the current review AFTER asynchronous image work. Otherwise a
+      // concurrent edit/delete could leave obsolete photos or stale row IDs.
+      if(addedPhotos&&!db.prepare('SELECT id FROM products WHERE id=?').get(productId)){
+        removePhotos(addedPhotos);
+        return sendJson(res,404,{error:'Товар не найден'});
+      }
+      const existing = db.prepare('SELECT id,photos_json FROM product_reviews WHERE product_id = ? AND customer_id = ?').get(productId, payload.id);
       if (existing) {
         const nextPhotos = addedPhotos || storedPhotos(existing.photos_json);
         db.prepare("UPDATE product_reviews SET rating = ?, text = ?, photos_json=?, status = 'pending', created_at = datetime('now') WHERE id = ?")
@@ -253,7 +270,7 @@ function registerReviewRoutes(router) {
   });
 
   // Анонимный отзыв: имя + текст, оценка, ловушка для ботов, лимиты по IP.
-  router.post('/api/products/:id/guest-reviews',(req,res,ctx)=>{
+  router.post('/api/products/:id/guest-reviews',async(req,res,ctx)=>{
     const productId=Number(ctx.params.id),b=ctx.body||{};
     if(!Number.isSafeInteger(productId)||productId<=0)return sendJson(res,400,{error:'Некорректный товар'});
     const product=db.prepare('SELECT id FROM products WHERE id=? AND active=1 AND archived_at IS NULL').get(productId);
@@ -270,13 +287,28 @@ function registerReviewRoutes(router) {
     const forwarded=String(req.headers['x-forwarded-for']||'').split(',')[0].trim();
     const ip=forwarded||req.socket.remoteAddress||'unknown';
     const visitor=crypto.createHash('sha256').update(ip+'|'+(process.env.REVIEW_SPAM_SECRET||process.env.SESSION_SECRET||'review-public-rate') ).digest('hex');
-    const recent=db.prepare("SELECT COUNT(*) AS n FROM guest_product_reviews WHERE visitor_hash=? AND created_at>=datetime('now','-24 hours')").get(visitor).n;
-    const same=db.prepare("SELECT 1 FROM guest_product_reviews WHERE visitor_hash=? AND product_id=? AND created_at>=datetime('now','-30 days')").get(visitor,productId);
-    if(recent>=3||same)return sendJson(res,429,{error:'Отзыв уже отправлен или превышен лимит. Попробуйте позже.'});
+    const rateLimited=()=>{
+      const recent=db.prepare("SELECT COUNT(*) AS n FROM guest_product_reviews WHERE visitor_hash=? AND created_at>=datetime('now','-24 hours')").get(visitor).n;
+      if(recent>=3)return true;
+      return !!db.prepare("SELECT 1 FROM guest_product_reviews WHERE visitor_hash=? AND product_id=? AND created_at>=datetime('now','-30 days')").get(visitor,productId);
+    };
+    const rateError=()=>sendJson(res,429,{error:'Отзыв уже отправлен или превышен лимит. Попробуйте позже.'});
+    if(rateLimited())return rateError();
     let addedPhotos;
-    try { addedPhotos = getSubmittedPhotos(b); }
-    catch (err) { return sendJson(res, err.statusCode || 400, { error: err.message }); }
     try {
+      const upload=getSubmittedPhotos(b,savePhotos);
+      if(upload)addedPhotos=await upload;
+    } catch (err) { return sendJson(res, err.statusCode || 400, { error: err.message }); }
+    try {
+      // No other handler can interleave between the refreshed checks and
+      // the synchronous SQLite insert. Text-only reviews need no recheck.
+      if(addedPhotos){
+        if(!db.prepare('SELECT id FROM products WHERE id=? AND active=1 AND archived_at IS NULL').get(productId)){
+          removePhotos(addedPhotos);
+          return sendJson(res,404,{error:'Товар недоступен'});
+        }
+        if(rateLimited()){removePhotos(addedPhotos);return rateError();}
+      }
       db.prepare("INSERT INTO guest_product_reviews(product_id,author_name,rating,text,visitor_hash,photos_json,status) VALUES (?,?,?,?,?,?,'pending')").run(productId,author,rating,reviewText,visitor,JSON.stringify(addedPhotos || []));
       sendJson(res,201,{ok:true,message:'Спасибо! Отзыв и фотографии появятся после проверки модератором.'});
     } catch (err) {
@@ -355,4 +387,4 @@ function registerReviewRoutes(router) {
   });
 }
 
-module.exports = { registerReviewRoutes, getReviewSummary };
+module.exports = { registerReviewRoutes, getReviewSummary, createReviewPhotoSaver, loadRegisteredReviews };
