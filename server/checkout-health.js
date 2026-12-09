@@ -16,7 +16,7 @@ function inspectCheckout(database){
   if(!row)return {status:'unverified',code:'no_stock'};
   // Run the same QR cart read and server pricing as checkout. Attribution,
   // identity, promo eligibility and provider calls are intentionally excluded.
-  const preview=loadQrCartPreview(database,row.point_id,[row.variant_id],()=>({partner:null}));
+  const preview=loadQrCartPreview(database,row.point_id,[row.variant_id],{includeGroomers:false});
   const item=preview?.items?.find(i=>i.variantId===row.variant_id);
   if(!item||item.available<1)return {status:'unverified',code:'sample_changed'};
   const qty=item.available>=2?2:1;

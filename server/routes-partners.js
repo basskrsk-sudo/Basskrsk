@@ -3,7 +3,7 @@
 
 const db = require('./db');
 const referralProgram = require('./referral-program');
-const { findDefaultGroomer } = require('./auto-groomer');
+const {readPublicGroomerChoices,hasActiveGroomerPhone}=require('./groomer-choices');
 const crypto = require('node:crypto');
 const { hashPassword } = require('./auth');
 const { parsePayoutMethod } = require('./payout-methods');
@@ -102,13 +102,7 @@ function registerPartnerRoutes(router) {
   // (грумеров) на этой точке. Нужен для чекаута: если на точке несколько
   // грумеров, клиент выбирает, кто его обслуживал.
   router.get('/api/points/:pointId/partners', (req, res, ctx) => {
-    const rows = db.prepare('SELECT id, full_name FROM partners WHERE point_id = ? AND active = 1 ORDER BY full_name').all(ctx.params.pointId);
-    const suggestion = findDefaultGroomer(ctx.params.pointId);
-    sendJson(res, 200, {
-      partners: rows,
-      default_partner_id: suggestion.partner ? suggestion.partner.id : null,
-      default_source: suggestion.source,
-    });
+    sendJson(res,200,readPublicGroomerChoices(db,ctx.params.pointId));
   });
 
   // GET /api/points/:pointId/is-self-order?phone=... — публичный, для
@@ -117,11 +111,7 @@ function registerPartnerRoutes(router) {
   // партнёра — иначе с этого эндпоинта можно было бы вытягивать чужие
   // номера подбором точек.
   router.get('/api/points/:pointId/is-self-order', (req, res, ctx) => {
-    const phoneDigits = String(ctx.query.phone || '').replace(/\D/g, '').slice(-10);
-    if (phoneDigits.length < 10) return sendJson(res, 200, { isSelfOrder: false });
-    const partners = db.prepare('SELECT phone FROM partners WHERE point_id = ? AND active = 1').all(ctx.params.pointId);
-    const isSelfOrder = partners.some((p) => String(p.phone || '').replace(/\D/g, '').slice(-10) === phoneDigits);
-    sendJson(res, 200, { isSelfOrder });
+    sendJson(res,200,{isSelfOrder:hasActiveGroomerPhone(db,ctx.params.pointId,ctx.query.phone)});
   });
 
   // Shared validation and insertion for public, manager and admin signup.

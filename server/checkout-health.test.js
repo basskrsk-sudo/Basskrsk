@@ -8,17 +8,16 @@ const {DatabaseSync}=require('node:sqlite');
 const {inspectCheckout,publicCheckoutResult,createCheckoutHealthProbe}=require('./checkout-health');
 const {createBoundedProbe,readCheckoutHealth}=require('./health-probe-runner');
 
+// No partners or owners table: the diagnostic must not read identities.
 function seed(database){
   database.exec("CREATE TABLE points(id TEXT PRIMARY KEY,name TEXT,addr TEXT,city_id TEXT,active INTEGER,is_hub INTEGER);"+
     "CREATE TABLE products(id INTEGER PRIMARY KEY,slug TEXT,name TEXT,active INTEGER,archived_at TEXT);"+
     "CREATE TABLE product_variants(id INTEGER PRIMARY KEY,product_id INTEGER,weight TEXT,price INTEGER,active INTEGER);"+
     "CREATE TABLE stock(variant_id INTEGER,point_id TEXT,qty INTEGER,PRIMARY KEY(variant_id,point_id));"+
-    "CREATE TABLE partners(id INTEGER,point_id TEXT,full_name TEXT,active INTEGER);"+
     "INSERT INTO points VALUES('shop','Private shop name','','krsk',1,0),('hub','Hub','','krsk',1,1),('closed','Closed','','krsk',0,0);"+
     "INSERT INTO products VALUES(1,'sample','Private product name',1,NULL),(2,'archived','Archived',1,'2026-01-01');"+
     "INSERT INTO product_variants VALUES(11,1,'50 g',257,1),(12,2,'100 g',300,1),(13,1,'25 g',100,0);"+
-    "INSERT INTO stock VALUES(11,'shop',3),(11,'hub',5),(11,'closed',5),(12,'shop',5),(13,'shop',5);"+
-    "INSERT INTO partners VALUES(1,'shop','Private partner name',1)");
+    "INSERT INTO stock VALUES(11,'shop',3),(11,'hub',5),(11,'closed',5),(12,'shop',5),(13,'shop',5);");
 }
 function withDb(fn){
   const database=new DatabaseSync(':memory:');

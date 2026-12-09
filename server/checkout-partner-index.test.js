@@ -159,6 +159,36 @@ test('payment route forwards validated first purchase promo, and manager totals 
   assert.match(orders,/SELF_ORDER_PROMO_NO_COMMISSION/);
 });
 
+test('public self-order check uses existing indexed phone key and returns only a boolean',()=>{
+  const {hasActiveGroomerPhone}=require('./groomer-choices');
+  const a=point('public-self-order-a'),b=point('public-self-order-b');
+  const id=partner(a,'+7 😸 (913) 777.00/01');
+  partner(b,'89137770001');
+  partner(a,'89137770002',0.15,0);
+  let queries=0;
+  const measured={prepare(sql){queries++;assert.match(sql,/SELECT 1 FROM partners WHERE point_id=\? AND active=1 AND phone_last10=\? LIMIT 1/);return db.prepare(sql);}};
+  assert.equal(hasActiveGroomerPhone(measured,a,'8 (913) 777-00-01'),true);
+  assert.equal(queries,1);
+  assert.equal(hasActiveGroomerPhone(db,a,'79137770002'),false);
+  assert.equal(hasActiveGroomerPhone(db,a,'123'),false);
+  assert.equal(hasActiveGroomerPhone(db,b,'79137770001'),true);
+  db.prepare('UPDATE partners SET phone=? WHERE id=?').run('8 916 777 00 01',id);
+  assert.equal(hasActiveGroomerPhone(db,a,'79137770001'),false);
+  assert.equal(hasActiveGroomerPhone(db,a,'79167770001'),true);
+  db.prepare('UPDATE partners SET active=0 WHERE id=?').run(id);
+  assert.equal(hasActiveGroomerPhone(db,a,'79167770001'),false);
+  const plan=db.prepare('EXPLAIN QUERY PLAN SELECT 1 FROM partners WHERE point_id=? AND active=1 AND phone_last10=? LIMIT 1').all(a,'9167770001').map(r=>r.detail).join('\n');
+  assert.match(plan,/idx_partners_(?:phone_last10_active|point_active)/);
+  assert.doesNotMatch(plan,/SCAN partners\b/);
+  const {Router}=require('./http-utils'),{registerPartnerRoutes}=require('./routes-partners');
+  const router=new Router();registerPartnerRoutes(router);
+  const route=router.match('GET','/api/points/'+b+'/is-self-order');
+  assert.ok(route);
+  const res={status:0,body:null,writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+  route.handler({headers:{}},res,{params:{pointId:b},query:{phone:'79137770001'}});
+  assert.equal(res.status,200);assert.deepEqual(res.body,{isSelfOrder:true});
+});
+
 test.after(()=>{
   try { db.close(); }catch(_){}
   fs.rmSync(directory,{recursive:true,force:true});
