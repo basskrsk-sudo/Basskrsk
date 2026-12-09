@@ -4,6 +4,12 @@ const {Worker}=require('node:worker_threads');
 
 const MAX_READ_MS=120000;
 const IDLE_REUSE_MS=2000;
+const FAILED_READ_RETRY_MS=30000;
+const MAX_FAILED_READ_RETRY_MS=60000;
+function pendingSnapshotRetryDelay(error,fallback){
+  const retry=error?.retryAfterMs;
+  return Number.isFinite(retry)&&retry>0?Math.max(fallback,Math.min(MAX_FAILED_READ_RETRY_MS,Math.ceil(retry))):fallback;
+}
 function validSnapshot(result){
   return result?.ok===true &&
     (result.deadline?.ok===false||
@@ -48,10 +54,18 @@ function createPendingOrderSnapshotReader({
 function createPendingOrderSnapshotBroker({
   read=createPendingOrderSnapshotReader(),now=Date.now,idleReuseMs=IDLE_REUSE_MS
 }={}){
-  let active=null,cached=null,generation=0;
+  let active=null,cached=null,failure=null,generation=0;
   function invalidate(){
     generation++;
     cached=null;
+    // A genuinely committed new reservation deserves an immediate read.
+    // Failed readers from the prior generation must not poison this one.
+    failure=null;
+  }
+  function failedReadError(record,time){
+    return Object.assign(new Error(record.message),{
+      code:'PENDING_SNAPSHOT_UNAVAILABLE',retryAfterMs:Math.max(1,record.retryAt-time),
+    });
   }
   async function snapshot(source){
     if(typeof source!=='string'||!source)throw new TypeError('Database source is required');
@@ -67,9 +81,15 @@ function createPendingOrderSnapshotBroker({
       const time=now();
       if(cached&&cached.source===source&&cached.generation===generation&&
         time>=cached.at&&time-cached.at<idleReuseMs)return cached.value;
+      // Do not mistake a failed read for an empty queue. Both independent
+      // schedulers share the same bounded retry window on a full read failure.
+      if(failure&&failure.source===source&&failure.generation===generation&&
+          time>=failure.at&&time<failure.retryAt)throw failedReadError(failure,time);
       const entry={source,generation,promise:null};
       entry.promise=Promise.resolve().then(()=>read(source)).then(value=>{
         if(!validSnapshot(value))throw new Error('Invalid pending order snapshot');
+        if(!value.deadline.ok&&!value.alerts.ok)throw new Error('Both pending-order queries failed');
+        if(entry.generation===generation)failure=null;
         // Share only a completely empty, healthy result for a short time to
         // absorb timer drift. Nonempty results and failures are never cached.
         if(entry.generation===generation&&value.deadline.ok&&value.deadline.expiry===null&&
@@ -77,6 +97,14 @@ function createPendingOrderSnapshotBroker({
           cached={source,generation,at:now(),value};
         else cached=null;
         return value;
+      }).catch(error=>{
+        if(entry.generation!==generation)throw error;
+        const at=now();
+        const previous=failure?.source===source&&failure.generation===generation&&at>=failure.at?failure:null;
+        const delay=previous?MAX_FAILED_READ_RETRY_MS:FAILED_READ_RETRY_MS;
+        cached=null;
+        failure={source,generation,at,retryAt:at+delay,message:error?.message||'Pending order snapshot unavailable'};
+        throw failedReadError(failure,at);
       }).finally(()=>{if(active===entry)active=null;});
       active=entry;
       return entry.promise;
@@ -99,4 +127,5 @@ module.exports={
   createPendingOrderSnapshotReader,createPendingOrderSnapshotBroker,
   readSharedReservationExpiry:shared.expiry,readSharedPendingAlertRows:shared.rows,
   invalidatePendingOrderSnapshot:shared.invalidate,IDLE_REUSE_MS,
+  pendingSnapshotRetryDelay,FAILED_READ_RETRY_MS,MAX_FAILED_READ_RETRY_MS,
 };

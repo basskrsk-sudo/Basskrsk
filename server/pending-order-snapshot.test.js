@@ -6,7 +6,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {EventEmitter}=require('node:events');
 const {DatabaseSync}=require('node:sqlite');
-const {createPendingOrderSnapshotReader,createPendingOrderSnapshotBroker,IDLE_REUSE_MS}=require('./pending-order-snapshot');
+const {createPendingOrderSnapshotReader,createPendingOrderSnapshotBroker,IDLE_REUSE_MS,pendingSnapshotRetryDelay,FAILED_READ_RETRY_MS,MAX_FAILED_READ_RETRY_MS}=require('./pending-order-snapshot');
 
 const empty=()=>({ok:true,deadline:{ok:true,expiry:null},alerts:{ok:true,rows:[]}});
 const populated=expiry=>({ok:true,deadline:{ok:true,expiry},alerts:{ok:true,rows:[{id:7,point_id:'p'}]}});
@@ -62,9 +62,62 @@ test('nonempty snapshots and partial failures never enter idle cache; one failed
   assert.equal(second[0].status,'rejected');
   assert.deepEqual(second[1].value,[{id:1}]);
   await assert.rejects(broker.rows('db'),/mount unavailable/);
+  broker.invalidate(); // A new reservation bypasses failed-read cooldown.
   assert.equal(await broker.expiry('db'),'2026-12-08 10:00:00');
   await broker.rows('db');
   assert.equal(reads,5);
+});
+
+test('full read failures share bounded retry windows without treating errors as an empty queue',async()=>{
+  let reads=0,now=100000;
+  const broker=createPendingOrderSnapshotBroker({now:()=>now,read:async()=>{
+    reads++;
+    if(reads===1)throw new Error('mount unavailable');
+    if(reads===2)return {ok:true,deadline:{ok:false},alerts:{ok:false}};
+    if(reads===3)return empty();
+    throw new Error('mount unavailable again');
+  }});
+  const first=await Promise.allSettled([broker.expiry('db'),broker.rows('db')]);
+  assert.equal(reads,1);
+  for(const item of first){
+    assert.equal(item.status,'rejected');
+    assert.equal(item.reason.retryAfterMs,FAILED_READ_RETRY_MS);
+    assert.equal(pendingSnapshotRetryDelay(item.reason,15000),FAILED_READ_RETRY_MS);
+  }
+  now+=15000;
+  await assert.rejects(broker.rows('db'),e=>e.retryAfterMs===15000);
+  assert.equal(reads,1);
+  now+=15000;
+  await assert.rejects(broker.expiry('db'),e=>e.retryAfterMs===MAX_FAILED_READ_RETRY_MS);
+  now+=30000;
+  await assert.rejects(broker.rows('db'),e=>e.retryAfterMs===30000);
+  assert.equal(reads,2);
+  now+=30000;
+  assert.equal(await broker.expiry('db'),null);
+  assert.equal(reads,3);
+  now+=IDLE_REUSE_MS;
+  await assert.rejects(broker.rows('db'),e=>e.retryAfterMs===FAILED_READ_RETRY_MS);
+  assert.equal(reads,4,'success resets backoff');
+  broker.invalidate();
+  await assert.rejects(broker.rows('db'),e=>e.retryAfterMs===FAILED_READ_RETRY_MS);
+  assert.equal(reads,5,'new reservation wakes immediately');
+  assert.equal(pendingSnapshotRetryDelay(new Error('other'),15000),15000);
+});
+
+test('failure from an invalidated in-flight read does not delay a newly committed reservation',async()=>{
+  const jobs=[];
+  const broker=createPendingOrderSnapshotBroker({read:()=>new Promise((resolve,reject)=>jobs.push({resolve,reject}))});
+  const old=broker.expiry('db');
+  const observed=assert.rejects(old,/old failure/);
+  await tick();
+  broker.invalidate();
+  const next=broker.rows('db');
+  jobs[0].reject(new Error('old failure'));
+  await observed;
+  await tick();
+  assert.equal(jobs.length,2);
+  jobs[1].resolve(populated('2026-12-08 10:00:00'));
+  assert.deepEqual(await next,[{id:7,point_id:'p'}]);
 });
 
 test('snapshot worker returns only deadline and routing metadata, handles legacy deadlines separately, never writes',async t=>{
