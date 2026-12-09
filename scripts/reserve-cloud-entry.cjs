@@ -1,5 +1,5 @@
 'use strict';
-const {createHandler,currentCatalog,catalogVersion,confirmationUrl,paymentCredentials,provider,priceCart,paymentPayload,notificationOrder,sendReserveNotification}=require('./build-emergency-payment.cjs');
+const {createHandler,currentCatalog,catalogVersion,confirmationUrl,paymentCredentials,provider,priceCart,paymentPayload,notificationOrder,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,MAX_RESERVE_API}=require('./build-emergency-payment.cjs');
 const {createHash}=require('node:crypto');
 const {createReserveFlow}=require('./reserve-flow.cjs');
 const {createStore,auditJournal}=require('./reserve-ydb-store.cjs');
@@ -218,6 +218,7 @@ async function notificationCheck(event,transport=fetch){
  const raw=typeof event==='string'?event:event?.body;
  if(typeof raw==='string'){try{input=JSON.parse(raw);}catch{return json(400,{ok:false,stage:'invalid_request'});}}
  const action=input?.action;
+ if(['reserve-notify-max-check','reserve-notify-max-attempt','reserve-notify-max-paid'].includes(action))return maxNotificationCheck(input,transport);
  const inspect=action==='reserve-notify-check';
  const resolve=action==='reserve-notify-resolve-chat';
  const kind=action==='reserve-notify-attempt'?'attempt':action==='reserve-notify-paid'?'paid':null;
@@ -278,10 +279,59 @@ async function notificationCheck(event,transport=fetch){
    if(inspect)return json(200,{ok:true,bot:bot.username,chatId:chat,chatType:target.type,chatTitle:target.title||null,paymentsEnabled:false});
    stage='delivery';
    diagnostic={reason:'delivery_not_confirmed'};
-   const sent=await sendReserveNotification(kind,{point:'Тестовая точка',advisor:'Тестовый грумер',items:'Тестовый товар × 1',amount:'90.00',code:'TEST-NOTIFY',test:true},process.env,transport);
+   const sent=await sendReserveTelegramNotification(kind,{point:'Тестовая точка',advisor:'Тестовый грумер',items:'Тестовый товар × 1',amount:'90.00',code:'TEST-NOTIFY',test:true},process.env,transport);
    if(!sent)throw Error('Telegram delivery failed');
    return json(200,{ok:true,kind,delivered:true,test:true,paymentsEnabled:false});
  }catch{return json(503,{ok:false,stage,...diagnostic,paymentsEnabled:false});}
+}
+// MAX diagnostics are independent of Telegram, the main catalog and YDB.
+// A successful fallback must never make a failing Telegram diagnostic pass.
+async function maxNotificationCheck(input,transport){
+ const action=input?.action,inspect=action==='reserve-notify-max-check';
+ const kind=action==='reserve-notify-max-attempt'?'attempt':action==='reserve-notify-max-paid'?'paid':null;
+ const fail=(statusCode,stage,reason)=>json(statusCode,{ok:false,channel:'max',stage,reason,paymentsEnabled:false});
+ if((!inspect&&!kind)||Object.keys(input||{}).sort().join(',')!==(inspect?'action':'action,confirmChatId'))return fail(400,'request','invalid_request');
+ if(process.env.RESERVE_NOTIFY_CHECK!=='1'||process.env.EMERGENCY_ENABLED!=='0'||process.env.EMERGENCY_EXPECT_TEST!=='1'||
+    ['RESERVE_TEST_PURCHASE','RESERVE_YOOKASSA_CHECK','RESERVE_RECONCILE_ONLY','RESERVE_JOURNAL_AUDIT'].some(k=>process.env[k]==='1')||
+    ['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','RESERVE_RECONCILE_SECRET'].some(k=>process.env[k]))return fail(503,'guard','disabled_guard');
+ const expires=Number(process.env.RESERVE_NOTIFY_EXPIRES);
+ if(!Number.isSafeInteger(expires)||expires<=Date.now()||expires-Date.now()>2*60*60*1000)return fail(503,'guard','test_session');
+ const c=maxNotificationConfig();
+ if(!c)return fail(503,'configuration','notification_credentials');
+ if(kind&&(typeof input.confirmChatId!=='string'||input.confirmChatId!==c.chat))return fail(400,'request','confirm_recipient');
+ let stage='bot',reason='unexpected_response';
+ async function read(path){
+   const signal=AbortSignal.timeout(5000);
+   let r;
+   try{r=await transport(MAX_RESERVE_API+path,{method:'GET',headers:{Authorization:c.token,Accept:'application/json'},signal,redirect:'error'});}
+   catch(e){
+     const tlsCodes=['UNABLE_TO_VERIFY_LEAF_SIGNATURE','SELF_SIGNED_CERT_IN_CHAIN','DEPTH_ZERO_SELF_SIGNED_CERT','UNABLE_TO_GET_ISSUER_CERT_LOCALLY','CERT_HAS_EXPIRED','ERR_TLS_CERT_ALTNAME_INVALID'];
+     reason=tlsCodes.includes(e?.cause?.code)||tlsCodes.includes(e?.code)?'tls_certificate':
+       signal.aborted||e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'network_error';
+     throw Error('MAX unavailable');
+   }
+   if(!r.ok){
+     reason=r.status===401?'unauthorized':r.status===403?'forbidden':r.status===404?'not_found':r.status===429?'rate_limited':r.status>=500?'upstream_unavailable':'http_error';
+     throw Error('MAX HTTP request failed');
+   }
+   let data;
+   try{data=await r.json();}catch{reason=signal.aborted?'timeout':'invalid_response';throw Error('MAX response unavailable');}
+   reason='unexpected_response';
+   if(!data||typeof data!=='object'||data.success===false)throw Error('MAX response failed');
+   return data;
+ }
+ try{
+   const bot=await read('/me');
+   if(bot.is_bot!==true||typeof bot.username!=='string')throw Error('MAX bot identity unavailable');
+   stage='chat';
+   const chat=await read('/chats/'+encodeURIComponent(c.chat));
+   if(!maxChatMatches(chat.chat_id,c.chat)||!['chat','channel','dialog'].includes(chat.type))throw Error('MAX chat identity mismatch');
+   if(inspect)return json(200,{ok:true,channel:'max',bot:bot.username,chatId:c.chat,chatType:chat.type,paymentsEnabled:false});
+   stage='delivery';reason='delivery_not_confirmed';
+   const sent=await sendReserveMaxNotification(kind,{point:'Тестовая точка',advisor:'Тестовый грумер',items:'Тестовый товар × 1',amount:'90.00',code:'TEST-NOTIFY-MAX',test:true},process.env,transport);
+   if(!sent)throw Error('MAX delivery not confirmed');
+   return json(200,{ok:true,channel:'max',kind,delivered:true,test:true,paymentsEnabled:false});
+ }catch{return fail(503,stage,reason);}
 }
 exports.notificationCheck=notificationCheck;
 exports.testPurchase=testPurchase;

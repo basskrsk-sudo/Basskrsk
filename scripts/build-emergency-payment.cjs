@@ -283,7 +283,7 @@ function notificationText(kind,order){
   const title=kind==="paid"?"🟢 Успешная продажа | Резерв":"🟡 Попытка покупки | Резерв";
   return [(order.test===true?"ТЕСТ — ":"")+title,"Точка: "+order.point,"Грумер: "+(order.advisor||"Не назначен"),"Товары: "+order.items,"Сумма: "+order.amount+" ₽","Заказ: "+order.code,"Yandex Cloud",order.test===true?"Проверка уведомлений. Не является реальной продажей.":kind==="paid"?"Ожидает восстановления учёта":""].filter(Boolean).join("\n").slice(0,3900);
 }
-async function sendReserveNotification(kind,order,env=process.env,transport=fetch){
+async function sendReserveTelegramNotification(kind,order,env=process.env,transport=fetch){
   const token=env.EMERGENCY_TELEGRAM_BOT_TOKEN,chat=env.EMERGENCY_TELEGRAM_CHAT_ID;
   if(!token||!chat)return false;
   if(!/^\d+:[A-Za-z0-9_-]+$/.test(token)||! /^-?\d+$/.test(chat))return false;
@@ -291,6 +291,40 @@ async function sendReserveNotification(kind,order,env=process.env,transport=fetc
     const res=await transport("https://api.telegram.org/bot"+token+"/sendMessage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({chat_id:chat,text:notificationText(kind,order)}),signal:AbortSignal.timeout(2500),redirect:"error"});
     return res.ok&&(await res.json()).ok===true;
   }catch{return false;}
+}
+// An optional independent operator chat in MAX. No caller-supplied recipient,
+// no redirects or insecure TLS, no payment data beyond the existing notice.
+// Large numeric IDs that JS cannot represent exactly must fail closed.
+const MAX_RESERVE_API="https://platform-api2.max.ru";
+function maxNotificationConfig(env=process.env){
+  const token=env.EMERGENCY_MAX_BOT_TOKEN,chat=env.EMERGENCY_MAX_CHAT_ID;
+  if(typeof token!=="string"||! /^[!-~]{1,512}$/.test(token)||/^\*+$/.test(token)||
+     typeof chat!=="string"||! /^-?[1-9]\d{0,15}$/.test(chat)||
+     !Number.isSafeInteger(Number(chat)))return null;
+  return {token,chat};
+}
+function maxChatMatches(value,chat){
+  return (typeof value==="string"||Number.isSafeInteger(value))&&String(value)===chat;
+}
+async function sendReserveMaxNotification(kind,order,env=process.env,transport=fetch){
+  const c=maxNotificationConfig(env);
+  if(!c)return false;
+  try{
+    const res=await transport(MAX_RESERVE_API+"/messages?chat_id="+encodeURIComponent(c.chat),
+      {method:"POST",headers:{Authorization:c.token,"Content-Type":"application/json"},
+       body:JSON.stringify({text:notificationText(kind,order)}),
+       signal:AbortSignal.timeout(2500),redirect:"error"});
+    if(!res.ok)return false;
+    const result=await res.json(),message=result?.message;
+    return result?.success!==false&&typeof message?.body?.mid==="string"&&message.body.mid.length>0&&
+      maxChatMatches(message.recipient?.chat_id,c.chat);
+  }catch{return false;}
+}
+async function sendReserveNotification(kind,order,env=process.env,transport=fetch){
+  // At most one send per channel; a timeout may mean Telegram accepted
+  // the message, so both channels can contain the same order identifier.
+  if(await sendReserveTelegramNotification(kind,order,env,transport))return true;
+  return sendReserveMaxNotification(kind,order,env,transport);
 }
 function notificationOrder(cart,code){
   return {point:cart.point.name,advisor:cart.point.partners?.find(p=>p.id===cart.advisor.id)?.name|| (cart.advisor.source==="self"?"Выбрал всё сам":null),items:cart.items.map(v=>v.name+" × "+v.qty).join(", "),amount:rub(cart.total),code};
@@ -477,5 +511,5 @@ async function cli(){
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,createHandler,currentCatalog,catalogVersion,validateRemoteCatalog,resolveCatalog,CATALOG_BUCKET,confirmationUrl,paymentCredentials,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,notificationOrder};
+module.exports={handler,createHandler,currentCatalog,catalogVersion,validateRemoteCatalog,resolveCatalog,CATALOG_BUCKET,confirmationUrl,paymentCredentials,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,MAX_RESERVE_API,notificationOrder};
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});

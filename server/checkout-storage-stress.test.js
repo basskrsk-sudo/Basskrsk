@@ -531,6 +531,50 @@ test('physical confirmation never overrides warehouse delivery shortages',()=>{
 });
 
 
+// Deterministic reproduction of the reader-vs-attachment commit race.
+test('checkout cannot expose a bank link before the payment ID commits under a real SQLite reader lock',{timeout:15000},async()=>{
+  const {DatabaseSync}=require('node:sqlite');
+  assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,'delete');
+  const p=await point('stress-attach-reader'),body=orderBody(p);
+  const oldFetch=global.fetch;
+  let reader=null,originalExpiry;
+  global.fetch=async(url,options)=>{
+    const result=await oldFetch(url,options);
+    if(!reader&&options?.method==='POST'&&JSON.parse(options.body).metadata?.order_code===body.orderId){
+      // The order reservation has committed, the provider has accepted its
+      // idempotent creation, but the main handler has not attached it yet.
+      originalExpiry=order(body).reservation_expires_at;
+      reader=new DatabaseSync(db.DB_PATH,{readOnly:true});
+      reader.exec('BEGIN');
+      assert.equal(reader.prepare('SELECT yookassa_payment_id FROM orders WHERE order_code=?').get(body.orderId).yookassa_payment_id,null);
+    }
+    return result;
+  };
+  try{
+    const first=await untilResponse(()=>post(body),r=>r.status===202&&r.body.status==='initializing');
+    assert.ok(reader,'a real read transaction was held during attachment');
+    assert.equal(first.body.payment_id,undefined);
+    assert.equal(first.body.confirmation_url,undefined);
+    assert.equal(order(body).yookassa_payment_id,null);
+    assert.equal(order(body).reservation_expires_at,originalExpiry);
+    checkReserved(p,body);
+  }finally{
+    global.fetch=oldFetch;
+    if(reader){try{reader.exec('ROLLBACK');}finally{reader.close();}}
+  }
+  const created=await untilResponse(()=>post(body),r=>r.status===200&&!!r.body.payment_id);
+  const id=gatewayPayment(body.orderId).payment.id;
+  assert.equal(created.body.payment_id,id);
+  assert.equal(order(body).yookassa_payment_id,id);
+  assert.equal(order(body).reservation_expires_at,created.body.reservation_expires_at);
+  assert.ok(created.body.payment_deadline_ms>created.body.server_now_ms);
+  const repeated=await untilResponse(()=>post(body),r=>r.status===200&&r.body.payment_id===id);
+  assert.equal(repeated.body.payment_deadline_ms,created.body.payment_deadline_ms);
+  assert.equal(new Set(postCalls.filter(c=>c.code===body.orderId).map(c=>c.key)).size,1);
+  assert.equal([...byKey.values()].filter(r=>r.body.metadata.order_code===body.orderId).length,1);
+  await settlePaid(body);checkPaid(p,body);
+});
+
 // Closing performance gate: real local HTTP handlers, a disposable SQLite
 // database, fake YooKassa, live financial reads and the real snapshot worker.
 // Do not use the production server, credentials or provider network.
@@ -570,6 +614,7 @@ test('10, 50 and 100 concurrent buyers with catalog, founder dashboard and snaps
         return r;
       },r=>[200,201].includes(r.status)&&!!r.body.payment_id);
       assert.equal(result.body.payment_id,gatewayPayment(item.body.orderId).payment.id);
+      assert.equal(order(item.body).yookassa_payment_id,result.body.payment_id,'HTTP success requires durable payment attachment');
       timings.create.push(Math.round(performance.now()-start));
       return item;
     }

@@ -2,8 +2,8 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {handler,testPurchase,notificationCheck,journalAudit,reconcileReserve}=require('./reserve-cloud-entry.cjs');
-const {paymentCredentials}=require('./build-emergency-payment.cjs');
-const names=['RESERVE_RECONCILE_ONLY','RESERVE_RECONCILE_SHOP','RESERVE_RECONCILE_SECRET','RESERVE_RECONCILE_EXPIRES','RESERVE_JOURNAL_AUDIT','EMERGENCY_SIGNING_KEY','RESERVE_NOTIFY_CHECK','RESERVE_NOTIFY_EXPIRES','EMERGENCY_TELEGRAM_CHAT_ID','RESERVE_TEST_PURCHASE','RESERVE_TEST_SESSION','RESERVE_TEST_EXPIRES','RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
+const {paymentCredentials,sendReserveNotification,sendReserveMaxNotification,maxNotificationConfig}=require('./build-emergency-payment.cjs');
+const names=['EMERGENCY_MAX_BOT_TOKEN','EMERGENCY_MAX_CHAT_ID','RESERVE_RECONCILE_ONLY','RESERVE_RECONCILE_SHOP','RESERVE_RECONCILE_SECRET','RESERVE_RECONCILE_EXPIRES','RESERVE_JOURNAL_AUDIT','EMERGENCY_SIGNING_KEY','RESERVE_NOTIFY_CHECK','RESERVE_NOTIFY_EXPIRES','EMERGENCY_TELEGRAM_CHAT_ID','RESERVE_TEST_PURCHASE','RESERVE_TEST_SESSION','RESERVE_TEST_EXPIRES','RESERVE_STAGE_ONLY','RESERVE_YOOKASSA_CHECK','EMERGENCY_ENABLED','EMERGENCY_EXPECT_TEST','YOOKASSA_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SHOP_ID','YUKASSA_SECRET_KEY','EMERGENCY_SHOP_ID','EMERGENCY_SECRET_KEY','EMERGENCY_TELEGRAM_BOT_TOKEN'];
 
 test('staging cannot accept payment routes or credentials',async()=>{
  const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
@@ -377,4 +377,89 @@ test('reconciliation rejects multiple matches, truncated result sets and invalid
  assert.throws(()=>reconcilePayment({...p,status:'pending'},identity),/not_eligible/);
  assert.throws(()=>reconcilePayment({...p,metadata:{...p.metadata,items:'[["10",1,4500],["10",1,4500]]'}},identity),/invalid_items/);
  assert.equal(reconcilePayment(p,identity).event.amount,'90.00');
+});
+
+
+test('MAX is an opt-in single-send fallback and cannot turn a wrong recipient into success',async()=>{
+ const order={point:'Salon',advisor:'Groomer',items:'Treat × 1',amount:'90.00',code:'EM-notify'};
+ const env={EMERGENCY_TELEGRAM_BOT_TOKEN:'123:synthetic',EMERGENCY_TELEGRAM_CHAT_ID:'-100123',
+   EMERGENCY_MAX_BOT_TOKEN:'synthetic-max-token',EMERGENCY_MAX_CHAT_ID:'-456'};
+ const calls=[];
+ const maxReply=(id=-456)=>({ok:true,json:async()=>({message:{body:{mid:'message-1'},recipient:{chat_id:id}}})});
+ const send=async(url,opts)=>{
+   calls.push(url.includes('telegram.org')?'tg':'max');
+   assert.equal(opts.redirect,'error');assert.equal(opts.method,'POST');
+   if(calls.at(-1)==='tg')throw Object.assign(Error('offline'),{name:'TimeoutError'});
+   assert.equal(url,'https://platform-api2.max.ru/messages?chat_id=-456');
+   assert.equal(opts.headers.Authorization,env.EMERGENCY_MAX_BOT_TOKEN);
+   assert.match(JSON.parse(opts.body).text,/Успешная продажа/);
+   assert.ok(!url.includes(env.EMERGENCY_MAX_BOT_TOKEN));
+   return maxReply();
+ };
+ assert.equal(await sendReserveNotification('paid',order,env,send),true);
+ assert.deepEqual(calls,['tg','max']);
+ calls.length=0;
+ assert.equal(await sendReserveNotification('paid',order,env,async()=>{calls.push('tg');return {ok:true,json:async()=>({ok:true})};}),true);
+ assert.deepEqual(calls,['tg']);
+ calls.length=0;
+ assert.equal(await sendReserveNotification('paid',order,{...env,EMERGENCY_MAX_CHAT_ID:''},async()=>{calls.push('tg');throw Error('offline');}),false);
+ assert.deepEqual(calls,['tg']);
+ assert.equal(await sendReserveMaxNotification('paid',order,env,async()=>maxReply(-789)),false);
+ assert.equal(await sendReserveMaxNotification('paid',order,env,async()=>({ok:true,json:async()=>({success:false,message:{body:{mid:'fake'},recipient:{chat_id:-456}}})})),false);
+ assert.equal(await sendReserveMaxNotification('paid',order,env,async()=>({ok:true,json:async()=>({})})),false);
+ assert.equal(maxNotificationConfig({...env,EMERGENCY_MAX_CHAT_ID:'9007199254740992'}),null);
+ assert.equal(maxNotificationConfig({...env,EMERGENCY_MAX_BOT_TOKEN:'***'}),null);
+});
+
+test('private MAX diagnostics work without Telegram or YDB and test only the confirmed chat',async()=>{
+ const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
+ const calls=[];
+ const input={action:'reserve-notify-max-check'};
+ const transport=async(url,opts)=>{
+   const pathname=new URL(url).pathname;
+   calls.push(pathname);
+   assert.equal(opts.redirect,'error');
+   assert.equal(opts.headers.Authorization,'synthetic-max-token');
+   if(pathname==='/me'){assert.equal(opts.method,'GET');return {ok:true,json:async()=>({is_bot:true,username:'test_max'})};}
+   if(pathname==='/chats/-456'){assert.equal(opts.method,'GET');return {ok:true,json:async()=>({chat_id:-456,type:'chat'})};}
+   assert.equal(pathname,'/messages');assert.equal(opts.method,'POST');
+   assert.equal(new URL(url).searchParams.get('chat_id'),'-456');
+   assert.match(JSON.parse(opts.body).text,/^ТЕСТ — /);
+   assert.match(JSON.parse(opts.body).text,/Не является реальной продажей/);
+   return {ok:true,json:async()=>({message:{body:{mid:'synthetic'},recipient:{chat_id:-456}}})};
+ };
+ try{
+   for(const k of names)delete process.env[k];
+   Object.assign(process.env,{RESERVE_NOTIFY_CHECK:'1',RESERVE_NOTIFY_EXPIRES:String(Date.now()+60000),
+    EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',EMERGENCY_MAX_BOT_TOKEN:'synthetic-max-token',EMERGENCY_MAX_CHAT_ID:'-456'});
+   const result=await notificationCheck(input,transport);
+   assert.equal(result.statusCode,200);assert.equal(JSON.parse(result.body).channel,'max');
+   assert.deepEqual(calls,['/me','/chats/-456']);
+   assert.equal((await notificationCheck({action:'reserve-notify-max-paid',confirmChatId:'-999'},transport)).statusCode,400);
+   assert.equal((await notificationCheck({action:'reserve-notify-max-paid',confirmChatId:-456},transport)).statusCode,400);
+   assert.equal(calls.length,2);
+   for(const kind of ['attempt','paid']){
+     const response=await notificationCheck({action:'reserve-notify-max-'+kind,confirmChatId:'-456'},transport);
+     assert.deepEqual(JSON.parse(response.body),{ok:true,channel:'max',kind,delivered:true,test:true,paymentsEnabled:false});
+   }
+   assert.equal(calls.filter(x=>x==='/messages').length,2);
+   process.env.EMERGENCY_TELEGRAM_BOT_TOKEN='123:synthetic';
+   process.env.EMERGENCY_TELEGRAM_CHAT_ID='-100123';
+   const tgCalls=[];
+   const tgFailed=await notificationCheck({action:'reserve-notify-paid',confirmChatId:'-100123'},async(url)=>{
+     tgCalls.push(url.split('/').pop());assert.match(url,/api\.telegram\.org/);
+     if(url.endsWith('/getMe'))return {ok:true,json:async()=>({ok:true,result:{is_bot:true,username:'tg'}})};
+     if(url.endsWith('/getChat'))return {ok:true,json:async()=>({ok:true,result:{id:-100123,type:'group'}})};
+     throw Error('TG delivery unavailable');
+   });
+   assert.equal(tgFailed.statusCode,503);
+   assert.deepEqual(tgCalls,['getMe','getChat','sendMessage'],'Telegram diagnostic cannot silently fall back');
+   const tls=await notificationCheck(input,async()=>{throw Object.assign(Error('private secret'),{cause:{code:'UNABLE_TO_VERIFY_LEAF_SIGNATURE'}});});
+   assert.equal(JSON.parse(tls.body).reason,'tls_certificate');assert.ok(!tls.body.includes('private secret'));
+   process.env.YOOKASSA_SECRET_KEY='synthetic';
+   assert.equal(JSON.parse((await notificationCheck(input,transport)).body).reason,'disabled_guard');
+   delete process.env.YOOKASSA_SECRET_KEY;
+   process.env.RESERVE_NOTIFY_EXPIRES='1';
+   assert.equal(JSON.parse((await notificationCheck(input,transport)).body).reason,'test_session');
+ }finally{for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
 });
