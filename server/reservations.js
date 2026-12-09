@@ -65,36 +65,37 @@ function resolveInventorySource({ fulfillmentType, pointId, needsDelivery, cityI
 }
 
 function reserveInventory(source, items, orderId, confirmation) {
-  const reservePoint = db.prepare(`
+  if(!items.length)return;
+  const reserve = db.prepare(source.type === 'point' ? `
     UPDATE stock SET qty = qty - ?
     WHERE point_id = ? AND variant_id = ? AND qty >= ?
-  `);
-  const reserveWarehouse = db.prepare(`
+  ` : `
     UPDATE warehouse_stock SET qty = qty - ?
     WHERE city_id = ? AND variant_id = ? AND qty >= ?
   `);
 
+  let readAvailable,findCompeting;
   const shortages=[];
   // Fast path: same conditional stock decrement as before, no extra read.
   for (const item of items) {
-    const stmt = source.type === 'point' ? reservePoint : reserveWarehouse;
-    const result = stmt.run(item.qty, source.id, item.variantId, item.qty);
+    const result = reserve.run(item.qty, source.id, item.variantId, item.qty);
     if (result.changes === 1) continue;
     if(source.type!=='point'){
       throw reservationError(
         '«'+item.name+' ('+item.weight+')» уже закончился или нужного количества нет. Уменьшите количество.',
         'STOCK_UNAVAILABLE',409,{variantId:item.variantId,requestedQty:item.qty});
     }
-    const available=Number(db.prepare('SELECT qty FROM stock WHERE point_id=? AND variant_id=?')
-      .get(source.id,item.variantId)?.qty??0);
+    readAvailable ||= db.prepare('SELECT qty FROM stock WHERE point_id=? AND variant_id=?');
+    const available=Number(readAvailable.get(source.id,item.variantId)?.qty??0);
     if(!Number.isSafeInteger(available)||available<0)
       throw reservationError('Остаток требует проверки сотрудником. Попробуйте другой товар.','STOCK_UNAVAILABLE');
     // Do not treat units already reserved by a different customer as a stock
     // discrepancy. This also serializes concurrent shortage confirmations.
-    const competing=db.prepare("SELECT 1 FROM orders o JOIN order_items i ON i.order_id=o.id "+
+    findCompeting ||= db.prepare("SELECT 1 FROM orders o JOIN order_items i ON i.order_id=o.id "+
       "WHERE o.point_id=? AND o.id<>? AND o.status='pending' AND o.reservation_status='active' "+
       "AND o.inventory_source_type='point' AND o.inventory_source_id=? AND i.variant_id=? LIMIT 1")
-      .get(source.id,orderId,source.id,item.variantId);
+      ;
+    const competing=findCompeting.get(source.id,orderId,source.id,item.variantId);
     if(competing)throw reservationError('Этот товар сейчас зарезервирован другой покупкой. Повторите через несколько минут или измените корзину.',
       'STOCK_UNAVAILABLE',409,{variantId:item.variantId,requestedQty:item.qty});
     shortages.push({variantId:item.variantId,name:item.name,weight:item.weight,requestedQty:item.qty,availableQty:available});
@@ -116,7 +117,7 @@ function reserveInventory(source, items, orderId, confirmation) {
   const mark=db.prepare('UPDATE order_items SET physical_stock_added_qty=? WHERE order_id=? AND variant_id=? AND is_custom=0');
   for(const item of shortages){
     const missing=item.requestedQty-item.availableQty;
-    if(item.availableQty>0&&reservePoint.run(item.availableQty,source.id,item.variantId,item.availableQty).changes!==1)
+    if(item.availableQty>0&&reserve.run(item.availableQty,source.id,item.variantId,item.availableQty).changes!==1)
       throw Error('Physical stock changed inside reservation transaction');
     // Only the actual recorded stock is reserved now. The customer-confirmed
     // shortfall is a pending adjustment, not available inventory.
@@ -125,32 +126,33 @@ function reserveInventory(source, items, orderId, confirmation) {
   }
 }
 
-function restoreInventory(sourceType, sourceId, items) {
-  if (!sourceType || !sourceId) return 0;
-  const restorePoint = db.prepare(`
-    INSERT INTO stock (variant_id, point_id, qty) VALUES (?, ?, ?)
-    ON CONFLICT(variant_id, point_id) DO UPDATE SET qty = qty + excluded.qty
-  `);
-  const restoreWarehouse = db.prepare(`
-    INSERT INTO warehouse_stock (city_id, variant_id, qty) VALUES (?, ?, ?)
-    ON CONFLICT(city_id, variant_id) DO UPDATE SET qty = qty + excluded.qty
-  `);
-  let restored = 0;
-  for (const item of items) {
-    let variantId = item.variant_id || item.variantId;
-    if (!variantId && item.name && item.weight) {
-      const legacy = db.prepare(`
-        SELECT v.id FROM product_variants v JOIN products p ON p.id = v.product_id
-        WHERE p.name = ? AND v.weight = ?
-      `).get(item.name, item.weight);
-      variantId = legacy && legacy.id;
-    }
-    if (!variantId || item.is_custom) continue;
-    if (sourceType === 'point') restorePoint.run(variantId, sourceId, item.qty);
-    else if (sourceType === 'warehouse') restoreWarehouse.run(sourceId, variantId, item.qty);
-    else continue;
-    restored++;
+// Cancellation already owns an immediate transaction; legacy paid reversals
+// keep their original one-row write semantics.
+function restoreInventory(sourceType, sourceId, items, batchSize=1) {
+  if(!sourceId||!['point','warehouse'].includes(sourceType))return 0;
+  const point=sourceType==='point';
+  const prefix=point?'INSERT INTO stock (variant_id, point_id, qty) VALUES ':'INSERT INTO warehouse_stock (city_id, variant_id, qty) VALUES ';
+  const suffix=(point?' ON CONFLICT(variant_id, point_id)':' ON CONFLICT(city_id, variant_id)')+' DO UPDATE SET qty = qty + excluded.qty';
+  let batch=[],restored=0,legacyLookup;
+  const statements=new Map();
+  function flush(){
+    if(!batch.length)return;
+    const count=batch.length;
+    if(!statements.has(count))statements.set(count,db.prepare(prefix+Array(count).fill('(?, ?, ?)').join(',')+suffix));
+    statements.get(count).run(...batch.flat());
+    restored+=count;batch=[];
   }
+  for(const item of items){
+    let variantId=item.variant_id||item.variantId;
+    if(!variantId&&item.name&&item.weight){
+      legacyLookup ||= db.prepare('SELECT v.id FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.name=? AND v.weight=?');
+      variantId=legacyLookup.get(item.name,item.weight)?.id;
+    }
+    if(!variantId||item.is_custom)continue;
+    batch.push(point?[variantId,sourceId,item.qty]:[sourceId,variantId,item.qty]);
+    if(batch.length===batchSize)flush();
+  }
+  flush();
   return restored;
 }
 
@@ -174,17 +176,19 @@ function releaseOrderReservationInTransaction(orderId, nextOrderStatus = 'failed
   const items = db.prepare('SELECT * FROM order_items WHERE order_id = ? AND is_custom = 0').all(order.id);
   // A cancelled, unpaid order must not manufacture new available stock.
   const recordedItems=items.map(item=>({...item,qty:item.qty-Number(item.physical_stock_added_qty||0)})).filter(item=>item.qty>0);
-  restoreInventory(order.inventory_source_type, order.inventory_source_id, recordedItems);
+  restoreInventory(order.inventory_source_type, order.inventory_source_id, recordedItems,50);
   releaseReservedBones(order.id, reason);
-  db.prepare(`
+  const releasedOrder=db.prepare(`
     UPDATE orders SET reservation_status = 'released',
       status = CASE WHEN ? IS NULL THEN status ELSE ? END
     WHERE id = ? AND reservation_status = 'active'
-  `).run(nextOrderStatus, nextOrderStatus, order.id);
+    RETURNING *
+  `).get(nextOrderStatus, nextOrderStatus, order.id);
+  if(!releasedOrder)throw Error('Reservation changed inside cancellation transaction');
   // Stock and promotional eligibility are released in the SAME transaction,
   // regardless of which cancellation/admin route called this function.
   releaseFirstPurchasePromoClaim(order.id);
-  return { released: true, order: db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id), items };
+  return { released: true, order: releasedOrder, items };
 }
 
 function releaseOrderReservation(orderId, nextOrderStatus = 'failed', reason = 'Оплата отменена или время резерва истекло') {
@@ -218,11 +222,12 @@ function consumeOrderReservation(orderId, {onPaid}={}) {
       }
     }
     consumeReservedBones(order.id, 'Оплата заказа ' + order.order_code);
-    db.prepare(`
+    const paidOrder=db.prepare(`
       UPDATE orders SET reservation_status = 'consumed', status = 'paid'
       WHERE id = ? AND reservation_status = 'active'
-    `).run(order.id);
-    const paidOrder=db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+      RETURNING *
+    `).get(order.id);
+    if(!paidOrder)throw Error('Reservation changed inside payment transaction');
     const afterPaid=typeof onPaid==='function'?onPaid(paidOrder):false;
     return {
       consumed: true,
