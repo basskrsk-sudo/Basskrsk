@@ -117,3 +117,72 @@ test('desktop manager reuses the authenticated point snapshot and one shared cit
   assert.equal(calls.filter(x=>x==='/api/cities').length,3,'failed directory read is not cached');
   assert.match(html,/await loadMyPoints\(found\);/);
 });
+
+
+test('manager registry batches 65 managers and aggregates shared historical/current points exactly once',()=>{
+  const {readManagerRegistryDetails}=require('./manager-registry-data');
+  const {getManagerUnpaidSummary}=require('./manager-payouts');
+  const {registerManagerRoutes}=require('./routes-managers');
+  const {signToken}=require('./auth');
+  const ids=Array.from({length:65},(_,i)=>manager('registry-batch-'+i));
+  const owner=ids[0],previous=ids[64];
+  point('registry-live','Рабочая точка',owner);
+  point('registry-empty','Пустая точка',owner);
+  point('registry-disabled','Закрытая точка',owner,0);
+  point('registry-hub','Склад',owner);
+  db.prepare("UPDATE points SET is_hub=1 WHERE id='registry-hub'").run();
+  const ledger=db.prepare('INSERT INTO manager_points(manager_id,point_id,point_name,point_type,bonus_paid,bonus_manager_amount) VALUES(?,?,?,?,?,?)');
+  const paidLedger=Number(ledger.run(owner,'registry-live','Старое название','Груминг',1,2000).lastInsertRowid);
+  ledger.run(owner,'registry-live','Дубль','Груминг',1,2500);
+  ledger.run(owner,null,'Без точки','Груминг',1,null);
+  ledger.run(previous,'registry-live','Историческая точка','Груминг',0,null);
+  db.prepare('INSERT INTO manager_commission_payouts(manager_id,manager_name,amount) VALUES(?,?,?)').run(owner,'Manager',70);
+  db.prepare('INSERT INTO manager_launch_bonus_payouts(manager_point_id,manager_id,manager_name,point_name,amount) VALUES(?,?,?,?,?)')
+    .run(paidLedger,owner,'Manager','Салон',2000);
+  order('registry-paid','registry-live','paid','none',500);
+  order('registry-return','registry-live','paid','refunded',200);
+  order('registry-pending','registry-live','pending','none',700);
+  order('registry-hub-sale','registry-hub','paid','none',1000);
+  const sql=[];
+  const measured={prepare(query){sql.push(query);return db.prepare(query);}};
+  assert.equal(readManagerRegistryDetails(measured,[]).size,0);
+  assert.equal(sql.length,0);
+  const all=readManagerRegistryDetails(measured,ids);
+  assert.equal(all.size,65);
+  assert.equal(sql.length,7,'three reads per manager batch plus a single unique-point revenue read');
+  const revenueSql=sql.filter(s=>/FROM orders WHERE point_id IN/.test(s));
+  assert.equal(revenueSql.length,1);
+  assert.equal(all.get(owner).points.length,3);
+  assert.deepEqual(all.get(owner).points.map(p=>p.revenue),[700,700,0]);
+  assert.equal(all.get(previous).points[0].revenue,700);
+  assert.deepEqual(all.get(previous).current_points,[]);
+  assert.equal(all.get(owner).launch_bonus_unpaid,4500);
+  assert.equal(all.get(owner).launch_bonus_paid_total,2000);
+  assert.equal(all.get(owner).commission_paid_total,70);
+  for(const id of ids)assert.deepEqual(all.get(id).current_points,listCurrentManagerPoints(id));
+  assert.equal(all.get(owner).current_points.find(p=>p.point_id==='registry-live').revenue,500);
+  assert.deepEqual(all.get(ids[1]),{points:[],current_points:[],commission_paid_total:0,launch_bonus_unpaid:0,launch_bonus_paid_total:0});
+  assert.equal(readManagerRegistryDetails(db,[owner]).get(owner).points[0].revenue,700);
+  order('registry-new-sale','registry-live','paid','none',360);
+  assert.equal(readManagerRegistryDetails(db,[owner]).get(owner).points[0].revenue,1060);
+  const routes=new Map(),router={};
+  for(const verb of ['get','post','put','delete','patch'])router[verb]=(url,fn)=>routes.set(verb.toUpperCase()+' '+url,fn);
+  registerManagerRoutes(router);
+  function call(url,role,id,query={}){
+    const res={status:0,writeHead(status){this.status=status;return this;},end(raw){this.body=JSON.parse(raw);}};
+    routes.get('GET '+url)({headers:{authorization:'Bearer '+signToken({role,id})}},res,{query,params:{}});
+    return res;
+  }
+  const registry=call('/api/managers','admin',1);
+  assert.equal(registry.status,200);
+  const entry=registry.body.managers.find(m=>m.id===owner);
+  const me=call('/api/managers/me','manager',owner);
+  assert.equal(me.status,200);
+  assert.deepEqual(entry,me.body.manager);
+  assert.equal(entry.commission_unpaid,getManagerUnpaidSummary(owner).amount);
+  assert.equal(entry.commission_unpaid_orders,getManagerUnpaidSummary(owner).orders_count);
+  assert.equal(Object.hasOwn(entry,'password_hash'),false);
+  assert.equal(call('/api/managers','manager',owner).status,401);
+  const options=call('/api/managers','admin',1,{view:'options'});
+  assert.deepEqual(Object.keys(options.body.managers.find(m=>m.id===owner)).sort(),['full_name','id','mgr_code']);
+});
