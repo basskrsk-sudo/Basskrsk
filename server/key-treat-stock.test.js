@@ -44,3 +44,60 @@ test('both cabinets use common module, manager stock data is scoped to manager',
   assert.match(route,/key_catalog: keyCatalog/);
   assert.match(route,/WHERE pt\.manager_id = \?/);
 });
+
+test('targeted stock selects only matching active variants and preserves existing counts, aliases and scope',()=>{
+  const {DatabaseSync}=require('node:sqlite');
+  const {loadKeyTreatSummary}=require('./key-treat-stock-data');
+  const db=new DatabaseSync(':memory:');
+  try{
+    db.exec(`
+      CREATE TABLE products(id INTEGER PRIMARY KEY,slug TEXT,name TEXT,category TEXT,active INT,archived_at TEXT);
+      CREATE TABLE product_variants(id INTEGER PRIMARY KEY,product_id INT,weight TEXT,active INT);
+      CREATE TABLE cities(id TEXT PRIMARY KEY,name TEXT,active INT);
+      CREATE TABLE points(id TEXT PRIMARY KEY,name TEXT,city_id TEXT,manager_id INT,active INT,is_hub INT);
+      CREATE TABLE stock(variant_id INT,point_id TEXT,qty INT,PRIMARY KEY(variant_id,point_id));
+      INSERT INTO cities VALUES('krsk','Красноярск',1);
+      INSERT INTO points VALUES('mine','Моя точка','krsk',7,1,0),('other','Чужая','krsk',8,1,0),
+        ('empty','Пустая','krsk',7,1,0),('hub','Склад','krsk',7,1,1),('off','Закрыта','krsk',7,0,0);
+    `);
+    const product=db.prepare('INSERT INTO products VALUES(?,?,?,?,?,?)');
+    const variant=db.prepare('INSERT INTO product_variants VALUES(?,?,?,?)');
+    for(let i=0;i<KEYS.length;i++){
+      const k=KEYS[i];product.run(i+1,k.slug||'rabbit',k.name,'treats',1,null);
+      variant.run(i+1,i+1,k.weight,1);
+    }
+    product.run(7,'legacy-rabbit','Лапки кроличьи','treats',1,null);variant.run(7,7,'5шт',1);
+    product.run(8,'unrelated','Кость','treats',1,null);variant.run(8,8,'50 г',1);
+    product.run(9,'archived-rabbit','Лапки кроличьи','treats',1,'2026-01-01');variant.run(9,9,'5 шт.',1);
+    product.run(10,'toy-rabbit','Лапки кроличьи','toys',1,null);variant.run(10,10,'5 шт.',1);
+    variant.run(11,1,'50 г',0);
+    const insert=db.prepare('INSERT INTO stock VALUES(?,?,?)');
+    for(const p of ['mine','other','hub','off'])for(let i=1;i<=11;i++)insert.run(i,p,i===1?2:1);
+    // Duplicate aliases must sum rather than overwrite; missing inventory means zero.
+    const allProducts=db.prepare('SELECT * FROM products').all().map(p=>({
+      ...p,archived:!!p.archived_at,variants:db.prepare('SELECT * FROM product_variants WHERE product_id=?').all(p.id).map(v=>({
+        ...v,stock:Object.fromEntries(db.prepare('SELECT point_id,qty FROM stock WHERE variant_id=?').all(v.id).map(r=>[r.point_id,r.qty]))
+      }))
+    }));
+    const points=db.prepare('SELECT * FROM points').all(),cities=db.prepare('SELECT * FROM cities').all();
+    const seen=[];
+    const conn={prepare(sql){
+      const statement=db.prepare(sql);return {all(...args){const result=statement.all(...args);seen.push({sql,args,result});return result;}};
+    }};
+    const admin=loadKeyTreatSummary(conn);
+    assert.deepEqual(admin,fromAdmin(points,allProducts,cities));
+    assert.equal(seen.length,3);
+    const stockRead=seen.find(x=>x.sql.includes('FROM stock s'));
+    assert.deepEqual([...stockRead.args].sort((a,b)=>a-b),[1,2,3,4,5,6,7]);
+    assert.ok(stockRead.result.every(r=>['mine','other'].includes(r.point_id)&&r.variant_id<=7));
+    assert.equal(admin.rows.find(p=>p.id==='mine').cells[3].qty,2);
+    const mgr=loadKeyTreatSummary(db,{managerId:7});
+    assert.deepEqual(mgr.rows.map(p=>p.id).sort(),['empty','mine']);
+    assert.ok(mgr.rows.every(p=>p.city===''));
+    db.prepare('UPDATE stock SET qty=5 WHERE variant_id=1 AND point_id=?').run('mine');
+    assert.equal(loadKeyTreatSummary(db,{managerId:7}).rows.find(p=>p.id==='mine').cells[0].need,0);
+    db.prepare('UPDATE product_variants SET active=0 WHERE id=6').run();
+    const missing=loadKeyTreatSummary(db);
+    assert.equal(missing.rows[0].cells[5].qty,null);
+  }finally{db.close();}
+});

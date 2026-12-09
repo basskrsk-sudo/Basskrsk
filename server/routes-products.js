@@ -10,6 +10,7 @@ const { sendJson } = require('./http-utils');
 const { requireAuth, requireActiveAdmin, requireSuperAdmin, tryAuth } = require('./routes-auth');
 const { reverseAndDeleteOrdersBy } = require('./order-reversal');
 const { buildCatalog, buildProductDirectory } = require('./product-catalog');
+const { loadKeyTreatSummary } = require('./key-treat-stock-data');
 const { loadQrPreview, loadQrCartPreview } = require('./qr-fast-preview');
 const { findDefaultGroomer } = require('./auto-groomer');
 const { createSalesCountCache } = require('./product-sales-cache');
@@ -153,6 +154,19 @@ function registerProductRoutes(router) {
   // Always read current metadata; stock availability is checked separately.
   router.get('/api/products/directory', (req, res) => {
     sendJson(res, 200, { products: buildProductDirectory() });
+  });
+
+  // Targeted, authenticated stock view. Role and manager scope come only
+  // from the verified session, never from a query parameter.
+  router.get('/api/staff/key-treat-stock', (req,res,ctx)=>{
+    const actor=requireAuth(['admin','manager'])(req,res,ctx);
+    if(!actor)return;
+    const active=actor.role==='admin'
+      ?db.prepare('SELECT id FROM admins WHERE id=? AND active=1').get(actor.id)
+      :db.prepare('SELECT id FROM managers WHERE id=? AND active=1').get(actor.id);
+    if(!active)return sendJson(res,401,{error:'Учётная запись отключена'});
+    res.setHeader('Cache-Control','private, no-store');
+    return sendJson(res,200,loadKeyTreatSummary(db,{managerId:actor.role==='manager'?actor.id:null}));
   });
 
   // GET /api/products — полный публичный каталог, включая актуальные остатки.
