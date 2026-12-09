@@ -2,6 +2,7 @@
 const {createHandler,currentCatalog,catalogVersion,confirmationUrl,paymentCredentials,provider,priceCart,paymentPayload,notificationOrder,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,MAX_RESERVE_API}=require('./build-emergency-payment.cjs');
 const {createHash}=require('node:crypto');
 const {createReserveFlow}=require('./reserve-flow.cjs');
+const {createNotificationRepository,createNotificationOutbox}=require('./reserve-notification-outbox.cjs');
 const {createStore,auditJournal,lookupJournalPresence}=require('./reserve-ydb-store.cjs');
 const {reconcilePayment,findReservePayment,listReservePayments}=require('./reserve-event-journal.cjs');
 let driverPromise;
@@ -22,9 +23,12 @@ async function getDriver(){
  return current.driver;
 }
 const checkoutHandler=createHandler(async c=>{
- const {TypedValues}=require('ydb-sdk');
+ const {TypedValues,TypedData}=require('ydb-sdk');
  const driver=await getDriver();
- return createReserveFlow({store:createStore(driver.tableClient,TypedValues,{testNamespace:c.test}),expectedTest:c.test,fetchPayment:id=>provider(c,'/payments/'+encodeURIComponent(id)),notify:sendReserveNotification,reportError:code=>console.warn(code)});
+ const reportError=code=>console.warn(code);
+ const outbox=process.env.RESERVE_NOTIFICATION_OUTBOX==='1'?
+   createNotificationOutbox({repository:createNotificationRepository(driver.tableClient,TypedValues,set=>TypedData.createNativeObjects(set),{testNamespace:c.test}),notify:sendReserveNotification,reportError}):undefined;
+ return createReserveFlow({store:createStore(driver.tableClient,TypedValues,{testNamespace:c.test}),outbox,expectedTest:c.test,fetchPayment:id=>provider(c,'/payments/'+encodeURIComponent(id)),notify:sendReserveNotification,reportError});
 });
 
 function json(statusCode,data){
