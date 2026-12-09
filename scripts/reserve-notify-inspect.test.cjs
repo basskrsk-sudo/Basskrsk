@@ -20,3 +20,17 @@ test('inspection rejects enabled payments, missing guards and payment or databas
   assert.equal((await handler({action:'reserve-notify-check'})).statusCode,503);
  }
 });
+
+test('network diagnosis is read-only and requires a fresh inspection session',async()=>{
+ const input={action:'reserve-notify-network-check'};
+ let calls=0;
+ const network=async()=>{calls++;return {telegram:{dns:'ok'},max:{dns:'ok'},credentialsSent:false};};
+ const handler=createHandler({env:{...env,RESERVE_NOTIFY_EXPIRES:String(Date.now()+60000)},network,inspect:()=>{throw Error('must not inspect');}});
+ const result=await handler(input);
+ assert.equal(result.statusCode,200);
+ assert.equal(JSON.parse(result.body).credentialsSent,false);
+ assert.equal(JSON.parse(result.body).paymentsEnabled,false);
+ assert.equal((await handler({...input,url:'https://example.com'})).statusCode,400);
+ assert.equal((await createHandler({env,network})(input)).statusCode,503);
+ assert.equal(calls,1);
+});
