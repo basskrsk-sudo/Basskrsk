@@ -51,3 +51,27 @@ test('QR report remains approval-only and no longer initializes a schedule',()=>
   assert.equal(qr.getStatus().next_run_utc,null);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='qr_weekly_telegram_schedule'").get().n,0);
 });
+
+test('approved QR CSV export awaits asynchronous disk writes and preserves exact bytes',async()=>{
+  const {writeCsv,buildCsv}=require('./qr-weekly-telegram');
+  const week=previousCompletedWeek(new Date('2026-11-09T02:06:00.000Z'));
+  const report={week,points:[],totals:{opens:0,visits:0,checkouts:0,payments:0,paid_orders:0,revenue:0,sample_scans:0,active_points:0}};
+  const original=fs.promises.writeFile;
+  let entered,release,task,finished=false;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  fs.promises.writeFile=async function(file,...args){
+    if(String(file).endsWith('.csv')){entered();await gate;}
+    return original.call(this,file,...args);
+  };
+  try{
+    task=writeCsv(report).then(file=>{finished=true;return file;});
+    await started;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(finished,false);
+    release();
+    const file=await task;
+    assert.equal(path.basename(file),'qr-weekly-2026-11-02_2026-11-08.csv');
+    assert.equal(await fs.promises.readFile(file,'utf8'),buildCsv(report));
+  }finally{release();if(task)await task.catch(()=>{});fs.promises.writeFile=original;}
+});

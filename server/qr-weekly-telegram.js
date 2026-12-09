@@ -142,10 +142,11 @@ function buildCsv(report){
  rows.push(['ИТОГО','','',t.opens,t.visits,t.checkouts,t.payments,t.paid_orders,t.revenue,t.sample_scans,percent(t.paid_orders,t.visits)]);
  return '\uFEFF'+[header,...rows].map(row=>row.map(csvField).join(';')).join('\r\n')+'\r\n';
 }
-function writeCsv(report){
- fs.mkdirSync(REPORT_DIR,{recursive:true});
+async function writeCsv(report){
+ await fs.promises.mkdir(REPORT_DIR,{recursive:true});
  const file=path.join(REPORT_DIR,'qr-weekly-'+report.week.weekStart+'_'+report.week.weekEnd+'.csv');
- fs.writeFileSync(file,buildCsv(report),'utf8');return file;
+ await fs.promises.writeFile(file,buildCsv(report),'utf8');
+ return file;
 }
 function getDelivery(weekStart){
  return db.prepare('SELECT * FROM qr_weekly_telegram_delivery WHERE week_start=?').get(weekStart)||null;
@@ -171,7 +172,7 @@ async function sendWeeklyQrReport(options={}){
    }
    record=getDelivery(week.weekStart);
    if(!record.file_sent_at){
-     const file=writeCsv(report);
+     const file=await writeCsv(report);
      const sent=await sendTelegramDocument(file,'ХвостМаркет • QR-аналитика по точкам • '+week.weekStart+' — '+week.weekEnd);
      if(!sent?.ok||sent.data?.ok===false)throw new Error('Telegram не подтвердил отправку CSV: '+(sent?.data?.description||sent?.error||'нет ответа'));
      db.prepare("UPDATE qr_weekly_telegram_delivery SET file_sent_at=datetime('now'),last_error=NULL WHERE week_start=?").run(week.weekStart);
@@ -211,5 +212,5 @@ function registerQrWeeklyTelegramRoutes(router){
  });
 
 }
-module.exports={TIME_ZONE,previousCompletedWeek,readWeeklyPointStats,makeSummary,buildCsv,
+module.exports={TIME_ZONE,previousCompletedWeek,readWeeklyPointStats,makeSummary,buildCsv,writeCsv,
  getStatus,sendWeeklyQrReport,registerQrWeeklyTelegramRoutes};
