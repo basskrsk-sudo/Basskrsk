@@ -591,6 +591,27 @@ async function processUpdate(update) {
       await sendMaxMessage(chatId,'🐾 ID этой группы MAX: '+id+'\nСкопируйте число для подключения клуба через личный Telegram или MAX модератора.');
     return;
   }
+  // Export only identity and group IDs, never a secret, and never send to
+  // a group. This command makes no subscription or cloud changes.
+  if(/^\/reserveclubid$/i.test(cleaned)){
+    if(contactType!=='dialog'||update.message.sender?.is_bot!==false)return;
+    const club=require('./routes-partner-club');
+    if(!club.isMaxClubModerator(chatId))return;
+    try{
+      const bot=await maxApi('/me',{redirect:'error'});
+      const binding=require('./reserve-club-binding').makeBinding({
+        message:update.message,isModerator:club.isMaxClubModerator,settings:club.settings(),
+        maxGroup:require('./partner-club-max').configured(),bot});
+      if(!binding){
+        await sendMaxMessage(chatId,'Резервный клуб: не удалось подтвердить личный диалог, бота или активные группы. Настройки не изменены.');
+        return;
+      }
+      await sendMaxMessage(chatId,'Настройки резервного согласования (только идентификаторы, без токенов). Скопируйте JSON для настройки RESERVE_CLUB_BINDING:\n'+JSON.stringify(binding));
+    }catch{
+      await sendMaxMessage(chatId,'Резервный клуб: проверка не удалась. Настройки не изменены.');
+    }
+    return;
+  }
   // Club commands are private to the configured super-admin. Group IDs
   // are discovered with /chatid, but never used as moderator identities.
   if(/^\/(?:club|clubpost|clubtext|clubcancel|clubmax|clubtg)(?:\s|$)/i.test(cleaned)){
