@@ -33,18 +33,25 @@ function hasPaidOrderForPhone(phone) {
 // been conclusively canceled, failed and released must never burn a discount.
 // Do not clear active/pending claims: the bank might still confirm payment.
 const CLAIM_TABLES = ['first_purchase_promo_claims', 'first_purchase_point_promo_claims'];
+// Both claim tables have a phone primary key; each join uses the order primary
+// key. Preserve the legacy table precedence and inspect at most two rows.
+const CLAIM_SNAPSHOT_SQL = CLAIM_TABLES.map((table, kind) =>
+  'SELECT '+kind+' AS claim_kind, c.order_id, o.id AS matched_order_id, o.status, o.reservation_status '+
+  'FROM '+table+' c LEFT JOIN orders o ON o.id=c.order_id WHERE c.phone=?'
+).join(' UNION ALL ')+' ORDER BY claim_kind';
+
 function hasUnsettledPromoClaim(phone) {
-  for (const table of CLAIM_TABLES) {
-    const claim = db.prepare('SELECT order_id FROM ' + table + ' WHERE phone=?').get(phone);
-    if (!claim) continue;
-    const order = db.prepare('SELECT status,reservation_status FROM orders WHERE id=?').get(claim.order_id);
-    const inactive = !order ||
-      (order.status !== 'paid' && order.reservation_status === 'released') ||
-      ((order.status === 'failed' || order.status === 'cancelled' ||
-        order.status === 'canceled') && order.reservation_status !== 'active');
+  const claims = db.prepare(CLAIM_SNAPSHOT_SQL).all(phone,phone);
+  for (const claim of claims) {
+    const inactive = claim.matched_order_id == null ||
+      (claim.status !== 'paid' && claim.reservation_status === 'released') ||
+      ((claim.status === 'failed' || claim.status === 'cancelled' ||
+        claim.status === 'canceled') && claim.reservation_status !== 'active');
     if (inactive) {
-      // Self-heal claims from earlier deployments where a reservation was
-      // released by an admin/cleanup route without deleting the promo hold.
+      // Preserve the guarded deletion and legacy-first short-circuit:
+      // never remove an active or paid claim, or inspect a later claim after
+      // an unsettled one has blocked the discount.
+      const table = CLAIM_TABLES[claim.claim_kind];
       db.prepare('DELETE FROM ' + table + ' WHERE phone=? AND order_id=?')
         .run(phone, claim.order_id);
       continue;

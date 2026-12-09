@@ -362,8 +362,8 @@ function registerCustomerRoutes(router) {
       return sendJson(res, 200, { valid: false, error: 'Нельзя использовать свой же код' });
     }
     if (phone) {
-      const existing = db.prepare('SELECT id FROM customers WHERE phone = ?').get(phone);
-      if (existing && existing.id !== undefined && db.prepare('SELECT orders_count FROM customers WHERE id = ?').get(existing.id).orders_count > 0) {
+      const existing = db.prepare('SELECT orders_count FROM customers WHERE phone = ?').get(phone);
+      if (existing && existing.orders_count > 0) {
         return sendJson(res, 200, { valid: false, error: 'Код друга действует только на первый заказ' });
       }
     }
