@@ -35,8 +35,9 @@ async function qrInitSection() {
     if (!QR_POINTS.length || !QR_PRODUCTS.length) {
       const [pointsRes, productsRes] = await Promise.all([
         fetch('/api/points'),
-        fetch('/api/products'),
+        fetch('/api/products/directory'),
       ]);
+      if(!pointsRes.ok||!productsRes.ok)throw new Error('Не удалось загрузить справочники QR');
       const pointsData = await pointsRes.json();
       const productsData = await productsRes.json();
       QR_POINTS = (pointsData.points || []).map(p => ({ id: p.id, name: p.name, icon: p.icon, city_id: p.city_id }));

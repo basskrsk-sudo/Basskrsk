@@ -7,7 +7,7 @@ const path=require('node:path');
 process.env.DATA_DIR=fs.mkdtempSync(path.join(os.tmpdir(),'hm-catalog-perf-'));
 process.env.TOKEN_SECRET='catalog-perf-test-secret';
 const db=require('./db');
-const {buildCatalog}=require('./product-catalog');
+const {buildCatalog,buildProductDirectory}=require('./product-catalog');
 const {registerProductRoutes}=require('./routes-products');
 const {Router}=require('./http-utils');
 const {signToken}=require('./auth');
@@ -106,4 +106,56 @@ test('product popularity is cached for one minute while new stock remains live',
   cache.invalidate();
   assert.equal(cache.get().get(productId),5);
   assert.equal(queries,3);
+});
+
+
+test('lightweight directory matches public active identities, prices and variant order using one SQL read',()=>{
+  let reads=0;
+  const connection={prepare(sql){
+    reads++;
+    assert.doesNotMatch(sql,/\bstock\b|\borders\b|\border_items\b|reviews|cost_price/i);
+    return db.prepare(sql);
+  }};
+  const project=products=>products.map(p=>({id:p.id,slug:p.slug,name:p.name,icon:p.icon,
+    variants:p.variants.map(v=>({id:v.id,weight:v.weight,price:v.price}))}));
+  const full=query(false);
+  const compact=buildProductDirectory(connection);
+  assert.equal(reads,1);
+  assert.deepEqual(compact,project(full));
+  assert.ok(JSON.stringify(compact).length<JSON.stringify(full).length);
+  assert.equal(compact.some(p=>p.id===hiddenId),false);
+  assert.deepEqual(compact.find(p=>p.id===productId).variants.map(v=>v.id),[variantId]);
+  const second=Number(db.prepare(
+    'INSERT INTO product_variants(product_id,weight,price,cost_price,active,sort_order) VALUES(?,?,?,?,1,0)'
+  ).run(productId,'20 г',120,40).lastInsertRowid);
+  try{
+    assert.deepEqual(buildProductDirectory().find(p=>p.id===productId).variants.map(v=>v.id),[second,variantId]);
+    db.prepare('UPDATE product_variants SET price=? WHERE id=?').run(130,second);
+    assert.equal(buildProductDirectory().find(p=>p.id===productId).variants[0].price,130);
+    db.prepare('UPDATE products SET archived_at=CURRENT_TIMESTAMP WHERE id=?').run(productId);
+    assert.equal(buildProductDirectory().some(p=>p.id===productId),false);
+  }finally{
+    db.prepare('UPDATE products SET archived_at=NULL WHERE id=?').run(productId);
+    db.prepare('DELETE FROM product_variants WHERE id=?').run(second);
+  }
+});
+test('directory route never exposes costs or inactive variants, even with an admin token',()=>{
+  const matched=router.match('GET','/api/products/directory');
+  assert.ok(matched);
+  const res={status:0,body:null,writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+  const token=signToken({role:'admin',id:98765,adminRole:'super'});
+  matched.handler({headers:{authorization:'Bearer '+token}},res,{query:{all:'1'}});
+  assert.equal(res.status,200);
+  assert.deepEqual(res.body.products,buildProductDirectory());
+  const p=res.body.products.find(p=>p.id===productId);
+  assert.deepEqual(Object.keys(p).sort(),['icon','id','name','slug','variants']);
+  assert.deepEqual(Object.keys(p.variants[0]).sort(),['id','price','weight']);
+  assert.equal(res.body.products.some(p=>p.id===hiddenId),false);
+});
+test('QR generators and manager restock use the lightweight directory but storefront keeps live inventory',()=>{
+  const read=file=>fs.readFileSync(path.join(__dirname,'..','public',file),'utf8');
+  assert.match(read('admin-qr.js'),/fetch\('\/api\/products\/directory'\)/);
+  assert.equal((read('taiga-manager.html').match(/fetch\('\/api\/products\/directory'\)/g)||[]).length,2);
+  assert.match(read('taiga-manager.html'),/authFetch\('\/api\/warehouse\/stock\?city=/);
+  assert.match(read('index.html'),/\/api\/products/);
 });
