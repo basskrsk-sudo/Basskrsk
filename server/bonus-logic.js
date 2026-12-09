@@ -66,27 +66,28 @@ function computePointProfitSoFar(pointId, partnerRate, managerRate) {
 // начислить бонус за точку, к которой относится этот заказ.
 async function checkAndPayManagerBonus(pointId) {
   if (!pointId) return;
-  const mgrPoint = db.prepare('SELECT * FROM manager_points WHERE point_id = ? ORDER BY id LIMIT 1').get(pointId);
-  if (!mgrPoint) return;
-  const revenueSoFar = computePointRevenueSoFar(pointId);
-  const managerIsDue = !mgrPoint.bonus_paid && revenueSoFar >= MANAGER_REVENUE_THRESHOLD;
-  const locked = require('./referral-program').storedReferral(pointId);
-  const partner = db.prepare(
-    "SELECT * FROM partners WHERE point_id=? AND active=1 " +
-    "ORDER BY CASE WHEN referred_by_partner_id IS NOT NULL OR referred_by_owner_id IS NOT NULL " +
-    "THEN 0 ELSE 1 END,id LIMIT 1"
+  const mgrPoint = db.prepare(
+    'SELECT id,manager_id,point_name,bonus_paid,bonus_manager_amount,referred_groomer_id,referred_owner_id '+
+    'FROM manager_points WHERE point_id = ? ORDER BY id LIMIT 1'
   ).get(pointId);
-  const groomerReferrer = locked
-    ? locked.role === 'partner'
-      ? db.prepare('SELECT * FROM partners WHERE id=?').get(locked.recipient_id) : null
-    : partner && partner.referred_by_partner_id
-      ? db.prepare('SELECT * FROM partners WHERE id=?').get(partner.referred_by_partner_id) : null;
-  const ownerReferrer = locked
-    ? locked.role === 'owner'
-      ? db.prepare('SELECT * FROM salon_owners WHERE id=?').get(locked.recipient_id) : null
-    : partner && partner.referred_by_owner_id
-      ? db.prepare('SELECT * FROM salon_owners WHERE id=?').get(partner.referred_by_owner_id) : null;
+  if (!mgrPoint) return;
   const alreadyAccruedReferral = !!(mgrPoint.referred_groomer_id || mgrPoint.referred_owner_id);
+  let groomerReferrer=null,ownerReferrer=null;
+  // A recorded accrual is enough to preserve the split. Otherwise an
+  // explicit lock (including role=none) supersedes legacy groomer links.
+  if(!alreadyAccruedReferral){
+    const locked = require('./referral-program').storedReferral(pointId);
+    const partner = locked ? null : db.prepare(
+      "SELECT referred_by_partner_id,referred_by_owner_id FROM partners WHERE point_id=? AND active=1 " +
+      "ORDER BY CASE WHEN referred_by_partner_id IS NOT NULL OR referred_by_owner_id IS NOT NULL " +
+      "THEN 0 ELSE 1 END,id LIMIT 1"
+    ).get(pointId);
+    const groomerId=locked?(locked.role==='partner'?locked.recipient_id:null):partner?.referred_by_partner_id;
+    const ownerId=locked?(locked.role==='owner'?locked.recipient_id:null):partner?.referred_by_owner_id;
+    if(groomerId)groomerReferrer=db.prepare('SELECT id,full_name FROM partners WHERE id=?').get(groomerId)||null;
+    if(ownerId)ownerReferrer=db.prepare('SELECT id,full_name FROM salon_owners WHERE id=?').get(ownerId)||null;
+  }
+  const hasReferrer = !!(groomerReferrer || ownerReferrer || alreadyAccruedReferral);
   // Reserve the second half of the launch budget as soon as the inviter is
   // recorded. The owner referral can accrue after the manager's threshold.
   const hasReferrer = !!(groomerReferrer || ownerReferrer || alreadyAccruedReferral);
@@ -100,16 +101,29 @@ async function checkAndPayManagerBonus(pointId) {
       "AND NOT EXISTS (SELECT 1 FROM manager_launch_bonus_payouts bp WHERE bp.manager_point_id=manager_points.id)"
     ).run(managerBonusAmount,mgrPoint.id,LAUNCH_BONUS,managerBonusAmount);
   }
-  // A historical full launch payment cannot be silently clawed back or
-  // doubled. Refuse a new referral if this point's budget is already spent.
-  const referralBudgetUsed=!!db.prepare(`SELECT 1 FROM manager_launch_bonus_payouts bp
-    JOIN manager_points old ON old.id=bp.manager_point_id WHERE old.point_id=? AND bp.amount>?
-    UNION ALL SELECT 1 FROM referral_bonus_payouts bp JOIN manager_points old ON old.id=bp.manager_point_id
-    WHERE old.point_id=? LIMIT 1`).get(pointId,REFERRAL_SPLIT,pointId);
-  const otherAccrual=!!db.prepare(`SELECT 1 FROM manager_points
-    WHERE point_id=? AND id<>? AND (referred_groomer_id IS NOT NULL OR referred_owner_id IS NOT NULL) LIMIT 1`).get(pointId,mgrPoint.id);
-  const referralIsDue = !!(groomerReferrer||ownerReferrer) && !alreadyAccruedReferral &&
-    !referralBudgetUsed && !otherAccrual && revenueSoFar >= REFERRAL_REVENUE_THRESHOLD;
+  const managerPending=!mgrPoint.bonus_paid;
+  const referralPossible=!!(groomerReferrer||ownerReferrer)&&!alreadyAccruedReferral;
+  // Once all possible accruals are settled, do not aggregate a growing
+  // lifetime sales history on every payment. Keep the unpaid split
+  // correction above, even when revenue is below either threshold.
+  if(!managerPending&&!referralPossible)return;
+
+  function referralBudgetAvailable(){
+    const referralBudgetUsed=!!db.prepare(`SELECT 1 FROM manager_launch_bonus_payouts bp
+      JOIN manager_points old ON old.id=bp.manager_point_id WHERE old.point_id=? AND bp.amount>?
+      UNION ALL SELECT 1 FROM referral_bonus_payouts bp JOIN manager_points old ON old.id=bp.manager_point_id
+      WHERE old.point_id=? LIMIT 1`).get(pointId,REFERRAL_SPLIT,pointId);
+    if(referralBudgetUsed)return false;
+    return !db.prepare(`SELECT 1 FROM manager_points
+      WHERE point_id=? AND id<>? AND (referred_groomer_id IS NOT NULL OR referred_owner_id IS NOT NULL) LIMIT 1`).get(pointId,mgrPoint.id);
+  }
+  // With only a referral left, a spent budget can also rule out a
+  // revenue scan. For pending managers defer these checks until needed.
+  if(!managerPending&&!referralBudgetAvailable())return;
+  const revenueSoFar = computePointRevenueSoFar(pointId);
+  const managerIsDue = managerPending && revenueSoFar >= MANAGER_REVENUE_THRESHOLD;
+  const referralIsDue = referralPossible && revenueSoFar >= REFERRAL_REVENUE_THRESHOLD &&
+    (!managerPending||referralBudgetAvailable());
   if (!managerIsDue && !referralIsDue) return;
 
   let managerAccrued = false;
@@ -138,7 +152,7 @@ async function checkAndPayManagerBonus(pointId) {
   }
   if (!managerAccrued && !referralAccrued) return;
 
-  const manager = db.prepare('SELECT * FROM managers WHERE id=?').get(mgrPoint.manager_id);
+  const manager = managerAccrued ? db.prepare('SELECT full_name FROM managers WHERE id=?').get(mgrPoint.manager_id) : null;
   const lines = ['🎉 <b>Начисления за точку «' + mgrPoint.point_name + '»</b>', ''];
   if (managerAccrued) {
     lines.push('✅ Накопленная оплаченная выручка: ' + Math.round(revenueSoFar) +
