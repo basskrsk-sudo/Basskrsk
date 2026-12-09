@@ -1,0 +1,285 @@
+name: Reserve MAX private session
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Private test session operation (no group publication)
+        type: choice
+        required: true
+        default: deploy
+        options:
+          - deploy
+          - status
+          - preview
+          - cleanup
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/reserve-club-session.yml'
+  pull_request:
+    paths:
+      - '.github/workflows/reserve-club-session.yml'
+      - 'scripts/reserve-club-session*.cjs'
+      - 'scripts/reserve-club-max-ingress*.cjs'
+      - 'server/reserve-club-binding*.js'
+permissions: {}
+concurrency:
+  group: reserve-club-private-session
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate isolated session
+        run: |
+          node --test scripts/reserve-club-session.test.cjs scripts/reserve-club-max-ingress.test.cjs scripts/reserve-club-moderation.test.cjs server/reserve-club-binding.test.js
+          python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-club-session.yml").read_text(); compile(textwrap.dedent(s.split("          # session-deploy-v1\n",1)[1].split("          # session-deploy-end",1)[0]),"session-deploy.py","exec"); print("Private deployment syntax OK")'
+  deploy:
+    needs: validate
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Assemble isolated session function
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/club-session/scripts" "$RUNNER_TEMP/club-session/server"
+          cp scripts/{reserve-club-session,reserve-club-max-ingress,reserve-club-moderation,reserve-ydb-store}.cjs "$RUNNER_TEMP/club-session/scripts/"
+          cp server/reserve-club-binding.js "$RUNNER_TEMP/club-session/server/"
+          cd "$RUNNER_TEMP/club-session"
+          printf '%s\n' 'module.exports = require("./scripts/reserve-club-session.cjs");' > index.js
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/reserve-club-session.zip" index.js scripts/*.cjs server/*.js package.json package-lock.json
+      - name: Verify and operate private synthetic session
+        env:
+          RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
+          RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
+          SESSION_ACTION: ${{ inputs.action || 'deploy' }}
+        run: |
+          python3 - <<'PY'
+          # session-deploy-v1
+          import os,re,json,base64,time,urllib.request,urllib.error,urllib.parse
+          from pathlib import Path
+
+          folder="b1ga2ubagm7oghmjb5i1"
+          account="aje0incu0mskuknm4jf0"
+          name="hvostmarket-reserve-club-session"
+          audience="https://github.com/basskrsk-sudo"
+          if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-club-session.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch"):
+              raise SystemExit("Unexpected club session caller")
+          def valid_id(value):
+              return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def request(url,token=None,data=None,form=False,label="API"):
+              headers={"Accept":"application/json"}
+              if token:
+                  headers["Authorization"]="Bearer "+token
+              body=None
+              if data is not None:
+                  headers["Content-Type"]="application/x-www-form-urlencoded" if form else "application/json"
+                  body=(urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
+              try:
+                  with opener.open(urllib.request.Request(url,data=body,headers=headers),timeout=45) as r:
+                      raw=r.read(8_000_001)
+                  if len(raw)>8_000_000:
+                      raise ValueError("Oversized response")
+                  result=json.loads(raw)
+                  if not isinstance(result,dict):
+                      raise ValueError("Unexpected response")
+                  return result
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"{label}: HTTP {e.code}") from None
+              except Exception as e:
+                  raise SystemExit(f"{label}: {type(e).__name__}") from None
+
+          url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          url+=("&" if "?" in url else "?")+urllib.parse.urlencode({"audience":audience})
+          jwt=request(url,os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],label="GitHub OIDC")["value"]
+          print("::add-mask::"+jwt,flush=True)
+          part=jwt.split(".")[1]
+          claims=json.loads(base64.urlsafe_b64decode(part+"="*(-len(part)%4)))
+          expected={"iss":"https://token.actions.githubusercontent.com","sub":"repo:basskrsk-sudo@331745451/Basskrsk@1378691703:ref:refs/heads/main","aud":audience,"ref":"refs/heads/main","repository":"basskrsk-sudo/Basskrsk","repository_id":"1378691703","repository_owner_id":"331745451"}
+          if any(claims.get(k)!=v for k,v in expected.items()):
+              raise SystemExit("Unexpected OIDC identity")
+          iam=request("https://auth.yandex.cloud/oauth/token",data={"grant_type":"urn:ietf:params:oauth:grant-type:token-exchange","requested_token_type":"urn:ietf:params:oauth:token-type:access_token","audience":account,"subject_token":jwt,"subject_token_type":"urn:ietf:params:oauth:token-type:id_token"},form=True,label="Yandex OIDC exchange")["access_token"]
+          print("::add-mask::"+iam,flush=True)
+          print("Verified OIDC identity and cloud authentication")
+          api="https://serverless-functions.api.cloud.yandex.net/functions/v1"
+          rm="https://resource-manager.api.cloud.yandex.net/resource-manager/v1"
+          def yc(path,data=None,label="Cloud Functions"):
+              return request(api+path,iam,data,label=label)
+          def wait(op):
+              deadline=time.monotonic()+120
+              while not op.get("done"):
+                  if time.monotonic()>deadline or not re.fullmatch(r"[a-z0-9-]+",op.get("id","")):
+                      raise SystemExit("Cloud operation not confirmed")
+                  time.sleep(3)
+                  op=request("https://operation.api.cloud.yandex.net/operations/"+op["id"],iam,label="Cloud operation")
+              if op.get("error"):
+                  raise SystemExit("Cloud operation failed; inspect console")
+              return op.get("response",{})
+          def private(fid=None):
+              fi=request(rm+"/folders/"+folder,iam,label="Folder identity")
+              cloud=fi.get("cloudId")
+              if fi.get("id")!=folder or not valid_id(cloud):
+                  raise SystemExit("Unexpected folder identity")
+              ci=request(rm+"/clouds/"+cloud,iam,label="Cloud identity")
+              org=ci.get("organizationId")
+              if ci.get("id")!=cloud or not valid_id(org):
+                  raise SystemExit("Unexpected cloud identity")
+              scopes=[(rm+"/folders/"+folder,"Folder"),(rm+"/clouds/"+cloud,"Cloud"),("https://organization-manager.api.cloud.yandex.net/organization-manager/v1/organizations/"+org,"Organization")]
+              if fid:
+                  scopes.insert(0,(api+"/functions/"+fid,"Function"))
+              for path,label in scopes:
+                  bindings=request(path+":listAccessBindings?pageSize=100",iam,label=label+" access")
+                  if bindings.get("nextPageToken") or not isinstance(bindings.get("accessBindings",[]),list):
+                      raise SystemExit("Incomplete access inspection")
+                  for binding in bindings.get("accessBindings",[]):
+                      subject=binding.get("subject",{})
+                      if not subject.get("id") or not subject.get("type") or subject["id"] in ("allUsers","allAuthenticatedUsers") or (label=="Function" and subject["type"]=="system"):
+                          raise SystemExit("Unexpected or broad inspection access")
+              print("Private access checks passed")
+          def by_name(functions,n):
+              matches=[f for f in functions if f.get("name")==n]
+              if len(matches)>1:
+                  raise SystemExit("Duplicate cloud function name")
+              return matches[0] if matches else None
+          import secrets
+          action=os.environ.get("SESSION_ACTION","deploy")
+          if action not in ("deploy","status","preview","cleanup") or (action!="deploy" and os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch"):
+              raise SystemExit("Unexpected private operation")
+          private()
+          result=yc("/functions?"+urllib.parse.urlencode({"folderId":folder,"pageSize":"100"}))
+          if result.get("nextPageToken") or not isinstance(result.get("functions",[]),list):
+              raise SystemExit("Incomplete function listing")
+          purpose="reserve-club-session"
+          f=by_name(result["functions"],name)
+          if f:
+              if f.get("folderId")!=folder or not valid_id(f.get("id")) or f.get("labels",{}).get("purpose")!=purpose:
+                  raise SystemExit("Unexpected session function identity")
+              private(f["id"])
+              versions=yc("/versions?"+urllib.parse.urlencode({"functionId":f["id"],"pageSize":"100"}))
+              if versions.get("nextPageToken") or not isinstance(versions.get("versions",[]),list):
+                  raise SystemExit("Incomplete session version listing")
+              for v in versions["versions"]:
+                  ve=v.get("environment",{})
+                  if not str(v.get("description","")).startswith("Synthetic MAX club session ") or ve.get("RESERVE_CLUB_SESSION_ONLY")!="1" or ve.get("EMERGENCY_ENABLED")!="0" or ve.get("EMERGENCY_EXPECT_TEST")!="1" or v.get("serviceAccountId")!="aje72hustortsrgjrk88" or v.get("secrets"):
+                      raise SystemExit("Unexpected existing session version")
+          def invoke(fid,action):
+              private(fid)
+              envelope=request("https://functions.yandexcloud.net/"+fid+"?tag=club-session&integration=raw",iam,{"action":"reserve-club-session-"+action},label="Private "+action+" invocation")
+              body=json.loads(envelope["body"])
+              if envelope.get("statusCode")!=200 or body.get("ok") is not True or body.get("test") is not True:
+                  stage=body.get("stage")
+                  print("Session invocation failed; stage="+(stage if stage in ("configuration","expired","session","session_active","preview_claimed","preview_not_ready") else "unknown"))
+                  raise SystemExit("Private session action not confirmed")
+              return body
+          if action!="deploy":
+              if not f:
+                  raise SystemExit("Private session not deployed")
+              current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":f["id"],"tag":"club-session"}),label="Read private session version")
+              if current.get("functionId")!=f["id"] or current.get("status")!="ACTIVE":
+                  raise SystemExit("Private session version not active")
+              report=invoke(f["id"],"start" if action=="preview" else action)
+              if action=="status":
+                  state=report.get("state")
+                  version=report.get("version")
+                  if state not in ("not_created","pending","approved","rejected") or (version is not None and (type(version) is not int or not 0<=version<=16)):
+                      raise SystemExit("Invalid session state")
+                  print("Private session status: "+json.dumps({"state":state,"version":version}))
+              elif action=="preview":
+                  if report.get("preview") is not True:
+                      raise SystemExit("Private preview not confirmed")
+                  print("One synthetic preview delivered only to the moderator. No group publication.")
+              else:
+                  print("Synthetic session rows cleaned")
+              raise SystemExit(0)
+          # Never replace an active session, or discard a previous test's
+          # cleanup reference. Reuse an active version for readiness only.
+          if f and versions["versions"]:
+              current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":f["id"],"tag":"club-session"}),label="Read existing private session")
+              if current.get("functionId")!=f["id"] or current.get("status")!="ACTIVE":
+                  raise SystemExit("Unexpected current private version")
+              old=current.get("environment",{})
+              expires=int(old.get("RESERVE_CLUB_EXPIRES","0"))
+              if expires>int(time.time()*1000):
+                  report=invoke(f["id"],"readiness")
+                  if report.get("privateDialog") is not True or report.get("ydb") is not True:
+                      raise SystemExit("Existing readiness check failed")
+                  print("Existing private session readiness passed. No version replaced.")
+                  raise SystemExit(0)
+              if expires+60000>int(time.time()*1000):
+                  raise SystemExit("Prior session grace period has not ended")
+              invoke(f["id"],"cleanup")
+              print("Previous expired synthetic session cleaned")
+          token=os.environ.get("RESERVE_MAX_BOT_TOKEN","")
+          binding=os.environ.get("RESERVE_CLUB_BINDING","")
+          if not re.fullmatch(r"[!-~]{1,512}",token) or re.fullmatch(r"\*+",token) or not binding or len(binding.encode())>1024:
+              raise SystemExit("Existing MAX token and binding required")
+          try:
+              b=json.loads(binding)
+              if set(b)!={"reviewer","groups"} or set(b["reviewer"])!={"chatId","userId","botId"} or set(b["groups"])!={"telegram","max"}:
+                  raise ValueError()
+              if any(type(x) is not str or not re.fullmatch(r"-?[1-9]\d{0,15}",x) or abs(int(x))>9007199254740991 for x in [*b["reviewer"].values(),*b["groups"].values()]):
+                  raise ValueError()
+              if not all(x.startswith("-") for x in b["groups"].values()) or not all(int(b["reviewer"][k])>0 for k in ("userId","botId")) or b["reviewer"]["userId"]==b["reviewer"]["botId"] or b["reviewer"]["chatId"]==b["groups"]["max"]:
+                  raise ValueError()
+          except Exception:
+              raise SystemExit("Invalid private binding") from None
+          db=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
+          if db.get("id")!="etn61avdo771bma82st2" or db.get("folderId")!=folder or db.get("name")!="hvostmarket-reserve-events" or db.get("status")!="RUNNING" or "serverlessDatabase" not in db:
+              raise SystemExit("Expected reserve database not found")
+          endpoint=urllib.parse.urlparse(db.get("endpoint",""))
+          database=urllib.parse.parse_qs(endpoint.query).get("database",[])
+          if endpoint.scheme!="grpcs" or endpoint.netloc!="ydb.serverless.yandexcloud.net:2135" or len(database)!=1 or not re.fullmatch(r"/ru-central1/[a-z0-9]{20}/etn61avdo771bma82st2",database[0]):
+              raise SystemExit("Unexpected reserve database endpoint")
+          secret=secrets.token_urlsafe(48)
+          print("::add-mask::"+token,flush=True)
+          print("::add-mask::"+secret,flush=True)
+          print("::add-mask::"+binding,flush=True)
+          env={"RESERVE_CLUB_SESSION_ONLY":"1","EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_CLUB_SESSION":secrets.token_hex(16),"RESERVE_CLUB_EXPIRES":str(int(time.time()*1000)+60*60*1000),"RESERVE_CLUB_WEBHOOK_SECRET":secret,"RESERVE_CLUB_MAX_TOKEN":token,"RESERVE_CLUB_BINDING":binding,"RESERVE_YDB_ENDPOINT":"grpcs://"+endpoint.netloc,"RESERVE_YDB_DATABASE":database[0]}
+          bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-club-session.zip"
+          if not bundle.is_file() or bundle.stat().st_size>500000:
+              raise SystemExit("Unexpected session bundle")
+          if not f:
+              f=wait(yc("/functions",{"folderId":folder,"name":name,"description":"Private synthetic MAX moderation session","labels":{"project":"hvostmarket","purpose":purpose}},label="Create isolated private function"))
+          if f.get("folderId")!=folder or f.get("name")!=name or f.get("labels",{}).get("purpose")!=purpose or not valid_id(f.get("id")):
+              raise SystemExit("Unexpected private function identity")
+          fid=f["id"]
+          private(fid)
+          v=wait(yc("/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Synthetic MAX club session "+os.environ["GITHUB_SHA"][:12],"resources":{"memory":"268435456"},"executionTimeout":"45s","serviceAccountId":"aje72hustortsrgjrk88","content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":["club-session"]},label="Create private synthetic version"))
+          if v.get("functionId")!=fid or not valid_id(v.get("id")):
+              raise SystemExit("Session version not confirmed")
+          current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":fid,"tag":"club-session"}),label="Verify private version")
+          if current.get("id")!=v["id"] or current.get("functionId")!=fid or current.get("status")!="ACTIVE" or current.get("environment")!=env or current.get("serviceAccountId")!="aje72hustortsrgjrk88" or current.get("secrets") or current.get("entrypoint")!="index.handler":
+              raise SystemExit("Session version configuration mismatch")
+          report=invoke(fid,"readiness")
+          if report.get("privateDialog") is not True or report.get("ydb") is not True:
+              raise SystemExit("Private readiness not confirmed")
+          print("Private MAX session readiness: YDB and verified human dialog passed")
+          print("No preview sent, no subscription, gateway, DNS, access or payment settings changed.")
+          # session-deploy-end
+          PY

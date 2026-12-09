@@ -130,7 +130,7 @@ function createPrivateTransport({token,reviewer,transport=fetch}){
  }
  async function verify(){
    const [bot,chat]=await Promise.all([request('/me'),request('/chats/'+encodeURIComponent(bound.chatId))]);
-   return bot?.is_bot===true&&id(bot.user_id,true)===bound.botId&&chat?.type==='dialog'&&chat.status==='active'&&id(chat.chat_id)===bound.chatId;
+   return bot?.is_bot===true&&id(bot.user_id,true)===bound.botId&&chat?.type==='dialog'&&chat.status==='active'&&id(chat.chat_id)===bound.chatId&&id(chat.dialog_with_user?.user_id,true)===bound.userId&&chat.dialog_with_user?.is_bot===false;
  }
  return {
    verify,

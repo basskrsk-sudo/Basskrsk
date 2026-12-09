@@ -90,7 +90,7 @@ test('private MAX transport verifies recipient and sends only to configured mode
    calls.push({url,options});
    let value;
    if(url.endsWith('/me'))value={user_id:703,is_bot:true};
-   else if(url.endsWith('/chats/-701'))value={type:'dialog',status:'active',chat_id:-701};
+   else if(url.endsWith('/chats/-701'))value={type:'dialog',status:'active',chat_id:-701,dialog_with_user:{user_id:702,is_bot:false}};
    else if(url.endsWith('/messages?chat_id=-701'))value={message:{body:{mid:'test-mid'},recipient}};
    else if(url.endsWith('/answers?callback_id=test'))value={success:true};
    else throw Error('unexpected path');
@@ -104,4 +104,14 @@ test('private MAX transport verifies recipient and sends only to configured mode
  assert.ok(calls.every(c=>!c.url.includes('synthetic-token')));
  const bad=createPrivateTransport({token:'synthetic-token',reviewer,transport:async(url)=>({ok:true,json:async()=>url.endsWith('/me')?{user_id:703,is_bot:true}:{type:'chat',status:'active',chat_id:-701}})});
  assert.equal(await bad.deliver(preview(f.draft)),false);
+});
+
+test('private transport refuses a changed human identity even with the same chat ID',async()=>{
+ const f=await fixture();let sends=0;
+ const t=createPrivateTransport({token:'synthetic-token',reviewer,transport:async(url,options)=>{
+   if(options.method==='POST')sends++;
+   return {ok:true,json:async()=>url.endsWith('/me')?{user_id:703,is_bot:true}:{type:'dialog',status:'active',chat_id:-701,dialog_with_user:{user_id:999,is_bot:false}}};
+ }});
+ assert.equal(await t.deliver(preview(f.draft)),false);
+ assert.equal(sends,0);
 });
