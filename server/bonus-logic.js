@@ -35,23 +35,23 @@ function computePointProfitSoFar(pointId, partnerRate, managerRate) {
   const revenue = orders.reduce((s, o) => s + o.total, 0);
   const paymentFee = orders.reduce((s, o) => s + o.total * (FEE_RATE[o.payment_method] ?? FEE_RATE.card), 0);
 
-  const orderIds = orders.map((o) => o.id);
-  const placeholders = orderIds.map(() => '?').join(',');
-  const items = db.prepare(`
-    SELECT oi.variant_id, oi.name, oi.weight, oi.qty FROM order_items oi
-    WHERE oi.order_id IN (${placeholders}) AND oi.is_custom = 0
-  `).all(...orderIds);
-  let cogs = 0;
-  for (const item of items) {
-    const variant = item.variant_id
-      ? db.prepare('SELECT cost_price FROM product_variants WHERE id = ?').get(item.variant_id)
-      : db.prepare(`
-      SELECT v.cost_price FROM product_variants v
-      JOIN products p ON p.id = v.product_id
-      WHERE p.name = ? AND v.weight = ?
-    `).get(item.name, item.weight);
-    if (variant && variant.cost_price) cogs += variant.cost_price * item.qty;
-  }
+  // Match the old cost rules exactly: no estimate for a missing cost,
+  // no custom items, and name/weight lookup only without a variant ID.
+  // Aggregate in SQLite instead of expanding an unbounded IN list and
+  // doing a separate catalogue lookup for every historic order item.
+  const cogs = db.prepare(`
+    SELECT COALESCE(SUM(oi.qty * CASE
+      WHEN oi.variant_id THEN v.cost_price
+      ELSE (SELECT pv.cost_price FROM product_variants pv
+        JOIN products p ON p.id=pv.product_id
+        WHERE p.name=oi.name AND pv.weight=oi.weight LIMIT 1)
+      END),0) AS cogs
+    FROM orders o
+    JOIN order_items oi ON oi.order_id=o.id
+    LEFT JOIN product_variants v ON v.id=oi.variant_id
+    WHERE o.point_id=? AND o.status='paid'
+      AND COALESCE(o.refund_status,'') <> 'refunded' AND oi.is_custom=0
+  `).get(pointId).cogs;
 
   // Комиссия партнёра — по фактической ставке КАЖДОГО заказа,
   // зафиксированной при оплате (включая тариф грумера для самозаказа),

@@ -20,15 +20,28 @@ const empty = () => ({
   commission_refund_review_orders:0,
 });
 
-function loadCommissionRateMaps(database){
-  const partnerRates=new Map(database.prepare(
-    'SELECT id,commission_rate FROM partners'
-  ).all().map(r=>[Number(r.id),number(r.commission_rate)]));
+function loadCommissionRateMaps(database,selectedOrders=null){
+  // The full-network accumulator intentionally shares its snapshot across
+  // pages. Small, standalone drilldowns need only the selected point(s)
+  // and partners whose old orders lack a frozen commission rate.
+  const scoped=Array.isArray(selectedOrders);
+  const partnerIds=scoped?[...new Set(selectedOrders
+    .filter(o=>o.partner_id!=null&&o.commission_rate==null)
+    .map(o=>Number(o.partner_id)).filter(Number.isSafeInteger))]:[];
+  const pointIds=scoped?[...new Set(selectedOrders.map(o=>o.point_id).filter(Boolean))]:[];
+  const partners=!scoped||partnerIds.length?database.prepare(
+    'SELECT id,commission_rate FROM partners'+
+    (scoped?' WHERE id IN ('+partnerIds.map(()=>'?').join(',')+')':'')
+  ).all(...partnerIds):[];
+  const partnerRates=new Map(partners.map(r=>[Number(r.id),number(r.commission_rate)]));
   const ownerRates=new Map();
   // Newest active owner is the expected recipient of pending commission.
-  for(const row of database.prepare(
-    'SELECT point_id,commission_rate FROM salon_owners WHERE active=1 AND point_id IS NOT NULL ORDER BY id DESC'
-  ).all()){
+  const owners=!scoped||pointIds.length?database.prepare(
+    'SELECT point_id,commission_rate FROM salon_owners WHERE active=1 AND point_id IS NOT NULL'+
+    (scoped?' AND point_id IN ('+pointIds.map(()=>'?').join(',')+')':'')+
+    ' ORDER BY id DESC'
+  ).all(...pointIds):[];
+  for(const row of owners){
     if(!ownerRates.has(row.point_id))ownerRates.set(row.point_id,number(row.commission_rate));
   }
   return {partnerRates,ownerRates};
@@ -60,7 +73,8 @@ function loadPointPayoutProfit(database,orders,assumptions,period=null,options={
   };
   const partnerPaid=fetchPaid('partner_payout_items');
   const ownerPaid=fetchPaid('owner_payout_items');
-  const {partnerRates,ownerRates}=options.rateMaps||loadCommissionRateMaps(database);
+  const {partnerRates,ownerRates}=options.rateMaps||loadCommissionRateMaps(database,
+    (includeOrderDetails||boundedSummary)?orders:null);
   const costs=new Map(database.prepare(
     `SELECT o.id AS order_id,
        SUM(oi.qty * CASE
