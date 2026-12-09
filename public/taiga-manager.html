@@ -931,15 +931,20 @@ let myManagerId = null;
 let myManagerCityId = null;
 let currentManagerUser = null;
 
-async function loadMyPoints() {
-  const res = await authFetch('/api/managers/me');
-  const data = await res.json();
-  if (!res.ok || !data.manager) throw new Error('Не удалось загрузить данные менеджера');
+async function loadMyPoints(manager) {
+  // Session restoration already verified this complete snapshot on the server.
+  // Password/bot login responses without both arrays still fetch fresh data.
+  if (!manager || !Array.isArray(manager.points) || !Array.isArray(manager.current_points)) {
+    const res = await authFetch('/api/managers/me');
+    const data = await res.json();
+    if (!res.ok || !data.manager) throw new Error('Не удалось загрузить данные менеджера');
+    manager = data.manager;
+  }
   // The operative network is authoritative points, NOT manager_points history.
-  MY_LIVE_POINTS = (data.manager.current_points || []).map(p => ({
+  MY_LIVE_POINTS = (manager.current_points || []).map(p => ({
     pointId:p.point_id, name:p.point_name, addr:p.point_addr || '',
   }));
-  const pts = data.manager.points || [];
+  const pts = manager.points || [];
   MY_POINTS = pts.map(p => ({
     pointId: p.point_id || null,
     name: p.point_name,
@@ -960,45 +965,40 @@ async function loadMyPoints() {
 }
 
 // ── РЕГИСТРАЦИЯ ПАРТНЁРА И ВЛАДЕЛЬЦА САЛОНА ПРЯМО ИЗ КАБИНЕТА ──────────
-// Списки точек в обеих формах — только свои (через ?manager_id=), и только
-// те, где ещё нет партнёра/владельца соответственно (сервер сам исключает
-// уже занятые через LEFT JOIN). Обе формы отправляют данные напрямую в уже
-// существующие эндпоинты — /api/partners/register публичный, поэтому
-// используем обычный fetch, для /api/salon-owners нужен токен менеджера.
+// Один авторизованный запрос возвращает обе выборки по текущему менеджеру.
+// На точке может быть несколько грумеров; владелец салона только один.
+// Сохранение анкет по-прежнему использует прежние эндпоинты.
 async function loadPointsForRegistrationForms() {
   if (!myManagerId) return;
   const citySel = document.getElementById('newpt-city');
-  if (citySel && !citySel.dataset.loaded) {
+  if (citySel) {
     try {
-      const cityRes = await fetch('/api/cities');
-      const cityData = await cityRes.json();
-      const cities = cityData.cities || [];
-      citySel.innerHTML = '<option value="">— Выберите город —</option>' +
-        cities.map(c => '<option value="' + c.id + '">' + c.name + '</option>').join('');
-      // По умолчанию — свой город, но менеджер может выбрать и другой,
-      // если заводит точку не там, где сам базируется.
-      if (myManagerCityId) citySel.value = myManagerCityId;
-      citySel.dataset.loaded = '1';
+      const cities = await loadManagerCities();
+      if (citySel.dataset.loaded !== String(CITIES_CACHE_AT)) {
+        const previousCity = citySel.value;
+        citySel.innerHTML = '<option value="">— Выберите город —</option>' +
+          cities.map(c => '<option value="' + c.id + '">' + c.name + '</option>').join('');
+        const preferred = previousCity || myManagerCityId;
+        if (preferred && cities.some(c => String(c.id) === String(preferred))) citySel.value = preferred;
+        citySel.dataset.loaded = String(CITIES_CACHE_AT);
+      }
     } catch (e) {
       console.error('Не удалось загрузить список городов:', e);
     }
   }
   try {
-    const [partnerRes, ownerRes] = await Promise.all([
-      fetch('/api/points/available-for-registration?manager_id=' + myManagerId),
-      authFetch('/api/points/available-for-owner-registration?manager_id=' + myManagerId),
-    ]);
-    const partnerData = await partnerRes.json();
-    const ownerData = await ownerRes.json();
+    const optionsRes = await authFetch('/api/managers/me/registration-options');
+    if (!optionsRes.ok) throw new Error('Не удалось загрузить точки для регистрации');
+    const options = await optionsRes.json();
 
     const npSel = document.getElementById('np-point');
-    const points1 = partnerData.points || [];
+    const points1 = options.groomer_points || [];
     npSel.innerHTML = points1.length
       ? '<option value="">— Выберите точку —</option>' + points1.map(p => '<option value="' + p.id + '">' + p.icon + ' ' + p.name + '</option>').join('')
       : '<option value="">Нет свободных точек без партнёра</option>';
 
     const noSel = document.getElementById('no-point');
-    const points2 = ownerData.points || [];
+    const points2 = options.owner_points || [];
     noSel.innerHTML = points2.length
       ? '<option value="">— Выберите точку —</option>' + points2.map(p => '<option value="' + p.id + '">' + p.icon + ' ' + p.name + '</option>').join('')
       : '<option value="">Нет свободных точек без владельца</option>';
@@ -1204,17 +1204,31 @@ async function renderNewsList() {
 // подтягивать отдельным справочником (тот же паттерн, что и в кабинете
 // администратора — города могут добавляться, поэтому не хардкодим названия).
 let CITIES_CACHE = null;
+let CITIES_CACHE_AT = 0;
+let CITIES_IN_FLIGHT = null;
+const MANAGER_CITIES_TTL_MS = 10 * 60 * 1000;
+async function loadManagerCities() {
+  const now = Date.now();
+  if (CITIES_CACHE && now >= CITIES_CACHE_AT && now - CITIES_CACHE_AT < MANAGER_CITIES_TTL_MS) return CITIES_CACHE;
+  if (CITIES_IN_FLIGHT) return CITIES_IN_FLIGHT;
+  CITIES_IN_FLIGHT = (async () => {
+    const res = await fetch('/api/cities');
+    if (!res.ok) throw new Error('Список городов недоступен');
+    const data = await res.json();
+    if (!Array.isArray(data.cities)) throw new Error('Некорректный список городов');
+    CITIES_CACHE = data.cities;
+    CITIES_CACHE_AT = Date.now();
+    return CITIES_CACHE;
+  })().finally(() => { CITIES_IN_FLIGHT = null; });
+  return CITIES_IN_FLIGHT;
+}
 async function getCityName(cityId) {
   if (!cityId) return '';
-  if (!CITIES_CACHE) {
-    try {
-      const res = await fetch('/api/cities');
-      const data = await res.json();
-      CITIES_CACHE = data.cities || [];
-    } catch (e) { CITIES_CACHE = []; }
-  }
-  const city = CITIES_CACHE.find((c) => c.id === cityId);
-  return city ? city.name : cityId;
+  try {
+    const cities = await loadManagerCities();
+    const city = cities.find(c => String(c.id) === String(cityId));
+    return city ? city.name : cityId;
+  } catch (e) { return cityId; }
 }
 
 async function onMgrLoginSuccess(data) {
@@ -1224,7 +1238,7 @@ async function onMgrLoginSuccess(data) {
   myManagerId = found.id;
   myManagerCityId = found.city_id;
 
-  await loadMyPoints();
+  await loadMyPoints(found);
 
   document.getElementById('sb-name').textContent = found.full_name || found.mgr_code;
   document.getElementById('sb-avatar').textContent = (found.full_name || 'М').split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase();
@@ -1574,10 +1588,9 @@ async function qrInitSection() {
       const uniqueCityIds = [...new Set(QR_MY_POINTS.map(p => p.city_id).filter(Boolean))];
       if (uniqueCityIds.length > 1) {
         // Свои точки в нескольких городах — фильтр реально полезен, подгружаем названия.
-        const cityRes = await fetch('/api/cities');
-        const cityData = await cityRes.json();
+        const cities = await loadManagerCities();
         const cityNames = {};
-        (cityData.cities || []).forEach(c => { cityNames[c.id] = c.name; });
+        cities.forEach(c => { cityNames[c.id] = c.name; });
         citySel.innerHTML = '<option value="">Все города</option>' +
           uniqueCityIds.map(id => '<option value="' + id + '">' + (cityNames[id] || id) + '</option>').join('');
       } else {
