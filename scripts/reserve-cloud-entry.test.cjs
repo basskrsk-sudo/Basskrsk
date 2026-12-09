@@ -463,3 +463,43 @@ test('private MAX diagnostics work without Telegram or YDB and test only the con
    assert.equal(JSON.parse((await notificationCheck(input,transport)).body).reason,'test_session');
  }finally{for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
 });
+
+test('private period reconciliation is read-only, reports missing journal records and rejects incomplete responses',async()=>{
+ const previous=Object.fromEntries(names.map(k=>[k,process.env[k]]));
+ const input={action:'reserve-reconcile-list',from:'2025-01-01T00:00:00Z',to:'2025-01-02T00:00:00Z'};
+ const order='EM-'+'a'.repeat(32),id='synthetic-payment-123456';
+ const p={id,test:false,paid:true,status:'succeeded',recipient:{account_id:'1409606'},amount:{currency:'RUB',value:'90.00'},created_at:'2025-01-01T12:00:00Z',
+   metadata:{source:'hvostmarket_emergency_v2',emergency_order:order,point_id:'OWN-123',partner_id:'11',advisor_source:'selected',items:'[["10",2,4500]]',catalog_version:'a'.repeat(24)}};
+ let providerCalls=0,journalCalls=0;
+ const deps={provider:async(c,path,...rest)=>{
+   providerCalls++;assert.equal(c.shop,'1409606');assert.equal(rest.length,0);assert.ok(path.startsWith('/payments?'));
+   return {type:'list',items:[p,{...p,id:'test-payment-123456',test:true},{...p,metadata:{source:'main'}}]};
+ },lookupJournal:async keys=>{
+   journalCalls++;assert.deepEqual(keys,['paid:'+id,'attempt:'+order]);
+   return new Map([['paid:'+id,false],['attempt:'+order,true]]);
+ },store:{insertIfAbsent(){throw Error('writes forbidden');}}};
+ try{
+   for(const k of names)delete process.env[k];
+   Object.assign(process.env,{RESERVE_RECONCILE_ONLY:'1',RESERVE_STAGE_ONLY:'1',EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',RESERVE_RECONCILE_SHOP:'1409606',RESERVE_RECONCILE_SECRET:'live_synthetic',RESERVE_RECONCILE_EXPIRES:String(Date.now()+60000)});
+   assert.equal((await reconcileReserve({...input,order},deps)).statusCode,400);
+   assert.equal((await reconcileReserve({...input,httpMethod:'POST'},deps)).statusCode,400);
+   assert.equal(providerCalls,0);
+   const response=await reconcileReserve(input,deps),body=JSON.parse(response.body);
+   assert.equal(response.statusCode,200);assert.equal(body.readOnly,true);assert.equal(body.complete,true);
+   assert.equal(body.basis,'payment_created_at');assert.equal(body.mainStoreChanged,false);
+   assert.equal(body.missingPaid,1);assert.equal(body.reviewRequired,0);
+   assert.equal(body.payments.length,1);assert.equal(body.payments[0].paymentRecorded,false);
+   assert.equal(body.payments[0].attemptRecorded,true);assert.equal(body.payments[0].paymentId,id);
+   assert.equal(providerCalls,1);assert.equal(journalCalls,1);
+   const broken=await reconcileReserve(input,{...deps,lookupJournal:async()=>new Map()});
+   assert.equal(broken.statusCode,503);assert.equal(JSON.parse(broken.body).stage,'journal');
+   const empty=await reconcileReserve(input,{...deps,provider:async()=>({type:'list',items:[]}),lookupJournal(){throw Error('unexpected');}});
+   assert.equal(empty.statusCode,200);assert.equal(JSON.parse(empty.body).missingPaid,0);
+   const truncated=await reconcileReserve(input,{...deps,provider:async()=>({type:'list',items:Array.from({length:21},(_,i)=>({...p,id:'payment-list-'+i}))})});
+   assert.equal(truncated.statusCode,409);assert.equal(JSON.parse(truncated.body).stage,'range_too_large');
+   process.env.RESERVE_RECONCILE_EXPIRES='1';
+   const before=providerCalls;
+   assert.equal(JSON.parse((await reconcileReserve(input,deps)).body).stage,'session_expired');
+   assert.equal(providerCalls,before);
+ }finally{for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
+});

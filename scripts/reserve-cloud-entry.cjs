@@ -2,8 +2,8 @@
 const {createHandler,currentCatalog,catalogVersion,confirmationUrl,paymentCredentials,provider,priceCart,paymentPayload,notificationOrder,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,MAX_RESERVE_API}=require('./build-emergency-payment.cjs');
 const {createHash}=require('node:crypto');
 const {createReserveFlow}=require('./reserve-flow.cjs');
-const {createStore,auditJournal}=require('./reserve-ydb-store.cjs');
-const {reconcilePayment,findReservePayment}=require('./reserve-event-journal.cjs');
+const {createStore,auditJournal,lookupJournalPresence}=require('./reserve-ydb-store.cjs');
+const {reconcilePayment,findReservePayment,listReservePayments}=require('./reserve-event-journal.cjs');
 let driverPromise;
 async function getDriver(){
  if(!driverPromise)driverPromise=(async()=>{
@@ -99,11 +99,30 @@ async function reconcileReserve(event,deps={}){
  }
  const preview=input?.action==='reserve-reconcile-preview';
  const restore=input?.action==='reserve-reconcile-restore';
- if(!input||typeof input!=='object'||Array.isArray(input)||(!preview&&!restore)||Object.keys(input).sort().join(',')!==(preview?'action,from,order,to':'action,fingerprint,from,order,paymentId,to')||
+ const list=input?.action==='reserve-reconcile-list';
+ if(!input||typeof input!=='object'||Array.isArray(input)||(!preview&&!restore&&!list)||Object.keys(input).sort().join(',')!==(list?'action,from,to':preview?'action,from,order,to':'action,fingerprint,from,order,paymentId,to')||
     (restore&&(typeof input.paymentId!=='string'||!/^[a-zA-Z0-9-]{10,100}$/.test(input.paymentId)||typeof input.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(input.fingerprint))))return fail(400,'invalid_request');
  let stage='provider';
  try{
    const get=path=>(deps.provider||provider)(c,path);
+   if(list){
+     const rows=await listReservePayments(get,{shop:c.shop,from:input.from,to:input.to});
+     if(expires<=Date.now())return fail(503,'session_expired');
+     const keys=[...new Set(rows.flatMap(r=>['paid:'+r.paymentId,...(r.order?['attempt:'+r.order]:[])]))];
+     stage='journal';
+     const found=keys.length?await (deps.lookupJournal|| (async keys=>{
+       const driver=await getDriver();
+       return lookupJournalPresence(driver.tableClient,require('ydb-sdk').TypedValues,keys);
+     }))(keys):new Map();
+     if(!(found instanceof Map)||keys.some(k=>typeof found.get(k)!=='boolean'))throw Error('journal response');
+     if(expires<=Date.now())return fail(503,'session_expired');
+     const payments=rows.map(r=>({...r,paymentRecorded:found.get('paid:'+r.paymentId),
+       attemptRecorded:r.order?found.get('attempt:'+r.order):null}));
+     return json(200,{ok:true,from:input.from,to:input.to,basis:'payment_created_at',complete:true,
+       payments,missingPaid:payments.filter(p=>p.eligible&&!p.paymentRecorded).length,
+       reviewRequired:payments.filter(p=>!p.eligible).length,
+       paymentsEnabled:false,readOnly:true,mainStoreChanged:false});
+   }
    const id=await findReservePayment(get,{order:input.order,from:input.from,to:input.to});
    if(restore&&id!==input.paymentId)return fail(409,'payment_changed');
    const p=await get('/payments/'+encodeURIComponent(id));

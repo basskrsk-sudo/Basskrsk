@@ -47,13 +47,17 @@ function reconcilePayment(payment,{shop,order,paymentId}){
 }
 // Only search a bounded time range and exact emergency order. Never return
 // unrelated main-store transactions, raw provider objects or customer data.
-async function findReservePayment(get,{order,from,to}){
-  if(typeof order!=='string'||!/^EM-[a-f0-9]{32}$/.test(order)||
-     typeof from!=='string'||typeof to!=='string'||
+function validateReconcileRange(from,to){
+  if(typeof from!=='string'||typeof to!=='string'||
      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(from)||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(to))throw Error('invalid_range');
   const start=Date.parse(from),end=Date.parse(to);
   if(!Number.isFinite(start)||!Number.isFinite(end)||start>=end||end-start>86400000||end>Date.now()+60000||
      new Date(start).toISOString().replace('.000Z','Z')!==from||new Date(end).toISOString().replace('.000Z','Z')!==to)throw Error('invalid_range');
+  return {start,end};
+}
+async function findReservePayment(get,{order,from,to}){
+  if(typeof order!=='string'||!/^EM-[a-f0-9]{32}$/.test(order))throw Error('invalid_range');
+  const {start,end}=validateReconcileRange(from,to);
   const q=new URLSearchParams({'created_at.gte':from,'created_at.lt':to,status:'succeeded',limit:'100'});
   const matches=new Map(),cursors=new Set();
   for(let i=0;i<2;i++){
@@ -76,4 +80,51 @@ async function findReservePayment(get,{order,from,to}){
   }
   throw Error('range_too_large');
 }
-module.exports={paidEvent,recordPaid,attemptEvent,reconcilePayment,findReservePayment};
+// Operator discovery, not authorization to restore. The authenticated listing
+// is a snapshot by payment creation time; a fresh exact-order preview and
+// fingerprint confirmation are still required before any journal mutation.
+// Never return raw provider objects, contact data or unrelated purchases.
+const MAX_RESERVE_REPORT=20;
+async function listReservePayments(get,{shop,from,to}){
+  if(shop!=='1409606')throw Error('payment_identity');
+  const {start,end}=validateReconcileRange(from,to);
+  const q=new URLSearchParams({'created_at.gte':from,'created_at.lt':to,status:'succeeded',limit:'100'});
+  const entries=[],ids=new Set(),cursors=new Set(),orders=new Map();
+  for(let pageNo=0;pageNo<2;pageNo++){
+    const page=await get('/payments?'+q.toString());
+    if(page?.type!=='list'||!Array.isArray(page.items)||page.items.length>100)throw Error('provider_response');
+    for(const p of page.items){
+      if(p?.metadata?.source!=='hvostmarket_emergency_v2'||p.test===true)continue;
+      if(typeof p.id!=='string'||! /^[a-zA-Z0-9-]{10,100}$/.test(p.id)||ids.has(p.id))throw Error('provider_response');
+      const time=Date.parse(p.created_at);
+      if(!Number.isFinite(time)||time<start||time>=end)throw Error('provider_response');
+      if(entries.length>=MAX_RESERVE_REPORT)throw Error('range_too_large');
+      ids.add(p.id);
+      const order=typeof p.metadata.emergency_order==='string'&&/^EM-[a-f0-9]{32}$/.test(p.metadata.emergency_order)?p.metadata.emergency_order:null;
+      const row={paymentId:p.id,order,createdAt:new Date(time).toISOString(),eligible:false,reason:null};
+      if(order)orders.set(order,(orders.get(order)||0)+1);
+      try{
+        if(!order)throw Error('invalid_metadata');
+        const {preview}=reconcilePayment(p,{shop,order,paymentId:p.id});
+        Object.assign(row,{eligible:true,amount:preview.amount,pointId:preview.pointId,partnerId:preview.partnerId,receiptRegistration:preview.receiptRegistration});
+      }catch(e){
+        const safe=['payment_identity','not_eligible','invalid_metadata','invalid_items','amount_mismatch','invalid_timestamp'];
+        row.reason=safe.includes(e?.message)?e.message:'invalid_payment';
+      }
+      entries.push(row);
+    }
+    const next=page.next_cursor;
+    if(next===undefined||next===null||next===''){
+      return entries.map(row=>{
+        const multiplePayments=!!row.order&&orders.get(row.order)>1;
+        return {...row,multiplePayments,eligible:row.eligible&&!multiplePayments,
+          reason:row.reason||(multiplePayments?'multiple_payments':null)};
+      }).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.paymentId.localeCompare(b.paymentId));
+    }
+    if(typeof next!=='string'||next.length>512||cursors.has(next))throw Error('provider_response');
+    cursors.add(next);q.set('cursor',next);
+  }
+  // An incomplete page set must never look like an empty or complete report.
+  throw Error('range_too_large');
+}
+module.exports={paidEvent,recordPaid,attemptEvent,reconcilePayment,findReservePayment,listReservePayments};

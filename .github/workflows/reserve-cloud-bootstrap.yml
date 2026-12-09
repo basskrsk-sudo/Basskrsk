@@ -465,7 +465,7 @@ jobs:
               print("Private staging deployed. Function ID:" if staging else "Private probe deployed. Function ID:",fid)
               print("Version ID:",v["id"])
               if reconcile:
-                  print("Run reserve-reconcile-preview in the private console; restore requires explicit fingerprint confirmation. Session expires in 30 minutes.")
+                  print("Run reserve-reconcile-list for a bounded read-only period report, then reserve-reconcile-preview for an exact order; restore requires explicit fingerprint confirmation. Session expires in 30 minutes.")
                   print("After use, remove the reconciliation version; never publish this function.")
               elif audit:
                   print('Run the private journal audit with {"action":"reserve-journal-audit"}. No payment keys or main-site access required.')
