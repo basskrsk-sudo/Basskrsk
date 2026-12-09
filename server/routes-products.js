@@ -12,7 +12,6 @@ const { reverseAndDeleteOrdersBy } = require('./order-reversal');
 const { buildCatalog, buildProductDirectory } = require('./product-catalog');
 const { loadKeyTreatSummary } = require('./key-treat-stock-data');
 const { loadQrPreview, loadQrCartPreview } = require('./qr-fast-preview');
-const { findDefaultGroomer } = require('./auto-groomer');
 const { createSalesCountCache } = require('./product-sales-cache');
 const { sendTelegram } = require('./telegram');
 const { logManagerAction } = require('./audit-log');
@@ -61,7 +60,7 @@ function normalizeSalonPhotoUrls(value, legacyPhoto) {
 function registerProductRoutes(router) {
   // Payment-critical QR preview: compact indexed reads, no global catalog or reviews.
   router.get('/api/qr-preview/:pointId/:product', (req, res, ctx) => {
-    const preview = loadQrPreview(db, ctx.params.pointId, ctx.params.product, findDefaultGroomer);
+    const preview = loadQrPreview(db, ctx.params.pointId, ctx.params.product);
     if (!preview) return sendJson(res, 404, { error: 'Точка или товар не найдены' });
     return sendJson(res, 200, preview);
   });
@@ -69,7 +68,7 @@ function registerProductRoutes(router) {
     const raw=String(ctx.query.variants||'');
     if(!/^\d+(,\d+){0,49}$/.test(raw)||raw.length>1000)
       return sendJson(res,400,{error:'Некорректный состав корзины'});
-    const preview=loadQrCartPreview(db,ctx.params.pointId,raw.split(',').map(Number),findDefaultGroomer);
+    const preview=loadQrCartPreview(db,ctx.params.pointId,raw.split(',').map(Number));
     if(!preview)return sendJson(res,404,{error:'Минимаркет или корзина недоступны'});
     res.setHeader('Cache-Control','no-store');
     return sendJson(res,200,preview);

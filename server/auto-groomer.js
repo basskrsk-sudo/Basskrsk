@@ -4,12 +4,7 @@
 // The server remains authoritative: the public form only displays the resolved default.
 const db = require('./db');
 
-function normalizedPhone(value) {
-  const digits = String(value || '').replace(/\D/g, '');
-  if (digits.length === 10) return digits;
-  if (digits.length === 11 && /^[78]/.test(digits)) return digits.slice(1);
-  return null;
-}
+const {normalizedPhone,chooseDefaultGroomer,loadFirstActiveOwner}=require('./groomer-choices');
 
 function findDefaultGroomer(pointId) {
   if (!pointId) return { partner: null, source: null };
@@ -17,32 +12,7 @@ function findDefaultGroomer(pointId) {
     'SELECT id,point_id,full_name,phone,commission_rate FROM partners ' +
     'WHERE point_id=? AND active=1 ORDER BY id'
   ).all(pointId);
-
-  if (partners.length === 1) {
-    return { partner: partners[0], source: 'auto_single' };
-  }
-  if (partners.length < 2) return { partner: null, source: null };
-
-  const owner = db.prepare(
-    'SELECT id,phone,groomer_partner_id FROM salon_owners ' +
-    'WHERE point_id=? AND active=1 ORDER BY id LIMIT 1'
-  ).get(pointId);
-  if (!owner) return { partner: null, source: null };
-
-  if (owner.groomer_partner_id != null) {
-    const selected = partners.find(p => Number(p.id) === Number(owner.groomer_partner_id));
-    // If an explicitly linked groomer was moved/deactivated, do not silently
-    // pay another partner. An admin must repair the association.
-    return { partner: selected || null, source: selected ? 'auto_owner_link' : null };
-  }
-
-  const phone = normalizedPhone(owner.phone);
-  if (!phone) return { partner: null, source: null };
-  const matching = partners.filter(p => normalizedPhone(p.phone) === phone);
-  return {
-    partner: matching.length === 1 ? matching[0] : null,
-    source: matching.length === 1 ? 'auto_owner_phone' : null,
-  };
+  return chooseDefaultGroomer(partners,()=>loadFirstActiveOwner(db,pointId));
 }
 
 function validateOwnerGroomer(pointId, partnerId) {

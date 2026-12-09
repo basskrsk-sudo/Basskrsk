@@ -1,5 +1,6 @@
 'use strict';
-function loadQrPreview(database, pointId, productKey, findDefaultGroomer) {
+const {readPublicGroomerChoices}=require('./groomer-choices');
+function loadQrPreview(database, pointId, productKey) {
   const point = database.prepare("SELECT id,name,addr,city_id FROM points WHERE id=? AND active=1 AND COALESCE(is_hub,0)=0").get(String(pointId || ''));
   if (!point) return null;
   const key = String(productKey || '');
@@ -15,22 +16,17 @@ function loadQrPreview(database, pointId, productKey, findDefaultGroomer) {
     "WHERE v.product_id=? AND v.active=1 ORDER BY v.sort_order,v.id"
   ).all(point.id, product.id);
   if (!variants.length) return null;
-  const partners = database.prepare(
-    "SELECT id,full_name FROM partners WHERE point_id=? AND active=1 ORDER BY full_name"
-  ).all(point.id);
-  const suggestion = findDefaultGroomer(point.id);
+  const choices = readPublicGroomerChoices(database,point.id);
   return {
     point,
     product: { ...product, active: true, variants: variants.map(v => ({
       ...v, active: true, stock: { [point.id]: v.qty },
     })) },
-    partners,
-    default_partner_id: suggestion.partner ? suggestion.partner.id : null,
-    default_source: suggestion.source,
+    ...choices,
   };
 }
 // Quote only requested basket lines; bounded indexed reads, no entire catalog.
-function loadQrCartPreview(database,pointId,variantIds,findDefaultGroomer){
+function loadQrCartPreview(database,pointId,variantIds){
   if(!Array.isArray(variantIds)||!variantIds.length||variantIds.length>50||
     variantIds.some(id=>!Number.isSafeInteger(id)||id<1)||new Set(variantIds).size!==variantIds.length)
     return null;
@@ -43,8 +39,7 @@ function loadQrCartPreview(database,pointId,variantIds,findDefaultGroomer){
     'LEFT JOIN stock s ON s.variant_id=v.id AND s.point_id=? '+
     'WHERE v.id IN ('+marks+') AND v.active=1 AND p.active=1 AND p.archived_at IS NULL'
   ).all(point.id,...variantIds);
-  const partners=database.prepare('SELECT id,full_name FROM partners WHERE point_id=? AND active=1 ORDER BY full_name').all(point.id);
-  const suggestion=findDefaultGroomer(point.id);
-  return {point,items,partners,default_partner_id:suggestion.partner?suggestion.partner.id:null};
+  const {partners,default_partner_id}=readPublicGroomerChoices(database,point.id);
+  return {point,items,partners,default_partner_id};
 }
 module.exports = { loadQrPreview, loadQrCartPreview };
