@@ -398,3 +398,84 @@ test('notification settings read in one query and only actual saved changes are 
     assert.equal(savePreferences('manager',id,{sales:true}).status,403);
   }finally{db.prepare=originalPrepare;db.exec=originalExec;}
 });
+
+
+test('assigned manager routing uses one projected read, preserving inactive and ambiguous legacy safeguards',()=>{
+  const {findManagerAndPoint}=require('./order-notifications');
+  const pointId='routing-query-test';
+  const createManager=db.prepare('INSERT INTO managers(mgr_code,login,password_hash,full_name,phone,telegram_chat_id,active) VALUES(?,?,?,?,?,?,1)');
+  const first=Number(createManager.run('ROUTE-1','route-1','hash','First','79135558991','88101').lastInsertRowid);
+  const second=Number(createManager.run('ROUTE-2','route-2','hash','Second','79135558992','88102').lastInsertRowid);
+  db.prepare('INSERT INTO points(id,name,addr,icon,manager_id) VALUES(?,?,?,?,?)').run(pointId,'Routing point','','P',first);
+  const link=db.prepare('INSERT INTO manager_points(manager_id,point_id,point_name,point_type,commission_rate) VALUES(?,?,?,?,?)');
+  link.run(first,pointId,'Routing point','Test',0.07);
+  link.run(second,pointId,'Routing point','Test',0.11);
+  const original=db.prepare,sql=[];
+  db.prepare=function(q){sql.push(String(q));return Reflect.apply(original,this,[q]);};
+  try{
+    let result=findManagerAndPoint({point_id:pointId});
+    assert.equal(sql.length,1);
+    assert.deepEqual(result.point,{id:pointId,name:'Routing point',manager_id:first,active:1});
+    assert.deepEqual(result.manager,{id:first,full_name:'First',telegram_chat_id:'88101',active:1});
+    assert.equal(result.rate,0.07);
+    assert.ok(!sql.some(q=>/SELECT\s+\*|password_hash/i.test(q)));
+    original.call(db,'UPDATE managers SET active=0 WHERE id=?').run(first);
+    sql.length=0;
+    result=findManagerAndPoint({point_id:pointId});
+    assert.equal(sql.length,1);
+    assert.equal(result.manager,null);
+    assert.equal(result.point.manager_id,first);
+    original.call(db,'UPDATE points SET manager_id=NULL WHERE id=?').run(pointId);
+    sql.length=0;
+    result=findManagerAndPoint({point_id:pointId});
+    assert.equal(sql.length,2);
+    assert.equal(result.manager.id,second);
+    assert.equal(result.manager.active,1);
+    assert.equal(result.point.active,1);
+    assert.equal(result.rate,0.11);
+    original.call(db,'UPDATE managers SET active=1 WHERE id=?').run(first);
+    sql.length=0;
+    result=findManagerAndPoint({point_id:pointId});
+    assert.equal(sql.length,2);
+    assert.equal(result.manager,null);
+    assert.equal(result.rate,null);
+    original.call(db,'UPDATE manager_points SET active=0 WHERE point_id=? AND manager_id=?').run(pointId,second);
+    original.call(db,'UPDATE points SET manager_id=? WHERE id=?').run(first,pointId);
+    original.call(db,'UPDATE manager_points SET active=0 WHERE point_id=? AND manager_id=?') .run(pointId,first);
+    sql.length=0;
+    result=findManagerAndPoint({point_id:pointId});
+    assert.equal(sql.length,1);
+    assert.equal(result.manager.id,first);
+    assert.equal(result.rate,null);
+    original.call(db,'UPDATE points SET active=0 WHERE id=?').run(pointId);
+    sql.length=0;
+    result=findManagerAndPoint({point_id:pointId});
+    assert.equal(sql.length,1);
+    assert.equal(result.point.active,0,'unpaid alerts must see the real point status');
+    assert.equal(result.manager.active,1);
+    sql.length=0;
+    assert.deepEqual(findManagerAndPoint({point_id:'missing-notification-point'}),{manager:null,point:null,rate:null});
+    assert.equal(sql.length,1);
+    sql.length=0;
+    assert.deepEqual(findManagerAndPoint({point_id:null}),{manager:null,point:null,rate:null});
+    assert.equal(sql.length,0);
+  }finally{db.prepare=original;}
+});
+
+test('verified account chat lookup is indexed and preserves role, account and latest nonempty token',()=>{
+  const {connectedChatId}=require('./order-notifications');
+  const account=987654;
+  const insert=db.prepare("INSERT INTO telegram_login_tokens(token,phone,role,account_id,verified,chat_id,expires_at) VALUES(?,?,?,?,?,?,datetime('now','+1 hour'))");
+  insert.run('route-chat-old','79135558881','manager',account,1,'88101');
+  insert.run('route-chat-new','79135558881','manager',account,1,'88102');
+  insert.run('route-chat-unverified','79135558881','manager',account,0,'88103');
+  insert.run('route-chat-blank','79135558881','manager',account,1,'  ');
+  insert.run('route-chat-other-role','79135558881','partner',account,1,'88104');
+  insert.run('route-chat-other-id','79135558881','manager',account+1,1,'88105');
+  assert.equal(connectedChatId('manager',{id:account,telegram_chat_id:null}),'88102');
+  assert.equal(connectedChatId('manager',{id:account,telegram_chat_id:'88109'}),'88109');
+  assert.equal(connectedChatId('owner',{id:account,telegram_chat_id:null}),null);
+  const plan=db.prepare("EXPLAIN QUERY PLAN SELECT chat_id FROM telegram_login_tokens WHERE role=? AND account_id=? AND verified=1 AND TRIM(COALESCE(chat_id,''))<>'' ORDER BY id DESC LIMIT 1").all('manager',account);
+  assert.match(plan.map(row=>row.detail).join(' '),/idx_telegram_login_verified_account_chat/);
+  assert.doesNotMatch(plan.map(row=>row.detail).join(' '),/SCAN telegram_login_tokens|USE TEMP B-TREE/);
+});
