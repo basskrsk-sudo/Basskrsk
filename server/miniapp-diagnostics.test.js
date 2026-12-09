@@ -136,3 +136,95 @@ test('failed write returns 503 rather than false success',async()=>{
   assert.equal(res.status,503);
   assert.equal(res.body.ok,undefined);
 });
+
+
+test('successive telemetry batches reuse one worker, release SQLite connections and retire after idle',async()=>{
+  const {Worker}=require('node:worker_threads');
+  const {createDiagnosticBatchPersister}=require('./miniapp-diagnostic-writer');
+  let starts=0,live=0,peak=0,exits=0;
+  class CountingWorker extends Worker{
+    constructor(...args){
+      super(...args);
+      starts++;peak=Math.max(peak,++live);
+      this.once('exit',()=>{live--;exits++;});
+    }
+  }
+  const persist=createDiagnosticBatchPersister({WorkerClass:CountingWorker,idleMs:150});
+  const item={day:new Date().toISOString().slice(0,10),...event,build:'reuse-worker-test'};
+  const rows=aggregateEvents([item,item]);
+  // The actual writer batches are serialized; one worker serves them all.
+  for(let i=0;i<5;i++){
+    await persist(db.DB_PATH,rows,false);
+    // A write lock can be acquired on the main connection after each reply.
+    db.exec('BEGIN IMMEDIATE; ROLLBACK;');
+  }
+  assert.equal(starts,1);
+  assert.equal(peak,1);
+  assert.equal(db.prepare("SELECT occurrences FROM miniapp_diagnostic_aggregate WHERE build='reuse-worker-test'").get().occurrences,10);
+  // A normal SQL failure is reported rather than acknowledged. The closed
+  // connection does not poison the reusable worker.
+  const missing=path.join(process.env.DATA_DIR,'missing-table-test.db');
+  await assert.rejects(persist(missing,rows,false));
+  await persist(db.DB_PATH,rows,false);
+  assert.equal(starts,1);
+  assert.equal(db.prepare("SELECT occurrences,duration_sum_ms FROM miniapp_diagnostic_aggregate WHERE build='reuse-worker-test'").get().duration_sum_ms,15000);
+  const waitUntil=async predicate=>{
+    for(let i=0;i<200;i++){
+      if(predicate())return;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    assert.fail('diagnostic worker did not retire');
+  };
+  await waitUntil(()=>exits===1);
+  assert.equal(live,0);
+  await persist(db.DB_PATH,rows,false);
+  assert.equal(starts,2);
+  assert.equal(peak,1);
+  assert.equal(db.prepare("SELECT occurrences FROM miniapp_diagnostic_aggregate WHERE build='reuse-worker-test'").get().occurrences,14);
+  await waitUntil(()=>exits===2);
+  assert.equal(live,0);
+});
+
+test('idle termination and abnormal worker exit never overlap new diagnostic workers',async()=>{
+  const {EventEmitter}=require('node:events');
+  const {createDiagnosticBatchPersister}=require('./miniapp-diagnostic-writer');
+  const workers=[];
+  class ControlledWorker extends EventEmitter{
+    constructor(){super();workers.push(this);}
+    ref(){}
+    unref(){}
+    postMessage(job){this.job=job;}
+    terminate(){
+      this.terminating=true;
+      return new Promise(resolve=>{this.finishTermination=resolve;});
+    }
+    finish(code=0){
+      this.emit('exit',code);
+      this.finishTermination?.(code);
+    }
+    reply(ok=true){this.emit('message',{id:this.job.id,ok,error:ok?undefined:'SQLITE_BUSY',retire:false});}
+  }
+  const persist=createDiagnosticBatchPersister({WorkerClass:ControlledWorker,idleMs:0});
+  const first=persist('test',[],false);
+  workers[0].reply();
+  await first;
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(workers[0].terminating,true);
+  const next=persist('test',[],false);
+  assert.equal(workers.length,1,'wait for actual exit, not the idle timer');
+  workers[0].finish(1);
+  await Promise.resolve();
+  assert.equal(workers.length,2);
+  const rejected=assert.rejects(next,/crash/);
+  workers[1].emit('error',Error('crash'));
+  const recovery=persist('test',[],false);
+  assert.equal(workers.length,2);
+  workers[1].finish(1);
+  await rejected;
+  await Promise.resolve();
+  assert.equal(workers.length,3);
+  workers[2].reply();
+  await recovery;
+  await new Promise(resolve=>setTimeout(resolve,10));
+  workers[2].finish(1);
+});
