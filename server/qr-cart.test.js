@@ -108,3 +108,46 @@ test('explicit removal deletes all units, persists and preserves other products'
   assert.equal(a.get('salon').items.length,0);
   assert.match(page,/onclick="removeQrCart\(/);
 });
+
+
+test('QR page suppresses in-flight and successful duplicate telemetry, retries failures and keeps different orders separate',async()=>{
+  const start=page.indexOf('var QR_RECORDED_EVENTS=new Set();');
+  const end=page.indexOf("var SUCCESS_PHONE = '';",start);
+  assert.ok(start>=0&&end>start);
+  const calls=[],pending=[];
+  const context={CTX:{pointId:'salon',product:{id:11}},QR_VISIT_ID:'visit-123456789',
+    fetch:(url,opts)=>{
+      calls.push({url,opts,body:JSON.parse(opts.body)});
+      return new Promise((resolve,reject)=>pending.push({resolve,reject}));
+    }};
+  vm.createContext(context);vm.runInContext(page.slice(start,end),context);
+  const first=context.recordQrEvent('open');
+  assert.equal(context.recordQrEvent('open'),undefined);
+  assert.equal(calls.length,1);assert.equal(calls[0].opts.keepalive,true);
+  pending.shift().resolve({ok:true});
+  await first;
+  assert.equal(context.recordQrEvent('open'),undefined);
+  const checkout=context.recordQrEvent('checkout');
+  pending.shift().resolve({ok:false});
+  await checkout;
+  const retried=context.recordQrEvent('checkout');
+  pending.shift().reject(Error('offline'));
+  await retried;
+  const retryAgain=context.recordQrEvent('checkout');
+  pending.shift().resolve({ok:true});await retryAgain;
+  const a=context.recordQrEvent('payment_created','TG-a');
+  const b=context.recordQrEvent('payment_created','TG-b');
+  assert.equal(context.recordQrEvent('payment_created','TG-a'),undefined);
+  assert.equal(calls.length,6);
+  assert.deepEqual(calls.slice(-2).map(c=>c.body.order_code),['TG-a','TG-b']);
+  pending.shift().resolve({ok:true});pending.shift().resolve({ok:true});await Promise.all([a,b]);
+  context.CTX.product={id:12};
+  const other=context.recordQrEvent('open');
+  pending.shift().resolve({ok:true});await other;
+  assert.equal(calls.length,7);
+  for(let i=0;i<70;i++){
+    const job=context.recordQrEvent('payment_created','TG-bound-'+i);
+    pending.shift().resolve({ok:true});await job;
+  }
+  assert.equal(context.QR_RECORDED_EVENTS.size,64);
+});

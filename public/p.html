@@ -222,7 +222,23 @@ function rememberQrPoint(point) {
 
 var CTX = { point: null, product: null, variants: [], selVariant: null, checkout: null, partners: [], defaultPartnerId: null, defaultSource: null };
 var QR_VISIT_ID = (function(){try {var k='hvost_qr_visit:'+location.pathname;var v=sessionStorage.getItem(k);if(!v){v=Array.from(crypto.getRandomValues(new Uint8Array(16))).map(function(x){return x.toString(16).padStart(2,'0')}).join('');sessionStorage.setItem(k,v);}return v;}catch(e){return 'v'+Date.now().toString(36)+Math.random().toString(36).slice(2,14)}})();
-function recordQrEvent(type,orderCode){if(!CTX.pointId||!CTX.product)return;fetch('/api/qr-analytics/event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({point_id:CTX.pointId,product_id:CTX.product.id,event_type:type,visit_id:QR_VISIT_ID,order_code:orderCode||null}),keepalive:true}).catch(function(){});}
+// Bound the page-local deduplication state. A failed request can be retried
+// and a new order must not be hidden behind another order's successful event.
+var QR_RECORDED_EVENTS=new Set();
+function recordQrEvent(type,orderCode){
+  if(!CTX.pointId||!CTX.product)return;
+  var body={point_id:CTX.pointId,product_id:CTX.product.id,event_type:type,visit_id:QR_VISIT_ID,order_code:orderCode||null};
+  var key=JSON.stringify([body.visit_id,body.point_id,body.product_id,type,type==='payment_created'?body.order_code:null]);
+  if(QR_RECORDED_EVENTS.has(key))return;
+  var tracked=QR_RECORDED_EVENTS.size<64;
+  if(tracked)QR_RECORDED_EVENTS.add(key);
+  function allowRetry(){if(tracked)QR_RECORDED_EVENTS.delete(key);}
+  try{
+    return fetch('/api/qr-analytics/event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),keepalive:true})
+      .then(function(response){if(!response.ok)allowRetry();})
+      .catch(allowRetry);
+  }catch(e){allowRetry();}
+}
 var SUCCESS_PHONE = '';
 var successChannelPolls = Object.create(null);
 var successNotificationGeneration = 0;
