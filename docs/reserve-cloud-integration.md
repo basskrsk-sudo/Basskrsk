@@ -47,3 +47,32 @@ The report scans at most ten pending keys in the live namespace, reads only the 
 The separate drain implementation is disabled by the deployed audit configuration. It requires an explicitly approved private sending version with `RESERVE_NOTICE_WORKER_MODE=send`, `RESERVE_NOTICE_SEND_ENABLED=1`, valid notification settings and no payment credentials. Its raw private action is `reserve-notice-drain`. It inspects at most ten entries and starts at most three retries per invocation, with a soft 20-second between-item time budget and 60-second function limit. It stores a namespace-scoped key cursor so exhausted/deferred jobs cannot indefinitely block later keys, and wraps at the end of the range. Concurrent passes can overlap cursor updates; unique per-event claims prevent duplicate slots and the next cycle revisits skipped entries. Uncertain provider delivery can still cause duplicates within the retry limit. No old events are reconstructed or replayed.
 
 Before enabling a sending version or timer, verify the synthetic YDB outbox probe, audit pagination and Telegram/MAX delivery independently, record rollback settings and confirm the intended recipient. A timer-event adapter and actual schedule remain separate activation work. The suggested cadence is once per two minutes during an incident only, not a continuously running worker on Amvera. This change creates no live cloud resources until the explicit workflow is run.
+
+
+## Reserve partner-club moderation ledger (synthetic acceptance only)
+
+The separate reserve-club-moderation module supports exact paid-event lookup,
+one immutable draft history per emergency order, revision-bound edits and
+one terminal approval/rejection. Version rows use atomic INSERT and unique
+primary keys to prevent conflicting decisions across function instances.
+Only whitelisted internal order fields are retained; group IDs and text are
+bound to the revision. No scans, background timers, payment API, messaging API,
+or public invocation route are added. The default preview contains only a
+generic sale announcement and amount; it is not a partner payout calculation.
+
+The existing IAM-private YDB probe now accepts
+`{"action":"reserve-club-moderation-probe"}`. It inserts one random
+test-scoped synthetic paid event, checks deduplication, editing, stale
+approval rejection and concurrent terminal decisions, then verifies removal
+of its own test rows. The main-only cloud acceptance workflow runs this
+after the existing synthetic outbox probe. No live order is created or read.
+
+Before exposing any live moderation entrypoint: separately verify the current
+payment/refund status using an approved read-only provider integration,
+bind the authorized personal moderator and partner destinations, design an
+independent authenticated MAX ingress that cannot compete with the existing
+bot webhook, add durable provider-specific dispatch and explicit activation
+controls, and address cross-system deduplication on Amvera recovery.
+A stored approval is not delivery confirmation or authorization to change
+stock or partner rewards. No retrospective publication or sending is enabled
+by this change.
