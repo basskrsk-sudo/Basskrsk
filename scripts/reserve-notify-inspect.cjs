@@ -6,7 +6,7 @@ const FORBIDDEN=['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKA
 function fail(statusCode,stage){
  return {statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify({ok:false,stage,paymentsEnabled:false})};
 }
-function createHandler({env=process.env,inspect=input=>require('./reserve-cloud-entry.cjs').notificationCheck(input),network=()=>require('./reserve-notify-network.cjs').diagnose(),clubInspect,transport=fetch}={}){
+function createHandler({env=process.env,inspect=input=>require('./reserve-cloud-entry.cjs').notificationCheck(input),network=()=>require('./reserve-notify-network.cjs').diagnose(),clubInspect=options=>require('./reserve-club-binding.cjs').inspectBinding(options),transport=fetch}={}){
  return async function handler(event){
   if(env.RESERVE_NOTIFY_INSPECT_ONLY!=='1'||env.RESERVE_NOTIFY_CHECK!=='1'||env.EMERGENCY_ENABLED!=='0'||env.EMERGENCY_EXPECT_TEST!=='1'||FORBIDDEN.some(k=>env[k]))return fail(503,'disabled_guard');
   let input=event;
