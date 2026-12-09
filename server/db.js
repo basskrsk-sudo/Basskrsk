@@ -2104,6 +2104,36 @@ if (missingPartnerPhoneKeys.length) {
     throw error;
   }
 }
+// Indexed candidate lookup for staff accounts in both Mini Apps and legacy
+// website login. Keep the same digit extraction as the existing customer and
+// partner keys; this key alone never proves identity or grants a role.
+for(const table of ['managers','salon_owners']){
+  ensureColumn(table,'phone_last10','TEXT');
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_${table}_phone_last10_insert
+    AFTER INSERT ON ${table}
+    BEGIN
+      UPDATE ${table} SET phone_last10=${customerPhoneLast10Sql} WHERE id=NEW.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_${table}_phone_last10_update
+    AFTER UPDATE OF phone ON ${table}
+    WHEN NEW.phone IS NOT OLD.phone
+    BEGIN
+      UPDATE ${table} SET phone_last10=${customerPhoneLast10Sql} WHERE id=NEW.id;
+    END;
+    CREATE INDEX IF NOT EXISTS idx_${table}_phone_last10_active
+      ON ${table}(phone_last10,active);
+  `);
+  const missing=db.prepare('SELECT id,phone FROM '+table+' WHERE phone_last10 IS NULL').all();
+  if(missing.length){
+    const update=db.prepare('UPDATE '+table+' SET phone_last10=? WHERE id=?');
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      for(const row of missing)update.run(String(row.phone||'').replace(/\D/g,'').slice(-10),row.id);
+      db.exec('COMMIT');
+    }catch(error){db.exec('ROLLBACK');throw error;}
+  }
+}
 // Payout reports use these paths by recipient or payout, not all paid orders.
 // Create only once via SQLite's idempotent DDL; no maintenance timers or data rewrites.
 db.exec(`

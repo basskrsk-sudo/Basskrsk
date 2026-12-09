@@ -32,6 +32,18 @@ function phonesMatch(a, b) {
   return da.length === 10 && da === db_;
 }
 
+// The legacy site flow uses the last-ten-digit rule, unlike the stricter
+// verified Mini App phone comparison. Recheck the stored phone after indexed
+// selection and fail closed if more than one active account shares it.
+function findUniqueLegacyStaffByPhone(table,phone,{details=true}={}){
+  if(table!=='partners'&&table!=='managers')throw Error('Invalid staff table');
+  const key=String(phone||'').replace(/\D/g,'').slice(-10);
+  if(key.length!==10)return null;
+  const rows=db.prepare('SELECT '+(details?'*':'id,phone')+' FROM '+table+
+    ' WHERE phone_last10=? AND active=1 LIMIT 2').all(key);
+  return rows.length===1&&phonesMatch(rows[0].phone,phone)?rows[0]:null;
+}
+
 // An administrator's phone is configured by the super-admin, not by the
 // Mini App user. Telegram's own-contact proof is checked separately.
 function adminPhoneFromInput(value) {
@@ -124,6 +136,7 @@ function registerAuthRoutes(router) {
       ...(role === 'admin' ? { miniappAuthVersion: Number(user.miniapp_auth_version || 0) } : {}),
     });
     const { password_hash, telegram_chat_id, max_chat_id, ...safeUser } = user;
+    if(role==='manager'||role==='owner')delete safeUser.phone_last10;
     if (role === 'founder') Object.assign(safeUser, safeFounder(user), { phone: undefined });
     safeUser.telegram_connected = !!telegram_chat_id;
     safeUser.max_connected = !!max_chat_id;
@@ -532,8 +545,7 @@ function registerAuthRoutes(router) {
     if (!record) return sendJson(res, 404, { error: 'Токен не найден' });
     if (!record.verified) return sendJson(res, 200, { verified: false });
 
-    const partner = db.prepare('SELECT * FROM partners WHERE active = 1').all()
-      .find((p) => phonesMatch(p.phone, record.phone));
+    const partner = findUniqueLegacyStaffByPhone('partners',record.phone);
     if (!partner) return sendJson(res, 404, { error: 'Партнёр не найден или отключён' });
     // Legacy Telegram site flow proves only that someone followed the link.
     // For passwordless referrers it cannot issue a session. Mini App self-
@@ -567,8 +579,7 @@ function registerAuthRoutes(router) {
     `).get(digits, cleanCode);
     if (!record) return sendJson(res, 404, { error: 'Код неверен или устарел. Запросите вход через Telegram заново.' });
 
-    const partner = db.prepare('SELECT * FROM partners WHERE active = 1').all()
-      .find((p) => phonesMatch(p.phone, record.phone));
+    const partner = findUniqueLegacyStaffByPhone('partners',record.phone);
     if (!partner) return sendJson(res, 404, { error: 'Партнёр не найден или отключён' });
     // Legacy Telegram site flow proves only that someone followed the link.
     // For passwordless referrers it cannot issue a session. Mini App self-
@@ -594,8 +605,7 @@ function registerAuthRoutes(router) {
     if (digits.length < 10) return sendJson(res, 400, { error: 'Укажите корректный номер телефона' });
     if (!process.env.TG_TOKEN) return sendJson(res, 503, { error: 'Вход через Telegram пока не настроен на сервере' });
 
-    const mgr = db.prepare('SELECT id, phone FROM managers WHERE active = 1').all()
-      .find((a) => phonesMatch(a.phone, digits));
+    const mgr = findUniqueLegacyStaffByPhone('managers',digits,{details:false});
     if (!mgr) return sendJson(res, 404, { error: 'Менеджер с таким номером телефона не найден или отключён' });
 
     const token = crypto.randomBytes(16).toString('hex');
@@ -613,15 +623,14 @@ function registerAuthRoutes(router) {
     if (!record) return sendJson(res, 404, { error: 'Токен не найден' });
     if (!record.verified) return sendJson(res, 200, { verified: false });
 
-    const mgr = db.prepare('SELECT * FROM managers WHERE active = 1').all()
-      .find((a) => phonesMatch(a.phone, record.phone));
+    const mgr = findUniqueLegacyStaffByPhone('managers',record.phone);
     if (!mgr) return sendJson(res, 404, { error: 'Менеджер не найден или отключён' });
     if (record.chat_id && record.chat_id !== mgr.telegram_chat_id) {
       bindTelegramAccount('manager',mgr.id,record.chat_id);
       mgr.telegram_chat_id = String(record.chat_id);
     }
     const authToken = signToken({ role: 'manager', id: mgr.id, login: mgr.login });
-    const { password_hash: ph2, telegram_chat_id: tg2, ...safeMgrUser } = mgr;
+    const { password_hash: ph2, telegram_chat_id: tg2, phone_last10, ...safeMgrUser } = mgr;
     safeMgrUser.telegram_connected = !!tg2;
     sendJson(res, 200, { verified: true, token: authToken, user: safeMgrUser });
   });
@@ -641,15 +650,14 @@ function registerAuthRoutes(router) {
     `).get(digits, cleanCode);
     if (!record) return sendJson(res, 404, { error: 'Код неверен или устарел. Запросите вход через Telegram заново.' });
 
-    const mgr = db.prepare('SELECT * FROM managers WHERE active = 1').all()
-      .find((a) => phonesMatch(a.phone, record.phone));
+    const mgr = findUniqueLegacyStaffByPhone('managers',record.phone);
     if (!mgr) return sendJson(res, 404, { error: 'Менеджер не найден или отключён' });
     if (record.chat_id && record.chat_id !== mgr.telegram_chat_id) {
       bindTelegramAccount('manager',mgr.id,record.chat_id);
       mgr.telegram_chat_id = String(record.chat_id);
     }
     const authToken = signToken({ role: 'manager', id: mgr.id, login: mgr.login });
-    const { password_hash: ph2, telegram_chat_id: tg2, ...safeMgrUser } = mgr;
+    const { password_hash: ph2, telegram_chat_id: tg2, phone_last10, ...safeMgrUser } = mgr;
     safeMgrUser.telegram_connected = !!tg2;
     sendJson(res, 200, { verified: true, token: authToken, user: safeMgrUser });
   });

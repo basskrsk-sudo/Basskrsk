@@ -358,3 +358,88 @@ test('preferred-role endpoint requires signed Telegram identity and an eligible 
     else process.env.TG_TOKEN=savedToken;
   }
 });
+
+
+test('indexed Telegram candidates preserve strict legacy formatting, role ambiguity and immediate account changes',()=>{
+  const user=778899321,phone='79135558765';
+  const customer=addCustomer('+7 (913) 555-87-65');
+  const partner=addPartner('8 (913) 😸555-87-65');
+  const manager=addManager('913\t555.87/65');
+  const owner=addOwner('8-913-555-87-65');
+  // The same last ten digits with an invalid country prefix is only a
+  // candidate, not an eligible account.
+  addManager('19135558765');
+  addOwner('19135558765');
+  addPartner(phone,'999999999',0);
+  recordVerifiedTelegramContact(msg(user,phone),NOW);
+  const original=db.prepare,reads=[];
+  db.prepare=function(sql){reads.push(String(sql));return original.call(this,sql);};
+  let result;
+  try{result=availableTelegramAccounts(user,NOW);}finally{db.prepare=original;}
+  assert.deepEqual(result.accounts.map(a=>[a.role,Number(a.id)]),[
+    ['customer',Number(customer)],['partner',Number(partner)],['manager',Number(manager)],['owner',Number(owner)]
+  ]);
+  assert.deepEqual(result.ambiguousRoles,[]);
+  for(const [table,index] of [
+    ['customers','idx_customers_phone_last10'],
+    ['partners','idx_partners_phone_last10_active'],
+    ['managers','idx_managers_phone_last10_active'],
+    ['salon_owners','idx_salon_owners_phone_last10_active']
+  ]){
+    const lookup=reads.find(s=>s.includes('FROM '+table)&&s.includes('phone_last10=?'));
+    assert.ok(lookup,table+' must use the indexed candidate lookup');
+    const plan=db.prepare('EXPLAIN QUERY PLAN '+lookup).all(phone.slice(-10));
+    assert.ok(plan.some(row=>row.detail.includes(index)),JSON.stringify(plan));
+  }
+  const duplicate=addManager(phone);
+  assert.ok(availableTelegramAccounts(user,NOW).ambiguousRoles.includes('manager'));
+  assert.equal(issueTelegramAccountSession(user,'manager',NOW),null);
+  db.prepare('UPDATE managers SET active=0 WHERE id=?').run(duplicate);
+  assert.ok(availableTelegramAccounts(user,NOW).accounts.some(a=>a.role==='manager'));
+  db.prepare('UPDATE managers SET phone=? WHERE id=?').run('8 (913) 555-87-66',manager);
+  assert.equal(db.prepare('SELECT phone_last10 FROM managers WHERE id=?').get(manager).phone_last10,'9135558766');
+  assert.equal(availableTelegramAccounts(user,NOW).accounts.some(a=>a.role==='manager'),false);
+  db.prepare('UPDATE salon_owners SET telegram_chat_id=? WHERE id=?').run('999999999',owner);
+  assert.equal(availableTelegramAccounts(user,NOW).accounts.some(a=>a.role==='owner'),false);
+});
+
+test('legacy staff login uses indexed phone candidates and refuses ambiguous accounts',()=>{
+  const {registerAuthRoutes}=require('./routes-auth');
+  const {Router}=require('./http-utils');
+  const router=new Router();
+  registerAuthRoutes(router);
+  const old=process.env.TG_TOKEN;
+  process.env.TG_TOKEN='777777:test-legacy-phone-index';
+  const phone='79135558771';
+  const id=addManager('8 (913) 555-87-71');
+  function request(method,path,body={},query={}){
+    const route=router.match(method,path);
+    const res={status:0,writeHead(status){this.status=status;return this;},end(raw){this.result=JSON.parse(raw);}};
+    route.handler({headers:{}},res,{body,query,params:{}});
+    return res;
+  }
+  try{
+    const start=request('POST','/api/managers/telegram/start',{phone});
+    assert.equal(start.status,200);
+    db.prepare('UPDATE telegram_login_tokens SET verified=1 WHERE token=?').run(start.result.token);
+    let checked=request('GET','/api/managers/telegram/check',{}, {token:start.result.token});
+    assert.equal(checked.status,200);
+    assert.equal(Number(verifyToken(checked.result.token).id),Number(id));
+    assert.equal(Object.hasOwn(checked.result.user,'phone_last10'),false);
+    const duplicate=addManager(phone);
+    assert.equal(request('POST','/api/managers/telegram/start',{phone}).status,404);
+    assert.equal(request('GET','/api/managers/telegram/check',{}, {token:start.result.token}).status,404);
+    db.prepare('UPDATE managers SET active=0 WHERE id=?').run(duplicate);
+    assert.equal(request('GET','/api/managers/telegram/check',{}, {token:start.result.token}).status,200);
+    const pphone='79135558772';
+    const partner=addPartner('8 (913) 555-87-72');
+    const pstart=request('POST','/api/partners/telegram/start',{phone:pphone});
+    assert.equal(pstart.status,200);
+    db.prepare('UPDATE telegram_login_tokens SET verified=1 WHERE token=?').run(pstart.result.token);
+    checked=request('GET','/api/partners/telegram/check',{}, {token:pstart.result.token});
+    assert.equal(checked.status,200);
+    assert.equal(Number(verifyToken(checked.result.token).id),Number(partner));
+    addPartner(pphone);
+    assert.equal(request('GET','/api/partners/telegram/check',{}, {token:pstart.result.token}).status,404);
+  }finally{if(old===undefined)delete process.env.TG_TOKEN;else process.env.TG_TOKEN=old;}
+});
