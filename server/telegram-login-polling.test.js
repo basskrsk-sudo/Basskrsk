@@ -65,7 +65,7 @@ test('a verified session cancels timers, no duplicate checks and no stale events
   assert.equal(count,1,'resolved login cannot restart after pageshow');
 });
 test('customer, checkout, groomer and manager share the bounded login poller',()=>{
-  for(const file of ['public/index.html','public/taiga-groomer.html','public/taiga-manager.html']){
+  for(const file of ['public/index.html','public/taiga-groomer.html','public/taiga-manager.html','public/p.html']){
     const html=read(file);
     assert.match(html,/telegram-login-polling\.js\?v=1/);
     assert.match(html,/HvostTelegramLoginPolling\.start\(/);
@@ -78,4 +78,30 @@ test('customer, checkout, groomer and manager share the bounded login poller',()
   assert.doesNotMatch(read('public/taiga-manager.html'),/mgrTgPollTimer = setInterval/);
   assert.match(read('public/taiga-groomer.html'),/submitTelegramCode/);
   assert.match(read('public/taiga-manager.html'),/submitTelegramCode/);
+});
+
+test('repeated QR notification network errors cannot continue beyond the five-minute deadline',async()=>{
+  const h=harness();let count=0,expired=0;
+  h.poll.start({check:async()=>{count++;throw Error('offline');},onExpired:()=>expired++,now:h.now});
+  await h.advance(0);
+  for(let i=0;i<150;i++)await h.advance(2000);
+  assert.equal(count,150);
+  assert.equal(expired,1);
+  assert.equal(h.timers.size,0);
+  h.pageShow();
+  await h.advance(10000);
+  assert.equal(count,150);
+});
+test('QR success notifications use the bounded poller and cancel previous screen callbacks',()=>{
+  const html=read('public/p.html');
+  const start=html.indexOf('async function connectSuccessChannel(');
+  const end=html.indexOf('var QR_RETURN_CHECK_RUNNING',start);
+  assert.ok(start>=0&&end>start);
+  const fn=html.slice(start,end);
+  assert.match(fn,/HvostTelegramLoginPolling\.start\(/);
+  assert.match(fn,/cache:'no-store'/);
+  assert.match(fn,/onExpired:function\(\)/);
+  assert.doesNotMatch(fn,/setInterval\(/);
+  assert.match(html,/successNotificationGeneration\+\+;/);
+  assert.match(html,/Object\.values\(successChannelPolls\)\.forEach/);
 });

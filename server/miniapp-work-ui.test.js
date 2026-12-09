@@ -1407,3 +1407,15 @@ test('restored Telegram staff dashboards do not expose the new key stock module'
     assert.doesNotMatch(h.root.innerHTML,/data-work-action="key-stock-open"/);
   }
 });
+
+test('MAX referral-only dashboard uses the verified profile and skips salon-only API reads',async()=>{
+  const h=createHarness({
+    '/api/partners/me':{partner:{id:99,active:1,full_name:'Рекомендатель',partner_type:'referrer',
+      partner_code:'REF-99',referrals:{count:2,payable:1000,rows:[]}}}
+  },{hm_max_taiga_partner_token:'referrer-token'},null,{HvostMiniAppPlatform:'max'});
+  await h.window.HvostMiniAppWork.chooseRole('partner');
+  assert.deepEqual(h.calls.map(c=>c.url),['/api/partners/me']);
+  assert.match(h.root.innerHTML,/Ваши рекомендации/);
+  assert.match(h.root.innerHTML,/REF-99/);
+  assert.doesNotMatch(h.root.innerHTML,/Часть данных временно недоступна/);
+});

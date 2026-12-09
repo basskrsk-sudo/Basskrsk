@@ -27,11 +27,16 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
   const html=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
   assert.doesNotMatch(html,/telegram-20261127|telegram-20261203/);
-  assert.equal(gitBlob(html),'cf97750b0c4d29675dda196687e29f10f19f5be3');
+  assert.match(html,/miniapp-work\.js\?v=manual-bonus-20261205-perf-20261209/);
+  assert.equal(gitBlob(html.replace('manual-bonus-20261205-perf-20261209','manual-bonus-20261205')),'cf97750b0c4d29675dda196687e29f10f19f5be3');
   assert.match(html,/data-hm-lazy="key-stock"/);
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
-  assert.equal(gitBlob(fs.readFileSync(path.join(root,'miniapp-work.js'))),'4c44fceda3149c3530b9978f057d6bec88a95c5a');
+  // Only the explicit referral request guard may differ from the MAX baseline.
+  const work=fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8');
+  const guard="      // A verified referrer has no salon or sales commission. Their dashboard\n      // already uses currentUser.referrals from the authenticated profile.\n      var urls=role==='partner'&&currentUser&&currentUser.partner_type==='referrer'?[]:endpoints[role];\n      var normalCalls=urls.map(function(url) { return fetchJSON(url, token); });";
+  assert.ok(work.includes(guard));
+  assert.equal(gitBlob(work.replace(guard,"      var normalCalls=endpoints[role].map(function(url) { return fetchJSON(url, token); });")),'4c44fceda3149c3530b9978f057d6bec88a95c5a');
   const loader=fs.readFileSync(path.join(root,'miniapp-module-loader.js'),'utf8');
   assert.match(loader, /'manual-bonuses':\['manual-bonus-admin\.js','HvostManualBonuses'\]/);
   assert.equal(gitBlob(loader.replace(",\n    'manual-bonuses':['manual-bonus-admin.js','HvostManualBonuses']",'')),'b97110f5d59680d4cfcc42aa21c97aed0f503589');

@@ -147,6 +147,7 @@
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/qr-cart.js"></script>
 <script src="/qr-cart-scanner.js"></script>
+<script src="/telegram-login-polling.js?v=1"></script>
 <script>
 'use strict';
 var app = document.getElementById('app');
@@ -223,6 +224,8 @@ var CTX = { point: null, product: null, variants: [], selVariant: null, checkout
 var QR_VISIT_ID = (function(){try {var k='hvost_qr_visit:'+location.pathname;var v=sessionStorage.getItem(k);if(!v){v=Array.from(crypto.getRandomValues(new Uint8Array(16))).map(function(x){return x.toString(16).padStart(2,'0')}).join('');sessionStorage.setItem(k,v);}return v;}catch(e){return 'v'+Date.now().toString(36)+Math.random().toString(36).slice(2,14)}})();
 function recordQrEvent(type,orderCode){if(!CTX.pointId||!CTX.product)return;fetch('/api/qr-analytics/event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({point_id:CTX.pointId,product_id:CTX.product.id,event_type:type,visit_id:QR_VISIT_ID,order_code:orderCode||null}),keepalive:true}).catch(function(){});}
 var SUCCESS_PHONE = '';
+var successChannelPolls = Object.create(null);
+var successNotificationGeneration = 0;
 var SUCCESS_ORDER_ID = '';
 var QR_PUBLIC_NUMBER = '';
 var QR_SELF_ORDER = false;
@@ -885,6 +888,9 @@ async function startPayment() {
 
 /* ── Экран 4: успех ── */
 function showSuccess(orderId, phone, isSelfOrder, displayNumber, paidItems, receipt) {
+  successNotificationGeneration++;
+  Object.values(successChannelPolls).forEach(function(poll){poll.stop();});
+  successChannelPolls = Object.create(null);
   if (!CTX.product) CTX.product = { id: 0, name: 'Оплаченный товар' };
   if (!CTX.selVariant) CTX.selVariant = { id: 0, weight: '', price: 0 };
   if(!receipt){var pending=readPendingQrPayment();if(pending&&pending.orderId===orderId)receipt=pending;}
@@ -953,42 +959,58 @@ function markSuccessChannelConnected(channel, phone) {
 }
 
 async function connectSuccessChannel(channel) {
+  if(channel!=='telegram'&&channel!=='max')return;
   var phone = SUCCESS_PHONE;
+  var orderId = SUCCESS_ORDER_ID;
+  var generation = successNotificationGeneration;
   var prefix = channel === 'max' ? 'Max' : 'Telegram';
   var btn = document.getElementById('success' + prefix + 'Btn');
   var status = document.getElementById('success' + prefix + 'Status');
-  if (btn) { btn.disabled = true; btn.textContent = 'Создаём ссылку…'; }
+  if(!btn||btn.disabled||successChannelPolls[channel])return;
+  if(!window.HvostTelegramLoginPolling){
+    if(status)status.textContent='Не удалось загрузить подключение. Обновите страницу.';
+    return;
+  }
+  btn.disabled = true; btn.textContent = 'Создаём ссылку…';
   var popup = window.open('', '_blank');
+  function current(){return generation===successNotificationGeneration;}
+  function retry(message){
+    if(!current())return;
+    delete successChannelPolls[channel];
+    btn.disabled=false;btn.textContent='Попробовать снова';
+    if(status)status.textContent=message;
+  }
   try {
     var res = await fetch('/api/customer/' + channel + '/start', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({phone:phone}) });
     var data = await res.json();
+    if(!current()){if(popup)popup.close();return;}
     if (!res.ok) throw new Error(data.error || 'Не удалось создать ссылку');
+    if (!data.token || !data.deep_link) throw new Error('Не удалось создать ссылку');
     if (popup) popup.location.href = data.deep_link;
     if (status) status.textContent = 'Подтвердите номер в приложении…';
-    var attempts = 0;
-    var timer = setInterval(async function() {
-      attempts++;
-      try {
-        var check = await fetch('/api/customer/' + channel + '/check?token=' + encodeURIComponent(data.token));
-        var result = await check.json();
-        if (result.verified && result.token) {
-          clearInterval(timer);
-          localStorage.setItem('taiga_customer_token', result.token);
-          markSuccessChannelConnected(channel, phone);
-          trackGoalOnce('notifications_connected', channel + ':' + (SUCCESS_ORDER_ID || 'qr'), {
-            scenario: 'qr', channel: channel, order_id: SUCCESS_ORDER_ID,
-          });
-        } else if (!check.ok || attempts >= 150) {
-          clearInterval(timer);
-          if (btn) { btn.disabled = false; btn.textContent = 'Попробовать снова'; }
-          if (status) status.textContent = 'Подтверждение не получено.';
-        }
-      } catch (e) { /* повторим */ }
-    }, 2000);
+    // Shared five-minute polling: only one request in flight, pause while hidden,
+    // and expire even when every request fails instead of receiving JSON.
+    successChannelPolls[channel]=window.HvostTelegramLoginPolling.start({
+      check:async function(signal){
+        var check=await fetch('/api/customer/'+channel+'/check?token='+encodeURIComponent(data.token),{signal:signal,cache:'no-store'});
+        if(!check.ok)return {expired:check.status>=400&&check.status<500&&check.status!==429};
+        var result=await check.json();
+        return result.verified&&result.token?{done:true,data:result}:null;
+      },
+      onSuccess:function(result){
+        if(!current())return;
+        delete successChannelPolls[channel];
+        localStorage.setItem('taiga_customer_token',result.token);
+        markSuccessChannelConnected(channel,phone);
+        trackGoalOnce('notifications_connected',channel+':'+(orderId||'qr'),{
+          scenario:'qr',channel:channel,order_id:orderId,
+        });
+      },
+      onExpired:function(){retry('Подтверждение не получено.');}
+    });
   } catch (e) {
     if (popup) popup.close();
-    if (btn) { btn.disabled = false; btn.textContent = 'Попробовать снова'; }
-    if (status) status.textContent = e.message;
+    retry(e.message);
   }
 }
 

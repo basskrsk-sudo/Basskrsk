@@ -824,7 +824,10 @@
       admin: ['/api/points', '/api/orders?limit=100'].concat(currentUser && currentUser.role === 'super' ? ['/api/business-founders'] : []),
     };
     try {
-      var normalCalls=endpoints[role].map(function(url) { return fetchJSON(url, token); });
+      // A verified referrer has no salon or sales commission. Their dashboard
+      // already uses currentUser.referrals from the authenticated profile.
+      var urls=role==='partner'&&currentUser&&currentUser.partner_type==='referrer'?[]:endpoints[role];
+      var normalCalls=urls.map(function(url) { return fetchJSON(url, token); });
       var wantsTasks=!!(taskPanel && (role==='founder'||role==='manager'));
       if (wantsTasks) normalCalls.push(fetchJSON('/api/miniapp/tasks',token));
       // Skip the optional diagnostics until the administrator taps "Check".

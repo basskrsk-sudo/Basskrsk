@@ -68,3 +68,52 @@ test('current manager network only counts real active assigned points, not ghost
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM orders').get().n, 5,
     'financial history is retained, even for inactive salons');
 });
+
+test('desktop manager reuses the authenticated point snapshot and one shared city directory',async()=>{
+  const vm=require('node:vm');
+  const html=fs.readFileSync(path.join(__dirname,'../public/taiga-manager.html'),'utf8');
+  const first=html.indexOf('async function loadMyPoints(');
+  const last=html.indexOf('function setRegFormMsg(',first);
+  const cityStart=html.indexOf('let CITIES_CACHE = null;');
+  const cityEnd=html.indexOf('async function onMgrLoginSuccess(',cityStart);
+  assert.ok(first>=0&&last>first&&cityStart>=0&&cityEnd>cityStart);
+  const calls=[];
+  const profile={id:11,points:[{point_id:'p',point_name:'P',active:1}],current_points:[{point_id:'p',point_name:'P'}]};
+  const elements={'newpt-city':{dataset:{},value:'',innerHTML:''},'np-point':{},'no-point':{}};
+  let now=1000000,failCities=false;
+  const ctx=vm.createContext({
+    MY_POINTS:[],MY_LIVE_POINTS:[],myManagerId:11,myManagerCityId:'krsk',LAUNCH_BONUS:2000,
+    Date:{now:()=>now},console,document:{getElementById:id=>elements[id]},
+    authFetch:async url=>{
+      calls.push(url);
+      if(url==='/api/managers/me')return {ok:true,json:async()=>({manager:profile})};
+      assert.equal(url,'/api/managers/me/registration-options');
+      return {ok:true,json:async()=>({groomer_points:[{id:'p',name:'P',icon:'📍'}],owner_points:[]})};
+    },
+    fetch:async url=>{
+      calls.push(url);assert.equal(url,'/api/cities');
+      if(failCities)return {ok:false};
+      return {ok:true,json:async()=>({cities:[{id:'krsk',name:'Красноярск'}]})};
+    }
+  });
+  vm.runInContext(html.slice(first,last)+'\n'+html.slice(cityStart,cityEnd),ctx);
+  await ctx.loadMyPoints(profile);
+  assert.equal(calls.length,0);
+  assert.equal(ctx.MY_LIVE_POINTS[0].pointId,'p');
+  await ctx.loadMyPoints({id:11});
+  assert.equal(calls.filter(x=>x==='/api/managers/me').length,1);
+  await Promise.all([ctx.getCityName('krsk'),ctx.loadPointsForRegistrationForms()]);
+  assert.equal(calls.filter(x=>x==='/api/cities').length,1,'concurrent forms and profile share the read');
+  assert.equal(calls.filter(x=>x==='/api/managers/me/registration-options').length,1);
+  assert.match(elements['np-point'].innerHTML,/value="p"/);
+  assert.match(elements['no-point'].innerHTML,/Нет свободных точек/);
+  assert.equal(elements['newpt-city'].value,'krsk');
+  await ctx.getCityName('krsk');
+  assert.equal(calls.filter(x=>x==='/api/cities').length,1);
+  now+=600001;failCities=true;
+  assert.equal(await ctx.getCityName('krsk'),'krsk');
+  failCities=false;
+  assert.equal(await ctx.getCityName('krsk'),'Красноярск');
+  assert.equal(calls.filter(x=>x==='/api/cities').length,3,'failed directory read is not cached');
+  assert.match(html,/await loadMyPoints\(found\);/);
+});
