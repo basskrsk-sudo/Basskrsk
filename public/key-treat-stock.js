@@ -19,10 +19,13 @@
   const name=v=>norm(v).split(' ').sort().join(' ');
   const weight=v=>norm(v).replace(/\s/g,'');
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  function buildSummary(points,catalog){
-    const matches=KEYS.map(k=>[...new Set((catalog||[]).filter(v=>
+  function matchingVariantIds(catalog){
+    return KEYS.map(k=>[...new Set((catalog||[]).filter(v=>
       weight(v.weight)===weight(k.weight)&&((k.slug&&k.slug===v.slug)||name(k.name)===name(v.name))
     ).map(v=>String(v.variant_id)))]);
+  }
+  function buildSummary(points,catalog){
+    const matches=matchingVariantIds(catalog);
     const missing=KEYS.filter((_,i)=>!matches[i].length);
     const rows=(points||[]).map(p=>{
       const cells=matches.map(ids=>{
@@ -79,5 +82,5 @@
       finally{button.disabled=false;}
     });
   }
-  return {KEYS,TARGET,buildSummary,fromManager,fromAdmin,visibleRows,mount};
+  return {KEYS,TARGET,matchingVariantIds,buildSummary,fromManager,fromAdmin,visibleRows,mount};
 });

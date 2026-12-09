@@ -159,3 +159,41 @@ test('QR generators and manager restock use the lightweight directory but storef
   assert.match(read('taiga-manager.html'),/authFetch\('\/api\/warehouse\/stock\?city=/);
   assert.match(read('index.html'),/\/api\/products/);
 });
+
+
+test('targeted staff key stock rejects unauthorized and inactive staff and ignores caller supplied scope',()=>{
+  const matched=router.match('GET','/api/staff/key-treat-stock');
+  assert.ok(matched);
+  const adminId=Number(db.prepare("INSERT INTO admins(login,password_hash,role,active) VALUES(?,?,?,1)")
+    .run('key-stock-test-admin','hash','admin').lastInsertRowid);
+  const mgrId=Number(db.prepare("INSERT INTO managers(mgr_code,login,password_hash,full_name,phone) VALUES(?,?,?,?,?)")
+    .run('key-stock-test-mgr','key-stock-test-mgr','hash','Manager','79130000123').lastInsertRowid);
+  db.prepare('UPDATE points SET manager_id=? WHERE id=?').run(mgrId,'perf-stock-point');
+  db.prepare('INSERT INTO points(id,name,addr,icon,city_id) VALUES(?,?,?,?,?)')
+    .run('key-stock-other','Other','Address','P','krsk');
+  function call(role,id){
+    const res={status:0,body:null,setHeader(){},writeHead(s){this.status=s;},end(raw){this.body=JSON.parse(raw);}};
+    matched.handler({headers:role?{authorization:'Bearer '+signToken({role,id})}:{}},res,{query:{manager_id:'999999',all:'1'}});
+    return res;
+  }
+  try{
+    assert.equal(call().status,401);
+    assert.equal(call('partner',mgrId).status,401);
+    const admin=call('admin',adminId);
+    assert.equal(admin.status,200);
+    assert.ok(admin.body.rows.some(p=>p.id==='perf-stock-point'));
+    assert.ok(admin.body.rows.some(p=>p.id==='key-stock-other'));
+    const mgr=call('manager',mgrId);
+    assert.equal(mgr.status,200);
+    assert.deepEqual(mgr.body.rows.map(p=>p.id),['perf-stock-point']);
+    db.prepare('UPDATE managers SET active=0 WHERE id=?').run(mgrId);
+    db.prepare('UPDATE admins SET active=0 WHERE id=?').run(adminId);
+    assert.equal(call('manager',mgrId).status,401);
+    assert.equal(call('admin',adminId).status,401);
+  }finally{
+    db.prepare('UPDATE points SET manager_id=NULL WHERE id=?').run('perf-stock-point');
+    db.prepare('DELETE FROM points WHERE id=?').run('key-stock-other');
+    db.prepare('DELETE FROM managers WHERE id=?').run(mgrId);
+    db.prepare('DELETE FROM admins WHERE id=?').run(adminId);
+  }
+});

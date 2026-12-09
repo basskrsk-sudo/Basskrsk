@@ -1341,8 +1341,10 @@ test('key treat stock is lazy, role scoped and refreshable in MAX',async()=>{
         '/api/admin/me':{admin:{id:1,active:1,role:'admin',full_name:'Admin'}},
         '/api/points':{points:[{id:'mine',name:'Моя точка',city_id:'krsk',active:1},{id:'other',name:'Другая точка',city_id:'krsk',active:1}]},
         '/api/orders?limit=100':{orders:[]},
-        '/api/products':{products:[{active:true,category:'treats',slug:key.slug,name:key.name,variants:[{id:1,active:true,weight:key.weight,stock:{mine:2,other:0}}]}]},
-        '/api/cities':{cities:[{id:'krsk',name:'Красноярск'}]}
+        '/api/staff/key-treat-stock':api.buildSummary([
+          {id:'mine',name:'Моя точка',stock:{1:2}},
+          ...(role==='admin'?[{id:'other',name:'Другая точка',city:'Красноярск',stock:{}}]:[])
+        ],catalog)
       };
       const token='session-'+platform+'-'+role;
       const keyName=(platform==='max'?'hm_max_':'')+'taiga_'+role+'_token';
@@ -1355,13 +1357,13 @@ test('key treat stock is lazy, role scoped and refreshable in MAX',async()=>{
       await h.window.HvostMiniAppWork.chooseRole(role);
       assert.match(h.root.innerHTML,/data-work-action="key-stock-open"/);
       assert.equal(loads.length,0);
-      assert.equal(h.calls.some(c=>c.url==='/api/products'),false);
+      assert.equal(h.calls.some(c=>c.url==='/api/staff/key-treat-stock'),false);
       const before=h.calls.length;
       await h.click('key-stock-open');
       assert.deepEqual(loads,['key-stock']);
       assert.equal(mounts.length,1);
       const requests=h.calls.slice(before);
-      assert.deepEqual(requests.map(c=>c.url),role==='manager'?['/api/managers/me/stock']:['/api/points','/api/products','/api/cities']);
+      assert.deepEqual(requests.map(c=>c.url),['/api/staff/key-treat-stock']);
       for(const call of requests)assert.equal(call.opts.headers.Authorization,'Bearer '+token);
       const summary=mounts[0].summary;
       assert.equal(summary.rows.length,role==='manager'?1:2);
