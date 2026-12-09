@@ -24,4 +24,40 @@ function makeBinding({message,isModerator,settings,maxGroup,bot}){
  try{return validateBinding({reviewer:{chatId,userId,botId},groups:{telegram:settings.chat_id,max:maxGroup.chat_id}});}
  catch{return null;}
 }
-module.exports={validateBinding,makeBinding};
+// Read-only API calls. Do not return subscription URLs or raw membership.
+async function inspectBinding({request,binding=null}){
+ const dest=binding===null?null:validateBinding(binding);
+ const bot=await request('/me');
+ const botId=id(bot?.user_id,{positive:true});
+ if(bot?.is_bot!==true||!botId||(dest&&dest.reviewer.botId!==botId))throw Error('bot_identity');
+ const response=await request('/subscriptions');
+ const subscriptions=response?.subscriptions;
+ if(!Array.isArray(subscriptions)||subscriptions.length>100)throw Error('subscriptions');
+ const required=['message_created','message_callback','bot_started'];
+ const matching=subscriptions.filter(s=>{
+   try{
+     const u=new URL(s.url);
+     return u.protocol==='https:'&&u.pathname==='/api/max/webhook'&&!u.username&&!u.password&&!u.search&&!u.hash;
+   }catch{return false;}
+ });
+ const mainWebhook=matching.length===1;
+ const types=mainWebhook?matching[0].update_types:undefined;
+ const events=mainWebhook&&(types===null||types===undefined||(Array.isArray(types)&&(!types.length||required.every(t=>types.includes(t)))));
+ const result={bot:true,subscriptionCount:subscriptions.length,mainWebhook,events,binding:!!dest};
+ if(!dest)return result;
+ const [dialog,group,member]=await Promise.all([
+   request('/chats/'+encodeURIComponent(dest.reviewer.chatId)),
+   request('/chats/'+encodeURIComponent(dest.groups.max)),
+   request('/chats/'+encodeURIComponent(dest.groups.max)+'/members/me')
+ ]);
+ result.dialog=dialog?.type==='dialog'&&dialog.status==='active'&&id(dialog.chat_id)===dest.reviewer.chatId&&
+   id(dialog.dialog_with_user?.user_id,{positive:true})===dest.reviewer.userId&&dialog.dialog_with_user?.is_bot===false;
+ result.group=group?.type==='chat'&&group.status==='active'&&id(group.chat_id)===dest.groups.max;
+ result.member=member?.is_bot===true&&id(member.user_id,{positive:true})===botId;
+ result.admin=result.member&&member.is_admin===true;
+ result.writePermission=result.member&&Array.isArray(member.permissions)&&
+   (member.permissions.includes('write')||member.permissions.includes('post_edit_delete_message'));
+ // Membership and declared permissions are not evidence of actual delivery.
+ return result;
+}
+module.exports={validateBinding,makeBinding,inspectBinding};
