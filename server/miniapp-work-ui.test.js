@@ -1412,7 +1412,7 @@ test('MAX referral-only dashboard uses the verified profile and skips salon-only
   const h=createHarness({
     '/api/partners/me':{partner:{id:99,active:1,full_name:'Рекомендатель',partner_type:'referrer',
       partner_code:'REF-99',referrals:{count:2,payable:1000,rows:[]}}}
-  },{taiga_partner_token:'referrer-token'},null,{HvostMiniAppPlatform:'max'});
+  },{hm_max_taiga_partner_token:'referrer-token'},null,{HvostMiniAppPlatform:'max'});
   await h.window.HvostMiniAppWork.chooseRole('partner');
   assert.deepEqual(h.calls.map(c=>c.url),['/api/partners/me']);
   assert.match(h.root.innerHTML,/Ваши рекомендации/);
