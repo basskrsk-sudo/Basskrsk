@@ -120,12 +120,12 @@ test.after(async()=>{
     try{db.close();}finally{fs.rmSync(directory,{recursive:true,force:true});}
   }
 });
-function request(method,route,body){
+function request(method,route,body,extraHeaders={}){
   return new Promise((resolve,reject)=>{
     const start=performance.now();
     const encoded=body===undefined?null:JSON.stringify(body);
     const req=http.request({host:'127.0.0.1',port,path:route,method,
-      headers:encoded?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(encoded)}:{}},
+      headers:{...(encoded?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(encoded)}:{}),...extraHeaders}},
     res=>{
       const chunks=[];res.on('data',chunk=>chunks.push(chunk));res.on('error',reject);
       res.on('end',()=>{
@@ -528,4 +528,124 @@ test('physical confirmation never overrides warehouse delivery shortages',()=>{
   assert.throws(()=>withImmediateTransaction(()=>reserveForOrder(999999,{type:'warehouse',id:'krsk'},
     [{variantId:1,name:'Лёгкое',weight:'50 г',qty:99}],null,0,
     {pointId:'krsk',items:[{variantId:1,qty:99}]})),e=>e.code==='STOCK_UNAVAILABLE');
+});
+
+
+// Closing performance gate: real local HTTP handlers, a disposable SQLite
+// database, fake YooKassa, live financial reads and the real snapshot worker.
+// Do not use the production server, credentials or provider network.
+test('10, 50 and 100 concurrent buyers with catalog, founder dashboard and snapshot',{timeout:150000},async()=>{
+  const {registerProductRoutes}=require('./routes-products');
+  const {registerBusinessFounderRoutes}=require('./routes-business-founders');
+  const {signToken}=require('./auth');
+  const {configureFounder}=require('./business-founders');
+  const {createDatabaseSnapshot}=require('./database-snapshot');
+  const {DatabaseSync}=require('node:sqlite');
+  registerProductRoutes(router);
+  registerBusinessFounderRoutes(router);
+  await fixtureWrite(()=>{
+    const founder=configureFounder(1,{login:'scale-test-founder',phone:'79139999999',
+      password:'isolated-test-password-only',active:true});
+    assert.equal(founder.ok,true);
+  });
+  const auth={authorization:'Bearer '+signToken({role:'founder',id:1,login:'scale-test-founder'})};
+  function distribution(values){
+    const sorted=values.slice().sort((a,b)=>a-b);
+    const quantile=q=>sorted[Math.max(0,Math.ceil(q*sorted.length)-1)]??null;
+    return {count:sorted.length,p50_ms:quantile(.5),p95_ms:quantile(.95),max_ms:sorted.at(-1)??null};
+  }
+  for(const size of [10,50,100]){
+    const cases=await fixtureWrite(()=>Array.from({length:size},(_,i)=>{
+      const p=insertPoint('concurrent-'+size+'-'+i);
+      return {p,body:orderBody(p)};
+    }));
+    const timings={create:[],settle:[],catalog:[],report:[]};
+    let retries=0,backupMs=null,backupPaid=0,backupReserved=0;
+    const began=performance.now(),target=path.join(directory,'concurrent-'+size+'.db');
+    async function create(item){
+      const start=performance.now();
+      const result=await untilResponse(async()=>{
+        const r=await post(item.body);
+        if(retryable(r))retries++;
+        return r;
+      },r=>[200,201].includes(r.status)&&!!r.body.payment_id);
+      assert.equal(result.body.payment_id,gatewayPayment(item.body.orderId).payment.id);
+      timings.create.push(Math.round(performance.now()-start));
+      return item;
+    }
+    async function settle(item){
+      const start=performance.now();
+      await settlePaid(item.body);
+      timings.settle.push(Math.round(performance.now()-start));
+    }
+    async function reads(){
+      for(let i=0;i<3;i++){
+        const [catalog,report]=await Promise.all([
+          untilResponse(()=>request('GET','/api/products?view=storefront'),r=>r.status===200),
+          untilResponse(()=>request('GET','/api/business-founder/dashboard?period=30d',undefined,auth),r=>r.status===200)
+        ]);
+        assert.ok(Array.isArray(catalog.body.products));
+        assert.ok(catalog.body.products.some(p=>Number(p.id)===1));
+        assert.ok(Number.isFinite(report.body.sales.revenue));
+        assert.ok(Array.isArray(report.body.point_economics.points));
+        timings.catalog.push(catalog.ms);timings.report.push(report.ms);
+        await sleep(10);
+      }
+    }
+    const creates=cases.map(create);
+    // Launch all buyers together; start the backup and financial reads as
+    // soon as the first real reservation reaches the fake provider.
+    const finishes=creates.map(p=>p.then(settle));
+    const backup=Promise.race(creates).then(async()=>{
+      const start=performance.now();
+      await createDatabaseSnapshot(db.DB_PATH,target);
+      backupMs=Math.round(performance.now()-start);
+    });
+    const reporting=Promise.race(creates).then(reads);
+    // Drain every operation on failure so teardown never races native workers.
+    const results=await Promise.allSettled([...finishes,backup,reporting]);
+    const failures=results.filter(r=>r.status==='rejected');
+    assert.equal(failures.length,0,failures.map(r=>String(r.reason?.stack||r.reason)).join('\n'));
+    for(const item of cases)checkPaid(item.p,item.body);
+    assert.deepEqual(providerErrors,[]);
+    assert.equal(unexpectedNetwork,0);
+
+    // A snapshot taken during checkout may contain any committed prefix.
+    // Every visible order must have consistent stock and promo reservation;
+    // a paid row must already include its exactly-once customer accounting.
+    const snapshot=new DatabaseSync(target,{readOnly:true});
+    try{
+      assert.equal(snapshot.prepare('PRAGMA quick_check').get().quick_check,'ok');
+      const findOrder=snapshot.prepare('SELECT id,status,reservation_status,total FROM orders WHERE order_code=?');
+      const findStock=snapshot.prepare('SELECT qty FROM stock WHERE point_id=? ORDER BY variant_id');
+      const findCustomer=snapshot.prepare('SELECT orders_count,total_spent FROM customers WHERE phone=?');
+      const findClaim=snapshot.prepare('SELECT COUNT(*) AS n FROM first_purchase_point_promo_claims WHERE order_id=?');
+      for(const {p,body} of cases){
+        const row=findOrder.get(body.orderId);
+        const stock=findStock.all(p.id).map(r=>r.qty);
+        if(!row){assert.deepEqual(stock,[20,20]);continue;}
+        assert.equal(row.total,680);
+        assert.deepEqual(stock,[18,19]);
+        assert.equal(findClaim.get(row.id).n,1);
+        if(row.status==='paid'){
+          backupPaid++;
+          assert.equal(row.reservation_status,'consumed');
+          const customer=findCustomer.get(body.customerPhone.replace(/\D/g,''));
+          assert.equal(customer?.orders_count,1);
+          assert.equal(customer?.total_spent,680);
+        }else{
+          backupReserved++;
+          assert.equal(row.status,'pending');
+          assert.equal(row.reservation_status,'active');
+        }
+      }
+    }finally{snapshot.close();fs.rmSync(target,{force:true});}
+    console.log('CHECKOUT_CONCURRENT '+JSON.stringify({
+      buyers:size,elapsed_ms:Math.round(performance.now()-began),create:distribution(timings.create),
+      settle:distribution(timings.settle),catalog:distribution(timings.catalog),report:distribution(timings.report),
+      creation_retries:retries,backup_ms:backupMs,snapshot_paid:backupPaid,snapshot_pending:backupReserved,
+      paid_exactly_once:size,duplicate_provider_payments:0,
+      rss_mib:Math.round(process.memoryUsage().rss/1048576*100)/100
+    }));
+  }
 });
