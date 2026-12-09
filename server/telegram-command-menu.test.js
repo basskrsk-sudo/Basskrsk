@@ -153,3 +153,38 @@ test('linked admin can issue and inspect launch diagnostics; unknown users canno
   }
 });
 test.after(()=>{global.fetch=originalFetch});
+
+
+test('server Telegram polling slows only unusually fast empty replies and backs off on errors',async()=>{
+  const {nextTelegramPollDelay,runTelegramPollLoop}=poller;
+  assert.deepEqual(nextTelegramPollDelay({ok:true,empty:true},25),{failures:0,delayMs:975});
+  assert.deepEqual(nextTelegramPollDelay({ok:true,empty:true},25000,4),{failures:0,delayMs:0});
+  assert.deepEqual(nextTelegramPollDelay({ok:true,empty:false},10,4),{failures:0,delayMs:0});
+  let time=0,calls=0,running=true;
+  const outcomes=[
+    [false,10],[false,10],[false,10],[false,10],[false,10],[false,10],
+    [{ok:true,empty:true},10],[{ok:true,empty:true},25000],
+    [{ok:true,empty:false},10],[false,10],[{ok:true,empty:false},1]
+  ];
+  const waits=[];
+  await runTelegramPollLoop({
+    now:()=>time,isRunning:()=>running,
+    poll:async()=>{
+      const [result,elapsed]=outcomes[calls++];
+      time+=elapsed;
+      if(calls===outcomes.length)running=false;
+      return result;
+    },
+    sleep:async ms=>{waits.push(ms);time+=ms;}
+  });
+  assert.equal(calls,outcomes.length);
+  assert.deepEqual(waits,[2000,4000,8000,16000,30000,30000,990,2000]);
+  // Once shutdown begins no new timeout or request is created.
+  running=true;let stoppedCalls=0;
+  await runTelegramPollLoop({
+    now:()=>0,isRunning:()=>running,
+    poll:async()=>{stoppedCalls++;running=false;return false;},
+    sleep:async()=>assert.fail('shutdown must not schedule a retry')
+  });
+  assert.equal(stoppedCalls,1);
+});
