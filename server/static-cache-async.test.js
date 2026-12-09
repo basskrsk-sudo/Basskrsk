@@ -127,3 +127,55 @@ test('same cold asset requests share an asynchronous read without changing its v
     fs.rmSync(dir,{recursive:true,force:true});
   }
 });
+
+
+test('concurrent eviction during dependency validation does not break or reinsert the previous representation',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-static-evict-flight-'));
+  const page=path.join(dir,'index.html'),asset=path.join(dir,'images','a.webp'),other=path.join(dir,'other.js');
+  const original=fs.promises.stat;
+  let unblock,entered,block=false;
+  try{
+    fs.mkdirSync(path.dirname(asset));fs.writeFileSync(asset,'picture');
+    fs.writeFileSync(page,'<img src="/images/a.webp">'+ 'x'.repeat(80));
+    fs.writeFileSync(other,'z'.repeat(160));
+    const cache=createStaticCache(dir,{maxCacheBytes:200,maxAssetBytes:200});
+    const req={method:'GET',url:'/',headers:{}};
+    const first=await cache.responseAsync(page,req,'text/html');
+    const reached=new Promise(resolve=>{entered=resolve;});
+    const gate=new Promise(resolve=>{unblock=resolve;});
+    fs.promises.stat=async function(file,...args){
+      if(block&&file===asset){entered();await gate;}
+      return original.call(this,file,...args);
+    };
+    block=true;
+    const warm=cache.responseAsync(page,req,'text/html');
+    await reached;
+    await cache.responseAsync(other,req,'application/javascript');
+    assert.ok(cache.stats().resident_bytes<=200);
+    unblock();
+    const result=await warm;
+    assert.equal(result.status,200);
+    assert.strictEqual(result.body,first.body);
+    assert.ok(cache.stats().resident_bytes<=200);
+    block=false;
+    const next=await cache.responseAsync(page,req,'text/html');
+    assert.equal(next.body.toString(),first.body.toString());
+    assert.equal(next.headers.ETag,first.headers.ETag);
+    assert.ok(cache.stats().resident_bytes<=200);
+  }finally{if(unblock)unblock();fs.promises.stat=original;fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('parallel cold transformed pages can exceed the transient working set but not the resident cache budget',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-static-parallel-budget-'));
+  try{
+    const cache=createStaticCache(dir,{maxCacheBytes:400,maxEntries:2});
+    const req={method:'GET',url:'/',headers:{}};
+    const files=Array.from({length:10},(_,i)=>path.join(dir,i+'.html'));
+    files.forEach((file,i)=>fs.writeFileSync(file,'<h1>'+i+'</h1>'+ 'x'.repeat(250)));
+    const replies=await Promise.all(files.map(file=>cache.responseAsync(file,req,'text/html')));
+    replies.forEach((reply,i)=>assert.match(reply.body.toString(),new RegExp('<h1>'+i+'</h1>')));
+    assert.ok(cache.stats().resident_bytes<=400);
+    assert.ok(cache.stats().entries<=2);
+    assert.equal(cache.stats().streamed_assets,0);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

@@ -167,3 +167,77 @@ test('large static assets never synchronously read every byte to generate ETags'
     fs.rmSync(dir,{recursive:true,force:true});
   }
 });
+
+
+test('transformed HTML retains only one copy and rereads source only on a dependency change',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-static-single-copy-'));
+  const page=path.join(dir,'index.html'),img=path.join(dir,'images','a.webp');
+  const original=fs.promises.readFile;
+  try{
+    fs.mkdirSync(path.dirname(img));
+    fs.writeFileSync(img,'abc');
+    fs.writeFileSync(page,'<img src="/images/a.webp">'+ 'x'.repeat(100000));
+    let reads=0;
+    fs.promises.readFile=async function(file,...args){
+      if(file===page)reads++;
+      return original.call(this,file,...args);
+    };
+    const cache=createStaticCache(dir),req={method:'GET',url:'/',headers:{}};
+    const first=await cache.responseAsync(page,req,'text/html');
+    assert.equal(cache.stats().resident_bytes,first.body.length+3);
+    assert.equal(cache.stats().streamed_assets,0,'transformed HTML is not a streamed asset');
+    for(let i=0;i<5;i++){
+      const warm=await cache.responseAsync(page,req,'text/html');
+      assert.strictEqual(warm.body,first.body);
+    }
+    assert.equal(reads,1);
+    fs.writeFileSync(img,'new image');
+    const changed=await cache.responseAsync(page,req,'text/html');
+    assert.notEqual(changed.headers.ETag,first.headers.ETag);
+    assert.equal(reads,2);
+    assert.equal(cache.stats().resident_bytes,changed.body.length+9);
+  }finally{fs.promises.readFile=original;fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('oversized HTML is served correctly without ever remaining in the byte cache',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-static-strict-budget-'));
+  try{
+    const page=path.join(dir,'index.html');
+    const source='<h1>'+ 'a'.repeat(4096)+'</h1>';
+    fs.writeFileSync(page,source);
+    const cache=createStaticCache(dir,{maxCacheBytes:100,maxEntries:4});
+    const req={method:'GET',url:'/',headers:{}};
+    const first=await cache.responseAsync(page,req,'text/html');
+    assert.equal(first.body.toString(),source);
+    assert.equal(cache.stats().resident_bytes,0);
+    assert.equal(cache.stats().entries,0);
+    const second=await cache.responseAsync(page,{...req,headers:{'if-none-match':first.headers.ETag}},'text/html');
+    assert.equal(second.status,304);
+    assert.equal(cache.stats().resident_bytes,0);
+    const disabled=createStaticCache(dir,{maxCacheBytes:0,maxEntries:0});
+    assert.equal((await disabled.responseAsync(page,req,'text/html')).body.toString(),source);
+    assert.equal(disabled.stats().entries,0);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('large-file metadata obeys an entry bound without changing weak validators',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-static-meta-budget-'));
+  try{
+    const cache=createStaticCache(dir,{maxCacheBytes:32,maxAssetBytes:16,maxEntries:3});
+    const req={method:'GET',url:'/asset',headers:{}};
+    let first;
+    for(let i=0;i<20;i++){
+      const asset=path.join(dir,i+'.webp');fs.writeFileSync(asset,Buffer.alloc(64,i));
+      const result=await cache.responseAsync(asset,req,'image/webp');
+      if(i===0)first=result;
+      assert.equal(result.body,null);
+      assert.ok(cache.stats().entries<=3);
+      assert.equal(cache.stats().resident_bytes,0);
+    }
+    assert.equal(cache.stats().entries,3);
+    assert.equal(cache.stats().streamed_assets,3);
+    const next=await cache.responseAsync(path.join(dir,'0.webp'),{...req,headers:{'if-none-match':first.headers.ETag}},'image/webp');
+    assert.equal(next.status,304);
+    assert.equal(cache.stats().entries,3);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

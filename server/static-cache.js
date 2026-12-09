@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 // large pictures are served from disk; their content hashes stay in metadata.
 const DEFAULT_CACHE_BYTES = 6 * 1024 * 1024;
 const DEFAULT_ASSET_BYTES = 256 * 1024;
+const DEFAULT_CACHE_ENTRIES = 1024;
 
 // For streamed assets, hashing the whole file synchronously would block
 // all API requests. Use filesystem identity for cache busting instead.
@@ -27,11 +28,16 @@ function matchesEtag(header, etag) {
   });
 }
 
-function createStaticCache(publicDir, { maxCacheBytes = DEFAULT_CACHE_BYTES, maxAssetBytes = DEFAULT_ASSET_BYTES } = {}) {
+function createStaticCache(publicDir, {
+  maxCacheBytes = DEFAULT_CACHE_BYTES, maxAssetBytes = DEFAULT_ASSET_BYTES,
+  maxEntries = DEFAULT_CACHE_ENTRIES
+} = {}) {
   const files = new Map();
   const MISSING = '__missing__';
   const maxResidentBytes = Math.max(0, Number(maxCacheBytes) || 0);
   const maxBufferedAssetBytes = Math.max(0, Number(maxAssetBytes) || 0);
+  const maxResidentEntries = Number.isSafeInteger(maxEntries) && maxEntries >= 0
+    ? maxEntries : DEFAULT_CACHE_ENTRIES;
   let cachedBytes = 0;
 
   function entryBytes(entry) {
@@ -39,52 +45,48 @@ function createStaticCache(publicDir, { maxCacheBytes = DEFAULT_CACHE_BYTES, max
       (entry.rendered ? entry.rendered.body.length : 0);
   }
 
-  function trim(protectedPath) {
-    // Evict only byte buffers, not tiny ETag metadata. The protected file may
-    // temporarily exceed a tiny test budget while its HTML is being rendered.
-    for (const [filePath, entry] of files) {
-      if (cachedBytes <= maxResidentBytes) break;
-      if (filePath === protectedPath) continue;
-      cachedBytes -= entryBytes(entry);
-      entry.body = null;
-      entry.rendered = null;
-    }
+  function forget(filePath) {
+    const previous = files.get(filePath);
+    if (!previous) return;
+    cachedBytes -= entryBytes(previous);
+    files.delete(filePath);
   }
 
   function remember(filePath, entry) {
-    const previous = files.get(filePath);
-    if (previous) cachedBytes -= entryBytes(previous);
-    files.delete(filePath);
+    forget(filePath);
+    const bytes = entryBytes(entry);
+    // Oversized representations can still be served to their caller but
+    // must not stay resident. The metadata count is bounded as well.
+    if (!maxResidentEntries || bytes > maxResidentBytes) return;
     files.set(filePath, entry);
-    cachedBytes += entryBytes(entry);
-    trim(filePath);
+    cachedBytes += bytes;
+    while (cachedBytes > maxResidentBytes || files.size > maxResidentEntries) {
+      forget(files.keys().next().value);
+    }
   }
 
-  // HTTP requests use only asynchronous file metadata and reads.
+  // Never null out an entry held by an in-flight request: LRU eviction only
+  // removes the map's reference. An older render cannot reinsert stale data.
   const readFlights = new Map();
-  const renderFlights = new Map();
+  const renderFlights = new WeakMap();
   async function readAsync(filePath, statHint = null) {
     if (readFlights.has(filePath)) return readFlights.get(filePath);
     const job = (async () => {
       const stat = statHint || await fs.promises.stat(filePath);
       const stamp = stat.mtimeMs + ':' + stat.ctimeMs + ':' + stat.size;
       const ext = path.extname(filePath).toLowerCase();
-      const needsBody = stat.size <= maxBufferedAssetBytes || ext === '.html' || ext === '.css';
+      const transform = ext === '.html' || ext === '.css';
+      const needsBody = stat.size <= maxBufferedAssetBytes || transform;
       const old = files.get(filePath);
       if (old && old.stamp === stamp) {
         files.delete(filePath); files.set(filePath, old);
-        if (needsBody && old.body === null) {
-          const body = await fs.promises.readFile(filePath);
-          // A cache entry could have been replaced by a concurrent request.
-          if (files.get(filePath) === old) {
-            old.body = body; cachedBytes += body.length;
-            trim(filePath);
-          }
-        }
         return old;
       }
       const body = needsBody ? await fs.promises.readFile(filePath) : null;
-      const entry = {stamp, body, version: body ? digest(body) : digestMetadata(stat), rendered: null};
+      const entry = {
+        stamp, body, version: body ? digest(body) : digestMetadata(stat),
+        rendered: null, streamed: !needsBody
+      };
       remember(filePath, entry);
       return entry;
     })();
@@ -133,42 +135,48 @@ function createStaticCache(publicDir, { maxCacheBytes = DEFAULT_CACHE_BYTES, max
       async match => match[1] + await versionUrlAsync(match[2], dependencies, visiting));
   }
 
-  async function renderedAsync(filePath, statHint = null, visiting = new Set()) {
-    const entry = await readAsync(filePath, statHint);
+  async function renderedAsync(filePath, statHint = null, visiting = new Set(), knownEntry = null) {
+    const entry = knownEntry || await readAsync(filePath, statHint);
     if (visiting.has(filePath)) return {body:entry.body,version:entry.version};
-    if (renderFlights.has(filePath)) return renderFlights.get(filePath);
+    // Share top-level rendering for the same file revision. Nested CSS
+    // traversal must not await another root's flight (cyclic dependencies).
+    const existing = renderFlights.get(entry);
+    if (existing && visiting.size === 0) return existing;
     const job = (async () => {
       const nextVisiting = new Set(visiting);
       nextVisiting.add(filePath);
-      if (entry.rendered) {
+      const previous = entry.rendered;
+      if (previous) {
         let upToDate = true;
-        for (const [dependency, version] of entry.rendered.dependencies) {
+        for (const [dependency, version] of previous.dependencies) {
           if (await assetVersionAsync(dependency, nextVisiting) !== version) {
             upToDate = false; break;
           }
         }
-        if (upToDate) return entry.rendered;
+        if (upToDate) return previous;
       }
+      // Only a dependency change requires rereading the original source.
+      // Warm HTML/CSS retains one transformed buffer, not two copies.
+      const source = entry.body || await fs.promises.readFile(filePath);
       const dependencies = new Map();
-      const body = Buffer.from(await versionHtmlAsync(entry.body.toString('utf8'),
+      const body = Buffer.from(await versionHtmlAsync(source.toString('utf8'),
         dependencies, nextVisiting));
       const next = {body,version:digest(body),dependencies};
-      if (entry.rendered) cachedBytes -= entry.rendered.body.length;
-      entry.rendered = next;
-      cachedBytes += body.length;
-      trim(filePath);
+      if (files.get(filePath) === entry) {
+        remember(filePath, {...entry,body:null,rendered:next});
+      }
       return next;
     })();
-    renderFlights.set(filePath, job);
+    if (!existing) renderFlights.set(entry, job);
     try { return await job; }
-    finally { if (renderFlights.get(filePath) === job) renderFlights.delete(filePath); }
+    finally { if (renderFlights.get(entry) === job) renderFlights.delete(entry); }
   }
 
   async function responseAsync(filePath, req, mime, statHint = null) {
     const entry = await readAsync(filePath, statHint);
     const ext = path.extname(filePath).toLowerCase();
     const representation = ext === '.html' || ext === '.css'
-      ? await renderedAsync(filePath, statHint) : entry;
+      ? await renderedAsync(filePath, statHint, new Set(), entry) : entry;
     return composeResponse(filePath, req, mime, representation);
   }
 
@@ -198,7 +206,7 @@ function createStaticCache(publicDir, { maxCacheBytes = DEFAULT_CACHE_BYTES, max
 
   function stats() {
     return { resident_bytes: cachedBytes, limit_bytes: maxResidentBytes, entries: files.size,
-      streamed_assets: [...files.values()].filter(entry => entry.body === null).length };
+      streamed_assets: [...files.values()].filter(entry => entry.streamed).length };
   }
   return { responseAsync, stats };
 }
