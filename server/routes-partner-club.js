@@ -319,7 +319,7 @@ function registerPartnerClubRoutes(router){
    if(!reviewer)return sendJson(res,409,{error:'Telegram модератора не привязан к кабинету супер-администратора'});
    const body=String(ctx.body?.message||'').trim();
    if(!body||body.length>3000)return sendJson(res,400,{error:'Сообщение должно содержать от 1 до 3000 символов'});
-   if(!process.env.TG_TOKEN)return sendJson(res,503,{error:'Telegram-бот не настроен'});
+   if(!process.env.TG_TOKEN&&!sharedReviewEnabled())return sendJson(res,503,{error:'Бот для согласования не настроен'});
    const key='manual:'+require('node:crypto').randomUUID();
    const inserted=db.prepare("INSERT INTO partner_club_events(event_key,event_type,message,status) VALUES(?,'manual',?,'draft')").run(key,body);
    const id=Number(inserted.lastInsertRowid);
@@ -453,7 +453,7 @@ async function showClubDrafts(chatId,channel='telegram',rawId=null){
  const rows=rawId!==null?db.prepare(sql+" AND r.event_id=?").all(Number(rawId)):db.prepare(sql+" ORDER BY r.event_id DESC LIMIT 5").all();
  let shown=0;
  for(const row of rows){
-   const result=max?await sendMaxClubPreview(row.event_id):await sendClubReviewPreview(chatId,row.event_id);
+   const result=max?await sendMaxClubPreview(row.event_id):await sendClubReviewPreview(chatId,row.event_id,'Черновик для Клуба партнёров',false);
    if(result?.ok)shown++;
  }
  return {ok:true,message:shown?'Показано черновиков: '+shown+'.':'Нет доступных черновиков. Сообщения с фото согласуются в Telegram.'};
@@ -485,7 +485,7 @@ async function handleMaxClubCallback(chatId,data){
  if(clubPhotos.getEventPhotos(id).length)return {ok:false,message:'Черновик с фото согласуйте в Telegram.'};
  const result=await handleClubCallback(reviewerForClub(),data);
  if(result?.ok&&match[1]==='edit')return {...result,message:'✏️ Отправьте /clubtext '+id+' исправленный текст. /clubcancel — отменить редактирование.'};
- if(result?.rerolled)await sendMaxClubPreview(id);
+ if(result?.rerolled)await require('./telegram').sendToChat(reviewerForClub(),result.preview_html,{reply_markup:result.reply_markup});
  return result;
 }
 async function handleMaxClubEdit(chatId,text){
@@ -508,9 +508,9 @@ function recordConfirmedClubDelivery(id){
 }
 async function controlClubDelivery(chatId,text,channel,provider){
  const authorized=()=>channel==='max'?isMaxClubModerator(chatId):isClubModerator(chatId);
- const result=provider==='max'?await clubMax.control(text,authorized):await clubTg.control(text,authorized,()=>settings().chat_id);
+ const result=provider==='max'?await clubMax.control(text,authorized,{readOnlyBinding:true}):await clubTg.control(text,authorized,()=>settings().chat_id);
  const retry=String(text).match(/^\/club(?:max|tg)(?:@\w+)?\s+retry\s+(\d{1,12})$/i);
- if(result?.ok&&retry&&authorized())recordConfirmedClubDelivery(Number(retry[1]));
+ if(result?.ok&&retry)recordConfirmedClubDelivery(Number(retry[1]));
  return result;
 }
 function cancelMaxClubEdit(chatId){
@@ -541,15 +541,15 @@ function reviewButtons(id, canChangeGreeting=false, manual=false, hasPhotos=fals
 }
 
 // The same preview is used after creating a post and after updating its photos.
-async function sendClubReviewPreview(chatId, id, title='Черновик для Клуба партнёров'){
+async function sendClubReviewPreview(chatId, id, title='Черновик для Клуба партнёров',mirror=true){
  const event=db.prepare('SELECT e.*,r.edited_message FROM partner_club_events e LEFT JOIN partner_club_reviews r ON r.event_id=e.id WHERE e.id=?').get(Number(id));
  if(!event)return {ok:false,error:'Черновик не найден'};
  const photos=clubPhotos.getEventPhotos(id);
  const manual=event.event_type==='manual';
- const markup=reviewButtons(id, false, manual, photos.length>0);
+ const markup=reviewButtons(id,event.event_type==='sales'&&!event.edited_message,manual,photos.length>0);
  const caption='🐾 <b>'+title+' #'+id+'</b>\n\n'+clubMessageHtml(event);
  const sender=require('./telegram');
- if(!photos.length)return sharedReviewEnabled()?sendTextClubPreview(chatId,id,title,markup,caption):sender.sendToChat(chatId,caption,{reply_markup:markup});
+ if(!photos.length)return sharedReviewEnabled()&&mirror?sendTextClubPreview(chatId,id,title,markup,caption):sender.sendToChat(chatId,caption,{reply_markup:markup});
  const result=await sender.sendPhotosToChat(chatId,photos,caption,{
    ...(photos.length===1?{reply_markup:markup}:{})
  });
@@ -587,11 +587,12 @@ async function handleClubCallback(chatId,data){
      return {ok:false,message:'Не удалось найти поздравление в этом черновике. Используйте «Скорректировать».'};
    db.prepare("INSERT INTO partner_club_sale_endings_override(event_id,ending_index) VALUES(?,?) ON CONFLICT(event_id) DO UPDATE SET ending_index=excluded.ending_index,updated_at=CURRENT_TIMESTAMP").run(id,next);
    const preview='🐾 <b>Черновик для Клуба партнёров #'+id+'</b>\n\n'+clubMessageHtml(row);
+   if(sharedReviewEnabled())await sendMaxClubPreview(id);
    return {ok:true,rerolled:true,message:'🔄 Поздравление изменено (вариант '+(next+1)+' из '+SALE_ENDINGS.length+').',preview_html:preview,reply_markup:reviewButtons(id,true)};
  }
  if(action==='edit'){
    const existing=db.prepare("SELECT mode,event_id FROM partner_club_bot_inputs WHERE chat_id=?").get(String(chatId));
-   if(row.state!=='pending'||(existing?.mode==='edit'&&existing.event_id!==id))
+   if(row.state!=='pending'||(existing&&existing.event_id!==id))
      return {ok:false,message:'Сначала завершите текущее редактирование или отмените его.'};
    db.prepare("UPDATE partner_club_reviews SET state='editing' WHERE event_id=? AND state='pending'").run(id);
    setClubInput(chatId,'edit',id);
@@ -599,7 +600,7 @@ async function handleClubCallback(chatId,data){
  }
  if(action==='reject'){
    db.prepare("UPDATE partner_club_reviews SET state='rejected' WHERE event_id=? AND state IN ('pending','editing')").run(id);
-   cancelClubInput(chatId);
+   cancelClubInputForEvent(chatId,id);
    return {ok:true,message:'🚫 Публикация отклонена.'};
  }
  const c=settings();
@@ -639,7 +640,7 @@ async function handleClubCallback(chatId,data){
      return true;
    });
    if(!sealed)return {ok:false,message:'Черновик уже обработан.'};
-   cancelClubInput(chatId);
+   cancelClubInputForEvent(chatId,id);
    const [tg,max]=await Promise.allSettled([clubTg.deliver(id,()=>settings().chat_id),clubMax.deliver(id)]);
    const t=tg.status==='fulfilled'?tg.value:{ok:false,message:'⚠️ Telegram: проверьте состояние отправки.'};
    const m=max.status==='fulfilled'?max.value:{ok:false,message:'⚠️ MAX: проверьте состояние отправки.'};
@@ -673,7 +674,7 @@ async function handleClubCallback(chatId,data){
    db.prepare("INSERT OR IGNORE INTO partner_club_delivery_log(event_id) VALUES(?)").run(id);
    return clubMax.queue(id,message,photos.length);
  });
- cancelClubInput(chatId);
+ cancelClubInputForEvent(chatId,id);
  if(maxJob==='photos')return {ok:true,message:'✅ Telegram: опубликовано. MAX: посты с фото пока отправляются только в Telegram.'};
  if(maxJob==='queued'){
    const max=await clubMax.deliver(id);
@@ -714,6 +715,10 @@ function cancelClubInput(chatId){
  const input=db.prepare('DELETE FROM partner_club_bot_inputs WHERE chat_id=?')
    .run(String(chatId)).changes>0;
  return images||input;
+}
+function cancelClubInputForEvent(chatId,id){
+ const input=db.prepare("SELECT event_id FROM partner_club_bot_inputs WHERE chat_id=?").get(String(chatId));
+ if(input?.event_id===id||clubPhotos.currentPhotoDraft(chatId)?.event_id===id)cancelClubInput(chatId);
 }
 function startClubPost(chatId){
  if(!isClubModerator(chatId))return {ok:false,message:'Эта команда доступна только назначенному модератору Клуба партнёров.'};
