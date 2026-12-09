@@ -65,15 +65,18 @@ function reserveBones(customerId, amount, orderId, description) {
 // изменения баланса. Условие type='reserve' делает операцию идемпотентной.
 function consumeReservedBones(orderId, description) {
   if (!orderId) return 0;
+  // Select and transition the latest active reserve in one statement.
+  // RETURNING provides the amount only when the transition actually happened.
   const reservation = db.prepare(`
-    SELECT id, amount FROM bone_transactions
-    WHERE order_id = ? AND type = 'reserve'
-    ORDER BY id DESC LIMIT 1
-  `).get(orderId);
-  if (!reservation) return 0;
-  db.prepare("UPDATE bone_transactions SET type = 'spend', description = ? WHERE id = ? AND type = 'reserve'")
-    .run(description || 'Оплата заказа косточками', reservation.id);
-  return Math.abs(reservation.amount);
+    UPDATE bone_transactions SET type = 'spend', description = ?
+    WHERE id = (
+      SELECT id FROM bone_transactions
+      WHERE order_id = ? AND type = 'reserve'
+      ORDER BY id DESC LIMIT 1
+    ) AND type = 'reserve'
+    RETURNING amount
+  `).get(description || 'Оплата заказа косточками', orderId);
+  return reservation ? Math.abs(reservation.amount) : 0;
 }
 
 // Освобождает неиспользованный резерв. Исходная отрицательная запись остаётся
@@ -81,14 +84,19 @@ function consumeReservedBones(orderId, description) {
 // аудиторский след. Повторный вызов ничего не делает.
 function releaseReservedBones(orderId, description) {
   if (!orderId) return 0;
+  // The caller's existing order transaction still groups the state
+  // transition, balance restoration and compensating ledger entry.
   const reservation = db.prepare(`
-    SELECT id, customer_id, amount FROM bone_transactions
-    WHERE order_id = ? AND type = 'reserve'
-    ORDER BY id DESC LIMIT 1
+    UPDATE bone_transactions SET type = 'reserve_released'
+    WHERE id = (
+      SELECT id FROM bone_transactions
+      WHERE order_id = ? AND type = 'reserve'
+      ORDER BY id DESC LIMIT 1
+    ) AND type = 'reserve'
+    RETURNING customer_id, amount
   `).get(orderId);
   if (!reservation) return 0;
   const amount = Math.abs(reservation.amount);
-  db.prepare("UPDATE bone_transactions SET type = 'reserve_released' WHERE id = ? AND type = 'reserve'").run(reservation.id);
   db.prepare('UPDATE customers SET bones_balance = bones_balance + ? WHERE id = ?').run(amount, reservation.customer_id);
   db.prepare(`
     INSERT INTO bone_transactions (customer_id, amount, type, description, order_id)
