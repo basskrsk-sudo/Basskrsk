@@ -26,7 +26,7 @@ function loadQrPreview(database, pointId, productKey) {
   };
 }
 // Quote only requested basket lines; bounded indexed reads, no entire catalog.
-function loadQrCartPreview(database,pointId,variantIds){
+function loadQrCartPreview(database,pointId,variantIds,{includeGroomers=true}={}){
   if(!Array.isArray(variantIds)||!variantIds.length||variantIds.length>50||
     variantIds.some(id=>!Number.isSafeInteger(id)||id<1)||new Set(variantIds).size!==variantIds.length)
     return null;
@@ -39,7 +39,10 @@ function loadQrCartPreview(database,pointId,variantIds){
     'LEFT JOIN stock s ON s.variant_id=v.id AND s.point_id=? '+
     'WHERE v.id IN ('+marks+') AND v.active=1 AND p.active=1 AND p.archived_at IS NULL'
   ).all(point.id,...variantIds);
-  const {partners,default_partner_id}=readPublicGroomerChoices(database,point.id);
+  // The read-only health probe tests stock and pricing, not identities.
+  const {partners,default_partner_id}=includeGroomers
+    ? readPublicGroomerChoices(database,point.id)
+    : {partners:[],default_partner_id:null};
   return {point,items,partners,default_partner_id};
 }
 module.exports = { loadQrPreview, loadQrCartPreview };
