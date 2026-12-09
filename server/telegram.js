@@ -52,7 +52,7 @@ async function sendToChatWithRetry(targetChatId, text, options = {}) {
   // Если сбой случился близко к 10-секундному тайм-ауту — сообщение могло
   // реально дойти до Telegram, просто ответ потерялся на обратном пути;
   // повтор в этом случае рискует задвоением уведомления, поэтому пропускаем.
-  if (!result.ok && result.error && elapsedMs < 7000) {
+  if (!result.ok && result.error && !options.noRetry && elapsedMs < 7000) {
     console.warn('Telegram: быстрый сетевой сбой (' + elapsedMs + ' мс), пробуем ещё раз через 2 сек —', result.error);
     await sleep(2000);
     result = await attemptSend(text, targetChatId, options);

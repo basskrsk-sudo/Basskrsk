@@ -1223,9 +1223,14 @@ async function processUpdate(update) {
         await replyToChat(chat.id,result.message,result.reply_markup,result.parse_mode);
       return;
     }
-    if (/^club:(send|edit|reject|reroll):\d+$/.test(callback.data||'')) {
+    if (/^club:(send|edit|reject|reroll):\d+(?::[a-f0-9]{16})?$/.test(callback.data||'')) {
       const club=require('./routes-partner-club');
-      const result=await club.handleClubCallback(callback.message?.chat?.id,callback.data);
+      const chat=callback.message?.chat;
+      if(chat?.type!=='private'||String(chat.id)!==String(callback.from?.id)){
+        await callBotApi('answerCallbackQuery',{callback_query_id:callback.id,text:'Только в личном чате модератора',show_alert:true});
+        return;
+      }
+      const result=await club.handleClubCallback(chat.id,callback.data);
       if(result?.rerolled){
         // Replace the original draft in-place, preserving its approval buttons.
         // The selected ending is already persisted before this Telegram call.
@@ -1497,9 +1502,20 @@ async function processUpdate(update) {
     await replyNewProduct(msg.chat.id, newProductBroadcast.startBroadcast(msg.chat.id));
     return;
   }
+  if (msg.chat.type==='private' && /^\/club(?:@\w+)?(?:\s|$)/i.test(text)){
+    const rawId=text.replace(/^\/club(?:@\w+)?\s*/i,'').trim()||null;
+    const result=await require('./routes-partner-club').showClubDrafts(msg.chat.id,'telegram',rawId);
+    await replyToChat(msg.chat.id,result.message);
+    return;
+  }
+  if (msg.chat.type==='private' && /^\/clubtg(?:@\w+)?(?:\s|$)/i.test(text)){
+    const result=await require('./routes-partner-club').retryClubTelegram(msg.chat.id,text);
+    await replyToChat(msg.chat.id,result.message);
+    return;
+  }
   if (msg.chat.type === 'private' && /^\/clubmax(?:@\w+)?(?:\s|$)/i.test(text)) {
     const club=require('./routes-partner-club');
-    const result=await require('./partner-club-max').control(text,()=>club.isClubModerator(msg.chat.id));
+    const result=await club.controlClubMax(msg.chat.id,text);
     await replyToChat(msg.chat.id,result.message);
     return;
   }

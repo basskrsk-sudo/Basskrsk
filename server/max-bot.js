@@ -207,7 +207,7 @@ async function getClubMaxChat(chatId) {
 async function postClubMaxMessage(chatId, html) {
   try {
     const response=await maxApi('/messages?chat_id='+encodeURIComponent(String(chatId)),{
-      method:'POST',body:JSON.stringify({text:html,format:'html'}),
+      method:'POST',redirect:'error',body:JSON.stringify({text:html,format:'html'}),
     });
     const message=response?.message;
     if(message?.body?.mid && message.recipient?.chat_type==='chat' &&
@@ -221,6 +221,18 @@ async function postClubMaxMessage(chatId, html) {
   }
 }
 
+// Private previews are confirmed against the explicitly linked dialog.
+async function sendClubMaxReview(chatId,html,attachments){
+  try{
+    const chat=await getClubMaxChat(chatId);
+    if(chat?.type!=='dialog'||chat.status!=='active'||String(chat.chat_id)!==String(chatId))return {ok:false};
+    const response=await maxApi('/messages?chat_id='+encodeURIComponent(String(chatId)),{
+      method:'POST',redirect:'error',body:JSON.stringify({text:require('./partner-club-max').maxHtml(html),format:'html',...(attachments?{attachments}:{})})
+    });
+    const m=response?.message;
+    return {ok:!!(m?.body?.mid&&m?.recipient?.chat_type==='dialog'&&String(m.recipient.chat_id)===String(chatId))};
+  }catch{return {ok:false};}
+}
 async function answerMaxCallback(callbackId, text = '✅ Действие принято', removeButtons = false) {
   if (!callbackId) return { ok: false, skipped: true };
   try {
@@ -470,6 +482,25 @@ async function processUpdate(update) {
     const chatId = update.chat_id || callback.chat_id || (message.recipient && message.recipient.chat_id);
 
     const callbackId = callback.callback_id || update.callback_id;
+    if(/^club:(?:send|edit|reject|reroll):\d+:[a-f0-9]{16}$/.test(String(payload||''))){
+      const club=require('./routes-partner-club');
+      const recipient=message.recipient;
+      const actor=callback.user?.user_id;
+      const ownDialog=recipient?.chat_type==='dialog'&&actor!=null&&callback.user?.is_bot!==true&&
+        recipient.user_id!=null&&String(actor)===String(recipient.user_id)&&
+        String(recipient.chat_id)===String(chatId)&&
+        (typeof actor!=='number'||Number.isSafeInteger(actor))&&
+        (typeof chatId!=='number'||Number.isSafeInteger(chatId))&&
+        club.isMaxClubModerator(chatId);
+      if(!ownDialog){
+        // Do not replace the real review card on an untrusted callback.
+        return;
+      }
+      const result=await club.handleMaxClubCallback(chatId,payload);
+      await answerMaxCallback(callbackId,result?.ok?'✅ Решение обработано.':'⚠️ Проверьте состояние черновика.',true);
+      if(result?.message)await sendMaxMessage(chatId,result.message);
+      return;
+    }
     if (payload === 'support:start') {
       const senderId = callback.user && (callback.user.user_id || callback.user.id) ||
         callback.sender && callback.sender.user_id || update.user_id;
@@ -557,7 +588,31 @@ async function processUpdate(update) {
   if (contactType==='chat' && /^\/chatid$/i.test(cleaned)) {
     const id=String(chatId??'');
     if (/^-?\d{1,19}$/.test(id) && (typeof chatId!=='number'||Number.isSafeInteger(chatId)))
-      await sendMaxMessage(chatId,'🐾 ID этой группы MAX: '+id+'\nСкопируйте число для подключения клуба через личный Telegram.');
+      await sendMaxMessage(chatId,'🐾 ID этой группы MAX: '+id+'\nСкопируйте число для подключения клуба через личный Telegram или MAX модератора.');
+    return;
+  }
+  // Club commands are private to the configured super-admin. Group IDs
+  // are discovered with /chatid, but never used as moderator identities.
+  if(/^\/(?:club|clubpost|clubtext|clubcancel|clubmax|clubtg)(?:\s|$)/i.test(cleaned)){
+    if(contactType!=='dialog'||!senderId||!chatId||update.message.sender?.is_bot===true||
+      (typeof chatId==='number'&&!Number.isSafeInteger(chatId))||
+      (typeof senderId==='number'&&!Number.isSafeInteger(senderId)))return;
+    const club=require('./routes-partner-club');
+    if(!club.isMaxClubModerator(chatId)){
+      await sendMaxMessage(chatId,'🔒 Команды клуба доступны только назначенному модератору. Подключите личный MAX в кабинете супер-администратора.');
+      return;
+    }
+    let result;
+    if(/^\/club(?:\s|$)/i.test(cleaned))result=await club.showClubDrafts(chatId,'max',cleaned.replace(/^\/club\s*/i,'').trim()||null);
+    else if(/^\/clubmax(?:\s|$)/i.test(cleaned))result=await club.controlClubMax(chatId,cleaned,'max');
+    else if(/^\/clubtg(?:\s|$)/i.test(cleaned))result=await club.retryClubTelegram(chatId,cleaned,'max');
+    else if(/^\/clubtext(?:\s|$)/i.test(cleaned))result=await club.handleMaxClubEdit(chatId,cleaned);
+    else if(/^\/clubcancel(?:\s|$)/i.test(cleaned))result=club.cancelMaxClubEdit(chatId);
+    else{
+      const body=cleaned.replace(/^\/clubpost\s*/i,'');
+      result=body?await club.createMaxClubPost(chatId,body,update.message.body?.mid):{ok:false,message:'✍️ Напишите /clubpost и текст публикации одним сообщением. Черновик будет показан для согласования.'};
+    }
+    if(result?.message)await sendMaxMessage(chatId,result.message);
     return;
   }
   if (/^\/support(?:\s|$)/i.test(cleaned)) {
@@ -674,5 +729,5 @@ module.exports = {
   phoneFromVcard,
   processUpdate,
   answerMaxCallback,
-  sendMaxMessage, getClubMaxChat, postClubMaxMessage,
+  sendMaxMessage, getClubMaxChat, postClubMaxMessage, sendClubMaxReview,
 };

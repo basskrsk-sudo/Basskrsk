@@ -204,7 +204,7 @@ test('publication button shows configured destinations and changes when photos a
  const config=db.prepare('SELECT chat_id,title FROM partner_club_max_config WHERE id=1').get();
  const label=id=>{
   const preview=sent.filter(m=>m.chat===ADMIN&&m.options?.reply_markup).at(-1);
-  const row=preview.options.reply_markup.inline_keyboard.find(r=>r.some(b=>b.callback_data==='club:send:'+id));
+  const row=preview.options.reply_markup.inline_keyboard.find(r=>r.some(b=>b.callback_data==='club:send:'+id||b.callback_data.startsWith('club:send:'+id+':')));
   assert.equal(row.length,1,'publication label must use the entire keyboard row');
   return row[0].text;
  };
