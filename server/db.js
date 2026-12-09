@@ -881,6 +881,11 @@ CREATE TABLE IF NOT EXISTS qr_funnel_events (
 CREATE INDEX IF NOT EXISTS idx_qr_funnel_point_date ON qr_funnel_events(point_id,created_at);
 CREATE INDEX IF NOT EXISTS idx_qr_funnel_event ON qr_funnel_events(event_type,created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_qr_funnel_dedup ON qr_funnel_events(visit_id,point_id,product_id,event_type);
+-- All-point reports use a time range. Paid-order attribution must not scan
+-- unrelated QR events per order. The latter index contains payment events only.
+CREATE INDEX IF NOT EXISTS idx_qr_funnel_created_point ON qr_funnel_events(created_at,point_id);
+CREATE INDEX IF NOT EXISTS idx_qr_funnel_payment_order_point_date
+  ON qr_funnel_events(order_code,point_id,created_at) WHERE event_type='payment_created';
 `);
 // Сканирования QR бесплатных пробников хранятся независимо от воронки покупок.
 db.exec(`

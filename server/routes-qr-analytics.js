@@ -10,19 +10,30 @@ function registerQrAnalyticsRoutes(router) {
       || !/^[a-z0-9_-]{1,80}$/i.test(String(point_id||''))
       || !Number.isSafeInteger(Number(product_id)) || Number(product_id)<=0
       || !/^[a-z0-9_-]{12,100}$/i.test(String(visit_id||'')))return sendJson(res,400,{error:'Недопустимое событие'});
-    if (!db.prepare('SELECT id FROM points WHERE id=? AND active=1').get(point_id)
-      || !db.prepare('SELECT id FROM products WHERE id=? AND active=1').get(Number(product_id)))
-      return sendJson(res,404,{error:'Точка или товар недоступны'});
+    // Resolve eligibility and the existing unique event in one read.
+    // Avoid even an ignored AUTOINCREMENT INSERT for repeated events.
+    const pointId=String(point_id),productId=Number(product_id),visitId=String(visit_id);
+    const existing=db.prepare(`
+      SELECT EXISTS(SELECT 1 FROM points WHERE id=? AND active=1)
+        AND EXISTS(SELECT 1 FROM products WHERE id=? AND active=1) AS available,
+        EXISTS(SELECT 1 FROM qr_funnel_events
+          WHERE visit_id=? AND point_id=? AND product_id=? AND event_type=?) AS duplicate
+    `).get(pointId,productId,visitId,pointId,productId,event_type);
+    if(!existing.available)return sendJson(res,404,{error:'Точка или товар недоступны'});
     const value=event_type==='payment_created'&&typeof order_code==='string'&&/^TG-[A-Za-z0-9_-]{1,60}$/.test(order_code)?order_code:null;
     if(event_type==='payment_created'){
       if(!value)return sendJson(res,400,{error:'Не указан номер заказа'});
       const order=db.prepare(`SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id=o.id
         JOIN product_variants v ON v.id=oi.variant_id
-        WHERE o.order_code=? AND o.point_id=? AND v.product_id=? LIMIT 1`).get(value,point_id,Number(product_id));
+        WHERE o.order_code=? AND o.point_id=? AND v.product_id=? LIMIT 1`).get(value,pointId,productId);
       if(!order)return sendJson(res,404,{error:'Заказ не найден'});
     }
-    db.prepare('INSERT OR IGNORE INTO qr_funnel_events (point_id,product_id,event_type,visit_id,order_code) VALUES (?,?,?,?,?)')
-      .run(point_id,Number(product_id),event_type,visit_id,value);
+    // Keep payment/order validation above even for an already-known event.
+    // The unique index is still the final guard against concurrent retries.
+    if(!existing.duplicate){
+      db.prepare('INSERT OR IGNORE INTO qr_funnel_events (point_id,product_id,event_type,visit_id,order_code) VALUES (?,?,?,?,?)')
+        .run(pointId,productId,event_type,visitId,value);
+    }
     sendJson(res,200,{ok:true});
   });
 

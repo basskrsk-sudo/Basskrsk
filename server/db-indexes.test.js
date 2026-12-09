@@ -83,3 +83,91 @@ test('unforced payout lookups use recipient, rate and ledger-item indexes',()=>{
     assert.ok(!plan.some(row=>row.detail.includes('USE TEMP B-TREE')),JSON.stringify(plan));
   }
 });
+
+
+test('QR event retries do not execute INSERT or advance the sequence, and report attribution uses targeted indexes',()=>{
+  const {registerQrAnalyticsRoutes}=require('./routes-qr-analytics');
+  const {Router}=require('./http-utils');
+  const {signToken}=require('./auth');
+  const router=new Router();
+  registerQrAnalyticsRoutes(router);
+  const point='qr-index-test-point';
+  db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)').run(point,'QR test','Address','P');
+  const product=db.prepare("INSERT INTO products(slug,name,category,icon,desc,comp,active) VALUES(?,?,'treats','P','Test','[]',1)");
+  const p1=Number(product.run('qr-index-product-1','Product 1').lastInsertRowid);
+  const p2=Number(product.run('qr-index-product-2','Product 2').lastInsertRowid);
+  const variant=db.prepare('INSERT INTO product_variants(product_id,weight,price) VALUES(?,?,?)');
+  const v1=Number(variant.run(p1,'50 г',250).lastInsertRowid);
+  const v2=Number(variant.run(p2,'50 г',250).lastInsertRowid);
+  const insertOrder=db.prepare(`INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,subtotal,total,payment_method,status,refund_status)
+    VALUES(?,?,?,?,?,500,500,'sbp',?,?)`);
+  const item=db.prepare('INSERT INTO order_items(order_id,variant_id,name,weight,price,qty) VALUES(?,?,?,?,250,1)');
+  const order=(code,status='paid',refund='none')=>{
+    const id=Number(insertOrder.run(code,'Test','79130000000','QR test',point,status,refund).lastInsertRowid);
+    item.run(id,v1,'Product 1','50 г');item.run(id,v2,'Product 2','50 г');return id;
+  };
+  order('TG-qr-index-paid');order('TG-qr-index-refund','paid','refunded');order('TG-qr-index-pending','pending');
+  order('TG-qr-index-retry');
+  const headers={authorization:'Bearer '+signToken({role:'admin',id:1})};
+  function api(method,url,body={},query={},authorized=false){
+    const res={status:0,writeHead(status){this.status=status;return this;},end(raw){this.body=JSON.parse(raw);}};
+    const match=router.match(method,url);
+    assert.ok(match);
+    match.handler({headers:authorized?headers:{}},res,{body,query,params:match.params});
+    return res;
+  }
+  const visit='qr-index-visit-123';
+  function event(type,product_id=p1,order_code=null,visit_id=visit){
+    return api('POST','/api/qr-analytics/event',{point_id:point,product_id,event_type:type,visit_id,order_code});
+  }
+  assert.equal(event('open').status,200);
+  const sequence=()=>db.prepare("SELECT seq FROM sqlite_sequence WHERE name='qr_funnel_events'").get().seq;
+  const before=sequence();
+  const original=db.prepare,reads=[];
+  db.prepare=function(sql){reads.push(String(sql));return original.call(this,sql);};
+  try{
+    for(let i=0;i<20;i++)assert.equal(event('open').status,200);
+    assert.equal(reads.length,20,'one indexed eligibility/dedup read per retry');
+    assert.ok(reads.every(sql=>!/^\s*INSERT/i.test(sql)));
+  }finally{db.prepare=original;}
+  assert.equal(sequence(),before);
+  assert.equal(event('open',p2).status,200);
+  assert.equal(event('checkout').status,200);
+  assert.equal(event('checkout').status,200);
+  assert.equal(event('payment_created').status,400);
+  assert.equal(event('payment_created',p1,'TG-does-not-exist').status,404);
+  assert.equal(event('payment_created',p1,'TG-qr-index-paid').status,200);
+  assert.equal(event('payment_created',p2,'TG-qr-index-paid').status,200);
+  const paidSequence=sequence();
+  assert.equal(event('payment_created',p1,'TG-qr-index-paid').status,200);
+  assert.equal(event('payment_created',p1,'TG-does-not-exist').status,404,'even duplicates must verify the order');
+  assert.equal(event('payment_created',p1,'TG-qr-index-retry').status,200,'existing visit semantics remain unchanged');
+  assert.equal(sequence(),paidSequence);
+  assert.equal(event('payment_created',p1,'TG-qr-index-refund','qr-index-refund-visit').status,200);
+  assert.equal(event('payment_created',p1,'TG-qr-index-pending','qr-index-pending-visit').status,200);
+  db.prepare('UPDATE products SET active=0 WHERE id=?').run(p1);
+  assert.equal(event('open').status,404,'repeat events still validate current availability');
+  db.prepare('UPDATE products SET active=1 WHERE id=?').run(p1);
+  assert.equal(api('GET','/api/admin/qr-analytics',{}, {days:'7',point}).status,401);
+  const report=api('GET','/api/admin/qr-analytics',{}, {days:'7',point},true);
+  assert.equal(report.status,200);
+  assert.deepEqual(report.body.points,[{point_id:point,point_name:'QR test',opens:2,visits:1,checkouts:1,payment_requests:4,paid_orders:1,revenue:500}]);
+  assert.deepEqual(report.body.totals,{opens:2,visits:1,checkouts:1,paid_orders:1,revenue:500});
+  const all=api('GET','/api/admin/qr-analytics',{}, {days:'7'},true);
+  assert.deepEqual(all.body.points.find(p=>p.point_id===point),report.body.points[0]);
+  const cases=[
+    ['idx_qr_funnel_dedup',"SELECT 1 FROM qr_funnel_events WHERE visit_id=? AND point_id=? AND product_id=? AND event_type=?", [visit,point,p1,'open']],
+    ['idx_qr_funnel_payment_order_point_date',"SELECT 1 FROM qr_funnel_events WHERE order_code=? AND event_type='payment_created'",['TG-qr-index-paid']],
+    ['idx_qr_funnel_payment_order_point_date',"SELECT 1 FROM qr_funnel_events WHERE order_code=? AND point_id=? AND event_type='payment_created' AND created_at>=? AND created_at<?",['TG-qr-index-paid',point,'2000-01-01','2999-01-01']],
+    ['idx_qr_funnel_created_point',"SELECT point_id,COUNT(*) FROM qr_funnel_events WHERE created_at>=? AND created_at<? GROUP BY point_id",['2000-01-01','2999-01-01']]
+  ];
+  for(const [index,sql,args] of cases){
+    const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args);
+    assert.ok(plan.some(row=>row.detail.includes(index)),JSON.stringify({index,plan}));
+  }
+  const {readWeeklyPointStats}=require('./qr-weekly-telegram');
+  const weekly=readWeeklyPointStats({startUtc:'2000-01-01 00:00:00',endExclusiveUtc:'2999-01-01 00:00:00'});
+  const row=weekly.points.find(p=>p.id===point);
+  assert.equal(row.opens,2);assert.equal(row.visits,1);assert.equal(row.payments,3);
+  assert.equal(row.paid_orders,1);assert.equal(row.revenue,500);
+});
