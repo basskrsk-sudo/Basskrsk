@@ -158,6 +158,43 @@ test('insufficient bones roll back the entire stock/order reservation, legacy pa
   assert.equal(withImmediateTransaction(()=>spendBones(id,1,null,'Legacy checkout')),0);
   assert.deepEqual(db.prepare('SELECT amount,type FROM bone_transactions WHERE customer_id=? ORDER BY id').all(id).map(row=>({...row})),[{amount:5,type:'gift'},{amount:-5,type:'spend'}]);
 });
+
+test('cancellation batches repeated stock lines and rolls back a failed restoration',()=>{
+  db.prepare('UPDATE stock SET qty=3 WHERE variant_id=1 AND point_id=?').run('reservation-1m-point');
+  const id=createReservedOrder();
+  // Simulate a second recorded line reserved by the same order.
+  db.prepare('UPDATE stock SET qty=qty-1 WHERE variant_id=1 AND point_id=?').run('reservation-1m-point');
+  db.prepare('INSERT INTO order_items(order_id,variant_id,name,weight,price,qty,is_custom) VALUES(?,?,?,?,?,?,0)').run(id,1,'Lung','50 g',250,1);
+  assert.equal(qty(),1);
+  db.exec("CREATE TRIGGER reject_batch BEFORE INSERT ON stock BEGIN SELECT RAISE(ABORT,'restore failed'); END");
+  try{
+    assert.throws(()=>releaseOrderReservation(id),/restore failed/);
+    assert.equal(qty(),1);
+    assert.equal(db.prepare('SELECT reservation_status FROM orders WHERE id=?').get(id).reservation_status,'active');
+  }finally{db.exec('DROP TRIGGER reject_batch');}
+  const orig=db.prepare,sql=[];
+  db.prepare=function(q){sql.push(q);return orig.call(this,q);};
+  let result;
+  try{result=releaseOrderReservation(id);}finally{db.prepare=orig;}
+  assert.equal(result.released,true);
+  assert.equal(result.order.reservation_status,'released');
+  assert.equal(qty(),3);
+  assert.equal(sql.filter(q=>q.startsWith('INSERT INTO stock (')).length,1);
+  assert.equal(sql.filter(q=>q==='SELECT * FROM orders WHERE id = ?').length,1);
+  assert.equal(releaseOrderReservation(id).released,false);
+  assert.equal(qty(),3);
+});
+test('payment returns updated order and rolls back if accounting fails',()=>{
+  const id=createReservedOrder();
+  assert.throws(()=>consumeOrderReservation(id,{onPaid(row){assert.equal(row.status,'paid');throw Error('rollback accounting');}}),/rollback accounting/);
+  assert.equal(db.prepare('SELECT status FROM orders WHERE id=?').get(id).status,'pending');
+  let calls=0;
+  const result=consumeOrderReservation(id,{onPaid(row){calls++;assert.equal(row.reservation_status,'consumed');return true;}});
+  assert.equal(result.order.status,'paid');
+  assert.equal(result.afterPaid,true);
+  assert.equal(consumeOrderReservation(id).consumed,false);
+  assert.equal(calls,1);
+});
 test.after(()=>{
   try{db.close()}catch(_){}
   fs.rmSync(directory,{force:true,recursive:true});
