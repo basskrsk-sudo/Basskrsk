@@ -821,7 +821,7 @@
       manager: ['/api/managers/me/orders?days=30&limit=200', '/api/managers/me/stock', '/api/managers/me/compensation?days=30'],
       owner: ['/api/owner/dashboard'],
       founder: ['/api/business-founder/dashboard?period=' + (window.HvostBusinessFounder ? window.HvostBusinessFounder.getPeriod() : '30d')],
-      admin: ['/api/points', '/api/orders?limit=100'].concat(currentUser && currentUser.role === 'super' ? ['/api/business-founders'] : []),
+      admin: ['/api/admin/miniapp-summary'].concat(currentUser && currentUser.role === 'super' ? ['/api/business-founders'] : []),
     };
     try {
       // A verified referrer has no salon or sales commission. Their dashboard
@@ -1811,20 +1811,16 @@
       surface('🩺 Надёжность Mini App',reliabilityContent);
   }
   function adminDashboard(data) {
-    var allPoints = data[0] && data[0].points || [];
-    // Match the founder network counter: only current, non-hub minimarkets.
-    var points = allPoints.filter(function(p) {
-      return Number(p.active) !== 0 && Number(p.is_hub) !== 1;
-    });
-    var allOrders = data[1] && data[1].orders || [];
-    var paidOrders = allOrders.filter(function(o) {
-      return netPaidAmount(o) > 0;
-    });
-    var revenue = paidOrders.reduce(function(s, o) { return s + netPaidAmount(o); }, 0);
+    var summary = data[0] || null;
+    var valid = !!summary && Array.isArray(summary.orders) &&
+      ['active_points_count','paid_orders_count','revenue'].every(function(key){
+        return Number.isFinite(summary[key]) && summary[key]>=0;
+      });
+    var allOrders = valid ? summary.orders : [];
     var html = '<div class="work-stats">' +
-      stat('Активных точек', data[0] ? number(points.length) : '—', 'По всей сети') +
-      stat('Последние покупки', data[1] ? number(paidOrders.length) : '—', 'Оплаченных среди 100 последних заказов') +
-      stat('Выручка последних заказов', data[1] ? rub(revenue) : '—', 'Оплаченные среди 100 последних') +
+      stat('Активных точек', valid ? number(summary.active_points_count) : '—', 'По всей сети') +
+      stat('Последние покупки', valid ? number(summary.paid_orders_count) : '—', 'Оплаченных среди 100 последних заказов') +
+      stat('Выручка последних заказов', valid ? rub(summary.revenue) : '—', 'Оплаченные среди 100 последних') +
       '<div class="work-stat"><small>Сигналы контроля</small><strong id="workAdminOpsCount">—</strong>' +
       '<span>По запросу</span></div>' +
       '</div>';
@@ -1859,18 +1855,18 @@
       '<button class="work-secondary" type="button" data-work-action="admin-reg-groomer">✂️ Зарегистрировать грумера</button>' +
       '<button class="work-secondary" type="button" data-work-action="admin-reg-referrer">🤝 Зарегистрировать рекомендателя</button></div>' +
       '<p class="work-note">Создание в действующем реестре ХвостМаркета. Доступно только администраторам.</p>');
-    html += surface('Последние заказы сети', rows(allOrders.slice(0, 8).map(function(o) {
+    html += surface('Последние заказы сети', valid ? rows(allOrders.slice(0, 8).map(function(o) {
       return line(o.pickup_point || 'Покупка', date(o.created_at) + ' · ' +
         (o.refund_status === 'refunded' ? 'Возврат' :
           o.status === 'paid' ? 'Оплачен' : 'Статус: ' + o.status),
         rub(netPaidAmount(o) || (o.status === 'paid' ? 0 : Number(o.total || 0))));
-    })));
+    })) : '<p class="work-note">Не удалось загрузить заказы. Обновите кабинет.</p>');
     html += surface('Операционный контроль',
       '<button type="button" class="work-secondary" data-work-action="admin-ops-check">🔎 Проверить сейчас</button>' +
       '<div id="workAdminOpsResults" aria-live="polite"><p class="work-note">' +
       'Проверка проблем выполняется только по запросу.</p></div>');
     if (currentUser && currentUser.role === 'super' && window.HvostBusinessFounderAdmin) {
-      html += window.HvostBusinessFounderAdmin.render(data[2]);
+      html += window.HvostBusinessFounderAdmin.render(data[1]);
     }
     return html;
   }
