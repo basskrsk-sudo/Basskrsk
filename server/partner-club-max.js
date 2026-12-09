@@ -43,7 +43,7 @@ async function deliver(id){
  return {ok:false,message:'⚠️ MAX: результат не подтверждён. Проверьте группу; повтор заблокирован (#'+id+').'};
 }
 let binding=false;
-async function control(text,authorized){
+async function control(text,authorized,{readOnlyBinding=false}={}){
  if(!authorized())return {ok:false,message:'Эта команда доступна только модератору Клуба партнёров.'};
  const arg=String(text).replace(/^\/clubmax(?:@\w+)?\s*/i,'').trim();
  if(!arg||arg==='status'){
@@ -70,9 +70,11 @@ async function control(text,authorized){
      return {ok:false,message:'MAX не подтвердил активную группу с этим ID.'};
    if(!authorized())return {ok:false,message:'Права модератора изменились.'};
    const title=String(chat.title||'Клуб партнёров').slice(0,200);
-   const tested=await bot.postClubMaxMessage(arg,'🐾 ХвостМаркет: проверка подключения Клуба партнёров.');
-   if(tested?.state!=='sent'||!tested.mid)
-     return {ok:false,message:'MAX не подтвердил тестовую публикацию. Привязка не изменена.'};
+   if(!readOnlyBinding){
+     const tested=await bot.postClubMaxMessage(arg,'🐾 ХвостМаркет: проверка подключения Клуба партнёров.');
+     if(tested?.state!=='sent'||!tested.mid)
+       return {ok:false,message:'MAX не подтвердил тестовую публикацию. Привязка не изменена.'};
+   }
    if(!authorized())return {ok:false,message:'Права модератора изменились. Привязка не изменена.'};
    db.prepare("INSERT INTO partner_club_max_config(id,chat_id,title) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET chat_id=excluded.chat_id,title=excluded.title").run(arg,title);
    return {ok:true,message:'✅ MAX подключён: '+title+'. Новые согласованные текстовые публикации будут отправляться в Telegram и MAX.'};
@@ -80,4 +82,4 @@ async function control(text,authorized){
    return {ok:false,message:'Не удалось проверить MAX. Убедитесь, что бот добавлен в нужную группу. Привязка не изменена.'};
  }finally{binding=false;}
 }
-module.exports={configured,queue,deliver,control};
+module.exports={configured,queue,deliver,control,maxHtml};
