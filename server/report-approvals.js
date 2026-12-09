@@ -3,8 +3,8 @@
 // Persist small approval requests instead of eagerly generating PDFs and CSVs.
 const db = require('./db');
 const { sendToChat } = require('./telegram');
-// The access check loads the sales report module only for an explicit request.
-const adminCanReadSales = (...args) => require('./sales-week-report').adminCanReadSales(...args);
+// The report menu and approval checks never need to import a report builder.
+const {adminCanReadSales,mayReadOwnerReport,assigneeByTelegram}=require('./report-access');
 const REPORTS = Object.freeze({
   salesweek: {title:'Продажи за 7 дней',role:'admin'},
   business: {title:'Бизнес за год',role:'admin'},
@@ -53,9 +53,9 @@ function canRequest(chatId,type) {
   if(spec.role==='admin')return adminCanReadSales(id);
   if(spec.role==='admin-record')return !!db.prepare(
     'SELECT 1 FROM admins WHERE telegram_chat_id=? AND active=1 LIMIT 1').get(id);
-  if(type==='ownerpdf')return require('./owner-month-report').mayReadOwnerReport(id,id);
+  if(type==='ownerpdf')return mayReadOwnerReport(id,id);
   if(spec.role==='super')return !!require('./partner-tier-approvals').activeSuperAdmin(id);
-  if(spec.role==='assignee')return !!require('./task-daily-digest').assigneeByTelegram(id);
+  if(spec.role==='assignee')return !!assigneeByTelegram(id);
   if(spec.role==='club')return require('./routes-partner-club').isClubModerator(id);
   return false;
 }

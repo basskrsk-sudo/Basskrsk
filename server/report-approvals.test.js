@@ -19,6 +19,36 @@ const send=async(chat,text,options)=>{
   prompts.push({chat,text,buttons:options.reply_markup});
   return {ok:true,data:{ok:true}};
 };
+test('ordinary bot menus and unapproved report requests keep report builders out of the module cache',async()=>{
+  const unloaded=[
+    './sales-week-report','./owner-report-20261116','./owner-month-report',
+    './owner-month-report-data','./task-daily-digest','./task-daily-digest-pdf',
+    './payout-report-compact'
+  ];
+  function checkUnloaded(){
+    for(const name of unloaded)assert.equal(require.cache[require.resolve(name)],undefined,name+' must remain unloaded');
+  }
+  checkUnloaded();
+  const poller=require('./telegram-login-poller');
+  const account=70002;
+  const oldFetch=global.fetch;
+  try{
+    global.fetch=async()=>({ok:true,status:200,json:async()=>({ok:true,result:{message_id:123}})});
+    await poller.processUpdate({message:{chat:{type:'private',id:account},from:{id:account},text:'/start'}});
+    assert.match(approvals.menu(String(account)).message,/Выберите раздел/);
+    assert.ok(approvals.groupMenu(String(account),'management').reply_markup.inline_keyboard.some(
+      row=>row[0].callback_data==='report:new:ownerpdf'));
+    assert.equal(approvals.canRequest('73333','ownerpdf'),false);
+    assert.equal(approvals.canRequest('70001','ownerpdf'),false);
+    assert.equal(approvals.canRequest(String(account),'ownerpdf'),true);
+    assert.equal(approvals.canRequest(String(account),'taskpdf'),false);
+    const requested=await approvals.requestReport(String(account),'ownerpdf',{},async()=>({ok:true,data:{ok:true}}));
+    assert.equal(requested.ok,true);
+    assert.equal(approvals.decideReport(String(account),'no',requested.id).cancelled,true);
+    checkUnloaded();
+  }finally{global.fetch=oldFetch;}
+});
+
 test('no PDF/CSV is generated until matching authenticated Telegram approval',async()=>{
   const approval=await approvals.requestReport('70001','salesweek',{},send);
   assert.equal(approval.ok,true);
@@ -117,4 +147,26 @@ test('individual payout PDF remains hidden until separate one-use Telegram appro
   assert.equal(approvals.decideReport('70002','yes',req.id).ok,false,
     'personal PDF confirmation must not be repeatable');
   approvals.finishReport(req.id,true);
+});
+
+
+test('shared access checks use the live database and preserve existing report module exports',()=>{
+  const access=require('./report-access');
+  const sales=require('./sales-week-report');
+  const monthly=require('./owner-month-report');
+  const historical=require('./owner-report-20261116');
+  const task=require('./task-daily-digest');
+  assert.equal(sales.adminCanReadSales,access.adminCanReadSales);
+  assert.equal(monthly.mayReadOwnerReport,access.mayReadOwnerReport);
+  assert.equal(historical.mayReadOwnerReport,access.mayReadOwnerReport);
+  assert.equal(task.assigneeByTelegram,access.assigneeByTelegram);
+  assert.equal(require.cache[require.resolve('./task-daily-digest-pdf')],undefined);
+  assert.equal(access.mayReadOwnerReport('70002','70002'),true);
+  assert.equal(access.mayReadOwnerReport('70002','70001'),false);
+  assert.equal(access.mayReadOwnerReport('-70002','-70002'),false);
+  db.prepare('UPDATE admins SET active=0 WHERE telegram_chat_id=?').run('70002');
+  try{
+    assert.equal(access.mayReadOwnerReport('70002','70002'),false);
+    assert.equal(access.adminCanReadSales('70002'),false);
+  }finally{db.prepare('UPDATE admins SET active=1 WHERE telegram_chat_id=?').run('70002');}
 });

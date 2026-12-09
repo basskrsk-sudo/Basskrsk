@@ -2,6 +2,7 @@
 'use strict';
 
 const db = require('./db');
+const {adminCanReadSales}=require('./report-access');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TIME_ZONE = 'Asia/Krasnoyarsk';
 const PAID = "o.status='paid' AND COALESCE(o.refund_status,'none')!='refunded' " +
@@ -144,14 +145,7 @@ function buildSalesWeekCsv(report) {
   lines.push(['ИТОГО', '', report.current.sales, report.current.revenue].map(csvCell).join(';'));
   return '\uFEFF' + lines.join('\r\n') + '\r\n';
 }
-function adminCanReadSales(chatId) {
-  const id = String(chatId || '');
-  if (!/^\d+$/.test(id)) return false;
-  const admin = db.prepare('SELECT id FROM admins WHERE active=1 AND telegram_chat_id=? LIMIT 1').get(id);
-  if (admin) return true;
-  // The existing internal notification chat may be the owner's private chat.
-  return !!(process.env.TG_CHAT_ID && id === String(process.env.TG_CHAT_ID));
-}
+
 
 module.exports = {
   periodForSevenDays, collectSalesWeekReport, formatSalesWeekReport,

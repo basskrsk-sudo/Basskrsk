@@ -2,7 +2,7 @@
 // This deliberately uses the archived analytical snapshot, never replaces it
 // with current sales from production. Delivered only to linked super-admins.
 'use strict';
-const db = require('./db');
+const {mayReadOwnerReport}=require('./report-access');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -280,13 +280,7 @@ async function buildOwnerSnapshotPdf(){
     }
   }
 }
-function mayReadOwnerReport(chatId,senderId) {
-  const chat=String(chatId||''),sender=String(senderId||'');
-  if(!/^[1-9]\d{0,19}$/.test(chat)||chat!==sender)return false;
-  return !!db.prepare(
-    "SELECT id FROM admins WHERE active=1 AND role='super' AND CAST(telegram_chat_id AS TEXT)=? LIMIT 1"
-  ).get(chat);
-}
+
 function cachedPdf() {
   if(savedReport)return Promise.resolve(savedReport);
   if(renderInFlight)return renderInFlight;
