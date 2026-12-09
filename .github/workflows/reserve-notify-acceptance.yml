@@ -10,6 +10,8 @@ on:
       - '.github/workflows/reserve-notify-acceptance.yml'
       - 'scripts/reserve-notify-inspect.cjs'
       - 'scripts/reserve-notify-inspect.test.cjs'
+      - 'scripts/reserve-notify-network.cjs'
+      - 'scripts/reserve-notify-network.test.cjs'
 permissions: {}
 concurrency:
   group: reserve-notification-acceptance
@@ -30,7 +32,7 @@ jobs:
       - name: Validate read-only handler and deployment syntax
         run: |
           set -euo pipefail
-          node --test scripts/reserve-notify-inspect.test.cjs scripts/reserve-cloud-entry.test.cjs
+          node --test scripts/reserve-notify-inspect.test.cjs scripts/reserve-notify-network.test.cjs scripts/reserve-cloud-entry.test.cjs
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-notify-acceptance.yml").read_text(); compile(textwrap.dedent(s.split("          # reserve-notify-deploy-v1\n",1)[1].split("          # reserve-notify-deploy-end",1)[0]),"notify-deploy.py","exec"); print("Notification deployment syntax OK")'
   inspect:
     needs: validate
@@ -52,10 +54,13 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/notify-inspect"
           cp scripts/reserve-notify-inspect.cjs "$RUNNER_TEMP/notify-inspect/index.js"
-          cp scripts/{reserve-cloud-entry,build-emergency-payment,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox}.cjs "$RUNNER_TEMP/notify-inspect/"
+          cp scripts/{reserve-notify-network,reserve-cloud-entry,build-emergency-payment,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox}.cjs "$RUNNER_TEMP/notify-inspect/"
           cd "$RUNNER_TEMP/notify-inspect"
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1); require("./reserve-cloud-entry.cjs")'
           zip -q "$RUNNER_TEMP/reserve-notify-inspect.zip" index.js *.cjs
+      - name: GitHub runner network baseline (no tokens)
+        run: |
+          node -e 'require("./scripts/reserve-notify-network.cjs").diagnose().then(r=>console.log("GitHub network baseline: "+JSON.stringify(r))).catch(()=>{console.log("GitHub network baseline unavailable");process.exitCode=1;})'
       - name: Deploy and invoke private notification inspection
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
@@ -192,11 +197,18 @@ jobs:
           tg_ready=tg_token==tg_chat=="valid_format"
           max_token=os.environ.get("RESERVE_MAX_BOT_TOKEN","")
           max_chat=os.environ.get("RESERVE_MAX_CHAT_ID","")
-          max_ready=bool(re.fullmatch(r"[!-~]{1,512}",max_token) and not re.fullmatch(r"\*+",max_token) and re.fullmatch(r"-?[1-9]\d{0,15}",max_chat) and abs(int(max_chat))<=9007199254740991)
+          def valid_max_pair(token,chat):
+              return isinstance(token,str) and isinstance(chat,str) and bool(re.fullmatch(r"[!-~]{1,512}",token) and not re.fullmatch(r"\*+",token) and re.fullmatch(r"-?[1-9]\d{0,15}",chat) and abs(int(chat))<=9007199254740991)
+          max_origin="github_secrets" if max_token or max_chat else "not_configured"
+          cloud_token=settings.get("EMERGENCY_MAX_BOT_TOKEN","")
+          cloud_chat=settings.get("EMERGENCY_MAX_CHAT_ID","")
+          if not max_token and not max_chat and valid_max_pair(cloud_token,cloud_chat):
+              max_token,max_chat=cloud_token,cloud_chat
+              max_origin="existing_reserve_configuration"
+          max_ready=valid_max_pair(max_token,max_chat)
+          print("MAX configuration source: "+max_origin)
           print("Telegram configuration: token="+tg_token+"; chat="+tg_chat)
           print("MAX configuration: "+("valid_format" if max_ready else "invalid_or_incomplete" if max_token or max_chat else "not_configured"))
-          if not (tg_ready or max_ready):
-              raise SystemExit("Neither notification channel is configured; no inspection version created")
           env={"RESERVE_NOTIFY_INSPECT_ONLY":"1","RESERVE_NOTIFY_CHECK":"1","EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_NOTIFY_EXPIRES":str(int(time.time()*1000)+15*60*1000)}
           if tg_ready:
               env.update({"EMERGENCY_TELEGRAM_BOT_TOKEN":settings["EMERGENCY_TELEGRAM_BOT_TOKEN"],"EMERGENCY_TELEGRAM_CHAT_ID":settings["EMERGENCY_TELEGRAM_CHAT_ID"]})
@@ -221,6 +233,28 @@ jobs:
           if current.get("id")!=v["id"] or current.get("functionId")!=fid or current.get("status")!="ACTIVE" or current.get("environment")!=env or current.get("serviceAccountId") or current.get("secrets") or current.get("entrypoint")!="index.handler":
               raise SystemExit("Inspection version configuration mismatch")
           print("Private inspector deployed; 15-minute inspection window; no send actions")
+          # Fixed, credential-free IPv4 network diagnosis runs even if neither
+          # notification channel is configured. Do not output an unchecked body.
+          raw=request("https://functions.yandexcloud.net/"+fid+"?tag=notify-inspect&integration=raw",iam,{"action":"reserve-notify-network-check"},label="Cloud network diagnosis")
+          network=json.loads(raw["body"])
+          codes={"ok","not_run","timeout","network_error","ENOTFOUND","EAI_AGAIN","ENODATA","ETIMEDOUT","ECONNREFUSED","ECONNRESET","EHOSTUNREACH","ENETUNREACH","CERT_HAS_EXPIRED","ERR_TLS_CERT_ALTNAME_INVALID","UNABLE_TO_VERIFY_LEAF_SIGNATURE","SELF_SIGNED_CERT_IN_CHAIN","DEPTH_ZERO_SELF_SIGNED_CERT","UNABLE_TO_GET_ISSUER_CERT_LOCALLY"}
+          layers=("dns","tcp","tls","http")
+          if raw.get("statusCode")!=200 or network.get("ok") is not True or network.get("paymentsEnabled") is not False or network.get("credentialsSent") is not False or network.get("ipv4Only") is not True:
+              raise SystemExit("Cloud network diagnosis returned an invalid envelope")
+          safe={}
+          for channel in ("telegram","max"):
+              item=network.get(channel)
+              if not isinstance(item,dict) or any(not isinstance(item.get(k),str) or item[k] not in codes for k in layers):
+                  raise SystemExit("Invalid network diagnostic stages")
+              safe[channel]={k:item[k] for k in layers}
+              for k in layers:
+                  ms=item.get(k+"Ms")
+                  if type(ms) is int and 0<=ms<=30000:
+                      safe[channel][k+"Ms"]=ms
+              status_code=item.get("httpStatus")
+              if type(status_code) is int and 100<=status_code<=599:
+                  safe[channel]["httpStatus"]=status_code
+          print("Yandex Cloud network diagnosis: "+json.dumps(safe))
           outcomes={}
           stages={"bot","chat","guard","configuration","notification_credentials","test_session","disabled_guard","invalid_request","request"}
           reasons={"unauthorized","forbidden","bad_request","rate_limited","upstream_unavailable","http_error","timeout","network_error","invalid_response","unexpected_response","unexpected_identity","tls_certificate","not_found","notification_credentials","test_session","disabled_guard","invalid_request"}
