@@ -1790,7 +1790,7 @@ async function pollOnce() {
       lastUpdateId = Math.max(lastUpdateId, update.update_id);
       await processUpdate(update);
     }
-    return true;
+    return {ok:true,empty:data.result.length===0};
   } catch (e) {
     // Тихо игнорируем отдельные сбои опроса (сеть моргнула и т.п.) — просто
     // попробуем снова на следующей итерации, ничего не роняем.
@@ -1802,6 +1802,30 @@ async function pollOnce() {
   }
 }
 
+// Telegram normally holds an empty long poll for 25s. A misbehaving proxy
+// can return a successful empty response immediately. Yield for at least one
+// second between these empty responses, but never slow delivery of updates.
+function nextTelegramPollDelay(result,elapsedMs,previousFailures=0){
+  if(result?.ok){
+    return {failures:0,delayMs:result.empty?Math.max(0,1000-Math.max(0,elapsedMs)):0};
+  }
+  const failures=Math.min(previousFailures+1,5);
+  return {failures,delayMs:Math.min(30000,1000*2**failures)};
+}
+async function runTelegramPollLoop({
+  poll=pollOnce,isRunning=()=>polling,
+  now=()=>require('node:perf_hooks').performance.now(),
+  sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+}={}){
+  let failures=0;
+  while(isRunning()){
+    const started=now();
+    const result=await poll();
+    const next=nextTelegramPollDelay(result,now()-started,failures);
+    failures=next.failures;
+    if(isRunning()&&next.delayMs>0)await sleep(next.delayMs);
+  }
+}
 async function startPolling() {
   if (!TG_TOKEN) {
     console.warn('Вход через Telegram выключен — не задан TG_TOKEN');
@@ -1814,15 +1838,7 @@ async function startPolling() {
   require('./telegram-connection-alerts').startBotConnectionAlertWorker();
   await configureBotProfile();
   console.log('Опрос Telegram для входа в личный кабинет запущен');
-  let failures = 0;
-  while (polling) {
-    const ok = await pollOnce();
-    if (ok) { failures = 0; continue; }
-    failures = Math.min(failures + 1, 5);
-    // Retry after 2, 4, 8, 16, then 30 seconds on repeated failures.
-    if (polling) await new Promise(resolve =>
-      setTimeout(resolve, Math.min(30000, 1000 * 2 ** failures)));
-  }
+  await runTelegramPollLoop();
 }
 
 function stopPolling() {
@@ -1834,4 +1850,4 @@ function stopPolling() {
   commandMenuRetryCount = 0;
 }
 
-module.exports = { startPolling, stopPolling, processUpdate, configureBotProfile, syncTelegramBotCommands, TELEGRAM_BOT_COMMANDS, buildWelcomeMessage, payoutBriefMenu };
+module.exports = { startPolling, stopPolling, processUpdate, configureBotProfile, syncTelegramBotCommands, TELEGRAM_BOT_COMMANDS, buildWelcomeMessage, payoutBriefMenu, nextTelegramPollDelay, runTelegramPollLoop };

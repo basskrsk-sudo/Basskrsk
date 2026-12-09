@@ -15,17 +15,25 @@ function fixture(){
     );`);
   db.prepare('INSERT INTO points(id,name) VALUES(?,?)').run('lapochki','Лапочки');
   db.prepare('INSERT INTO points(id,name) VALUES(?,?)').run('barsik','Сэр Барсик');
-  const reads={historical:0,validation:0};
+  const reads={historical:0,validation:0,seen:0,marked:0};
+  let failNextMark=false;
   const service=createDailySalesRecords({
     exec:sql=>db.exec(sql),
     prepare:sql=>{
       const stmt=db.prepare(sql);
       // Count actual executions, not statement preparation at service startup.
       return {get(...args){
+        if(sql.includes('FROM partner_club_daily_record_checks'))reads.seen++;
         if(sql.includes('WITH days AS'))reads.validation++;
         else if(sql.includes('GROUP BY day ORDER BY sales DESC'))reads.historical++;
         return stmt.get(...args);
-      },run:(...args)=>stmt.run(...args),all:(...args)=>stmt.all(...args)};
+      },run(...args){
+        if(sql.includes('INSERT OR IGNORE INTO partner_club_daily_record_checks')){
+          reads.marked++;
+          if(failNextMark){failNextMark=false;throw Error('SQLITE_BUSY');}
+        }
+        return stmt.run(...args);
+      },all:(...args)=>stmt.all(...args)};
     },
   });
   let number=0;
@@ -36,7 +44,7 @@ function fixture(){
       point,opts.status||'paid',opts.demo?null:'payment-'+(++number),
       opts.self?1:0,opts.refunded?'refunded':'none',opts.total??250,
       Number(opts.refundAmount||0),datetime).lastInsertRowid;
-  return {db,service,add,reads,close:()=>db.close()};
+  return {db,service,add,reads,failNextMark:()=>{failNextMark=true;},close:()=>db.close()};
 }
 const now=new Date('2026-11-03T10:00:00.000Z');
 
@@ -211,5 +219,44 @@ test('daily validation needs just one historical grouping and sees recovered old
     f.db.prepare("UPDATE orders SET refunded_amount=total WHERE id=?").run(candidate);
     assert.equal(f.service.validate(key,now),false);
     assert.equal(f.reads.validation,before,'obsolete candidate exits before historical scan');
+  }finally{f.close();}
+});
+
+
+test('confirmed daily marker eliminates repeat SQLite reads and survives process restart',()=>{
+  const f=fixture(),cfg={record_day:true,enabled:true,chat_id:'-100100',club_started_at:'2026-10-01 00:00:00'};
+  try{
+    assert.equal(f.service.checkYesterday(now,cfg),false);
+    for(let i=0;i<1000;i++)assert.equal(f.service.checkYesterday(now,cfg),false);
+    assert.equal(f.reads.seen,1);
+    assert.equal(f.reads.marked,1);
+    const nextDay=new Date(now.getTime()+86400000);
+    assert.equal(f.service.checkYesterday(nextDay,{...cfg,record_day:false}),false);
+    assert.equal(f.reads.seen,1);
+    assert.equal(f.service.checkYesterday(nextDay,cfg),false);
+    assert.equal(f.reads.seen,2);
+    assert.equal(f.reads.marked,2);
+    const restarted=createDailySalesRecords(f.db);
+    assert.equal(restarted.checkYesterday(nextDay,cfg,()=>assert.fail('duplicate draft')),false);
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM partner_club_daily_record_checks').get().n,2);
+  }finally{f.close();}
+});
+
+test('failed durable marker or draft does not cache a completed day',()=>{
+  const f=fixture(),cfg={record_day:true,enabled:true,chat_id:'-100100',club_started_at:'2026-10-01 00:00:00'};
+  try{
+    f.add('2026-11-01 15:00:00');
+    f.add('2026-11-01 18:00:00');
+    f.add('2026-11-01 19:00:00');
+    assert.throws(()=>f.service.checkYesterday(now,cfg,()=>{throw Error('queue unavailable');}),/queue unavailable/);
+    assert.equal(f.reads.marked,0);
+    f.failNextMark();
+    assert.throws(()=>f.service.checkYesterday(now,cfg,()=>true),/SQLITE_BUSY/);
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM partner_club_daily_record_checks').get().n,0);
+    assert.equal(f.service.checkYesterday(now,cfg,()=>true),true);
+    assert.equal(f.reads.seen,3);
+    assert.equal(f.reads.marked,2);
+    assert.equal(f.service.checkYesterday(now,cfg,()=>assert.fail('duplicate draft')),false);
+    assert.equal(f.reads.seen,3);
   }finally{f.close();}
 });

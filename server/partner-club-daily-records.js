@@ -115,11 +115,18 @@ function createDailySalesRecords(db){
       yesterday_sales:total(b.yesterdayStart,b.todayStart),
     };
   }
+  // The persisted marker is authoritative across restarts. During this
+  // process lifetime a confirmed marker needs no repeated reads per sale.
+  let lastCheckedDay=null;
   function checkYesterday(now=new Date(),config={},queue=()=>false){
     if(!config.record_day||!config.enabled||!config.chat_id||!config.club_started_at)
       return false;
     const b=bounds(now);
-    if(seen.get(b.yesterday))return false;
+    if(lastCheckedDay===b.yesterday)return false;
+    if(seen.get(b.yesterday)){
+      lastCheckedDay=b.yesterday;
+      return false;
+    }
     // A club started today should not generate news from before activation.
     const activeSince=String(config.club_started_at).replace('T',' ').slice(0,19);
     let queued=false;
@@ -137,6 +144,8 @@ function createDailySalesRecords(db){
       }
     }
     mark.run(b.yesterday);
+    // Never cache a day when either calculation or durable marking failed.
+    lastCheckedDay=b.yesterday;
     return queued;
   }
   function validate(eventKey,now=new Date()){
