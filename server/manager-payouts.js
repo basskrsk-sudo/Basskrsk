@@ -5,7 +5,7 @@ const db = require('./db');
 const {netOrder,isPayable,planCommission,verifyPlan,recordOffsets}=require('./commission-refunds');
 const { snapshotPayout, snapshotBonusPayout } = require('./payout-reports');
 const {parseActualPayoutMethod}=require('./payout-methods');
-const {unpaidOrderQuery}=require('./payout-read-batches');
+const {unpaidOrderQuery,readUnpaidSummary}=require('./payout-read-batches');
 
 function getManagerUnpaidOrders(managerId) {
   // Every paid order can accrue commission ONCE. manager_points is a
@@ -25,13 +25,7 @@ function getManagerPayableOrders(managerId) {
 }
 
 function getManagerUnpaidSummary(managerId) {
-  const orders = getManagerPayableOrders(managerId);
-  const plan=planCommission(db,'manager',managerId,orders);
-  return {
-    amount: plan.amount,
-    revenue: orders.reduce((sum, order) => sum + Number(order.total || 0), 0),
-    orders_count: orders.length,
-  };
+  return readUnpaidSummary(db,'manager',managerId);
 }
 
 // Accrued commission IN a selected calendar-day window is NOT the amount

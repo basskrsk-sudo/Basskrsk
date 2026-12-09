@@ -5,19 +5,15 @@ const db = require('./db');
 const {netOrder,isPayable,planCommission,verifyPlan,recordOffsets}=require('./commission-refunds');
 const { snapshotPayout } = require('./payout-reports');
 const {parseActualPayoutMethod}=require('./payout-methods');
-const {unpaidOrderQuery}=require('./payout-read-batches');
+const {unpaidOrderQuery,readUnpaidSummary}=require('./payout-read-batches');
 
 function getUnpaidOrders(partnerId) {
   return db.prepare(unpaidOrderQuery('partner')).all(partnerId).map(netOrder);
 }
 
 function getUnpaidSummary(partnerId) {
-  const orders = getUnpaidOrders(partnerId).filter(isPayable);
-  const plan=planCommission(db,'partner',partnerId,orders);
-  return {
-    amount: plan.amount,
-    orders_count: orders.length,
-  };
+  const {amount,orders_count}=readUnpaidSummary(db,'partner',partnerId);
+  return {amount,orders_count};
 }
 
 function payoutSelect(whereClause) {

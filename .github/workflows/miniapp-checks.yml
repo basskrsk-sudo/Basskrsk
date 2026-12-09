@@ -450,7 +450,7 @@ jobs:
       - name: Verify one-minute reservation expiry, safe stock release and predeploy cleanup
         run: node --test --test-concurrency=1 server/reservation-one-minute.test.js server/reservation-cleanup-scheduler.test.js server/reservation-predeploy-release.test.js
       - name: Verify point equipment costs, economics, founder and salon access
-        run: node --test --test-concurrency=1 server/point-equipment.test.js server/point-period-finance.test.js
+        run: node --test --test-concurrency=1 server/point-equipment.test.js server/point-period-finance.test.js server/network-scale-benchmark.test.js
       - name: Verify batched stock movement lists and preserved response shape
         run: node --test server/stock-movement-batch.test.js
       - name: Verify atomic receipt and stock movement operations

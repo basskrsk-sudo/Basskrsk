@@ -10,12 +10,10 @@ function checkedRecipientIds(ids){
 }
 function placeholders(ids){return ids.map(()=>'?').join(',');}
 const ORDER_QUERIES=Object.freeze({
-  partner:(predicate,grouped)=>`
+  partner:(predicate,grouped,summaryOnly)=>`
     SELECT
-      ${grouped?'p.id AS recipient_id, ':''}o.id,
-      o.order_code,
+      ${grouped?'p.id AS recipient_id, ':''}${summaryOnly?'':'o.id, o.order_code, o.created_at, '}
       o.total, o.refund_status, o.refunded_amount,
-      o.created_at,
       COALESCE(o.commission_rate, p.commission_rate, 0) AS commission_rate
     FROM orders o
     JOIN partners p ON p.id = o.partner_id
@@ -25,12 +23,10 @@ const ORDER_QUERIES=Object.freeze({
       AND pi.id IS NULL
     ORDER BY ${grouped?'p.id, ':''}o.created_at, o.id
   `,
-  owner:(predicate,grouped)=>`
+  owner:(predicate,grouped,summaryOnly)=>`
     SELECT
-      ${grouped?'so.id AS recipient_id, ':''}o.id,
-      o.order_code,
+      ${grouped?'so.id AS recipient_id, ':''}${summaryOnly?'':'o.id, o.order_code, o.created_at, '}
       o.total, o.refund_status, o.refunded_amount,
-      o.created_at,
       so.commission_rate
     FROM salon_owners so
     JOIN orders o ON o.point_id = so.point_id
@@ -40,10 +36,9 @@ const ORDER_QUERIES=Object.freeze({
       AND opi.id IS NULL
     ORDER BY ${grouped?'so.id, ':''}o.created_at, o.id
   `,
-  manager:(predicate,grouped)=>`
-    SELECT ${grouped?'p.manager_id AS recipient_id, ':''}o.id, o.order_code, o.total, o.point_id, o.created_at,
-           o.refund_status, o.refunded_amount,
-           p.name AS point_name,
+  manager:(predicate,grouped,summaryOnly)=>`
+    SELECT ${grouped?'p.manager_id AS recipient_id, ':''}${summaryOnly?'':'o.id, o.order_code, o.point_id, o.created_at, p.name AS point_name, '}
+           o.total, o.refund_status, o.refunded_amount,
            COALESCE((
              SELECT mp.commission_rate FROM manager_points mp
              WHERE mp.point_id = p.id AND mp.manager_id = p.manager_id
@@ -56,10 +51,10 @@ const ORDER_QUERIES=Object.freeze({
     ORDER BY ${grouped?'p.manager_id, ':''}o.created_at, o.id
   `,
 });
-function unpaidOrderQuery(role,count=null){
+function unpaidOrderQuery(role,count=null,summaryOnly=false){
   if(!Object.hasOwn(ORDER_QUERIES,role))throw new Error('Invalid payout role');
   if(count!==null&&(!Number.isSafeInteger(count)||count<1||count>RECIPIENT_BATCH_SIZE))throw new Error('Invalid payout recipient count');
-  return ORDER_QUERIES[role](count===null?'= ?':'IN ('+Array(count).fill('?').join(',')+')',count!==null);
+  return ORDER_QUERIES[role](count===null?'= ?':'IN ('+Array(count).fill('?').join(',')+')',count!==null,summaryOnly);
 }
 function readUnpaidOrderBatch(db,role,ids){
   ids=checkedRecipientIds(ids);
@@ -88,7 +83,7 @@ function readUnpaidSummaries(db,role,ids){
   for(let offset=0;offset<unique.length;offset+=RECIPIENT_BATCH_SIZE){
     const group=unique.slice(offset,offset+RECIPIENT_BATCH_SIZE);
     for(const id of group)result.set(id,{amount:0,revenue:0,orders_count:0});
-    for(const {recipient_id,...raw} of db.prepare(unpaidOrderQuery(role,group.length)).iterate(...group)){
+    for(const {recipient_id,...raw} of db.prepare(unpaidOrderQuery(role,group.length,true)).iterate(...group)){
       const order=netOrder(raw);
       if(!isPayable(order))continue;
       const summary=result.get(Number(recipient_id));
@@ -105,4 +100,10 @@ function readUnpaidSummaries(db,role,ids){
   }
   return result;
 }
-module.exports={RECIPIENT_BATCH_SIZE,checkedRecipientIds,placeholders,unpaidOrderQuery,readUnpaidOrderBatch,readCorrectionBatch,readUnpaidSummaries};
+// Single-recipient dashboards need totals, not a fully materialized history.
+function readUnpaidSummary(db,role,id){
+  const key=Number(id);
+  if(!Number.isSafeInteger(key)||key<=0)return {amount:0,revenue:0,orders_count:0};
+  return readUnpaidSummaries(db,role,[key]).get(key);
+}
+module.exports={RECIPIENT_BATCH_SIZE,checkedRecipientIds,placeholders,unpaidOrderQuery,readUnpaidOrderBatch,readCorrectionBatch,readUnpaidSummaries,readUnpaidSummary};
