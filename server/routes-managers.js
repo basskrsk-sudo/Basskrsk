@@ -2,6 +2,7 @@
 'use strict';
 
 const db = require('./db');
+const {readManagerRegistryDetails}=require('./manager-registry-data');
 const crypto = require('node:crypto');
 const { hashPassword } = require('./auth');
 const { sendJson } = require('./http-utils');
@@ -64,37 +65,12 @@ function listCurrentManagerPoints(managerId, database = db) {
   `).all(managerId).map(row => ({ ...row, revenue: row.live_revenue }));
 }
 
-function mgrWithPoints(a, commission = getManagerUnpaidSummary(a.id)) {
-  // revenue у manager_points — это исторически хранимая колонка, которая
-  // нигде не увеличивается при реальных продажах (заводится нулём при
-  // создании точки/назначении менеджера и так и остаётся). Раньше кабинет
-  // менеджера показывал именно её — то есть доход всегда был 0, сколько бы
-  // ни было настоящих продаж. Теперь считаем выручку живым запросом по
-  // реальным оплаченным заказам этой точки, а не по замороженной колонке.
-  const points = db.prepare(`
-    SELECT ap.*, rp.full_name AS referred_groomer_name, rp.partner_code AS referred_groomer_code,
-           p.city_id AS actual_point_city_id, p.icon AS actual_point_icon,
-           p.first_purchase_promo_code AS salon_first_purchase_promo_code,
-           COALESCE((SELECT SUM(o.total) FROM orders o WHERE o.point_id = ap.point_id AND o.status = 'paid'), 0) AS live_revenue,
-           lbp.id AS launch_bonus_payout_id, lbp.paid_at AS launch_bonus_paid_at
-    FROM manager_points ap
-    LEFT JOIN partners rp ON rp.id = ap.referred_groomer_id
-    LEFT JOIN points p ON p.id = ap.point_id
-    LEFT JOIN manager_launch_bonus_payouts lbp ON lbp.manager_point_id = ap.id
-    WHERE ap.manager_id = ?
-  `).all(a.id).map((row) => ({ ...row, revenue: row.live_revenue }));
-  const paidCommission = db.prepare('SELECT COALESCE(SUM(amount), 0) AS amount FROM manager_commission_payouts WHERE manager_id = ?').get(a.id);
-  const unpaidLaunch = points.reduce((sum, point) => sum + (point.bonus_paid && !point.launch_bonus_payout_id ? Number(point.bonus_manager_amount ?? 2000) : 0), 0);
-  const paidLaunch = db.prepare('SELECT COALESCE(SUM(amount), 0) AS amount FROM manager_launch_bonus_payouts WHERE manager_id = ?').get(a.id);
+function mgrWithPoints(a, commission = getManagerUnpaidSummary(a.id),
+    details = readManagerRegistryDetails(db,[Number(a.id)]).get(Number(a.id))) {
   return {
-    ...safeMgr(a), points,
-    // Separate, deduplicated live directory; leave legacy ledger and payout history untouched.
-    current_points: listCurrentManagerPoints(a.id),
-    commission_unpaid: commission.amount,
-    commission_unpaid_orders: commission.orders_count,
-    commission_paid_total: Number(paidCommission.amount || 0),
-    launch_bonus_unpaid: unpaidLaunch,
-    launch_bonus_paid_total: Number(paidLaunch.amount || 0),
+    ...safeMgr(a),...details,
+    commission_unpaid:commission.amount,
+    commission_unpaid_orders:commission.orders_count,
   };
 }
 
@@ -150,8 +126,10 @@ function registerManagerRoutes(router) {
     const rows = cityFilter
       ? db.prepare('SELECT * FROM managers WHERE city_id = ? ORDER BY id DESC').all(cityFilter)
       : db.prepare('SELECT * FROM managers ORDER BY id DESC').all();
-    const unpaid=readUnpaidSummaries(db,'manager',rows.map(row=>Number(row.id)));
-    sendJson(res, 200, { managers: rows.map(row=>mgrWithPoints(row,unpaid.get(Number(row.id)))) });
+    const ids=rows.map(row=>Number(row.id));
+    const unpaid=readUnpaidSummaries(db,'manager',ids);
+    const details=readManagerRegistryDetails(db,ids);
+    sendJson(res,200,{managers:rows.map(row=>mgrWithPoints(row,unpaid.get(Number(row.id)),details.get(Number(row.id))))});
   });
 
   // Единая история фактических выплат менеджерам: 7% и бонусы за запуск.
