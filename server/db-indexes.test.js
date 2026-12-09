@@ -171,3 +171,74 @@ test('QR event retries do not execute INSERT or advance the sequence, and report
   assert.equal(row.opens,2);assert.equal(row.visits,1);assert.equal(row.payments,3);
   assert.equal(row.paid_orders,1);assert.equal(row.revenue,500);
 });
+
+
+test('payment status and webhook resolve provider IDs through an unforced index, without rewriting legacy rows',()=>{
+  const add=db.prepare(`INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,subtotal,total,
+    payment_method,status,yookassa_payment_id) VALUES(?,?,?,?,?,?,?,?,?)`);
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const first=Number(add.run('PAY-LOOKUP-1','Test','79000000000','Point',250,250,'sbp','pending','provider-lookup-1').lastInsertRowid);
+    const second=Number(add.run('PAY-LOOKUP-2','Test','79000000000','Point',250,250,'sbp','paid','provider-lookup-2').lastInsertRowid);
+    const without=Number(add.run('PAY-LOOKUP-3','Test','79000000000','Point',250,250,'sbp','pending',null).lastInsertRowid);
+    // An old database may contain duplicate payment IDs. A performance-only
+    // migration must not reject them or rewrite them at startup.
+    const duplicate=Number(add.run('PAY-LOOKUP-4','Test','79000000000','Point',250,250,'sbp','paid','provider-lookup-1').lastInsertRowid);
+    const sql='SELECT * FROM orders WHERE yookassa_payment_id = ?';
+    const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all('provider-lookup-1');
+    assert.ok(plan.some(row=>row.detail.includes('SEARCH')&&row.detail.includes('idx_orders_yookassa_payment_lookup')),JSON.stringify(plan));
+    assert.deepEqual(db.prepare(sql).all('provider-lookup-1').map(row=>row.id),[first,duplicate]);
+    assert.equal(db.prepare(sql).get('provider-lookup-2').id,second);
+    assert.equal(db.prepare(sql).get('provider-not-found'),undefined);
+    assert.equal(db.prepare(sql).get(null),undefined);
+    db.prepare('UPDATE orders SET yookassa_payment_id=? WHERE id=?').run('provider-attached-later',without);
+    assert.equal(db.prepare(sql).get('provider-attached-later').id,without);
+    db.prepare('UPDATE orders SET yookassa_payment_id=NULL WHERE id=?').run(without);
+    assert.equal(db.prepare(sql).get('provider-attached-later'),undefined);
+  }finally{db.exec('ROLLBACK');}
+});
+
+test('manual Telegram login and MAX contact lookup use narrow indexes and preserve the latest eligible token',()=>{
+  const tg=db.prepare(`INSERT INTO telegram_login_tokens(token,phone,role,code,verified,expires_at)
+    VALUES(?,?,?,?,?,?)`);
+  const max=db.prepare(`INSERT INTO max_login_tokens(token,phone,role,chat_id,verified,expires_at)
+    VALUES(?,?,?,?,?,?)`);
+  const valid='2999-01-01 00:00:00',expired='2000-01-01 00:00:00';
+  const phone='79000004404',chat='4404001',code='4404';
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    for(const role of ['customer','partner','manager']){
+      const prefix='INDEX-TG-'+role;
+      tg.run(prefix+'-older',phone,role,code,1,valid);
+      const latest=Number(tg.run(prefix+'-latest',phone,role,code,1,valid).lastInsertRowid);
+      tg.run(prefix+'-expired',phone,role,code,1,expired);
+      tg.run(prefix+'-unverified',phone,role,code,0,valid);
+      tg.run(prefix+'-wrong-code',phone,role,'9999',1,valid);
+      tg.run(prefix+'-wrong-phone','79000004405',role,code,1,valid);
+      const sql=`SELECT * FROM telegram_login_tokens
+        WHERE phone = ? AND code = ? AND verified = 1 AND role = '${role}' AND expires_at > datetime('now')
+        ORDER BY id DESC LIMIT 1`;
+      const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(phone,code);
+      assert.ok(plan.some(row=>row.detail.includes('SEARCH')&&row.detail.includes('idx_telegram_login_verified_phone_code_role')),JSON.stringify(plan));
+      assert.ok(!plan.some(row=>row.detail.includes('USE TEMP B-TREE')),JSON.stringify(plan));
+      assert.equal(db.prepare(sql).get(phone,code).id,latest);
+      assert.equal(db.prepare(sql).get(phone,'0000'),undefined);
+    }
+    max.run('INDEX-MAX-old',phone,'customer',chat,0,valid);
+    const newest=Number(max.run('INDEX-MAX-latest',phone,'partner_login',chat,0,valid).lastInsertRowid);
+    max.run('INDEX-MAX-expired',phone,'customer',chat,0,expired);
+    max.run('INDEX-MAX-verified',phone,'customer',chat,1,valid);
+    max.run('INDEX-MAX-other-chat',phone,'customer','4404002',0,valid);
+    max.run('INDEX-MAX-unbound',phone,'customer',null,0,valid);
+    const sql=`SELECT * FROM max_login_tokens
+      WHERE chat_id = ? AND verified = 0 AND datetime(expires_at) > datetime('now')
+      ORDER BY id DESC LIMIT 1`;
+    const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(chat);
+    assert.ok(plan.some(row=>row.detail.includes('SEARCH')&&row.detail.includes('idx_max_login_pending_chat')),JSON.stringify(plan));
+    assert.ok(!plan.some(row=>row.detail.includes('USE TEMP B-TREE')),JSON.stringify(plan));
+    assert.equal(db.prepare(sql).get(chat).id,newest);
+    db.prepare('UPDATE max_login_tokens SET verified=1 WHERE id=?').run(newest);
+    assert.equal(db.prepare(sql).get(chat).token,'INDEX-MAX-old');
+    assert.equal(db.prepare(sql).get('unknown-chat'),undefined);
+  }finally{db.exec('ROLLBACK');}
+});

@@ -1241,6 +1241,15 @@ ensureColumn('max_login_tokens', 'account_id', 'INTEGER');
 // сообщении вместе с обычным подтверждением; пользователь может ввести его
 // на сайте вручную, не имея больше доступа к исходному длинному token.
 ensureColumn('telegram_login_tokens', 'code', 'TEXT');
+// Manual Telegram codes and MAX contact confirmation select the latest
+// eligible token. Partial indexes preserve that ordering without indexing
+// tokens that cannot satisfy these lookups.
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_telegram_login_verified_phone_code_role
+    ON telegram_login_tokens(phone,code,role,id DESC) WHERE verified=1;
+  CREATE INDEX IF NOT EXISTS idx_max_login_pending_chat
+    ON max_login_tokens(chat_id,id DESC) WHERE verified=0 AND chat_id IS NOT NULL;
+`);
 
 // Historical catalog normalization. New products and edits are validated
 // by the current catalog API. Never reclassify a manual edit on every boot.
@@ -1411,6 +1420,11 @@ ensureColumn('orders', 'inventory_source_type', 'TEXT');
 ensureColumn('orders', 'inventory_source_id', 'TEXT');
 ensureColumn('orders', 'payment_return_url', 'TEXT');
 db.exec('CREATE INDEX IF NOT EXISTS idx_orders_active_reservations ON orders(reservation_status, reservation_expires_at)');
+// Browser status polling and verified provider webhooks both resolve an
+// order by payment ID. Keep this index non-unique for legacy databases;
+// do not change payment validation, metadata fallback or stored orders.
+db.exec("CREATE INDEX IF NOT EXISTS idx_orders_yookassa_payment_lookup "+
+  "ON orders(yookassa_payment_id) WHERE yookassa_payment_id IS NOT NULL");
 // The minute-long expired-payment sweeper scans at most one small ID-ordered
 // batch. This partial index avoids sorting historical paid orders.
 db.exec("CREATE INDEX IF NOT EXISTS idx_orders_pending_reservation_cleanup " +
