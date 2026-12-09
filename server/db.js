@@ -798,6 +798,12 @@ CREATE TABLE IF NOT EXISTS bone_transactions (
   order_id      INTEGER REFERENCES orders(id),
   created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Payment-time lookups touch only current reserves, not historic ledger rows.
+CREATE INDEX IF NOT EXISTS idx_bone_transactions_active_reserve
+  ON bone_transactions(order_id,id DESC) WHERE type='reserve';
+-- Support latest-first customer histories and customer FK lookups.
+CREATE INDEX IF NOT EXISTS idx_bone_transactions_customer_latest
+  ON bone_transactions(customer_id,id DESC);
 `);
 
 // ── МИГРАЦИИ ───────────────────────────────────────────────────────

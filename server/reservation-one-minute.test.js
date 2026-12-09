@@ -9,6 +9,7 @@ process.env.RESERVATION_TTL_MINUTES='15';
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hm-one-minute-stock-'));
 process.env.DATA_DIR=directory;
 const db=require('./db');
+const {getBonesBalance,consumeReservedBones,releaseReservedBones,spendBones,awardBones}=require('./bones');
 const {
   RESERVATION_TTL_MINUTES,newReservationExpiry,withImmediateTransaction,
   reserveForOrder,releaseOrderReservation,consumeOrderReservation,
@@ -24,21 +25,21 @@ db.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(1,?,2)')
   .run('reservation-1m-point');
 
 let seq=0;
-function createReservedOrder() {
+function createReservedOrder(bonesCustomerId=null,bonesAmount=0,phone='79139990001') {
   return withImmediateTransaction(()=>{
     const info=db.prepare(
       "INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,subtotal,total,payment_method,"+
-      "status,reservation_status,reservation_expires_at,inventory_source_type,inventory_source_id) "+
-      "VALUES(?,?,?,?,?,?,?,?,'pending','active',?,'point',?)"
-    ).run('ORDER-ONE-MIN-'+(++seq),'Клиент','79139990001',
-      'Салон Тест','reservation-1m-point',250,250,'sbp',
-      newReservationExpiry(),'reservation-1m-point');
+      "status,reservation_status,reservation_expires_at,inventory_source_type,inventory_source_id,bones_used) "+
+      "VALUES(?,?,?,?,?,?,?,?,'pending','active',?,'point',?,?)"
+    ).run('ORDER-ONE-MIN-'+(++seq),'Клиент',phone,
+      'Салон Тест','reservation-1m-point',250,250-bonesAmount,'sbp',
+      newReservationExpiry(),'reservation-1m-point',bonesAmount);
     const id=Number(info.lastInsertRowid);
     db.prepare('INSERT INTO order_items(order_id,variant_id,name,weight,price,qty,is_custom) VALUES(?,?,?,?,?,?,0)')
       .run(id,1,'Лёгкое','50 г',250,1);
     reserveForOrder(id,{type:'point',id:'reservation-1m-point'},[
       {variantId:1,name:'Лёгкое',weight:'50 г',price:250,qty:1}
-    ],null,0);
+    ],bonesCustomerId,bonesAmount);
     return id;
   });
 }
@@ -73,6 +74,89 @@ test('paid order consumes stock rather than releasing it',()=>{
   assert.deepEqual({...row},{status:'paid',reservation_status:'consumed'});
   assert.equal(releaseOrderReservation(id).released,false,'paid stock stays sold');
   assert.equal(qty(),1);
+});
+
+function ledger(id){
+  return db.prepare('SELECT amount,type FROM bone_transactions WHERE order_id=? ORDER BY id').all(id).map(row=>({...row}));
+}
+function customer(phone,amount){
+  const id=Number(db.prepare('INSERT INTO customers(phone) VALUES(?)').run(phone).lastInsertRowid);
+  withImmediateTransaction(()=>awardBones(id,amount,'gift','Test balance'));
+  return id;
+}
+function assertIndexed(sql,params,index){
+  const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(...params);
+  assert.ok(plan.some(row=>row.detail.includes('SEARCH')&&row.detail.includes(index)),JSON.stringify(plan));
+  assert.ok(!plan.some(row=>row.detail.includes('SCAN bone_transactions')||row.detail.includes('USE TEMP B-TREE')),JSON.stringify(plan));
+}
+test('active reservation transitions and recent customer history use targeted indexes',()=>{
+  const customerId=customer('79139990002',100);
+  const other=customer('79139990003',100);
+  withImmediateTransaction(()=>{
+    const insert=db.prepare("INSERT INTO bone_transactions(customer_id,amount,type) VALUES(?,1,'gift')");
+    for(let i=0;i<300;i++)insert.run(other);
+    db.prepare('UPDATE customers SET bones_balance=bones_balance+300 WHERE id=?').run(other);
+  });
+  const sql="SELECT id FROM bone_transactions WHERE order_id=? AND type='reserve' ORDER BY id DESC LIMIT 1";
+  assertIndexed(sql,[1],'idx_bone_transactions_active_reserve');
+  assertIndexed("UPDATE bone_transactions SET type='spend' WHERE id=("+sql+") AND type='reserve' RETURNING amount",[1],'idx_bone_transactions_active_reserve');
+  assertIndexed('SELECT amount,type,description,created_at FROM bone_transactions WHERE customer_id=? ORDER BY id DESC LIMIT 50',[customerId],'idx_bone_transactions_customer_latest');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bone_transactions WHERE customer_id=?').get(customerId).n,1);
+});
+test('cancellation restores reserved bones exactly once and rollback preserves the ledger',()=>{
+  const phone='79139990004',id=customer(phone,50);
+  const before=qty(),order=createReservedOrder(id,25,phone);
+  assert.equal(getBonesBalance(id),25);
+  assert.deepEqual(ledger(order),[{amount:-25,type:'reserve'}]);
+  assert.throws(()=>withImmediateTransaction(()=>{
+    assert.equal(releaseReservedBones(order),25);
+    assert.equal(getBonesBalance(id),50);
+    throw Error('rollback test');
+  }),/rollback test/);
+  assert.equal(getBonesBalance(id),25);
+  assert.deepEqual(ledger(order),[{amount:-25,type:'reserve'}]);
+  assert.equal(releaseOrderReservation(order,'failed','Canceled').released,true);
+  assert.equal(qty(),before);
+  assert.equal(getBonesBalance(id),50);
+  assert.deepEqual(ledger(order),[{amount:-25,type:'reserve_released'},{amount:25,type:'release'}]);
+  assert.equal(releaseOrderReservation(order).released,false);
+  assert.equal(withImmediateTransaction(()=>releaseReservedBones(order)),0);
+  assert.equal(withImmediateTransaction(()=>consumeReservedBones(order)),0);
+  assert.equal(getBonesBalance(id),50);
+  assert.equal(ledger(order).length,2);
+});
+test('verified payment consumes the reserve once without debiting the balance again',()=>{
+  const phone='79139990005',id=customer(phone,50);
+  const before=qty(),order=createReservedOrder(id,20,phone);
+  assert.equal(getBonesBalance(id),30);
+  assert.throws(()=>withImmediateTransaction(()=>{
+    assert.equal(consumeReservedBones(order),20);
+    throw Error('rollback test');
+  }),/rollback test/);
+  assert.deepEqual(ledger(order),[{amount:-20,type:'reserve'}]);
+  assert.equal(consumeOrderReservation(order).consumed,true);
+  assert.equal(qty(),before-1);
+  assert.equal(getBonesBalance(id),30);
+  assert.deepEqual(ledger(order),[{amount:-20,type:'spend'}]);
+  assert.equal(consumeOrderReservation(order).consumed,false);
+  assert.equal(releaseOrderReservation(order).released,false);
+  assert.equal(withImmediateTransaction(()=>consumeReservedBones(order)),0);
+  assert.equal(withImmediateTransaction(()=>releaseReservedBones(order)),0);
+  assert.equal(getBonesBalance(id),30);
+  assert.equal(ledger(order).length,1);
+});
+test('insufficient bones roll back the entire stock/order reservation, legacy partial spend is unchanged',()=>{
+  db.prepare('UPDATE stock SET qty=2 WHERE variant_id=1 AND point_id=?').run('reservation-1m-point');
+  const phone='79139990006',id=customer(phone,5);
+  const before=qty(),orders=db.prepare('SELECT COUNT(*) AS n FROM orders').get().n;
+  assert.throws(()=>createReservedOrder(id,10,phone),e=>e.code==='BONES_UNAVAILABLE');
+  assert.equal(qty(),before);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM orders').get().n,orders);
+  assert.equal(getBonesBalance(id),5);
+  assert.equal(withImmediateTransaction(()=>spendBones(id,10,null,'Legacy checkout')),5);
+  assert.equal(getBonesBalance(id),0);
+  assert.equal(withImmediateTransaction(()=>spendBones(id,1,null,'Legacy checkout')),0);
+  assert.deepEqual(db.prepare('SELECT amount,type FROM bone_transactions WHERE customer_id=? ORDER BY id').all(id).map(row=>({...row})),[{amount:5,type:'gift'},{amount:-5,type:'spend'}]);
 });
 test.after(()=>{
   try{db.close()}catch(_){}
