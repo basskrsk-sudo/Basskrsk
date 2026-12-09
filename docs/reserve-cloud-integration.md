@@ -98,3 +98,29 @@ until its compatibility is confirmed. A separate reserve bot, explicitly
 linked to the moderator and groups, is an alternative if parallel delivery
 to the existing bot cannot be guaranteed. A successful synthetic callback
 is not a live payment/refund check or authorization to publish.
+
+
+## IAM-private MAX synthetic session
+
+The Reserve MAX private session workflow deploys a separate purpose-labelled
+Cloud Function on main. It checks direct and inherited access before copying
+the existing MAX token and binding, verifies the exact reserve YDB identity,
+and confirms the actual human identity in the bound private MAX dialog.
+The function uses one random synthetic order, an expiring webhook secret and
+a 60-minute session. The default deploy operation only checks readiness;
+it does not create a draft, send a message or attach a gateway, trigger or
+MAX subscription. It never uses payment credentials.
+
+The workflow_dispatch actions are deploy, status, preview and cleanup.
+Preview explicitly creates the test-only draft and claims a unique durable
+private send slot. An uncertain send is not retried. The buttons require a
+separately accepted ingress route; do not invoke preview expecting working
+callbacks before that route has been configured. Cleanup is available only
+after expiry plus a one-minute grace period and deletes only the exact
+generated test keys. Deploy reuses an active session instead of replacing it,
+and cleans the prior expired session before creating another one.
+
+The generated gateway contract describes a single POST webhook path only.
+It is not installed. Ordinary bot commands remain on the existing Amvera
+subscription. No partner-group publication, IAM grants, DNS changes,
+new permanent scheduler or live orders are included.
