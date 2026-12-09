@@ -1253,6 +1253,9 @@ ensureColumn('telegram_login_tokens', 'code', 'TEXT');
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_telegram_login_verified_phone_code_role
     ON telegram_login_tokens(phone,code,role,id DESC) WHERE verified=1;
+  CREATE INDEX IF NOT EXISTS idx_telegram_login_verified_account_chat
+    ON telegram_login_tokens(role,account_id,id DESC)
+    WHERE verified=1 AND TRIM(COALESCE(chat_id,''))<>'';
   CREATE INDEX IF NOT EXISTS idx_max_login_pending_chat
     ON max_login_tokens(chat_id,id DESC) WHERE verified=0 AND chat_id IS NOT NULL;
 `);
