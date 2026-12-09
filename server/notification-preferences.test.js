@@ -415,8 +415,8 @@ test('assigned manager routing uses one projected read, preserving inactive and 
   try{
     let result=findManagerAndPoint({point_id:pointId});
     assert.equal(sql.length,1);
-    assert.deepEqual(result.point,{id:pointId,name:'Routing point',manager_id:first});
-    assert.deepEqual(result.manager,{id:first,full_name:'First',telegram_chat_id:'88101'});
+    assert.deepEqual(result.point,{id:pointId,name:'Routing point',manager_id:first,active:1});
+    assert.deepEqual(result.manager,{id:first,full_name:'First',telegram_chat_id:'88101',active:1});
     assert.equal(result.rate,0.07);
     assert.ok(!sql.some(q=>/SELECT\s+\*|password_hash/i.test(q)));
     original.call(db,'UPDATE managers SET active=0 WHERE id=?').run(first);
@@ -430,6 +430,8 @@ test('assigned manager routing uses one projected read, preserving inactive and 
     result=findManagerAndPoint({point_id:pointId});
     assert.equal(sql.length,2);
     assert.equal(result.manager.id,second);
+    assert.equal(result.manager.active,1);
+    assert.equal(result.point.active,1);
     assert.equal(result.rate,0.11);
     original.call(db,'UPDATE managers SET active=1 WHERE id=?').run(first);
     sql.length=0;
@@ -437,14 +439,20 @@ test('assigned manager routing uses one projected read, preserving inactive and 
     assert.equal(sql.length,2);
     assert.equal(result.manager,null);
     assert.equal(result.rate,null);
-    original.call(db,'UPDATE manager_points SET active=0 WHERE point_id=? AND manager_id=?').run(second,pointId);
+    original.call(db,'UPDATE manager_points SET active=0 WHERE point_id=? AND manager_id=?').run(pointId,second);
     original.call(db,'UPDATE points SET manager_id=? WHERE id=?').run(first,pointId);
-    original.call(db,'UPDATE manager_points SET active=0 WHERE point_id=? AND manager_id=?').run(first,pointId);
+    original.call(db,'UPDATE manager_points SET active=0 WHERE point_id=? AND manager_id=?') .run(pointId,first);
     sql.length=0;
     result=findManagerAndPoint({point_id:pointId});
     assert.equal(sql.length,1);
     assert.equal(result.manager.id,first);
     assert.equal(result.rate,null);
+    original.call(db,'UPDATE points SET active=0 WHERE id=?').run(pointId);
+    sql.length=0;
+    result=findManagerAndPoint({point_id:pointId});
+    assert.equal(sql.length,1);
+    assert.equal(result.point.active,0,'unpaid alerts must see the real point status');
+    assert.equal(result.manager.active,1);
     sql.length=0;
     assert.deepEqual(findManagerAndPoint({point_id:'missing-notification-point'}),{manager:null,point:null,rate:null});
     assert.equal(sql.length,1);

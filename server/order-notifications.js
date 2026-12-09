@@ -154,18 +154,18 @@ function findManagerAndPoint(order) {
   // one read. Keep the assigned ID even when the account is inactive:
   // an inactive assignment must never fall back to another manager.
   const row=db.prepare(`
-    SELECT p.id AS point_id,p.name AS point_name,p.manager_id AS assigned_manager_id,
-      m.id AS manager_id,m.full_name AS manager_name,m.telegram_chat_id,
+    SELECT p.id AS point_id,p.name AS point_name,p.manager_id AS assigned_manager_id,p.active AS point_active,
+      m.id AS manager_id,m.full_name AS manager_name,m.telegram_chat_id,m.active AS manager_active,
       (SELECT mp.commission_rate FROM manager_points mp
        WHERE mp.manager_id=m.id AND mp.point_id=p.id AND mp.active=1 LIMIT 1) AS rate
     FROM points p LEFT JOIN managers m ON m.id=p.manager_id AND m.active=1
     WHERE p.id=?
   `).get(order.point_id);
   if(!row)return {manager:null,point:null,rate:null};
-  const point={id:row.point_id,name:row.point_name,manager_id:row.assigned_manager_id};
+  const point={id:row.point_id,name:row.point_name,manager_id:row.assigned_manager_id,active:row.point_active};
   if(point.manager_id!=null){
     const manager=row.manager_id==null?null:{
-      id:row.manager_id,full_name:row.manager_name,telegram_chat_id:row.telegram_chat_id,
+      id:row.manager_id,full_name:row.manager_name,telegram_chat_id:row.telegram_chat_id,active:row.manager_active,
     };
     return {manager,point,rate:manager?row.rate:null};
   }
@@ -173,7 +173,7 @@ function findManagerAndPoint(order) {
   // Preserve the existing duplicate-link rate selection and do not
   // retrieve unrelated account fields such as password hashes.
   const candidates=db.prepare(`
-    SELECT m.id,m.full_name,m.telegram_chat_id,mp.commission_rate AS point_commission_rate
+    SELECT m.id,m.full_name,m.telegram_chat_id,m.active,mp.commission_rate AS point_commission_rate
     FROM manager_points mp JOIN managers m ON m.id=mp.manager_id
     WHERE mp.point_id=? AND mp.active=1 AND m.active=1
   `).all(point.id);
