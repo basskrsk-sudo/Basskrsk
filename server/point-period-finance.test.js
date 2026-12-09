@@ -189,3 +189,40 @@ test('bounded page accumulator exactly matches full period finances and payout r
       .addPage(new Array(201).fill(all[0])),/at most 200/);
   }finally{db.close();}
 });
+
+
+test('standalone drilldown scopes rates to selected points and only unfrozen partner commissions',()=>{
+  const db=fixture();
+  try{
+    db.exec("INSERT INTO partners VALUES(2,0.33),(3,0.41);"+
+      "INSERT INTO salon_owners VALUES(3,'a',0.3,1),(4,'a',0.9,0),(5,'b',0.5,1);"+
+      "INSERT INTO orders VALUES(6,'a',2,NULL,250,'paid','2026-11-06 00:00:00','none',NULL),"+
+      "(7,'b',3,NULL,250,'paid','2026-11-06 00:00:00','none',NULL);"+
+      "INSERT INTO order_items(order_id,variant_id,qty,price) VALUES(6,1,1,250),(7,1,1,250);");
+    const all=orders(db),fixed=all.find(o=>o.id===2),historic=all.find(o=>o.id===6);
+    const reads=[];
+    const measured={prepare(sql){
+      const stmt=db.prepare(sql);
+      return {all(...args){reads.push({sql,args});return stmt.all(...args);}};
+    }};
+    const one=loadPointPayoutProfit(measured,[fixed],assumptions,period,{includeOrderDetails:true}).get('a');
+    assert.equal(one.partner_pending,25);
+    assert.equal(one.owner_pending,75,'newest active owner rate wins');
+    assert.equal(reads.filter(r=>r.sql.includes('FROM partners')).length,0);
+    assert.deepEqual(reads.find(r=>r.sql.includes('FROM salon_owners')).args,['a']);
+    reads.length=0;
+    const selected=[fixed,historic];
+    const expected=loadPointPayoutProfit(db,selected,assumptions,period).get('a');
+    const actual=loadPointPayoutProfit(measured,selected,assumptions,period,{includeOrderDetails:true}).get('a');
+    const {order_details,...summary}=actual;
+    assert.deepEqual(summary,expected);
+    assert.equal(order_details.length,2);
+    assert.equal(order_details.find(o=>o.id===6).partner_rate_percent,33);
+    assert.deepEqual(reads.find(r=>r.sql.includes('FROM partners')).args,[2]);
+    assert.deepEqual(reads.find(r=>r.sql.includes('FROM salon_owners')).args,['a']);
+    db.exec("UPDATE partners SET commission_rate=0.25 WHERE id=2;UPDATE salon_owners SET active=0 WHERE id=3;");
+    const fresh=loadPointPayoutProfit(measured,[historic],assumptions,period,{includeOrderDetails:true}).get('a');
+    assert.equal(fresh.partner_pending,63);
+    assert.equal(fresh.owner_pending,50);
+  }finally{db.close();}
+});
