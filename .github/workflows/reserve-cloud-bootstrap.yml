@@ -53,7 +53,7 @@ jobs:
         with:
           node-version: '22'
       - name: Check reserve checkout and assemble a fresh catalog
-        if: inputs.mode == 'bootstrap' || inputs.mode == 'deploy-checkout-staging' || inputs.mode == 'deploy-yookassa-check' || inputs.mode == 'deploy-test-purchase' || inputs.mode == 'deploy-notify-check'
+        if: inputs.mode == 'bootstrap' || inputs.mode == 'deploy-checkout-staging' || inputs.mode == 'deploy-yookassa-check' || inputs.mode == 'deploy-test-purchase'
         run: |
           set -euo pipefail
           node --check scripts/build-emergency-payment.cjs
@@ -83,8 +83,8 @@ jobs:
           else
             zip -q "$RUNNER_TEMP/reserve-function.zip" index.js catalog.json
           fi
-      - name: Assemble private read-only journal audit (no main-site dependency)
-        if: inputs.mode == 'deploy-journal-audit' || inputs.mode == 'deploy-reconcile'
+      - name: Assemble private audit and notification diagnostics (no main-site dependency)
+        if: inputs.mode == 'deploy-journal-audit' || inputs.mode == 'deploy-reconcile' || inputs.mode == 'deploy-notify-check'
         run: |
           set -euo pipefail
           node --test scripts/reserve-ydb-store.test.cjs scripts/reserve-cloud-entry.test.cjs
@@ -141,6 +141,8 @@ jobs:
           YC_FOLDER_ID: ${{ inputs.folder_id || 'b1ga2ubagm7oghmjb5i1' }}
           YC_SERVICE_ACCOUNT_ID: ${{ inputs.service_account_id || 'aje0incu0mskuknm4jf0' }}
           SETUP_MODE: ${{ github.event_name == 'schedule' && 'refresh-catalog' || inputs.mode }}
+          RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
+          RESERVE_MAX_CHAT_ID: ${{ secrets.RESERVE_MAX_CHAT_ID }}
         run: |
           python3 - <<'PY'
           import os, re, json, base64, urllib.request, urllib.parse, urllib.error, time
@@ -320,14 +322,15 @@ jobs:
               check=mode=="deploy-yookassa-check" or purchase
               staging=mode in ("deploy-checkout-staging","deploy-yookassa-check","deploy-test-purchase","deploy-notify-check","deploy-journal-audit","deploy-reconcile")
               purpose="reserve-checkout-staging" if staging else "reserve-ydb-probe"
-              database=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
-              if database.get("id")!="etn61avdo771bma82st2" or database.get("folderId")!=folder or database.get("name")!="hvostmarket-reserve-events" or database.get("status")!="RUNNING" or "serverlessDatabase" not in database:
-                  raise SystemExit("Expected running serverless reserve database not found")
-              from urllib.parse import urlsplit, parse_qs
-              ep=urlsplit(database.get("endpoint",""))
-              dbpath=parse_qs(ep.query).get("database",[""])[0]
-              if ep.scheme!="grpcs" or ep.netloc!="ydb.serverless.yandexcloud.net:2135" or not re.fullmatch(r"/ru-central1/[a-z0-9]{20}/etn61avdo771bma82st2",dbpath):
-                  raise SystemExit("Unexpected reserve database endpoint")
+              if not notification:
+                  database=request("https://ydb.api.cloud.yandex.net/ydb/v1/databases/etn61avdo771bma82st2",iam,label="Reserve database identity")
+                  if database.get("id")!="etn61avdo771bma82st2" or database.get("folderId")!=folder or database.get("name")!="hvostmarket-reserve-events" or database.get("status")!="RUNNING" or "serverlessDatabase" not in database:
+                      raise SystemExit("Expected running serverless reserve database not found")
+                  from urllib.parse import urlsplit, parse_qs
+                  ep=urlsplit(database.get("endpoint",""))
+                  dbpath=parse_qs(ep.query).get("database",[""])[0]
+                  if ep.scheme!="grpcs" or ep.netloc!="ydb.serverless.yandexcloud.net:2135" or not re.fullmatch(r"/ru-central1/[a-z0-9]{20}/etn61avdo771bma82st2",dbpath):
+                      raise SystemExit("Unexpected reserve database endpoint")
               bundle=Path(os.environ["RUNNER_TEMP"])/("reserve-staging.zip" if staging else "reserve-probe.zip")
               if not bundle.is_file() or bundle.stat().st_size>5_000_000: raise SystemExit("Missing or oversized probe bundle")
               if (check or notification or audit or reconcile) and (len(matches)!=1 or matches[0].get("id")!="d4eesbfsplp8u8vm2s2h"):
@@ -345,11 +348,13 @@ jobs:
                   for version in previous.get("versions",[]):
                       if not str(version.get("description","")).startswith("Disabled checkout staging "):
                           raise SystemExit("Unexpected staging version; refusing to overwrite")
-              env={"EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_YDB_ENDPOINT":ep.scheme+"://"+ep.netloc,"RESERVE_YDB_DATABASE":dbpath}
+              env={"EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1"}
+              if not notification:
+                  env.update({"RESERVE_YDB_ENDPOINT":ep.scheme+"://"+ep.netloc,"RESERVE_YDB_DATABASE":dbpath})
               env["RESERVE_STAGE_ONLY" if staging else "RESERVE_PROBE_ONLY"]="1"
               if audit:
                   env["RESERVE_JOURNAL_AUDIT"]="1"
-              if reconcile:
+              if reconcile or notification:
                   # A function inherits access from its parent resources. Check all
                   # four scopes before reading or copying the live payment secret.
                   # If the existing deployment identity cannot inspect a scope,
@@ -409,12 +414,21 @@ jobs:
                   token_status=telegram_setting_status("EMERGENCY_TELEGRAM_BOT_TOKEN",r"\d+:[A-Za-z0-9_-]+")
                   chat_status=telegram_setting_status("EMERGENCY_TELEGRAM_CHAT_ID",r"-?\d+")
                   print("Telegram token:",token_status,"; chat ID:",chat_status)
-                  if token_status!="valid_format" or chat_status!="valid_format":
-                      raise SystemExit("Existing reserve Telegram configuration missing or invalid; no version created")
-                  token=settings["EMERGENCY_TELEGRAM_BOT_TOKEN"]
-                  chat=settings["EMERGENCY_TELEGRAM_CHAT_ID"]
-                  env.update({"RESERVE_NOTIFY_CHECK":"1","RESERVE_NOTIFY_EXPIRES":str(int(time.time()*1000)+90*60*1000),"EMERGENCY_TELEGRAM_BOT_TOKEN":token,"EMERGENCY_TELEGRAM_CHAT_ID":chat})
-                  print("Existing reserve notification settings found; no payment credentials transferred")
+                  env.update({"RESERVE_NOTIFY_CHECK":"1","RESERVE_NOTIFY_EXPIRES":str(int(time.time()*1000)+90*60*1000)})
+                  if token_status=="valid_format" and chat_status=="valid_format":
+                      env.update({"EMERGENCY_TELEGRAM_BOT_TOKEN":settings["EMERGENCY_TELEGRAM_BOT_TOKEN"],"EMERGENCY_TELEGRAM_CHAT_ID":settings["EMERGENCY_TELEGRAM_CHAT_ID"]})
+                  max_token=os.environ.get("RESERVE_MAX_BOT_TOKEN","")
+                  max_chat=os.environ.get("RESERVE_MAX_CHAT_ID","")
+                  if max_token or max_chat:
+                      if not re.fullmatch(r"[!-~]{1,512}",max_token) or re.fullmatch(r"\*+",max_token) or not re.fullmatch(r"-?[1-9]\d{0,15}",max_chat) or abs(int(max_chat))>9007199254740991:
+                          raise SystemExit("Invalid or incomplete MAX secret pair; no version created")
+                      env.update({"EMERGENCY_MAX_BOT_TOKEN":max_token,"EMERGENCY_MAX_CHAT_ID":max_chat})
+                      print("MAX configuration: valid_format")
+                  else:
+                      print("MAX configuration: not_configured")
+                  if "EMERGENCY_TELEGRAM_BOT_TOKEN" not in env and "EMERGENCY_MAX_BOT_TOKEN" not in env:
+                      raise SystemExit("No usable notification configuration; no version created")
+                  print("Private notification settings prepared; no payment credentials, catalog or YDB configuration transferred")
               if reconcile:
                   shop=alias(("YOOKASSA_SHOP_ID","YUKASSA_SHOP_ID","EMERGENCY_SHOP_ID"))
                   secret=alias(("YOOKASSA_SECRET_KEY","YUKASSA_SECRET_KEY","EMERGENCY_SECRET_KEY"))
@@ -456,7 +470,9 @@ jobs:
               elif audit:
                   print('Run the private journal audit with {"action":"reserve-journal-audit"}. No payment keys or main-site access required.')
               elif notification:
-                  print('Run the private check with {"action":"reserve-notify-check"}. No message is sent by this action.')
+                  print('Private Telegram check: {"action":"reserve-notify-check"}')
+                  print('Private MAX check: {"action":"reserve-notify-max-check"}')
+                  print("Neither check sends messages; test delivery requires exact configured recipient confirmation.")
               elif purchase:
                   print('Run the private test with {"action":"reserve-test-create"}.')
               elif check:
