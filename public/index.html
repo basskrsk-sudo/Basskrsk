@@ -2771,7 +2771,7 @@ function showAccountTab(id) {
 // Возвращает Promise, чтобы дождаться данных перед первой отрисовкой.
 async function loadProducts() {
   try {
-    const res = await fetch('/api/products');
+    const res = await fetch('/api/products?view=storefront');
     const data = await res.json();
     products = (data.products || []).map((p) => ({
       id: p.id,
@@ -7250,7 +7250,7 @@ async function loadPointDirectory() {
   if (cache.data && now - cache.loadedAt < 60000) return cache.data;
   if (cache.promise) return cache.promise;
   cache.promise = (async function() {
-    const res = await fetch('/api/points', { cache: 'no-store' });
+    const res = await fetch('/api/points?view=storefront', { cache: 'no-store' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Не удалось загрузить минимаркеты.');
     cache.data = data.points || [];

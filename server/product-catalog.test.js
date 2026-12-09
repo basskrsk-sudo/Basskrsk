@@ -40,7 +40,7 @@ db.prepare(
   "INSERT INTO guest_product_reviews(product_id,author_name,rating,text,visitor_hash,status) VALUES(?,?,?,?,?,'pending')"
 ).run(productId,'Guest C',1,'Pending must stay private','perf-visitor-3');
 const router=new Router();registerProductRoutes(router);
-function query(all,token){
+function query(all,token,view){
   const matched=router.match('GET','/api/products');
   assert.ok(matched);
   const res={
@@ -49,7 +49,7 @@ function query(all,token){
     end(raw){this.body=JSON.parse(raw);}
   };
   matched.handler({headers:token?{authorization:'Bearer '+token}:{}},res,
-    {query:all?{all:'1'}:{}});
+    {query:{...(all?{all:'1'}:{}),...(view?{view}:{})}});
   assert.equal(res.status,200);
   return res.body.products;
 }
@@ -196,4 +196,62 @@ test('targeted staff key stock rejects unauthorized and inactive staff and ignor
     db.prepare('DELETE FROM managers WHERE id=?').run(mgrId);
     db.prepare('DELETE FROM admins WHERE id=?').run(adminId);
   }
+});
+
+test('storefront sends only buyer fields, omits non-retail stock and explicit zeros, retains all active variants',()=>{
+  const closed='storefront-closed',hub='storefront-hub',empty='storefront-empty';
+  for(const [id,active,isHub] of [[closed,0,0],[hub,1,1],[empty,1,0]]){
+    db.prepare('INSERT INTO points(id,name,addr,icon,city_id,active,is_hub) VALUES(?,?,?,?,?,?,?)')
+      .run(id,id,'Test Street','P','krsk',active,isHub);
+    db.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(?,?,?)').run(variantId,id,id===empty?0:9);
+  }
+  const token=signToken({role:'admin',id:98765,adminRole:'super'});
+  try{
+    const full=query(false),compact=query(true,token,'storefront');
+    const before=full.find(p=>p.id===productId),p=compact.find(p=>p.id===productId);
+    assert.ok(p);
+    for(const k of ['id','slug','name','category','icon','badge','img','desc','comp','pet_suitability','purpose','restrictions','review_count','review_avg','sales_count']){
+      assert.deepEqual(p[k],before[k]);
+    }
+    assert.deepEqual(Object.keys(p.variants[0]).sort(),['id','price','stock','weight']);
+    assert.equal(Object.hasOwn(p,'archived_at'),false);
+    assert.equal(Object.hasOwn(p,'active'),false);
+    assert.equal(compact.some(p=>p.id===hiddenId),false);
+    assert.equal(p.variants.length,1);
+    assert.equal(before.variants[0].stock[closed],9);
+    assert.equal(before.variants[0].stock[hub],9);
+    assert.equal(before.variants[0].stock[empty],0);
+    assert.equal(p.variants[0].stock[closed],undefined);
+    assert.equal(p.variants[0].stock[hub],undefined);
+    assert.equal(p.variants[0].stock[empty],undefined);
+    assert.equal(p.variants[0].stock['perf-stock-point'],before.variants[0].stock['perf-stock-point']);
+    assert.ok(JSON.stringify(compact).length<JSON.stringify(full).length);
+    db.prepare('UPDATE stock SET qty=5 WHERE variant_id=? AND point_id=?').run(variantId,empty);
+    assert.equal(query(false,null,'storefront').find(p=>p.id===productId).variants[0].stock[empty],5);
+    db.prepare('UPDATE stock SET qty=0 WHERE variant_id=? AND point_id=?').run(variantId,empty);
+    assert.equal(query(false,null,'storefront').find(p=>p.id===productId).variants[0].stock[empty]||0,0);
+    assert.equal(query(false,null,'storefront').find(p=>p.id===productId).variants.length,1);
+    const matched=router.match('GET','/api/points');
+    function points(query){
+      const res={status:0,body:null,writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+      matched.handler({headers:{authorization:'Bearer '+token}},res,{query});
+      assert.equal(res.status,200);
+      return res.body.points;
+    }
+    const retail=points({view:'storefront',all:'1',city:'krsk'});
+    assert.deepEqual(Object.keys(retail.find(p=>p.id===empty)).sort(),['addr','city_id','icon','id','lat','lng','name']);
+    assert.ok(retail.every(p=>p.city_id==='krsk'));
+    assert.equal(retail.some(p=>p.id===closed||p.id===hub),false);
+    assert.equal(points({all:'1'}).some(p=>p.id===closed),true);
+  }finally{
+    for(const id of [closed,hub,empty]){
+      db.prepare('DELETE FROM stock WHERE point_id=?').run(id);
+      db.prepare('DELETE FROM points WHERE id=?').run(id);
+    }
+  }
+});
+test('buyer page opts into compact storefront without changing legacy API defaults',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'..','public','index.html'),'utf8');
+  assert.ok(html.includes("fetch('/api/products?view=storefront')"));
+  assert.ok(html.includes("fetch('/api/points?view=storefront',"));
 });

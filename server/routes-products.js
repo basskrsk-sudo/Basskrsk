@@ -171,10 +171,12 @@ function registerProductRoutes(router) {
 
   // GET /api/products — полный публичный каталог, включая актуальные остатки.
   router.get('/api/products', (req, res, ctx) => {
-    const adminPayload = tryAuth(['admin'])(req);
+    const storefront = ctx.query.view === 'storefront';
+    const adminPayload = storefront ? null : tryAuth(['admin'])(req);
     const includeInactive = ctx.query.all === '1' && !!adminPayload;
-    const rows = db.prepare(
-      includeInactive ? 'SELECT * FROM products' : 'SELECT * FROM products WHERE active = 1 AND archived_at IS NULL'
+    const rows = db.prepare(storefront
+      ? 'SELECT id,slug,name,category,icon,badge,img,desc,comp,pet_suitability,purpose,restrictions FROM products WHERE active = 1 AND archived_at IS NULL'
+      : includeInactive ? 'SELECT * FROM products' : 'SELECT * FROM products WHERE active = 1 AND archived_at IS NULL'
     ).all();
 
     // Популярность считаем по фактически оплаченным товарам. Возвращённые
@@ -183,7 +185,7 @@ function registerProductRoutes(router) {
     // каждый товар — это останется быстрым и при расширении ассортимента.
     const salesByProduct = salesCountCache.get();
     // Three bulk reads replace the former variants/stock/reviews N+1 pattern.
-    const products = buildCatalog(rows, !!adminPayload, includeInactive, salesByProduct);
+    const products = buildCatalog(rows, !!adminPayload, includeInactive, salesByProduct, db, storefront);
     sendJson(res, 200, { products });
   });
 
@@ -204,9 +206,12 @@ function registerProductRoutes(router) {
 
   // GET /api/points — справочник точек, можно отфильтровать по городу (?city=krsk)
   router.get('/api/points', (req, res, ctx) => {
-    const includeInactive = ctx.query.all === '1';
+    const storefront = ctx.query.view === 'storefront';
+    const includeInactive = !storefront && ctx.query.all === '1';
     const cityFilter = ctx.query.city || null;
-    let sql = includeInactive ? 'SELECT * FROM points' : 'SELECT * FROM points WHERE active = 1 AND COALESCE(is_hub, 0) = 0';
+    let sql = storefront
+      ? 'SELECT id,name,addr,icon,city_id,lat,lng FROM points WHERE active = 1 AND COALESCE(is_hub,0) = 0'
+      : includeInactive ? 'SELECT * FROM points' : 'SELECT * FROM points WHERE active = 1 AND COALESCE(is_hub, 0) = 0';
     const params = [];
     if (cityFilter) {
       sql += (includeInactive ? ' WHERE' : ' AND') + ' city_id = ?';
