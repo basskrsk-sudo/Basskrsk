@@ -12,6 +12,8 @@ on:
       - 'scripts/reserve-notify-inspect.test.cjs'
       - 'scripts/reserve-notify-network.cjs'
       - 'scripts/reserve-notify-network.test.cjs'
+      - 'server/reserve-club-binding.js'
+      - 'server/reserve-club-binding.test.js'
 permissions: {}
 concurrency:
   group: reserve-notification-acceptance
@@ -32,7 +34,7 @@ jobs:
       - name: Validate read-only handler and deployment syntax
         run: |
           set -euo pipefail
-          node --test scripts/reserve-notify-inspect.test.cjs scripts/reserve-notify-network.test.cjs scripts/reserve-cloud-entry.test.cjs
+          node --test scripts/reserve-notify-inspect.test.cjs scripts/reserve-notify-network.test.cjs scripts/reserve-cloud-entry.test.cjs server/reserve-club-binding.test.js
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-notify-acceptance.yml").read_text(); compile(textwrap.dedent(s.split("          # reserve-notify-deploy-v1\n",1)[1].split("          # reserve-notify-deploy-end",1)[0]),"notify-deploy.py","exec"); print("Notification deployment syntax OK")'
   inspect:
     needs: validate
@@ -55,8 +57,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/notify-inspect"
           cp scripts/reserve-notify-inspect.cjs "$RUNNER_TEMP/notify-inspect/index.js"
           cp scripts/{reserve-notify-network,reserve-cloud-entry,build-emergency-payment,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox}.cjs "$RUNNER_TEMP/notify-inspect/"
+          cp server/reserve-club-binding.js "$RUNNER_TEMP/notify-inspect/reserve-club-binding.cjs"
           cd "$RUNNER_TEMP/notify-inspect"
-          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1); require("./reserve-cloud-entry.cjs")'
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1); require("./reserve-cloud-entry.cjs"); if(typeof require("./reserve-club-binding.cjs").inspectBinding!=="function")process.exit(1)'
           zip -q "$RUNNER_TEMP/reserve-notify-inspect.zip" index.js *.cjs
       - name: GitHub runner network baseline (no tokens)
         run: |
@@ -65,6 +68,7 @@ jobs:
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_MAX_CHAT_ID: ${{ secrets.RESERVE_MAX_CHAT_ID }}
+          RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
         run: |
           python3 - <<'PY'
           # reserve-notify-deploy-v1
@@ -216,6 +220,20 @@ jobs:
           if max_ready:
               env.update({"EMERGENCY_MAX_BOT_TOKEN":max_token,"EMERGENCY_MAX_CHAT_ID":max_chat})
               print("::add-mask::"+max_token,flush=True)
+          # Separate club checks do not use the technical notification chat.
+          club_token=os.environ.get("RESERVE_MAX_BOT_TOKEN","")
+          club_binding=os.environ.get("RESERVE_CLUB_BINDING","")
+          club_ready=bool(re.fullmatch(r"[!-~]{1,512}",club_token) and not re.fullmatch(r"\*+",club_token))
+          if club_ready:
+              env["RESERVE_CLUB_MAX_TOKEN"]=club_token
+              print("::add-mask::"+club_token,flush=True)
+              if club_binding:
+                  if len(club_binding.encode())>1024:
+                      raise SystemExit("Invalid reserve club binding length")
+                  env["RESERVE_CLUB_BINDING"]=club_binding
+              print("Reserve club configuration: "+("binding_supplied" if club_binding else "token_only"))
+          else:
+              print("Reserve club configuration: token_missing_or_invalid")
           bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-notify-inspect.zip"
           if not bundle.is_file() or bundle.stat().st_size>500_000:
               raise SystemExit("Unexpected inspection package")
@@ -255,6 +273,31 @@ jobs:
               if type(status_code) is int and 100<=status_code<=599:
                   safe[channel]["httpStatus"]=status_code
           print("Yandex Cloud network diagnosis: "+json.dumps(safe))
+          # Report fixed boolean values only, no personal IDs, URLs or token.
+          club_outcome="not_configured"
+          if club_ready:
+              try:
+                  report=request("https://functions.yandexcloud.net/"+fid+"?tag=notify-inspect&integration=raw",iam,{"action":"reserve-club-binding-check"},label="Reserve club private invocation")
+                  body=json.loads(report["body"])
+                  required=["bot","mainWebhook","events","binding"]
+                  if club_binding:
+                      required+=["dialog","group","member","admin","writePermission"]
+                  if report.get("statusCode")!=200 or body.get("ok") is not True or body.get("paymentsEnabled") is not False or any(type(body.get(k)) is not bool for k in required) or body.get("binding")!=bool(club_binding) or type(body.get("subscriptionCount")) is not int or not 0<=body["subscriptionCount"]<=100:
+                      raise ValueError("Invalid private club inspection response")
+                  safe={k:body[k] for k in required}
+                  safe["subscriptionCount"]=body["subscriptionCount"]
+                  print("Reserve club read-only identity check: "+json.dumps(safe))
+                  if not all(body[k] for k in required if k!="binding"):
+                      club_outcome="review_required"
+                  else:
+                      club_outcome="binding_verified" if club_binding else "binding_pending"
+              except SystemExit as exc:
+                  print(str(exc))
+                  club_outcome="failed"
+              except Exception:
+                  print("Reserve club private identity check failed")
+                  club_outcome="failed"
+          print("Reserve club readiness: "+club_outcome)
           outcomes={}
           stages={"bot","chat","guard","configuration","notification_credentials","test_session","disabled_guard","invalid_request","request"}
           reasons={"unauthorized","forbidden","bad_request","rate_limited","upstream_unavailable","http_error","timeout","network_error","invalid_response","unexpected_response","unexpected_identity","tls_certificate","not_found","notification_credentials","test_session","disabled_guard","invalid_request"}
@@ -280,6 +323,8 @@ jobs:
                   print(channel+" private result invalid: "+type(exc).__name__)
                   outcomes[channel]="failed"
           print("Independent notification identity checks: "+json.dumps(outcomes))
+          if club_outcome in ("failed","review_required"):
+              raise SystemExit("Reserve club read-only inspection is not ready")
           if any(v!="passed" for v in outcomes.values()):
               raise SystemExit("One or more notification channels are not ready")
           # reserve-notify-deploy-end
