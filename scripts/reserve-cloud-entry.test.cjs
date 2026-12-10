@@ -503,3 +503,29 @@ test('private period reconciliation is read-only, reports missing journal record
    assert.equal(providerCalls,before);
  }finally{for(const k of names){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
 });
+
+test('private MAX technical fallback verifies bound human and bot before sending and checks the receipt',async()=>{
+ const order={point:'Synthetic',advisor:'Test',items:'Test',amount:'1.00',code:'TEST',test:true};
+ const env={EMERGENCY_MAX_BOT_TOKEN:'test-token',EMERGENCY_MAX_CHAT_ID:'-701',EMERGENCY_MAX_PRIVATE_USER_ID:'702',EMERGENCY_MAX_PRIVATE_BOT_ID:'703'};
+ for(const delta of [{EMERGENCY_MAX_PRIVATE_USER_ID:'wrong'},{EMERGENCY_MAX_PRIVATE_BOT_ID:undefined},{EMERGENCY_MAX_PRIVATE_BOT_ID:'702'},{EMERGENCY_MAX_PRIVATE_USER_ID:'9007199254740992'}]){
+  assert.equal(maxNotificationConfig({...env,...delta}),null);
+  assert.equal(await sendReserveMaxNotification('paid',order,{...env,...delta},()=>{throw Error('must not fetch')}),false);
+ }
+ for(const variant of ['valid','wrong-user','group','wrong-bot','inactive','wrong-receipt']){
+  const calls=[];
+  const transport=async(url,opt)=>{
+   calls.push({url,opt});
+   assert.equal(opt.redirect,'error');assert.equal(opt.headers.Authorization,'test-token');
+   let value;
+   if(url.endsWith('/me'))value={user_id:variant==='wrong-bot'?704:703,is_bot:true};
+   else if(url.endsWith('/chats/-701'))value={chat_id:-701,type:variant==='group'?'chat':'dialog',status:variant==='inactive'?'closed':'active',dialog_with_user:{user_id:variant==='wrong-user'?999:702,is_bot:false}};
+   else if(url.endsWith('/messages?chat_id=-701')){
+    assert.equal(opt.method,'POST');assert.match(JSON.parse(opt.body).text,/ТЕСТ/);
+    value={message:{body:{mid:'test-id'},recipient:{chat_id:-701,chat_type:'dialog',user_id:variant==='wrong-receipt'?999:702}}};
+   }else throw Error('unexpected path');
+   return {ok:true,json:async()=>value};
+  };
+  assert.equal(await sendReserveMaxNotification('paid',order,env,transport),variant==='valid');
+  assert.equal(calls.filter(c=>c.opt.method==='POST').length,['valid','wrong-receipt'].includes(variant)?1:0);
+ }
+});

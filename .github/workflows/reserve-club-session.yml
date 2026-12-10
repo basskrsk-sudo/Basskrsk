@@ -11,6 +11,7 @@ on:
           - deploy
           - status
           - preview
+          - notice-smoke
           - cleanup
           - preflight
           - trial
@@ -26,6 +27,7 @@ on:
       - 'scripts/reserve-club-max-ingress*.cjs'
       - 'server/reserve-club-binding*.js'
       - 'scripts/reserve-max-subscription-trial*.py'
+      - 'scripts/build-emergency-payment.cjs'
 permissions: {}
 concurrency:
   group: reserve-club-private-session
@@ -67,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/club-session/scripts" "$RUNNER_TEMP/club-session/server"
-          cp scripts/{reserve-club-session,reserve-club-max-ingress,reserve-club-moderation,reserve-ydb-store}.cjs "$RUNNER_TEMP/club-session/scripts/"
+          cp scripts/{reserve-club-session,reserve-club-max-ingress,reserve-club-moderation,reserve-ydb-store,build-emergency-payment}.cjs "$RUNNER_TEMP/club-session/scripts/"
           cp server/reserve-club-binding.js "$RUNNER_TEMP/club-session/server/"
           cd "$RUNNER_TEMP/club-session"
           printf '%s\n' 'module.exports = require("./scripts/reserve-club-session.cjs");' > index.js
@@ -81,6 +83,7 @@ jobs:
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
           RESERVE_MAIN_MAX_WEBHOOK_SECRET: ${{ secrets.RESERVE_MAIN_MAX_WEBHOOK_SECRET || secrets.MAX_WEBHOOK_SECRET }}
           SESSION_ACTION: ${{ inputs.action || 'deploy' }}
+          PRIVATE_NOTICE_SMOKE: ${{ github.event_name == 'push' && github.run_attempt == 1 && contains(github.event.head_commit.message, '[reserve-private-notice-smoke]') && '1' || '0' }}
         run: |
           python3 - <<'PY'
           # session-deploy-v1
@@ -178,7 +181,8 @@ jobs:
               return matches[0] if matches else None
           import secrets, subprocess, importlib.util
           action=os.environ.get("SESSION_ACTION","deploy")
-          if action not in ("deploy","status","preview","cleanup","preflight","trial","detach") or (action!="deploy" and os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch"):
+          notice_on_deploy=os.environ.get("PRIVATE_NOTICE_SMOKE")=="1" and action=="deploy" and os.environ.get("GITHUB_EVENT_NAME")=="push"
+          if action not in ("deploy","status","preview","notice-smoke","cleanup","preflight","trial","detach") or (action!="deploy" and os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch"):
               raise SystemExit("Unexpected private operation")
           if action in ("deploy","preflight","trial","detach"):
               module_spec=importlib.util.spec_from_file_location("reserve_max_trial",Path("scripts/reserve-max-subscription-trial.py").resolve())
@@ -228,9 +232,14 @@ jobs:
               body=json.loads(envelope["body"])
               if envelope.get("statusCode")!=200 or body.get("ok") is not True or body.get("test") is not True:
                   stage=body.get("stage")
-                  print("Session invocation failed; stage="+(stage if stage in ("configuration","expired","session","session_active","preview_claimed","preview_not_ready") else "unknown"))
+                  print("Session invocation failed; stage="+(stage if stage in ("configuration","expired","session","session_active","preview_claimed","preview_not_ready","notice_claimed","notice_identity") else "unknown"))
                   raise SystemExit("Private session action not confirmed")
               return body
+          def notice_smoke(fid):
+              report=invoke(fid,"notice-smoke")
+              if report.get("notice") is not True or report.get("privateDialog") is not True:
+                  raise SystemExit("Synthetic private technical MAX delivery not confirmed")
+              print("One synthetic private MAX technical notification accepted by API for bound moderator. No real sale, groups or subscriptions changed.")
           def verify_gateway(fid, version):
               # Derive the existing QR gateway's caller identity from the
               # exact known resource, not from user input or a broad role.
@@ -376,6 +385,9 @@ jobs:
                       raise SystemExit("MAX trial failed: "+str(error)) from None
                   print("Native callback trial passed; no group publication")
                   raise SystemExit(0)
+              if action=="notice-smoke":
+                  notice_smoke(f["id"])
+                  raise SystemExit(0)
               report=invoke(f["id"],"start" if action=="preview" else action)
               if action=="status":
                   state=report.get("state")
@@ -410,6 +422,10 @@ jobs:
                   if current.get("description") not in {"Synthetic MAX club session "+sha for sha in compatible_builds}:
                       raise SystemExit("Active session uses an older build; isolated gateway activation not attempted")
                   verify_gateway(f["id"],current)
+                  if notice_on_deploy:
+                      if current.get("description")!="Synthetic MAX club session "+os.environ["GITHUB_SHA"][:12]:
+                          raise SystemExit("Active session uses older code; wait for its normal expiry before notice-smoke")
+                      notice_smoke(f["id"])
                   raise SystemExit(0)
               if expires+60000>int(time.time()*1000):
                   raise SystemExit("Prior session grace period has not ended")
@@ -461,6 +477,8 @@ jobs:
               raise SystemExit("Private readiness not confirmed")
           print("Private MAX session readiness: YDB and verified human dialog passed")
           verify_gateway(fid,current)
-          print("No preview sent, no IAM, existing gateway, subscription, DNS or payment settings changed.")
+          if notice_on_deploy:
+              notice_smoke(fid)
+          print("No group preview, IAM, existing gateway, subscription, DNS or payment settings changed.")
           # session-deploy-end
           PY

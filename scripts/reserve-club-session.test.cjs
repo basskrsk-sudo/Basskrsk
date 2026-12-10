@@ -10,14 +10,14 @@ const secret='synthetic_webhook_secret_1234567890';
 const env={RESERVE_CLUB_SESSION_ONLY:'1',EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',RESERVE_CLUB_SESSION:session,RESERVE_CLUB_EXPIRES:String(start+3600000),RESERVE_CLUB_WEBHOOK_SECRET:secret,RESERVE_CLUB_MAX_TOKEN:'synthetic-token',RESERVE_CLUB_BINDING:JSON.stringify({reviewer,groups}),RESERVE_YDB_ENDPOINT:'grpcs://ydb.serverless.yandexcloud.net:2135',RESERVE_YDB_DATABASE:'/ru-central1/'+'b'.repeat(20)+'/etn61avdo771bma82st2'};
 const body=r=>JSON.parse(r.body);
 function fixture(delta={}){
- let clock=start,opens=0,closes=0,claimed=false,source=null,cleaned=false,failSend=false,human=702;
+ let clock=start,opens=0,closes=0,claimed=new Set(),source=null,cleaned=false,failSend=false,human=702;
  const rows=new Map(),calls=[];
  const repository={testNamespace:true,getPaid:async id=>id===paymentId?source:null,read:async o=>[...rows.entries()].filter(([k])=>k.startsWith(ledgerKey(o,true,0).slice(0,-2))).sort(([a],[b])=>a.localeCompare(b)).map(([key,record])=>({key,record})),insert:async(o,v,r)=>{const k=ledgerKey(o,true,v);if(rows.has(k))return false;rows.set(k,r);return true;}};
  const moderation=createModeration({repository,groups,now:()=>clock});
  const resource={testNamespace:true,moderation:{get:o=>o===order?moderation.get(o):Promise.resolve(null),decide:(o,...a)=>{assert.equal(o,order);return moderation.decide(o,...a);}},seed:async()=>{
    source??={key:sourceKey(paymentId,true),paymentId,order,pointId:'test-point',partnerId:null,amount:'1.00',items:[['test',1,100]],catalogVersion:'0'.repeat(24),test:true};
    return (await moderation.ensureDraft(paymentId)).draft;
- },claim:async()=>{if(claimed)return false;claimed=true;return true;},cleanup:async()=>{rows.clear();source=null;cleaned=true;return true;},close:async()=>{closes++;}};
+ },claim:async(kind='preview')=>{if(claimed.has(kind))return false;claimed.add(kind);return true;},cleanup:async()=>{rows.clear();source=null;cleaned=true;return true;},close:async()=>{closes++;}};
  const transport=async(url,opt)=>{
    calls.push({url,opt});
    let value;
@@ -102,4 +102,28 @@ test('invalid settings and gateway raw-action injection fail closed',async()=>{
  const spec=gateway('a'.repeat(20),'b'.repeat(20));
  assert.deepEqual(Object.keys(spec.paths),[ROUTE]);assert.deepEqual(Object.keys(spec.paths[ROUTE]),['post']);
  assert.throws(()=>gateway('bad','b'.repeat(20)));
+});
+
+test('one actual-transport synthetic technical notice is private, separate from drafts, and claimed once',async()=>{
+ const f=fixture();
+ const results=await Promise.all([f.raw('notice-smoke'),f.raw('notice-smoke')]);
+ assert.equal(results.filter(x=>x.statusCode===200).length,1);
+ assert.equal(results.filter(x=>x.statusCode===409).length,1);
+ const sends=f.calls.filter(c=>c.opt.method==='POST');
+ assert.equal(sends.length,1);assert.ok(sends[0].url.endsWith('/messages?chat_id=-701'));
+ const message=JSON.parse(sends[0].opt.body);assert.match(message.text,/^ТЕСТ — /);assert.match(message.text,/Не является реальной продажей/);assert.equal(message.attachments,undefined);
+ assert.equal(body(await f.raw('status')).state,'not_created');
+ assert.equal((await f.raw('start')).statusCode,200);
+});
+test('revoked identity, ambiguous delivery, and public raw notice injection cannot send or replay',async()=>{
+ const f=fixture();f.changeHuman();
+ assert.equal(body(await f.raw('notice-smoke')).stage,'notice_identity');
+ assert.equal(f.calls.filter(c=>c.opt.method==='POST').length,0);
+ const g=fixture();g.fail();
+ assert.equal((await g.raw('notice-smoke')).statusCode,503);
+ assert.equal(body(await g.raw('notice-smoke')).stage,'notice_claimed');
+ assert.equal(g.calls.filter(c=>c.opt.method==='POST').length,1);
+ const h=fixture();
+ await h.handle({httpMethod:'POST',path:ROUTE,headers:{'X-Max-Bot-Api-Secret':secret},body:JSON.stringify({action:'reserve-club-session-notice-smoke'})});
+ assert.equal(h.calls.filter(c=>c.opt.method==='POST').length,0);
 });
