@@ -312,22 +312,25 @@ function maxNotificationConfig(env=process.env){
 function maxChatMatches(value,chat){
   return (typeof value==="string"||Number.isSafeInteger(value))&&String(value)===chat;
 }
+async function verifyPrivateMaxIdentity(c,transport=fetch){
+  if(!c?.privateIdentity)return false;
+  try{
+    const read=async path=>{
+      const reply=await transport(MAX_RESERVE_API+path,{method:"GET",headers:{Authorization:c.token,Accept:"application/json"},signal:AbortSignal.timeout(2500),redirect:"error"});
+      if(!reply.ok)throw Error("MAX identity unavailable");
+      return reply.json();
+    };
+    const [bot,chat]=await Promise.all([read("/me"),read("/chats/"+encodeURIComponent(c.chat))]);
+    return bot?.is_bot===true&&maxChatMatches(bot.user_id,c.privateIdentity.bot)&&
+      chat?.type==="dialog"&&chat.status==="active"&&maxChatMatches(chat.chat_id,c.chat)&&
+      chat.dialog_with_user?.is_bot===false&&maxChatMatches(chat.dialog_with_user.user_id,c.privateIdentity.user);
+  }catch{return false;}
+}
 async function sendReserveMaxNotification(kind,order,env=process.env,transport=fetch){
   const c=maxNotificationConfig(env);
   if(!c)return false;
   try{
-    // Private administrator fallback revalidates the human and bot before sending.
-    if(c.privateIdentity){
-      const read=async path=>{
-        const reply=await transport(MAX_RESERVE_API+path,{method:"GET",headers:{Authorization:c.token,Accept:"application/json"},signal:AbortSignal.timeout(2500),redirect:"error"});
-        if(!reply.ok)throw Error("MAX identity unavailable");
-        return reply.json();
-      };
-      const [bot,chat]=await Promise.all([read("/me"),read("/chats/"+encodeURIComponent(c.chat))]);
-      if(bot?.is_bot!==true||!maxChatMatches(bot.user_id,c.privateIdentity.bot)||
-         chat?.type!=="dialog"||chat.status!=="active"||!maxChatMatches(chat.chat_id,c.chat)||
-         chat.dialog_with_user?.is_bot!==false||!maxChatMatches(chat.dialog_with_user.user_id,c.privateIdentity.user))return false;
-    }
+    if(c.privateIdentity&&!await verifyPrivateMaxIdentity(c,transport))return false;
     const res=await transport(MAX_RESERVE_API+"/messages?chat_id="+encodeURIComponent(c.chat),
       {method:"POST",headers:{Authorization:c.token,"Content-Type":"application/json"},
        body:JSON.stringify({text:notificationText(kind,order)}),
@@ -377,17 +380,17 @@ function checkPage(title,msg,code,url){
   return html(title,'<p>'+esc(msg)+'</p><p>Номер: '+esc(code)+'</p>'+(url?'<p><a href="'+esc(url)+'">Проверить статус ещё раз</a></p>':""));
 }
 // Inject the durable flow at deployment; never use an in-memory production journal.
-function createHandler(flowFactory){
-  return (event,context)=>handle(event,flowFactory,context);
+function createHandler(flowFactory,dependencies={}){
+  return (event,context)=>handle(event,flowFactory,context,dependencies);
 }
 function handler(event,context){return handle(event,null,context);}
-async function handle(event,flowFactory,context){
+async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=resolveCatalog,callProvider=provider,requireDurableAttempt=false}={}){
   let flow;
   async function observe(method,...args){
-    try{if(flow)await flow[method](...args);}catch{console.warn("reserve_event_failed");}
+    try{if(flow)return await flow[method](...args);}catch{console.warn("reserve_event_failed");}
   }
   let c;
-  try{c=config();}catch{return respond(503,html("Оплата недоступна","<p>Резервная система ещё не настроена.</p>"));}
+  try{c=loadConfig();}catch{return respond(503,html("Оплата недоступна","<p>Резервная система ещё не настроена.</p>"));}
   const method=event.httpMethod||event.requestContext?.http?.method;
   const path=event.path||event.rawPath||"/";
   try{if(flowFactory)flow=await flowFactory(c);}catch{console.warn("reserve_journal_unavailable");}
@@ -410,7 +413,7 @@ async function handle(event,flowFactory,context){
       ref=verify(c,cookie(event,cookieName(a.nonce)),"payment",2*86400000);
       if(ref.nonce!==a.nonce||!/^[a-zA-Z0-9-]{10,100}$/.test(ref.id)||!Number.isSafeInteger(ref.total))fail("Mismatch");
       const code=codeFor(a.nonce),url="/return?a="+encodeURIComponent(token);
-      const p=await provider(c,"/payments/"+encodeURIComponent(ref.id));
+      const p=await callProvider(c,"/payments/"+encodeURIComponent(ref.id));
       if(p.id!==ref.id||!isMatchingPayment(p,code,ref.total,c.test))fail("Mismatch");
       if(p.status==="succeeded"&&p.paid===true&&(!p.refunded_amount||Number(p.refunded_amount.value)===0)){await observe("confirm",p.id);return respond(200,checkPage(c.test?"Тестовый платёж подтверждён":"Оплата подтверждена","Сумма "+rub(ref.total)+" ₽. Покажите подтверждение сотруднику. Не платите повторно.",code));}
       if(p.status==="succeeded"&&p.refunded_amount&&Number(p.refunded_amount.value)>0)return respond(200,checkPage("Платёж возвращён полностью или частично","Уточните статус у сотрудника.",code));
@@ -423,7 +426,7 @@ async function handle(event,flowFactory,context){
   if(!c.enabled)return respond(503,html("Резервная оплата выключена","<p>Обратитесь к сотруднику салона.</p>"));
   if(method==="GET"){
     try{
-      const cat=await resolveCatalog(context);
+      const cat=await loadCatalog(context);
       const parts=path.split("/").filter(Boolean).map(decodeURIComponent);
       let point="",product="";
       if(parts.length===2&&parts[0]==="point")point=parts[1];
@@ -445,7 +448,7 @@ async function handle(event,flowFactory,context){
     for(const k of params.keys())if(!allowed.has(k))fail("Некорректные данные.");
     for(const k of ["a","point","amount","email","advisor"])if(params.getAll(k).length!==1)fail("Некорректные данные.");
     a=verify(c,params.get("a"),"attempt",20*60000);
-    const cat=await resolveCatalog(context,true);
+    const cat=await loadCatalog(context,true);
     if(a.version!==catalogVersion(cat))fail("Каталог изменился. Если платёж начат, обратитесь к сотруднику.");
     const ids=params.getAll("item"),qty=params.getAll("qty");
     if(ids.length!==qty.length||ids.length>5)fail("Некорректный список.");
@@ -453,10 +456,13 @@ async function handle(event,flowFactory,context){
     payload=paymentPayload(cart,codeFor(a.nonce),c.origin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
   }catch(e){return respond(e.code==="RESERVE_CATALOG_UNAVAILABLE"?503:400,html("Проверьте данные",'<p>'+esc(e.message)+'</p><p>Если ранее нажимали оплату, уточните её статус у сотрудника. Не платите повторно.</p>'));}
   const code=codeFor(a.nonce);
-  await observe("attempt",code,notificationOrder(cart,code));
+  const attempt=await observe("attempt",code,notificationOrder(cart,code));
+  if(requireDurableAttempt&&!(attempt?.recorded===true||attempt?.duplicate===true)){
+    return respond(503,retryPage(params,code,"Не удалось надёжно записать попытку оплаты. Если ранее начали платёж, уточните его статус."));
+  }
   try{
     // SAME nonce -> SAME provider idempotence key. Never generate a new key on retry.
-    const p=await provider(c,"/payments",payload,crypto.createHash("sha256").update("emergency-v2:"+a.nonce).digest("hex"));
+    const p=await callProvider(c,"/payments",payload,crypto.createHash("sha256").update("emergency-v2:"+a.nonce).digest("hex"));
     if(!/^[a-zA-Z0-9-]{10,100}$/.test(p.id||"")||!isMatchingPayment(p,code,cart.total,c.test)||["point_id","partner_id","advisor_source","items","catalog_version"].some(k=>p.metadata[k]!==payload.metadata[k]))fail("Provider mismatch");
     if(p.status==="succeeded"&&p.paid===true)await observe("confirm",p.id);
     const ref=sign(c,{kind:"payment",nonce:a.nonce,iat:Date.now(),id:p.id,total:cart.total});
@@ -530,5 +536,5 @@ async function cli(){
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,createHandler,currentCatalog,catalogVersion,validateRemoteCatalog,resolveCatalog,CATALOG_BUCKET,confirmationUrl,paymentCredentials,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,MAX_RESERVE_API,notificationOrder};
+module.exports={handler,createHandler,currentCatalog,catalogVersion,validateRemoteCatalog,resolveCatalog,CATALOG_BUCKET,confirmationUrl,paymentCredentials,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,verifyPrivateMaxIdentity,MAX_RESERVE_API,notificationOrder};
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});
