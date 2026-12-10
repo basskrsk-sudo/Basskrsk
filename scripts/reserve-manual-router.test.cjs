@@ -15,6 +15,49 @@ test('new QR preserves product and point, fixed origins, no arbitrary redirects'
  for(const e of [event('/q/p/P1/item','POST'),event('/q/p/P1/item','GET',{token:'private'}),event('/q/p/P1/%2Fbad'),event('/q/point/P1'),event('/q/admin')])assert.notEqual(qrPath(e)?.statusCode,302);
  assert.equal(qrPath(event('/p/P1/item')),null);
 });
+test('browser-added tracking metadata is discarded only for independent QR, in both modes',()=>{
+ const track={utm_source:'chatgpt.com',utm_medium:'qr'};
+ const qs={ref:'P1',product:'item',...track};
+ for(const [e,dest] of [
+   [event('/q','GET',track),'/'],
+   [event('/q','GET',qs),'/p/P1/item'],
+   [event('/q/p/P1/item','HEAD',track),'/p/P1/item'],
+   [{...event('/q','GET',qs),multiValueQueryStringParameters:Object.fromEntries(Object.entries(qs).map(([k,v])=>[k,[v]])),rawQueryString:new URLSearchParams(qs).toString()},'/p/P1/item'],
+   [{version:'2.0',rawPath:'/q',requestContext:{http:{method:'GET'}},queryStringParameters:qs,rawQueryString:new URLSearchParams(qs).toString()},'/p/P1/item'],
+ ]){
+   const checked=qrPath(e);
+   assert.equal(checked.statusCode,302);
+   for(const [mode,origin] of [['force_reserve',PAY],['force_main',MAIN]]){
+     const result=redirectTo(checked,mode);
+     assert.equal(result.headers.Location,origin+dest);
+     assert.match(result.headers['Cache-Control'],/no-store/);
+     assert.equal(result.headers['Referrer-Policy'],'no-referrer');
+   }
+ }
+ const {route}=require('./reserve-qr-redirect.cjs');
+ assert.equal(route(event('/','GET',track),true).statusCode,503);
+ assert.equal(route(event('/p/P1/item','GET',track),true).statusCode,503);
+});
+test('tracking does not bypass unknown/partial/malformed query, duplicates, method or path guards',()=>{
+ const u={utm_source:'chatgpt.com'};
+ const bad=[
+   event('/q','GET',{...u,token:'private'}),
+   event('/q','GET',{...u,ref:'P1'}),
+   event('/q','GET',{...u,redirect:'https://example.invalid'}),
+   event('/q/p/P1/item','GET',{...u,ref:'P2',product:'other'}),
+   event('/q','GET',{utm_source:['x']}),
+   event('/q','GET',{utm_source:'x'.repeat(513)}),
+   event('/q','GET',{utm_source:'x\nx'}),
+   {...event('/q','GET',u),multiValueQueryStringParameters:{utm_source:['chatgpt.com','other']}},
+   {...event('/q','GET',u),rawQueryString:'utm_source=chatgpt.com&utm_source=other'},
+   {...event('/q','GET',u),rawQueryString:'utm_source=other'},
+   {...event('/q','GET',u),rawQueryString:'utm_source=chatgpt.com&token=private'},
+   event('/q/p/P1/%2Fbad','GET',u),
+   event('/q/admin','GET',u),
+   event('/q','POST',u),
+ ];
+ for(const e of bad)assert.notEqual(qrPath(e)?.statusCode,302,JSON.stringify(e));
+});
 function fixture(){
  let mode={rev:0,mode:'auto',at:0,actor:'initial'},healthy=true,reserve=true,opens=0;
  const resource={repo:{getMode:async()=>mode,insertMode:async v=>{if(v.rev!==mode.rev+1)return false;mode=v;return true;}}};
@@ -83,7 +126,7 @@ test('manual cloud drill requires a random test namespace and both real readines
  const f=fixture();let cleared=0,opened=0;
  const openTest=async id=>{assert.match(id,/^[a-f0-9]{32}$/);opened++;return {...f.resource,testNamespace:true,repo:{...f.resource.repo,cleanup:async()=>{cleared++;return true;}}};};
  const r=await acceptance({openTest,inspect:f.inspect,clock:()=>base});
- assert.equal(r.ok,true);assert.equal(r.reserveRedirect,true);assert.equal(r.mainRedirect,true);assert.equal(r.staleRejected,true);assert.equal(cleared,1);assert.equal(opened,1);
+ assert.equal(r.ok,true);assert.equal(r.reserveRedirect,true);assert.equal(r.mainRedirect,true);assert.equal(r.trackingRedirect,true);assert.equal(r.staleRejected,true);assert.equal(cleared,1);assert.equal(opened,1);
  const g=fixture();g.setHealthy(false);
  let writes=0;
  const rejected=await acceptance({openTest:async()=>({testNamespace:true,repo:{...g.resource.repo,insertMode:async()=>{writes++;},cleanup:async()=>true}}),inspect:g.inspect});

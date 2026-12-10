@@ -67,11 +67,32 @@ function controller(resource,context,{inspect=health,now=Date.now}={}){
    }
  };
 }
+// A browser or messaging app may append attribution metadata to a QR link.
+// Discard only these exact names, and only after the legacy validator has
+// validated the original method, path, query dictionary and raw/multi-value
+// consistency. Never forward metadata, tokens or unknown query fields.
+// The original incident-only routes continue to use their unchanged validator.
+const TRACKING=new Set(['utm_source','utm_medium','utm_campaign','utm_content','utm_term','utm_id','gclid','yclid','fbclid','msclkid']);
+function manualQrRoute(event){
+ const first=route(event,true);
+ if(first.statusCode!==503||!['root-query','path-query'].includes(first.headers?.['X-Reserve-Route-Result']))return first;
+ const entries=Object.entries(event.queryStringParameters??{});
+ const tracking=entries.filter(([k])=>TRACKING.has(k));
+ if(!tracking.length||tracking.some(([,v])=>typeof v!=='string'||v.length>512||/[\u0000-\u001f\u007f]/u.test(v)))return first;
+ const withoutTracking=rows=>Object.fromEntries(Object.entries(rows??{}).filter(([k])=>!TRACKING.has(k)));
+ const clean={...event,queryStringParameters:withoutTracking(event.queryStringParameters),multiValueQueryStringParameters:withoutTracking(event.multiValueQueryStringParameters)};
+ if(event.rawQueryString!=null){
+   const raw=new URLSearchParams(event.rawQueryString);
+   for(const [k] of tracking)raw.delete(k);
+   clean.rawQueryString=raw.toString();
+ }
+ return route(clean,true);
+}
 function qrPath(event){
  const path=event.version==='2.0'?event.rawPath:event.url??event.path??event.rawPath;
  if(typeof path!=='string'||(path!=='/q'&&!path.startsWith('/q/')))return null;
  const suffix=path.slice(2)||'/';
- const checked=route({...event,url:suffix,path:suffix,rawPath:suffix},true);
+ const checked=manualQrRoute({...event,url:suffix,path:suffix,rawPath:suffix});
  if(checked.statusCode!==302)return checked;
  const loc=new URL(checked.headers.Location);
  need(loc.origin===PAY&&!loc.search&&!loc.hash);
@@ -114,7 +135,7 @@ async function readMaxInventory(token,{transport=fetch}={}){
  }catch(e){return {available:false,reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'unconfirmed',changed:false};}
 }
 async function acceptance({openTest=openResource,inspect=health,context,clock=Date.now}={}){
- const report={ok:false,test:true,liveRoutingChanged:false,realPayments:0,realMessages:0,mainReady:false,reserveReady:false,initial:false,reserveRedirect:false,mainRedirect:false,staleRejected:false,cleanup:false,stage:'open'};
+ const report={ok:false,test:true,liveRoutingChanged:false,realPayments:0,realMessages:0,mainReady:false,reserveReady:false,initial:false,reserveRedirect:false,mainRedirect:false,trackingRedirect:false,staleRejected:false,cleanup:false,stage:'open'};
  let resource;
  try{
    resource=await openTest(randomBytes(16).toString('hex'));
@@ -132,16 +153,23 @@ async function acceptance({openTest=openResource,inspect=health,context,clock=Da
    need(initial.revision===0&&initial.mode==='auto'&&initial.target==='main');report.initial=true;
    const checked=qrPath({httpMethod:'GET',path:'/q/p/TEST/item',queryStringParameters:{}});
    const root=qrPath({httpMethod:'GET',path:'/q',queryStringParameters:{}});
+   const tracked=qrPath({httpMethod:'GET',path:'/q',queryStringParameters:{utm_source:'chatgpt.com'}});
+   const trackedProduct=qrPath({httpMethod:'GET',path:'/q',queryStringParameters:{ref:'TEST',product:'item',utm_source:'chatgpt.com'}});
+   const trackedPath=qrPath({httpMethod:'HEAD',path:'/q/p/TEST/item',queryStringParameters:{utm_medium:'qr'}});
+   need(tracked?.statusCode===302&&trackedProduct?.statusCode===302&&trackedPath?.statusCode===302&&qrPath({httpMethod:'GET',path:'/q',queryStringParameters:{utm_source:'chatgpt.com',token:'TEST'}})?.statusCode!==302);
    report.stage='reserve';
    const on=await c.setMode('force_reserve',0);
    need(on.changed&&on.status.revision===1&&on.status.target==='reserve'&&redirectTo(checked,on.status.mode).headers.Location===PAY+'/p/TEST/item'&&redirectTo(root,on.status.mode).headers.Location===PAY+'/');
    report.reserveRedirect=true;
+   need(redirectTo(tracked,on.status.mode).headers.Location===PAY+'/'&&redirectTo(trackedProduct,on.status.mode).headers.Location===PAY+'/p/TEST/item'&&redirectTo(trackedPath,on.status.mode).headers.Location===PAY+'/p/TEST/item');
    const stale=await c.setMode('force_main',0);
    need(stale.reason==='stale'&&(await c.status()).revision===1);report.staleRejected=true;
    report.stage='main';
    const off=await c.setMode('force_main',1);
    need(off.changed&&off.status.revision===2&&off.status.target==='main'&&redirectTo(checked,off.status.mode).headers.Location===MAIN+'/p/TEST/item'&&redirectTo(root,off.status.mode).headers.Location===MAIN+'/');
    need((await repo.getMode()).rev===2);report.mainRedirect=true;
+   need(redirectTo(tracked,off.status.mode).headers.Location===MAIN+'/'&&redirectTo(trackedProduct,off.status.mode).headers.Location===MAIN+'/p/TEST/item'&&redirectTo(trackedPath,off.status.mode).headers.Location===MAIN+'/p/TEST/item');
+   report.trackingRedirect=true;
    report.stage='done';
  }catch{}finally{
    if(resource?.testNamespace===true&&typeof resource.repo?.cleanup==='function'){
@@ -149,7 +177,7 @@ async function acceptance({openTest=openResource,inspect=health,context,clock=Da
      if(!report.cleanup)report.stage='cleanup';
    }
  }
- report.ok=report.stage==='done'&&report.cleanup&&report.mainReady&&report.reserveReady&&report.initial&&report.reserveRedirect&&report.mainRedirect&&report.staleRejected;
+ report.ok=report.stage==='done'&&report.cleanup&&report.mainReady&&report.reserveReady&&report.initial&&report.reserveRedirect&&report.mainRedirect&&report.trackingRedirect&&report.staleRejected;
  return report;
 }
 function isHttp(e){return !!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));}
