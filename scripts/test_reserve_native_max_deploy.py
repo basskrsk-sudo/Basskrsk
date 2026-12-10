@@ -1,6 +1,6 @@
 import unittest
-from unittest.mock import Mock
-from reserve_native_max_deploy import original_snapshot, run_attachment
+from unittest.mock import Mock, patch
+from reserve_native_max_deploy import original_snapshot, run_attachment, FID, FUNCTIONS, CREATE_LABEL, tag_inventory, expired_test_tags, retire_one_expired_tag, create_native_version
 
 PRIMARY="https://тайга-корм.рф/api/max/webhook"
 ORIGINAL={"primary":PRIMARY,"types":["bot_started","message_callback","message_created"]}
@@ -80,3 +80,71 @@ class NativeMaxDeployTests(unittest.TestCase):
                          {"primary":PRIMARY,"types":["message_created","bot_started","message_callback"]}]:
             with self.assertRaises(SystemExit):
                 original_snapshot({"ok":True,"original":original,"alreadyAttached":False})
+
+
+class NativeTagQuotaTests(unittest.TestCase):
+    NOW=1800000000000
+    SHA="abcdef123456"
+    def row(self,tag,vid,kind="control",expires=None):
+        desc,flag,expiry={
+            "control":("failover control","RESERVE_CONTROL_CANDIDATE","RESERVE_CONTROL_EXPIRES"),
+            "integrated":("integrated","RESERVE_INTEGRATED_CANDIDATE","RESERVE_INTEGRATED_EXPIRES"),
+            "minute-test":("actual minute monitor","RESERVE_MONITOR_TRIAL","RESERVE_MONITOR_EXPIRES")
+        }[kind]
+        return {"functionId":FID,"id":vid,"status":"ACTIVE","tags":[tag],
+                "description":"Disabled checkout staging "+desc+" "+self.SHA,
+                "environment":{"EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_STAGE_ONLY":"1",
+                    flag:"1",expiry:str(self.NOW-1200000 if expires is None else expires)}}
+
+    def fixture(self):
+        old=self.row("control-"+self.SHA+"-100-1","a"*20)
+        newest=self.row("$latest","b"*20)
+        return old,newest
+
+    def test_only_exact_expired_single_use_tags_are_candidates(self):
+        old,newest=self.fixture()
+        for row in (newest,{**old,"tags":[old["tags"][0],"$latest"]},
+                    {**old,"tags":["native-max-"+self.SHA+"-100-1"]},
+                    {**old,"tags":["rollback"]},
+                    {**old,"description":"Unexpected"},
+                    {**old,"secrets":[{"id":"test"}]},
+                    {**old,"environment":{**old["environment"],"EMERGENCY_ENABLED":"1"}},
+                    {**old,"environment":{**old["environment"],"RESERVE_CONTROL_EXPIRES":str(self.NOW-1000)}}):
+            self.assertEqual(expired_test_tags([row],self.NOW),[])
+        self.assertEqual(expired_test_tags([old,newest],self.NOW),[(self.NOW-1200000,old["tags"][0],old["id"])])
+        self.assertEqual(tag_inventory([old,newest])["$latest"],newest["id"])
+
+    def test_retire_exact_tag_and_verify_readback(self):
+        old,newest=self.fixture()
+        rows=[old,newest]
+        request=Mock(return_value={"done":True,"response":{}})
+        with patch("reserve_native_max_deploy.inspect_staging",side_effect=[rows,[newest]]),patch("reserve_native_max_deploy.version",return_value=old):
+            self.assertTrue(retire_one_expired_tag(request,None,rows,self.NOW))
+        request.assert_called_once_with(FUNCTIONS+"/versions/"+old["id"]+":removeTag",{"tag":old["tags"][0]},label="Retire one expired isolated test tag")
+        request.reset_mock()
+        with patch("reserve_native_max_deploy.inspect_staging",return_value=[newest]):
+            with self.assertRaises(SystemExit):
+                retire_one_expired_tag(request,None,rows,self.NOW)
+        request.assert_not_called()
+
+    def test_only_explicit_429_retries_and_no_repeated_tag_cleanup(self):
+        old,newest=self.fixture()
+        newtag="native-max-"+self.SHA+"-200-1"
+        request=Mock(side_effect=[SystemExit(CREATE_LABEL+": HTTP 429"),{"done":True,"response":{"id":"c"*20}}])
+        with patch("reserve_native_max_deploy.inspect_staging",return_value=[old,newest]),patch("reserve_native_max_deploy.retire_one_expired_tag") as retire:
+            self.assertEqual(create_native_version(request,None,{},newtag,sleep=lambda _:None)["id"],"c"*20)
+            retire.assert_not_called()
+        request=Mock(side_effect=SystemExit(CREATE_LABEL+": TimeoutError"))
+        with patch("reserve_native_max_deploy.inspect_staging",return_value=[old,newest]):
+            with self.assertRaises(SystemExit):
+                create_native_version(request,None,{},newtag,sleep=lambda _:None)
+        self.assertEqual(request.call_count,1)
+
+    def test_quota_cleanup_once_then_retries_without_more_cleanup(self):
+        old,newest=self.fixture()
+        full=[old,newest]+[self.row("preserve-"+str(i),chr(99+i)*20) for i in range(8)]
+        newtag="native-max-"+self.SHA+"-200-1"
+        request=Mock(side_effect=[SystemExit(CREATE_LABEL+": HTTP 429"),SystemExit(CREATE_LABEL+": HTTP 429"),{"done":True,"response":{"id":"z"*20}}])
+        with patch("reserve_native_max_deploy.inspect_staging",side_effect=[full,full[1:],full[1:]]),patch("reserve_native_max_deploy.retire_one_expired_tag",return_value=True) as retire:
+            self.assertEqual(create_native_version(request,None,{},newtag,sleep=lambda _:None,clock=lambda:self.NOW/1000)["id"],"z"*20)
+            retire.assert_called_once()
