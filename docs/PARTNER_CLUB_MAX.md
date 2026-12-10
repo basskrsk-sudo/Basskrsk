@@ -59,3 +59,16 @@ Actions Secrets. Не публикуйте значение в чатах, ло�
 Если при откате MAX переведён на ключ восстановления, не удаляйте его из
 Amvera до подтверждённого перехода подписки на другой действующий ключ.
 Не меняйте MAX_BOT_TOKEN, MAX_WEBHOOK_SECRET или существующий URL.
+
+## Delivery diagnostics for automatic shared previews
+
+New automatically generated shared previews have an independent, persistent
+Telegram delivery state. A definite refusal is retried at most twice, with a
+minimum 30-second delay (and provider retry_after when supplied, up to 10
+minutes). MAX is not resent. Ambiguous results are not retried automatically;
+the moderator can reopen the same draft with /club ID. /clubtg status reports
+unconfirmed new previews separately from approved group publications. Historical
+drafts are not replayed; no publication is made without moderator approval.
+The worker is event-driven and parks when there is no due work. Service sale
+HTML now escapes untrusted fields and long messages use an order/total summary.
+Paid-order notices start independently of bonus/tier network calls.

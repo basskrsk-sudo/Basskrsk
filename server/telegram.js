@@ -28,13 +28,14 @@ async function attemptSend(text, targetChatId, options = {}) {
         ...(options.reply_markup ? { reply_markup: options.reply_markup } : {}),
       }),
       signal: controller.signal,
+      redirect: 'error',
     });
-    clearTimeout(timeout);
     const data = await res.json().catch(() => ({}));
-    return { ok: res.ok, status: res.status, data };
+    return { ok: res.ok && data?.ok === true, status: res.status, data };
   } catch (e) {
-    clearTimeout(timeout);
     return { ok: false, error: e.message };
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -167,8 +168,9 @@ async function sendTelegramDocument(filePath, caption) {
 
 function buildOrderMessage(order, items) {
   const { visibleOrderNumber } = require('./order-display-number');
+  const esc=escapeTelegramHtml;
   const itemsText = items.map((i) =>
-    (i.is_custom ? '✏️ [НЕ ИЗ КАТАЛОГА] ' : '• ') + i.name + ' (' + i.weight + ') × ' + i.qty + ' — ' + (i.price * i.qty) + ' ₽'
+    (i.is_custom ? '✏️ [НЕ ИЗ КАТАЛОГА] ' : '• ') + esc(i.name) + ' (' + esc(i.weight) + ') × ' + esc(i.qty) + ' — ' + (i.price * i.qty) + ' ₽'
   ).join('\n');
   const confirmedStock=order.status==='paid'?items.filter(i=>Number(i.physical_stock_added_qty)>0):[];
   const stockNote=confirmedStock.length?'📦 <b>Расхождение остатков: покупатель подтвердил наличие.</b>\n'+confirmedStock.map(i=>'• '+escapeTelegramHtml(i.name)+' ('+escapeTelegramHtml(i.weight)+') +'+Number(i.physical_stock_added_qty)+' шт., сразу списано').join('\n'):'';
@@ -179,8 +181,8 @@ function buildOrderMessage(order, items) {
     : (order.needs_delivery ? '🚚 <b>ТРЕБУЕТСЯ ДОВОЗ — этого веса нет на стойке!</b>\n\n' : '');
   const customFlag = hasCustom
     ? '✏️ <b>В ЗАКАЗЕ ЕСТЬ ТОВАР НЕ ИЗ КАТАЛОГА — сверьте название и цену при выдаче!</b>\n\n' : '';
-  const commentLine = order.comment ? '💬 Пожелание: ' + order.comment + '\n' : '';
-  const promoLine = order.promo_code ? '🏷 Промокод: ' + order.promo_code + '\n' : '';
+  const commentLine = order.comment ? '💬 Пожелание: ' + esc(order.comment) + '\n' : '';
+  const promoLine = order.promo_code ? '🏷 Промокод: ' + esc(order.promo_code) + '\n' : '';
   const bonesLine = order.bones_used > 0 ? '🦴 Оплачено косточками: ' + order.bones_used + ' ₽\n' : '';
   const deliveryFeeLine = isHomeDelivery ? '🚚 Доставка: ' + (order.delivery_fee > 0 ? order.delivery_fee + ' ₽' : 'бесплатно') + '\n' : '';
   const selfOrderLine = order.is_partner_self_order
@@ -198,14 +200,14 @@ function buildOrderMessage(order, items) {
     : '';
   const actionLines = [actionLine, customActionLine].filter(Boolean);
 
-  return [
+  const message = [
     deliveryFlag + customFlag + '💰 <b>Новая продажа — ХвостМаркет</b>',
     '',
     '📋 Заказ: ' + escapeTelegramHtml(visibleOrderNumber(order)),
     ...(order.display_number ? ['🔎 Технический код: ' + escapeTelegramHtml(order.order_code)] : []),
-    '👤 ' + (order.customer_name + ' ' + (order.customer_lname || '')).trim(),
-    '📞 ' + order.customer_phone,
-    (isHomeDelivery ? '🏠 Адрес доставки: ' + order.delivery_address : '📍 Точка: ' + order.pickup_point),
+    '👤 ' + esc((String(order.customer_name||'') + ' ' + (order.customer_lname || '')).trim()),
+    '📞 ' + esc(order.customer_phone),
+    (isHomeDelivery ? '🏠 Адрес доставки: ' + esc(order.delivery_address) : '📍 Точка: ' + esc(order.pickup_point)),
     '',
     itemsText,
     ...(stockNote?['',stockNote]:[]),
@@ -215,9 +217,19 @@ function buildOrderMessage(order, items) {
         : (order.payment_method === 'bank_card' || order.payment_method === 'card') ? 'Карта (ЮKassa)'
           : 'ЮKassa'
     ),
-    '💵 Сумма: ' + order.total + ' ₽',
+    '💵 Сумма: ' + esc(order.total) + ' ₽',
     '🕐 ' + new Date().toLocaleString('ru-RU', { timeZone: 'Asia/Krasnoyarsk' }),
     ...(actionLines.length ? ['', ...actionLines] : []),
+  ].join('\n');
+  // Telegram's text limit must not silently discard a large paid cart.
+  // Never truncate an HTML entity or a tag. Preserve the order and total.
+  if(message.length<=3500)return message;
+  return [
+    deliveryFlag+customFlag+'💰 <b>Новая продажа — ХвостМаркет</b>',
+    '📋 Заказ: '+esc(String(visibleOrderNumber(order)||'').slice(0,80)),
+    '💵 Сумма: '+esc(order.total)+' ₽',
+    'Позиций: '+items.length+'. Полный состав и данные для выдачи — в админке.',
+    '🕐 '+new Date().toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})
   ].join('\n');
 }
 

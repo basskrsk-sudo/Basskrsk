@@ -358,6 +358,14 @@ function registerPartnerClubRoutes(router){
 }
 db.exec("CREATE TABLE IF NOT EXISTS partner_club_delivery_log(event_id INTEGER PRIMARY KEY, delivered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
 db.exec("CREATE TABLE IF NOT EXISTS partner_club_reviews(event_id INTEGER PRIMARY KEY, state TEXT NOT NULL DEFAULT 'pending', reviewer_chat_id TEXT, edited_message TEXT, requested_at TEXT, claimed_at TEXT)");
+// Track only new automatic shared previews. Historical drafts are never
+// replayed automatically: their actual delivery outcome is unknown.
+db.exec("CREATE TABLE IF NOT EXISTS partner_club_tg_preview_jobs("+
+ "event_id INTEGER PRIMARY KEY REFERENCES partner_club_events(id) ON DELETE CASCADE,"+
+ "reviewer_chat_id TEXT NOT NULL,revision TEXT NOT NULL,"+
+ "state TEXT NOT NULL CHECK(state IN ('pending','sending','retry','sent','failed','uncertain','obsolete')),"+
+ "attempts INTEGER NOT NULL DEFAULT 0,next_attempt_at INTEGER NOT NULL DEFAULT 0);"+
+ "CREATE INDEX IF NOT EXISTS idx_club_tg_preview_due ON partner_club_tg_preview_jobs(state,next_attempt_at,event_id)");
 db.exec("CREATE TABLE IF NOT EXISTS partner_club_bot_inputs(chat_id TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('new','edit')), event_id INTEGER, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
 db.exec("CREATE TABLE IF NOT EXISTS partner_club_message_formats(event_id INTEGER PRIMARY KEY REFERENCES partner_club_events(id) ON DELETE CASCADE,message_html TEXT,edited_html TEXT)");
 // Persistent congratulations picked by the moderator. Do not modify sale records
@@ -444,6 +452,50 @@ async function sendTextClubPreview(reviewer,id,title,markup,message){
  const maxOk=max.status==='fulfilled'&&max.value?.ok;
  return {ok:!!(tgOk||maxOk),telegram:!!tgOk,max:!!maxOk};
 }
+function queueSharedAutomaticPreview(id,reviewer){
+ return withImmediateTransaction(()=>{
+   const inserted=db.prepare("INSERT OR IGNORE INTO partner_club_reviews(event_id,state,reviewer_chat_id,requested_at) VALUES(?,'pending',?,CURRENT_TIMESTAMP)").run(id,reviewer);
+   if(!inserted.changes)return false;
+   db.prepare("INSERT INTO partner_club_tg_preview_jobs(event_id,reviewer_chat_id,revision,state) VALUES(?,?,?,'pending')")
+     .run(id,reviewer,revisionForClub(clubReviewRow(id)));
+   return true;
+ });
+}
+function confirmedTelegram(result){
+ return result?.ok===true&&result?.data?.ok===true;
+}
+async function deliverAutomaticTgPreview(id){
+ const job=db.prepare('SELECT * FROM partner_club_tg_preview_jobs WHERE event_id=?').get(id);
+ if(!job||!['pending','retry'].includes(job.state)||job.next_attempt_at>Date.now())return;
+ const event=clubReviewRow(id),cfg=settings(),reviewer=reviewerForClub();
+ if(!event||event.state!=='pending'||!cfg.enabled||!cfg[event.event_type]||!cfg.club_started_at||
+    event.created_at<cfg.club_started_at||reviewer!==job.reviewer_chat_id||!sharedReviewEnabled()||
+    revisionForClub(event)!==job.revision||clubPhotos.getEventPhotos(id).length){
+   db.prepare("UPDATE partner_club_tg_preview_jobs SET state='obsolete' WHERE event_id=? AND state IN ('pending','retry')").run(id);
+   return;
+ }
+ const claimed=db.prepare("UPDATE partner_club_tg_preview_jobs SET state='sending',attempts=attempts+1 WHERE event_id=? AND state IN ('pending','retry')").run(id);
+ if(!claimed.changes)return;
+ let result;
+ try{
+   result=await require('./telegram').sendToChat(reviewer,
+     '🐾 <b>Черновик для Клуба партнёров #'+id+'</b>\n\n'+clubMessageHtml(event),
+     {reply_markup:reviewButtons(id,event.event_type==='sales'),noRetry:true});
+ }catch{result={};}
+ const status=result?.status;
+ const definite=result?.skipped===true||(Number.isInteger(status)&&status>=400&&status<500&&status!==408&&result?.data?.ok===false);
+ const retryAfter=Number(result?.data?.parameters?.retry_after||0);
+ const wait=Math.max(30000,Number.isFinite(retryAfter)?retryAfter*1000:0);
+ const attempts=job.attempts+1;
+ const state=confirmedTelegram(result)?'sent':definite?(attempts<3&&wait<=600000?'retry':'failed'):'uncertain';
+ db.prepare("UPDATE partner_club_tg_preview_jobs SET state=?,next_attempt_at=? WHERE event_id=? AND state='sending'")
+   .run(state,state==='retry'?Date.now()+wait:0,id);
+ if(state!=='sent')console.warn('Partner club Telegram preview:',id,state);
+}
+function pendingTgPreviewDelay(){
+ const next=db.prepare("SELECT MIN(next_attempt_at) AS due FROM partner_club_tg_preview_jobs WHERE state IN ('pending','retry')").get()?.due;
+ return next==null?null:Math.max(CLUB_WAKE_MS,Number(next)-Date.now());
+}
 async function showClubDrafts(chatId,channel='telegram',rawId=null){
  const max=channel==='max';
  if(max?!isMaxClubModerator(chatId):!isClubModerator(chatId))return {ok:false,message:'Недостаточно прав'};
@@ -454,7 +506,14 @@ async function showClubDrafts(chatId,channel='telegram',rawId=null){
  let shown=0;
  for(const row of rows){
    const result=max?await sendMaxClubPreview(row.event_id):await sendClubReviewPreview(chatId,row.event_id,'Черновик для Клуба партнёров',false);
-   if(result?.ok)shown++;
+   if(result?.ok){
+     shown++;
+     if(!max&&confirmedTelegram(result)){
+       const current=clubReviewRow(row.event_id);
+       if(current?.state==='pending')db.prepare("UPDATE partner_club_tg_preview_jobs SET state='sent',next_attempt_at=0 WHERE event_id=? AND reviewer_chat_id=? AND revision=? AND state IN ('pending','retry','failed','uncertain')")
+         .run(row.event_id,String(chatId),revisionForClub(current));
+     }
+   }
  }
  return {ok:true,message:shown?'Показано черновиков: '+shown+'.':'Нет доступных черновиков. Сообщения с фото согласуются в Telegram.'};
 }
@@ -511,6 +570,10 @@ async function controlClubDelivery(chatId,text,channel,provider){
  const result=provider==='max'?await clubMax.control(text,authorized,{readOnlyBinding:true}):await clubTg.control(text,authorized,()=>settings().chat_id);
  const retry=String(text).match(/^\/club(?:max|tg)(?:@\w+)?\s+retry\s+(\d{1,12})$/i);
  if(result?.ok&&retry)recordConfirmedClubDelivery(Number(retry[1]));
+ if(result?.ok&&provider==='telegram'&&/^\/clubtg(?:@\w+)?(?:\s+status)?\s*$/i.test(String(text))){
+   const pending=db.prepare("SELECT j.event_id,j.state FROM partner_club_tg_preview_jobs j JOIN partner_club_reviews r ON r.event_id=j.event_id WHERE r.state='pending' AND j.state!='sent' ORDER BY j.event_id DESC LIMIT 5").all();
+   result.message+='\nЛичные предпросмотры: '+(pending.length?pending.map(j=>'#'+j.event_id+' '+j.state).join(', '):'нет отмеченных недоставленных новых черновиков')+'.\n/club — открыть сохранённые черновики без публикации.';
+ }
  return result;
 }
 function cancelMaxClubEdit(chatId){
@@ -967,10 +1030,12 @@ async function sendClubUpdates(){
   const saleJobs=trackSync('club_sale_drafts',()=>drainPaidClubSales());
   const reviewer=reviewerForClub();if(!reviewer)return {hasMore:saleJobs.hasMore};
   trackSync('club_daily_record',()=>dailyRecords.checkYesterday(new Date(),cfg,queue));
+  const due=db.prepare("SELECT event_id FROM partner_club_tg_preview_jobs WHERE state IN ('pending','retry') AND next_attempt_at<=? ORDER BY next_attempt_at,event_id LIMIT 5").all(Date.now());
+  for(const entry of due)await deliverAutomaticTgPreview(entry.event_id);
   // Disabled event types must not occupy the first five rows and hide new
   // sales. The query params come from fixed, known setting keys only.
   const enabled=FLAGS.filter(type=>cfg[type]===true);
-  if(!enabled.length)return {hasMore:saleJobs.hasMore};
+  if(!enabled.length)return {hasMore:saleJobs.hasMore,previewDelay:pendingTgPreviewDelay()};
   const placeholders=enabled.map(()=>'?').join(',');
   const events=db.prepare(
     "SELECT e.* FROM partner_club_events e LEFT JOIN partner_club_reviews r ON r.event_id=e.id "+
@@ -983,14 +1048,21 @@ async function sendClubUpdates(){
    if(!latest[ev.event_type])continue;
    const message='🐾 <b>Черновик для Клуба партнёров #'+ev.id+'</b>\n\n'+clubMessageHtml(ev);
    const shared=sharedReviewEnabled();
-   if(shared)db.prepare("INSERT OR IGNORE INTO partner_club_reviews(event_id,state,reviewer_chat_id,requested_at) VALUES(?,'pending',?,CURRENT_TIMESTAMP)").run(ev.id,reviewer);
-   const markup=reviewButtons(ev.id,ev.event_type==='sales');
-   const result=shared?await sendTextClubPreview(reviewer,ev.id,'Черновик для Клуба партнёров',markup,message):await require('./telegram').sendToChat(reviewer,message,{reply_markup:markup});
-   if(!result.ok&&!shared)return {retry:true};
-   if(!result.ok&&shared)console.warn('Partner club: draft saved, preview unavailable');
-   db.prepare("INSERT OR IGNORE INTO partner_club_reviews(event_id,state,reviewer_chat_id,requested_at) VALUES(?,'pending',?,CURRENT_TIMESTAMP)").run(ev.id,reviewer);
+   if(shared){
+     if(queueSharedAutomaticPreview(ev.id,reviewer)){
+       // MAX is attempted once. Telegram retry state is independent.
+       const outcomes=await Promise.allSettled([deliverAutomaticTgPreview(ev.id),sendMaxClubPreview(ev.id)]);
+       if(outcomes[0].status==='rejected')throw outcomes[0].reason;
+       if(outcomes[1].status==='rejected'||!outcomes[1].value?.ok)console.warn('Partner club: MAX preview unconfirmed',ev.id);
+     }
+   }else{
+     const markup=reviewButtons(ev.id,ev.event_type==='sales');
+     const result=await require('./telegram').sendToChat(reviewer,message,{reply_markup:markup});
+     if(!result.ok)return {retry:true};
+     db.prepare("INSERT OR IGNORE INTO partner_club_reviews(event_id,state,reviewer_chat_id,requested_at) VALUES(?,'pending',?,CURRENT_TIMESTAMP)").run(ev.id,reviewer);
+   }
   }
-  return {hasMore:saleJobs.hasMore||events.length>5};
+  return {hasMore:saleJobs.hasMore||events.length>5,previewDelay:pendingTgPreviewDelay()};
  }catch(e){
   console.warn('Partner club moderation:',e.message);
   return {retry:true};
@@ -1008,8 +1080,10 @@ async function runClubWorker(){
  if(!clubAutomaticReady(config)){parkClubWorker();return;}
  if(outcome?.retry){scheduleClubWorker(CLUB_RETRY_MS);return;}
  if(outcome?.hasMore||wake){scheduleClubWorker(CLUB_WAKE_MS);return;}
- // New events wake instantly. Only daily record needs a scheduled check.
- if(config.record_day) scheduleClubWorker(nextClubDailyCheckDelay());
+ // No idle polling: only a due preview retry or the daily record wakes us.
+ const delay=Math.min(config.record_day?nextClubDailyCheckDelay():Infinity,
+   Number.isFinite(outcome?.previewDelay)?outcome.previewDelay:Infinity);
+ if(Number.isFinite(delay))scheduleClubWorker(delay);
  else parkClubWorker();
 }
 function startPartnerClubWorker(){
