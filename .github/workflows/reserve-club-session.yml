@@ -47,7 +47,7 @@ jobs:
     needs: validate
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     permissions:
       contents: read
       id-token: write
@@ -167,7 +167,7 @@ jobs:
               if len(matches)>1:
                   raise SystemExit("Duplicate cloud function name")
               return matches[0] if matches else None
-          import secrets
+          import secrets, subprocess
           action=os.environ.get("SESSION_ACTION","deploy")
           if action not in ("deploy","status","preview","cleanup") or (action!="deploy" and os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch"):
               raise SystemExit("Unexpected private operation")
@@ -197,6 +197,135 @@ jobs:
                   print("Session invocation failed; stage="+(stage if stage in ("configuration","expired","session","session_active","preview_claimed","preview_not_ready") else "unknown"))
                   raise SystemExit("Private session action not confirmed")
               return body
+          def verify_gateway(fid, version):
+              # Derive the existing QR gateway's caller identity from the
+              # exact known resource, not from user input or a broad role.
+              ga="https://serverless-apigateway.api.cloud.yandex.net/apigateways/v1/apigateways"
+              listed=request(ga+"?"+urllib.parse.urlencode({"folderId":folder,"pageSize":"100"}),iam,label="List reserve gateways")
+              if listed.get("nextPageToken") or not isinstance(listed.get("apiGateways",[]),list):
+                  raise SystemExit("Incomplete gateway listing")
+              gateways=listed.get("apiGateways",[])
+              qr=[g for g in gateways if g.get("id")=="d5dq1bmrrc88057n5bub"]
+              if len(qr)!=1 or qr[0].get("folderId")!=folder or qr[0].get("status")!="ACTIVE" or qr[0].get("domain")!="d5dq1bmrrc88057n5bub.wnq2w1o5.apigw.yandexcloud.net":
+                  raise SystemExit("Known reserve QR gateway not verified")
+              def spec_for(gid):
+                  result=request(ga+"/"+gid+":spec?format=JSON",iam,label="Read gateway specification")
+                  if result.get("apiGatewayId")!=gid or not isinstance(result.get("openapiSpec"),str):
+                      raise SystemExit("Unexpected gateway specification")
+                  spec=json.loads(result["openapiSpec"])
+                  if not isinstance(spec,dict):
+                      raise SystemExit("Invalid gateway specification")
+                  return spec
+              qr_spec=spec_for(qr[0]["id"])
+              root=qr_spec.get("x-yc-apigateway",{})
+              default_account=root.get("service_account_id") if isinstance(root,dict) else None
+              integrations=[]
+              for methods in qr_spec.get("paths",{}).values():
+                  if not isinstance(methods,dict):
+                      continue
+                  for operation in methods.values():
+                      if not isinstance(operation,dict):
+                          continue
+                      integration=operation.get("x-yc-apigateway-integration")
+                      if isinstance(integration,dict) and integration.get("type")=="cloud_functions":
+                          integrations.append(integration.get("service_account_id",default_account))
+              if not integrations or not all(valid_id(x) for x in integrations) or len(set(integrations))!=1:
+                  raise SystemExit("Existing QR gateway caller not uniquely verified")
+              caller=integrations[0]
+              if caller in (account,"aje72hustortsrgjrk88"):
+                  raise SystemExit("Gateway requires a separate existing invoker identity")
+              service=request("https://iam.api.cloud.yandex.net/iam/v1/serviceAccounts/"+caller,iam,label="Verify gateway caller identity")
+              if service.get("id")!=caller or service.get("folderId")!=folder:
+                  raise SystemExit("Gateway caller is outside the approved folder")
+              # Only the test function can receive the additional invoker
+              # binding. Never change folder IAM, QR permissions or payments.
+              private(fid)
+              target={"roleId":"functions.functionInvoker","subject":{"id":caller,"type":"serviceAccount"}}
+              def direct_bindings():
+                  result=yc("/functions/"+fid+":listAccessBindings?pageSize=100",label="Private function invoker bindings")
+                  if result.get("nextPageToken") or not isinstance(result.get("accessBindings",[]),list):
+                      raise SystemExit("Incomplete invoker binding listing")
+                  return result.get("accessBindings",[])
+              before=direct_bindings()
+              if target not in before:
+                  wait(yc("/functions/"+fid+":updateAccessBindings",{"accessBindingDeltas":[{"action":"ADD","accessBinding":target}]},label="Grant invoker on synthetic function only"))
+                  if target not in direct_bindings():
+                      raise SystemExit("Scoped invoker grant not confirmed")
+                  print("Added function-only invoker binding for existing QR gateway caller")
+              private(fid)
+              # Generate exactly the same OpenAPI contract the Node tests use.
+              code='const m=require("./scripts/reserve-club-session.cjs");process.stdout.write(JSON.stringify(m.gateway(process.argv[1],process.argv[2])));'
+              spec=json.loads(subprocess.check_output(["node","-e",code,fid,caller],text=True,timeout=10))
+              route="/api/reserve-club/max-webhook"
+              if set(spec.get("paths",{}))!={route} or set(spec["paths"][route])!={"post"}:
+                  raise SystemExit("Unexpected gateway route set")
+              gateway_name="hvostmarket-reserve-max-review"
+              matches=[g for g in gateways if g.get("name")==gateway_name]
+              if len(matches)>1:
+                  raise SystemExit("Duplicate synthetic gateway")
+              if matches:
+                  g=matches[0]
+                  if g.get("folderId")!=folder or not valid_id(g.get("id")) or g.get("labels",{}).get("purpose")!="reserve-max-review" or g.get("id")==qr[0]["id"]:
+                      raise SystemExit("Unexpected existing gateway; no changes made")
+              else:
+                  g=wait(request(ga,iam,{"folderId":folder,"name":gateway_name,"description":"Only authenticated synthetic MAX review webhook","labels":{"project":"hvostmarket","purpose":"reserve-max-review"},"openapiSpec":json.dumps(spec),"logOptions":{"disabled":True},"executionTimeout":"25s"},label="Create isolated MAX review gateway"))
+              gid=g.get("id")
+              if not valid_id(gid) or gid==qr[0]["id"]:
+                  raise SystemExit("Unexpected gateway identity")
+              g=request(ga+"/"+gid,iam,label="Verify separate gateway")
+              domain=g.get("domain","")
+              if g.get("id")!=gid or g.get("folderId")!=folder or g.get("name")!=gateway_name or g.get("status")!="ACTIVE" or g.get("labels",{}).get("purpose")!="reserve-max-review" or g.get("attachedDomains") or g.get("logOptions",{}).get("disabled") is not True or not re.fullmatch(r"[a-z0-9]+(?:\.[a-z0-9]+)*\.apigw\.yandexcloud\.net",domain) or not domain.startswith(gid+"."):
+                  raise SystemExit("Synthetic gateway identity or logging mismatch")
+              actual=spec_for(gid)
+              if set(actual.get("paths",{}))!={route} or set(actual["paths"][route])!={"post"} or actual["paths"][route]["post"].get("x-yc-apigateway-integration")!=spec["paths"][route]["post"]["x-yc-apigateway-integration"]:
+                  raise SystemExit("Existing gateway routing differs; refusing replacement")
+              settings=version.get("environment",{})
+              secret=settings.get("RESERVE_CLUB_WEBHOOK_SECRET","")
+              if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}",secret):
+                  raise SystemExit("Missing synthetic webhook secret")
+              print("::add-mask::"+secret,flush=True)
+              def probe(label,method,path,body=None,auth=None):
+                  headers={"Accept":"application/json","Content-Type":"application/json"}
+                  if auth is not None:
+                      headers["X-Max-Bot-Api-Secret"]=auth
+                  data=json.dumps(body).encode() if body is not None else None
+                  try:
+                      with opener.open(urllib.request.Request("https://"+domain+path,data=data,headers=headers,method=method),timeout=30) as resp:
+                          status,raw=resp.status,resp.read(8193)
+                  except urllib.error.HTTPError as error:
+                      status,raw=error.code,error.read(8193)
+                  except Exception as error:
+                      raise SystemExit("Gateway smoke "+label+": "+type(error).__name__) from None
+                  if len(raw)>8192:
+                      raise SystemExit("Oversized smoke response")
+                  try:
+                      obj=json.loads(raw)
+                  except Exception:
+                      obj={}
+                  return status,obj if isinstance(obj,dict) else {}
+              event={"update_type":"bot_started","timestamp":0}
+              checks={}
+              status,obj=probe("missing secret","POST",route,event)
+              checks["missingSecret"]=status==401 and obj.get("ok") is False
+              status,obj=probe("wrong secret","POST",route,event,"wrong-synthetic-secret")
+              checks["wrongSecret"]=status==401 and obj.get("ok") is False
+              status,obj=probe("unrelated event","POST",route,event,secret)
+              checks["ignoredEvent"]=status==200 and obj.get("ok") is True and obj.get("ignored") is True
+              status,obj=probe("operator injection","POST",route,{"action":"reserve-club-session-start"},secret)
+              checks["operatorIsolated"]=status==200 and obj.get("ignored") is True
+              status,obj=probe("query injection","POST",route+"?action=reserve-club-session-start",event,secret)
+              checks["queryBlocked"]=status==400
+              status,obj=probe("wrong method","GET",route,auth=secret)
+              checks["wrongMethod"]=status in (400,403,404,405)
+              status,obj=probe("wrong path","POST","/api/max/webhook",event,secret)
+              checks["wrongPath"]=status in (400,403,404,405)
+              report=invoke(fid,"status")
+              checks["noDraftCreated"]=report.get("state")=="not_created" and report.get("version") is None
+              print("Reserve MAX HTTPS smoke: "+json.dumps(checks))
+              if not all(checks.values()):
+                  raise SystemExit("Synthetic gateway acceptance not confirmed")
+              print("Separate HTTPS gateway verified; no MAX subscription changes or group sends")
+              print("Gateway endpoint: https://"+domain+route)
           if action!="deploy":
               if not f:
                   raise SystemExit("Private session not deployed")
@@ -230,6 +359,9 @@ jobs:
                   if report.get("privateDialog") is not True or report.get("ydb") is not True:
                       raise SystemExit("Existing readiness check failed")
                   print("Existing private session readiness passed. No version replaced.")
+                  if current.get("description")!="Synthetic MAX club session "+os.environ["GITHUB_SHA"][:12]:
+                      raise SystemExit("Active session uses an older build; isolated gateway activation not attempted")
+                  verify_gateway(f["id"],current)
                   raise SystemExit(0)
               if expires+60000>int(time.time()*1000):
                   raise SystemExit("Prior session grace period has not ended")
@@ -280,6 +412,7 @@ jobs:
           if report.get("privateDialog") is not True or report.get("ydb") is not True:
               raise SystemExit("Private readiness not confirmed")
           print("Private MAX session readiness: YDB and verified human dialog passed")
-          print("No preview sent, no subscription, gateway, DNS, access or payment settings changed.")
+          verify_gateway(fid,current)
+          print("No preview sent, no existing gateway, subscription, DNS or payment settings changed.")
           # session-deploy-end
           PY
