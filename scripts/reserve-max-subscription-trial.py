@@ -12,7 +12,19 @@ import urllib.parse
 import urllib.request
 
 API = "https://platform-api2.max.ru"
-PRIMARY = "https://" + "хвостмаркет.рф".encode("idna").decode("ascii") + "/api/max/webhook"
+def primary_url(host):
+    return "https://" + host + "/api/max/webhook"
+
+PRIMARY = primary_url("хвостмаркет.рф".encode("idna").decode("ascii"))
+PRIMARY_URLS = frozenset(primary_url(host) for raw in
+    ("хвостмаркет.рф", "тайга-корм.рф", "tajga-basskrsk.msk1.amvera.tech")
+    for host in (raw, raw.encode("idna").decode("ascii")))
+
+def known_primary(items):
+    urls = set(items) & PRIMARY_URLS
+    if len(urls) != 1:
+        raise TrialError("expected_single_known_primary")
+    return next(iter(urls))
 RESERVE = "https://d5du01fdrtiekem612qo.xxg4zr82.apigw.yandexcloud.net/api/reserve-club/max-webhook"
 REQUIRED = {"bot_started", "message_created", "message_callback"}
 TEST_TYPES = ["message_callback"]
@@ -58,7 +70,7 @@ def make_api(token, opener=None):
             url += "?" + urllib.parse.urlencode(payload)
             payload = None
         if method == "POST" and (not isinstance(payload, dict) or
-                                  payload.get("url") not in (PRIMARY, RESERVE)):
+                                  payload.get("url") not in PRIMARY_URLS | {RESERVE}):
             raise TrialError("refusing_unknown_subscription")
         headers = {"Authorization": token, "Accept": "application/json"}
         data = None
@@ -82,13 +94,15 @@ def make_api(token, opener=None):
             raise TrialError("max_request_unconfirmed") from None
     return call
 
-def primary_responds(secret, opener=None):
-    """No-op request to the pinned primary domain; no user/event payload."""
-    if not secret_ok(secret):
+def primary_responds(secret, primary=PRIMARY, opener=None):
+    """Authenticated no-op at the exact allowlisted registered origin."""
+    if not secret_ok(secret) or primary not in PRIMARY_URLS:
         return False
     opener = opener or urllib.request.build_opener(NoRedirect)
     try:
-        req = urllib.request.Request(PRIMARY,
+        host = urllib.parse.urlsplit(primary).hostname
+        target = primary_url(host.encode("idna").decode("ascii"))
+        req = urllib.request.Request(target,
             data=b'{"update_type":"reserve_subscription_preflight_noop"}',
             headers={"X-Max-Bot-Api-Secret": secret, "Content-Type": "application/json"},
             method="POST")
@@ -102,12 +116,13 @@ def preflight(api, main_secret, verify_primary=primary_responds):
     if not secret_ok(main_secret):
         raise TrialError("rollback_secret_missing")
     before = snapshot(api("GET"))
-    if set(before) != {PRIMARY}:
+    primary = known_primary(before)
+    if set(before) != {primary}:
         raise TrialError("expected_single_known_primary")
-    types = before[PRIMARY]
+    types = before[primary]
     if types is not None and not REQUIRED.issubset(types):
         raise TrialError("primary_events_missing")
-    if not verify_primary(main_secret):
+    if not verify_primary(main_secret, primary):
         raise TrialError("primary_rollback_secret_not_verified")
     return before
 
@@ -116,20 +131,25 @@ def restore(api, before, main_secret, verify_primary):
     Restore the original if the provider removed it when adding the trial.
     Never touch an unexpected third subscription.
     """
+    primary = known_primary(before)
+    if set(before) != {primary}:
+        raise TrialError("expected_single_known_primary")
     current = snapshot(api("GET"))
-    if PRIMARY not in current:
-        payload = {"url": PRIMARY, "secret": main_secret}
-        if before[PRIMARY] is not None:
-            payload["update_types"] = list(before[PRIMARY])
+    if set(current) - {primary, RESERVE}:
+        raise TrialError("unexpected_other_subscriptions")
+    if primary not in current:
+        payload = {"url": primary, "secret": main_secret}
+        if before[primary] is not None:
+            payload["update_types"] = list(before[primary])
         if api("POST", payload).get("success") is not True:
             raise TrialError("primary_restore_not_confirmed")
         current = snapshot(api("GET"))
-    if PRIMARY not in current or current[PRIMARY] != before[PRIMARY] or not verify_primary(main_secret):
+    if primary not in current or current[primary] != before[primary] or not verify_primary(main_secret, primary):
         raise TrialError("primary_restore_not_verified")
     if RESERVE in current:
         if api("DELETE", {"url": RESERVE}).get("success") is not True:
             raise TrialError("test_unsubscribe_not_confirmed")
-    if snapshot(api("GET")) != before or not verify_primary(main_secret):
+    if snapshot(api("GET")) != before or not verify_primary(main_secret, primary):
         raise TrialError("original_subscription_state_not_restored")
 
 def run_trial(api, main_secret, reserve_secret, start_preview, status, *,
@@ -140,6 +160,7 @@ def run_trial(api, main_secret, reserve_secret, start_preview, status, *,
     if not 15 <= duration <= 180:
         raise TrialError("invalid_trial_duration")
     before = preflight(api, main_secret, verify_primary)
+    primary = known_primary(before)
     report("Primary subscription and rollback secret verified")
     terminal = None
     try:
@@ -148,7 +169,7 @@ def run_trial(api, main_secret, reserve_secret, start_preview, status, *,
             raise TrialError("test_subscription_not_confirmed")
         after = snapshot(api("GET"))
         expected = {**before, RESERVE: tuple(TEST_TYPES)}
-        if after != expected or not verify_primary(main_secret):
+        if after != expected or not verify_primary(main_secret, primary):
             raise TrialError("parallel_subscription_not_verified")
         report("Both subscriptions verified; callback-only trial")
         if start_preview().get("preview") is not True:
@@ -176,10 +197,11 @@ def detach(api, main_secret, verify_primary=primary_responds):
     if not secret_ok(main_secret):
         raise TrialError("rollback_secret_missing")
     before = snapshot(api("GET"))
-    if PRIMARY not in before or not verify_primary(main_secret):
-        raise TrialError("primary_not_verified_manual_recovery_required")
-    if set(before) - {PRIMARY, RESERVE}:
+    primary = known_primary(before)
+    if set(before) - {primary, RESERVE}:
         raise TrialError("unexpected_other_subscriptions")
-    expected = {PRIMARY: before[PRIMARY]}
+    if not verify_primary(main_secret, primary):
+        raise TrialError("primary_not_verified_manual_recovery_required")
+    expected = {primary: before[primary]}
     restore(api, expected, main_secret, verify_primary)
     return True

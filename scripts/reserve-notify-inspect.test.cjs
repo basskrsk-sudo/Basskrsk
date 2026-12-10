@@ -83,7 +83,7 @@ test('primary subscription check is exact, read-only and redacted',async()=>{
    calls.push({url,opt});return {ok:true,json:async()=>({subscriptions})};
  }});
  const action={action:'reserve-club-primary-check'};
- assert.deepEqual(JSON.parse((await h(action)).body),{ok:true,paymentsEnabled:false,onlyPrimary:true,events:true,subscriptionCount:1});
+ assert.deepEqual(JSON.parse((await h(action)).body),{ok:true,paymentsEnabled:false,onlyPrimary:true,events:true,primaryKind:'current_domain',subscriptionCount:1});
  subscriptions=[{url:'https://example.test/api/max/webhook',update_types:null}];
  assert.equal(JSON.parse((await h(action)).body).onlyPrimary,false);
  subscriptions=[{url:primary,update_types:['bot_started']}];
@@ -93,4 +93,31 @@ test('primary subscription check is exact, read-only and redacted',async()=>{
  assert.equal((await h({...action,url:primary})).statusCode,400);
  assert.ok(calls.every(({url,opt})=>url==='https://platform-api2.max.ru/subscriptions'&&opt.method==='GET'&&opt.redirect==='error'));
  assert.equal(calls.length,4);
+});
+
+test('primary host classification permits exact historical and direct origins only',async()=>{
+ let subscriptions=[];
+ const h=createHandler({env:{...env,RESERVE_NOTIFY_EXPIRES:String(Date.now()+60000),RESERVE_CLUB_MAX_TOKEN:'synthetic-token'},transport:async()=>({ok:true,json:async()=>({subscriptions})})});
+ const action={action:'reserve-club-primary-check'};
+ for(const [url,kind] of [
+  ['https://хвостмаркет.рф/api/max/webhook','current_domain'],
+  ['https://тайга-корм.рф/api/max/webhook','legacy_domain'],
+  [new URL('https://тайга-корм.рф/api/max/webhook').href,'legacy_domain'],
+  ['https://tajga-basskrsk.msk1.amvera.tech/api/max/webhook','amvera_origin'],
+  ['https://example.test/api/max/webhook','unrecognized'],
+  ['https://тайга-корм.рф/api/max/webhook?x=1','unrecognized'],
+  ['https://тайга-корм.рф:443/api/max/webhook','unrecognized'],
+  ['https://user@тайга-корм.рф/api/max/webhook','unrecognized']
+ ]){
+  subscriptions=[{url,update_types:null}];
+  const result=JSON.parse((await h(action)).body);
+  assert.equal(result.primaryKind,kind);
+  assert.equal(result.onlyPrimary,kind!=='unrecognized');
+  assert.equal(result.events,result.onlyPrimary);
+  assert.ok(!JSON.stringify(result).includes(url));
+ }
+ subscriptions=[];
+ assert.equal(JSON.parse((await h(action)).body).primaryKind,'absent');
+ subscriptions=[{url:'https://тайга-корм.рф/api/max/webhook'},{url:'https://хвостмаркет.рф/api/max/webhook'}];
+ assert.equal(JSON.parse((await h(action)).body).primaryKind,'ambiguous');
 });

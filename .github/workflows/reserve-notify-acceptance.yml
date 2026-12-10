@@ -305,8 +305,12 @@ jobs:
                   body=json.loads(report["body"])
                   if report.get("statusCode")!=200 or body.get("ok") is not True or body.get("paymentsEnabled") is not False or any(type(body.get(k)) is not bool for k in ("onlyPrimary","events")) or type(body.get("subscriptionCount")) is not int or not 0<=body["subscriptionCount"]<=100:
                       raise ValueError("Invalid primary check")
+                  known_primary={"current_domain","legacy_domain","amvera_origin"}
+                  kind=body.get("primaryKind")
+                  if not isinstance(kind,str) or kind not in known_primary|{"absent","ambiguous","unrecognized"} or body["onlyPrimary"]!=(kind in known_primary):
+                      raise ValueError("Invalid primary origin classification")
                   primary_outcome="verified" if body["onlyPrimary"] and body["events"] and body["subscriptionCount"]==1 else "review_required"
-                  print("Primary MAX subscription read-only check: "+json.dumps({k:body[k] for k in ("onlyPrimary","events","subscriptionCount")}))
+                  print("Primary MAX subscription read-only check: "+json.dumps({k:body[k] for k in ("onlyPrimary","events","primaryKind","subscriptionCount")}))
               except (SystemExit,Exception):
                   primary_outcome="failed"
           print("Primary MAX subscription readiness: "+primary_outcome)
