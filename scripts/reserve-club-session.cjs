@@ -15,7 +15,9 @@ function configuration(env,now){
  if(!/^[a-f0-9]{32}$/.test(session||'')||!Number.isSafeInteger(expires)||expires<=0||expires-now()>2*60*60*1000||!/^[A-Za-z0-9_-]{32,128}$/.test(env.RESERVE_CLUB_WEBHOOK_SECRET||''))throw Error('invalid_session');
  if(!/^grpcs:\/\/ydb\.serverless\.yandexcloud\.net:2135$/.test(env.RESERVE_YDB_ENDPOINT||'')||!/^\/ru-central1\/[a-z0-9]{20}\/etn61avdo771bma82st2$/.test(env.RESERVE_YDB_DATABASE||''))throw Error('invalid_database');
  const binding=validateBinding(JSON.parse(env.RESERVE_CLUB_BINDING||'null'));
- return {session,expires,binding,order:'EM-'+session,paymentId:'probe-'+session,claim:'test:club:session:preview:'+session,secret:env.RESERVE_CLUB_WEBHOOK_SECRET,token:env.RESERVE_CLUB_MAX_TOKEN};
+ const operatorKey=env.RESERVE_CLUB_OPERATOR_KEY;
+ if(operatorKey!==undefined&&(!/^[A-Za-z0-9_-]{32,128}$/.test(operatorKey)||operatorKey===env.RESERVE_CLUB_WEBHOOK_SECRET))throw Error('invalid_operator_key');
+ return {session,expires,binding,operatorKey,order:'EM-'+session,paymentId:'probe-'+session,claim:'test:club:session:preview:'+session,secret:env.RESERVE_CLUB_WEBHOOK_SECRET,token:env.RESERVE_CLUB_MAX_TOKEN};
 }
 // IAM-only, session-bound MAX subscription control. Never a general proxy.
 // Only the two pinned URLs are accepted. Mutations also require a currently
@@ -40,7 +42,7 @@ async function control(input,c,transport,now){
  const operation=input.operation;
  const keys=['action','operation','operatorKey','mainSecret',...(operation==='restore'?['updateTypes']:[])].sort().join(',');
  if(Object.keys(input).sort().join(',')!==keys||!['list','verify','attach','restore','detach'].includes(operation))return json(400,{ok:false,stage:'control_scope'});
- if(!safeEqual(input.operatorKey,c.secret)||typeof input.mainSecret!=='string'||!/^[A-Za-z0-9_-]{5,256}$/.test(input.mainSecret)||safeEqual(input.mainSecret,c.secret))
+ if(!c.operatorKey||!safeEqual(input.operatorKey,c.operatorKey)||typeof input.mainSecret!=='string'||!/^[A-Za-z0-9_-]{5,256}$/.test(input.mainSecret)||safeEqual(input.mainSecret,c.secret))
    return json(401,{ok:false,stage:'control_auth'});
  if(operation==='attach'&&c.expires-now()<360000)return json(409,{ok:false,stage:'expired'});
  let stage='cloud_max_request';
