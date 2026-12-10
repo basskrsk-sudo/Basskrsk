@@ -74,3 +74,23 @@ test('bound inspection restricts reads to the configured identities and redacts 
    assert.equal((await h({action:'reserve-club-binding-check'})).statusCode,503);
  }
 });
+
+test('primary subscription check is exact, read-only and redacted',async()=>{
+ const primary=new URL('https://хвостмаркет.рф/api/max/webhook').href;
+ const calls=[];
+ let subscriptions=[{url:primary,update_types:['bot_started','message_created','message_callback']}];
+ const h=createHandler({env:{...env,RESERVE_NOTIFY_EXPIRES:String(Date.now()+60000),RESERVE_CLUB_MAX_TOKEN:'synthetic-token'},transport:async(url,opt)=>{
+   calls.push({url,opt});return {ok:true,json:async()=>({subscriptions})};
+ }});
+ const action={action:'reserve-club-primary-check'};
+ assert.deepEqual(JSON.parse((await h(action)).body),{ok:true,paymentsEnabled:false,onlyPrimary:true,events:true,subscriptionCount:1});
+ subscriptions=[{url:'https://example.test/api/max/webhook',update_types:null}];
+ assert.equal(JSON.parse((await h(action)).body).onlyPrimary,false);
+ subscriptions=[{url:primary,update_types:['bot_started']}];
+ assert.equal(JSON.parse((await h(action)).body).events,false);
+ subscriptions=[{url:primary,update_types:null},{url:'https://example.test/other'}];
+ assert.equal(JSON.parse((await h(action)).body).onlyPrimary,false);
+ assert.equal((await h({...action,url:primary})).statusCode,400);
+ assert.ok(calls.every(({url,opt})=>url==='https://platform-api2.max.ru/subscriptions'&&opt.method==='GET'&&opt.redirect==='error'));
+ assert.equal(calls.length,4);
+});
