@@ -180,31 +180,14 @@ jobs:
           action=os.environ.get("SESSION_ACTION","deploy")
           if action not in ("deploy","status","preview","cleanup","preflight","trial","detach") or (action!="deploy" and os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch"):
               raise SystemExit("Unexpected private operation")
-          if action in ("deploy","preflight","trial","detach"):
-              module_spec=importlib.util.spec_from_file_location("reserve_max_trial",Path("scripts/reserve-max-subscription-trial.py").resolve())
-              trial=importlib.util.module_from_spec(module_spec)
-              module_spec.loader.exec_module(trial)
-              main_secret=os.environ.get("RESERVE_MAIN_MAX_WEBHOOK_SECRET","")
-              if not trial.secret_ok(main_secret):
-                  if action!="deploy":
-                      raise SystemExit("Original MAX webhook secret missing; no subscription changes")
-                  print("MAX trial readiness: rollback_secret_missing")
-              else:
-                  print("::add-mask::"+main_secret,flush=True)
-                  try:
-                      api_max=trial.make_api(os.environ.get("RESERVE_MAX_BOT_TOKEN",""))
-                      if action=="detach":
-                          trial.detach(api_max,main_secret)
-                          print("Primary verified; test subscription absent")
-                          raise SystemExit(0)
-                      trial.preflight(api_max,main_secret)
-                      print("MAX trial readiness: primary_verified; no subscription changes")
-                      if action=="preflight":
-                          raise SystemExit(0)
-                  except trial.TrialError as error:
-                      if action!="deploy":
-                          raise SystemExit("MAX preflight or detach failed: "+str(error)) from None
-                      print("MAX trial readiness: "+str(error)+"; no subscription changes")
+          module_spec=importlib.util.spec_from_file_location("reserve_max_trial",Path("scripts/reserve-max-subscription-trial.py").resolve())
+          trial=importlib.util.module_from_spec(module_spec)
+          module_spec.loader.exec_module(trial)
+          main_secret=os.environ.get("RESERVE_MAIN_MAX_WEBHOOK_SECRET","")
+          if trial.secret_ok(main_secret):
+              print("::add-mask::"+main_secret,flush=True)
+          elif action in ("preflight","trial","detach"):
+              raise SystemExit("Original MAX webhook secret missing; no subscription changes")
           private()
           result=yc("/functions?"+urllib.parse.urlencode({"folderId":folder,"pageSize":"100"}))
           if result.get("nextPageToken") or not isinstance(result.get("functions",[]),list):
@@ -222,15 +205,78 @@ jobs:
                   ve=v.get("environment",{})
                   if not str(v.get("description","")).startswith("Synthetic MAX club session ") or ve.get("RESERVE_CLUB_SESSION_ONLY")!="1" or ve.get("EMERGENCY_ENABLED")!="0" or ve.get("EMERGENCY_EXPECT_TEST")!="1" or v.get("serviceAccountId")!="aje72hustortsrgjrk88" or v.get("secrets"):
                       raise SystemExit("Unexpected existing session version")
-          def invoke(fid,action):
+          def invocation_tag(version):
+              tags=[t for t in version.get("tags",[]) if isinstance(t,str) and re.fullmatch(r"club-v-[a-f0-9]{24}",t)]
+              if len(tags)>1:
+                  raise SystemExit("Ambiguous immutable session tag")
+              return tags[0] if tags else "club-session"
+          def invoke(fid,action,version=None,payload=None):
               private(fid)
-              envelope=request("https://functions.yandexcloud.net/"+fid+"?tag=club-session&integration=raw",iam,{"action":"reserve-club-session-"+action},label="Private "+action+" invocation")
+              tag=invocation_tag(version or {})
+              envelope=request("https://functions.yandexcloud.net/"+fid+"?"+urllib.parse.urlencode({"tag":tag,"integration":"raw"}),iam,payload if payload is not None else {"action":"reserve-club-session-"+action},label="Private "+action+" invocation")
               body=json.loads(envelope["body"])
               if envelope.get("statusCode")!=200 or body.get("ok") is not True or body.get("test") is not True:
                   stage=body.get("stage")
-                  print("Session invocation failed; stage="+(stage if stage in ("configuration","expired","session","session_active","preview_claimed","preview_not_ready") else "unknown"))
+                  print("Session invocation failed; stage="+(stage if stage in ("configuration","expired","session","session_active","preview_claimed","preview_not_ready","cloud_max_request","primary_verify","control_scope","control_auth") else "unknown"))
                   raise SystemExit("Private session action not confirmed")
               return body
+          def cloud_clients(fid,version):
+              if invocation_tag(version)=="club-session" or version.get("logOptions",{}).get("disabled") is not True:
+                  raise trial.TrialError("cloud_control_not_verified")
+              secret=version.get("environment",{}).get("RESERVE_CLUB_WEBHOOK_SECRET","")
+              if not trial.secret_ok(main_secret) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}",secret) or main_secret==secret:
+                  raise trial.TrialError("rollback_secret_missing_or_invalid")
+              print("::add-mask::"+secret,flush=True)
+              def control(op,extra=None):
+                  try:
+                      return invoke(fid,"subscription-"+op,version,{"action":"reserve-club-session-subscription","operation":op,"operatorKey":secret,"mainSecret":main_secret,**(extra or {})})
+                  except (SystemExit,ValueError,KeyError,TypeError):
+                      raise trial.TrialError("cloud_control_"+op+"_unconfirmed") from None
+              def api(method,payload=None):
+                  if method=="GET" and payload is None:
+                      return {"subscriptions":control("list")["subscriptions"]}
+                  if method=="DELETE" and payload=={"url":trial.RESERVE}:
+                      return {"success":control("detach").get("success") is True}
+                  if method=="POST" and isinstance(payload,dict):
+                      if payload=={"url":trial.RESERVE,"update_types":trial.TEST_TYPES,"secret":secret}:
+                          return {"success":control("attach").get("success") is True}
+                      if payload.get("url")==trial.PRIMARY and payload.get("secret")==main_secret and set(payload)<= {"url","secret","update_types"}:
+                          return {"success":control("restore",{"updateTypes":payload.get("update_types")}).get("success") is True}
+                  raise trial.TrialError("invalid_cloud_operation")
+              def verify(candidate):
+                  if candidate!=main_secret:
+                      return False
+                  try:
+                      return control("verify").get("verified") is True
+                  except trial.TrialError:
+                      return False
+              return api,verify
+          def acceptance(fid,version):
+              # The default push is strictly read-only with respect to MAX.
+              report=invoke(fid,"readiness",version)
+              if report.get("privateDialog") is not True or report.get("ydb") is not True:
+                  raise SystemExit("Private readiness not confirmed")
+              print("Private MAX session readiness: YDB and verified human dialog passed")
+              endpoint=verify_gateway(fid,version)
+              if endpoint!=trial.RESERVE:
+                  raise SystemExit("Unexpected reserve gateway")
+              try:
+                  api_max,verify=cloud_clients(fid,version)
+                  trial.preflight(api_max,main_secret,verify_primary=verify)
+                  print("MAX trial readiness: primary_verified; cloud network; no subscription changes")
+              except trial.TrialError as error:
+                  print("MAX trial readiness: "+str(error)+"; no subscription changes")
+                  if action=="trial":
+                      raise SystemExit("Trial preflight failed; subscriptions unchanged") from None
+                  return
+              if action=="trial":
+                  try:
+                      trial.run_trial(api_max,main_secret,version["environment"]["RESERVE_CLUB_WEBHOOK_SECRET"],
+                          lambda:invoke(fid,"start",version),lambda:invoke(fid,"status",version),
+                          verify_primary=verify,duration=120,report=lambda line:print(line,flush=True))
+                  except trial.TrialError as error:
+                      raise SystemExit("MAX trial failed: "+str(error)) from None
+                  print("Native callback trial passed; no group publication")
           def verify_gateway(fid, version):
               # Derive the existing QR gateway's caller identity from the
               # exact known resource, not from user input or a broad role.
@@ -345,7 +391,7 @@ jobs:
               checks["wrongMethod"]=status in (400,403,404,405)
               status,obj=probe("wrong path","POST","/api/max/webhook",event,secret)
               checks["wrongPath"]=status in (400,403,404,405)
-              report=invoke(fid,"status")
+              report=invoke(fid,"status",version)
               checks["noDraftCreated"]=report.get("state")=="not_created" and report.get("version") is None
               print("Reserve MAX HTTPS smoke: "+json.dumps(checks))
               if not all(checks.values()):
@@ -353,68 +399,62 @@ jobs:
               print("Separate HTTPS gateway verified; no MAX subscription changes or group sends")
               print("Gateway endpoint: https://"+domain+route)
               return "https://"+domain+route
-          if action!="deploy":
-              if not f:
-                  raise SystemExit("Private session not deployed")
-              current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":f["id"],"tag":"club-session"}),label="Read private session version")
-              if current.get("functionId")!=f["id"] or current.get("status")!="ACTIVE":
-                  raise SystemExit("Private session version not active")
-              if action=="trial":
-                  if current.get("description") not in {"Synthetic MAX club session "+sha for sha in {os.environ["GITHUB_SHA"][:12],"ebc91a926cb9","bb6e221c6c59"}}:
-                      raise SystemExit("Unexpected session code version; no subscription changes")
-                  ve=current.get("environment",{})
-                  if int(ve.get("RESERVE_CLUB_EXPIRES","0"))<int(time.time()*1000)+360000:
-                      raise SystemExit("Need fresh deploy before trial; no subscription changes")
-                  if verify_gateway(f["id"],current)!=trial.RESERVE:
-                      raise SystemExit("Unexpected trial gateway; no subscription changes")
-                  try:
-                      trial.run_trial(api_max,main_secret,ve.get("RESERVE_CLUB_WEBHOOK_SECRET",""),
-                          lambda:invoke(f["id"],"start"),
-                          lambda:invoke(f["id"],"status"),duration=120,
-                          report=lambda line:print(line,flush=True))
-                  except trial.TrialError as error:
-                      raise SystemExit("MAX trial failed: "+str(error)) from None
-                  print("Native callback trial passed; no group publication")
-                  raise SystemExit(0)
-              report=invoke(f["id"],"start" if action=="preview" else action)
-              if action=="status":
-                  state=report.get("state")
-                  version=report.get("version")
-                  if state not in ("not_created","pending","approved","rejected") or (version is not None and (type(version) is not int or not 0<=version<=16)):
-                      raise SystemExit("Invalid session state")
-                  print("Private session status: "+json.dumps({"state":state,"version":version}))
-              elif action=="preview":
-                  if report.get("preview") is not True:
-                      raise SystemExit("Private preview not confirmed")
-                  print("One synthetic preview delivered only to the moderator. No group publication.")
-              else:
-                  print("Synthetic session rows cleaned")
-              raise SystemExit(0)
-          # Never replace an active session, or discard a previous test's
-          # cleanup reference. Reuse an active version for readiness only.
+          current=None
+          preserved=None
           if f and versions["versions"]:
               current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":f["id"],"tag":"club-session"}),label="Read existing private session")
               if current.get("functionId")!=f["id"] or current.get("status")!="ACTIVE":
                   raise SystemExit("Unexpected current private version")
+          if action in ("status","preview","cleanup","preflight","detach"):
+              if not current:
+                  raise SystemExit("Private session not deployed")
+              if action in ("preflight","detach"):
+                  try:
+                      api_max,verify=cloud_clients(f["id"],current)
+                      if action=="preflight":
+                          trial.preflight(api_max,main_secret,verify_primary=verify)
+                          print("MAX trial readiness: primary_verified; cloud network; no subscription changes")
+                      else:
+                          trial.detach(api_max,main_secret,verify_primary=verify)
+                          print("Primary verified; test subscription absent")
+                  except trial.TrialError as error:
+                      raise SystemExit("MAX "+action+" failed: "+str(error)) from None
+              else:
+                  report=invoke(f["id"],"start" if action=="preview" else action,current)
+                  if action=="status":
+                      state,version=report.get("state"),report.get("version")
+                      if state not in ("not_created","pending","approved","rejected") or (version is not None and (type(version) is not int or not 0<=version<=16)):
+                          raise SystemExit("Invalid session state")
+                      print("Private session status: "+json.dumps({"state":state,"version":version}))
+                  elif action=="preview":
+                      if report.get("preview") is not True:
+                          raise SystemExit("Private preview not confirmed")
+                      print("One synthetic preview delivered only to moderator; no group publication")
+                  else:
+                      print("Synthetic session rows cleaned")
+              raise SystemExit(0)
+          if current:
               old=current.get("environment",{})
               expires=int(old.get("RESERVE_CLUB_EXPIRES","0"))
-              if expires>int(time.time()*1000):
-                  report=invoke(f["id"],"readiness")
-                  if report.get("privateDialog") is not True or report.get("ydb") is not True:
-                      raise SystemExit("Existing readiness check failed")
-                  print("Existing private session readiness passed. No version replaced.")
-                  # The immediately preceding release contains the identical
-                  # function sources. This workflow-only fix can reuse it
-                  # without replacing an active synthetic session.
-                  compatible_builds={os.environ["GITHUB_SHA"][:12],"ebc91a926cb9","bb6e221c6c59"}
-                  if current.get("description") not in {"Synthetic MAX club session "+sha for sha in compatible_builds}:
-                      raise SystemExit("Active session uses an older build; isolated gateway activation not attempted")
-                  verify_gateway(f["id"],current)
-                  raise SystemExit(0)
-              if expires+60000>int(time.time()*1000):
-                  raise SystemExit("Prior session grace period has not ended")
-              invoke(f["id"],"cleanup")
-              print("Previous expired synthetic session cleaned")
+              now=int(time.time()*1000)
+              if expires>now:
+                  status=invoke(f["id"],"status",current)
+                  # Upgrade the code of an unused synthetic session in place.
+                  # Preserve its identity, secret and exact cleanup keys.
+                  # A previously used session is never silently replaced.
+                  if status.get("state")!="not_created" or status.get("version") is not None:
+                      raise SystemExit("Existing synthetic draft must expire and be cleaned before another trial")
+                  if invocation_tag(current)!="club-session" and current.get("description")=="Synthetic MAX club session "+os.environ["GITHUB_SHA"][:12] and expires-now>=360000:
+                      acceptance(f["id"],current)
+                      raise SystemExit(0)
+                  preserved=dict(old)
+                  preserved["RESERVE_CLUB_EXPIRES"]=str(now+3600000)
+                  print("Unused synthetic session will be refreshed with its original keys")
+              else:
+                  if expires+60000>now:
+                      raise SystemExit("Prior session grace period has not ended")
+                  invoke(f["id"],"cleanup",current)
+                  print("Previous expired synthetic session cleaned")
           token=os.environ.get("RESERVE_MAX_BOT_TOKEN","")
           binding=os.environ.get("RESERVE_CLUB_BINDING","")
           if not re.fullmatch(r"[!-~]{1,512}",token) or re.fullmatch(r"\*+",token) or not binding or len(binding.encode())>1024:
@@ -441,6 +481,12 @@ jobs:
           print("::add-mask::"+secret,flush=True)
           print("::add-mask::"+binding,flush=True)
           env={"RESERVE_CLUB_SESSION_ONLY":"1","EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_CLUB_SESSION":secrets.token_hex(16),"RESERVE_CLUB_EXPIRES":str(int(time.time()*1000)+60*60*1000),"RESERVE_CLUB_WEBHOOK_SECRET":secret,"RESERVE_CLUB_MAX_TOKEN":token,"RESERVE_CLUB_BINDING":binding,"RESERVE_YDB_ENDPOINT":"grpcs://"+endpoint.netloc,"RESERVE_YDB_DATABASE":database[0]}
+          if preserved is not None:
+              if set(preserved)!=set(env) or any(preserved[k]!=env[k] for k in env if k not in ("RESERVE_CLUB_SESSION","RESERVE_CLUB_EXPIRES","RESERVE_CLUB_WEBHOOK_SECRET")):
+                  raise SystemExit("Existing synthetic session settings differ; refusing in-place update")
+              env=preserved
+              print("::add-mask::"+env["RESERVE_CLUB_WEBHOOK_SECRET"],flush=True)
+          immutable_tag="club-v-"+secrets.token_hex(12)
           bundle=Path(os.environ["RUNNER_TEMP"])/"reserve-club-session.zip"
           if not bundle.is_file() or bundle.stat().st_size>500000:
               raise SystemExit("Unexpected session bundle")
@@ -450,17 +496,19 @@ jobs:
               raise SystemExit("Unexpected private function identity")
           fid=f["id"]
           private(fid)
-          v=wait(yc("/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Synthetic MAX club session "+os.environ["GITHUB_SHA"][:12],"resources":{"memory":"268435456"},"executionTimeout":"45s","serviceAccountId":"aje72hustortsrgjrk88","content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":["club-session"]},label="Create private synthetic version"))
+          v=wait(yc("/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Synthetic MAX club session "+os.environ["GITHUB_SHA"][:12],"resources":{"memory":"268435456"},"executionTimeout":"45s","serviceAccountId":"aje72hustortsrgjrk88","content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":["club-session",immutable_tag]},label="Create private synthetic version"))
           if v.get("functionId")!=fid or not valid_id(v.get("id")):
               raise SystemExit("Session version not confirmed")
-          current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":fid,"tag":"club-session"}),label="Verify private version")
+          current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":fid,"tag":immutable_tag}),label="Verify immutable private version")
           if current.get("id")!=v["id"] or current.get("functionId")!=fid or current.get("status")!="ACTIVE" or current.get("environment")!=env or current.get("serviceAccountId")!="aje72hustortsrgjrk88" or current.get("secrets") or current.get("entrypoint")!="index.handler":
               raise SystemExit("Session version configuration mismatch")
-          report=invoke(fid,"readiness")
-          if report.get("privateDialog") is not True or report.get("ydb") is not True:
-              raise SystemExit("Private readiness not confirmed")
-          print("Private MAX session readiness: YDB and verified human dialog passed")
-          verify_gateway(fid,current)
-          print("No preview sent, no IAM, existing gateway, subscription, DNS or payment settings changed.")
+          if invocation_tag(current)!=immutable_tag:
+              raise SystemExit("Immutable invocation tag not confirmed")
+          active=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":fid,"tag":"club-session"}),label="Verify gateway version")
+          if active.get("id")!=current["id"]:
+              raise SystemExit("Gateway version not confirmed")
+          acceptance(fid,current)
+          if action=="deploy":
+              print("No preview sent, no IAM, existing gateway, subscription, DNS or payment settings changed.")
           # session-deploy-end
           PY
