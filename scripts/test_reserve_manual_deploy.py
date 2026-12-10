@@ -143,16 +143,18 @@ class Tests(unittest.TestCase):
         self.assertFalse(primary_rollback_preflight({**inventory,"otherCount":1},{"RESERVE_MAIN_MAX_WEBHOOK_SECRET":"test-strong-secret"},opener_factory=lambda:opener)["verified"])
         opener.open.assert_not_called()
 
-    def test_drill_acceptance_requires_both_redirects_cleanup_and_no_live_mutation(self):
-        report={"ok":True,"test":True,"mainReady":True,"reserveReady":True,"initial":True,
+    def test_drill_acceptance_requires_real_reserve_guarded_recovery_and_no_live_mutation(self):
+        report={"ok":True,"test":True,"mainReady":True,"mainRecoverySimulated":False,"mainUnavailableRejected":True,"reserveReady":True,"initial":True,
                 "reserveRedirect":True,"mainRedirect":True,"trackingRedirect":True,"staleRejected":True,"cleanup":True,
                 "liveRoutingChanged":False,"realPayments":0,"realMessages":0,"stage":"done"}
         verify_drill({"report":report})
-        for key in ("mainReady","reserveReady","reserveRedirect","mainRedirect","trackingRedirect","cleanup"):
+        verify_drill({"report":{**report,"mainReady":False,"mainRecoverySimulated":True}})
+        for key in ("reserveReady","mainUnavailableRejected","reserveRedirect","mainRedirect","trackingRedirect","cleanup"):
             with self.assertRaises(SystemExit):
                 verify_drill({"report":{**report,key:False}})
-        with self.assertRaises(SystemExit):
-            verify_drill({"report":{**report,"liveRoutingChanged":True}})
+        for changes in ({"mainReady":False},{"mainRecoverySimulated":True},{"mainReady":None},{"mainRecoverySimulated":None},{"mainReady":0,"mainRecoverySimulated":True},{"liveRoutingChanged":True}):
+            with self.assertRaises(SystemExit):
+                verify_drill({"report":{**report,**changes}})
 
 
     def test_public_smoke_covers_tracking_and_strict_unknown_rejection(self):
