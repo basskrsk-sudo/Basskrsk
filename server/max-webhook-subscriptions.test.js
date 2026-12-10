@@ -137,3 +137,21 @@ test('invalid recovery configuration cannot weaken primary authentication',()=>{
   assert.equal(secretsMatch(undefined,undefined),false);
   assert.equal(secretsMatch('', ''),false);
 });
+
+
+test('primary MAX hook isolates only reserved failover commands and callbacks',()=>{
+  const f=webhookFixture({MAX_WEBHOOK_SECRET:'existing-secret'});
+  const noop={update_type:'reserve_manual_control_preflight_noop'};
+  assert.equal(f.request(undefined,noop).status,401);
+  assert.deepEqual(f.request('existing-secret',noop),{status:200,body:{ok:true,reserveControlIsolated:true}});
+  for(const text of ['/reserve_status','/reserve_on','/reserve_off','/reserve_auto',' /reserve_on ']){
+    assert.equal(f.request('existing-secret',{update_type:'message_created',message:{body:{text}}}).status,200);
+  }
+  assert.equal(f.request('existing-secret',{update_type:'message_callback',callback:{payload:'rmode:force_main:1:123:signature'}}).status,200);
+  assert.equal(f.updates.length,0);
+  for(const text of ['/reserveclubid','/support','/reserve_on other','Обычное сообщение']){
+    assert.equal(f.request('existing-secret',{update_type:'message_created',message:{body:{text}}}).status,200);
+  }
+  assert.equal(f.request('existing-secret',{update_type:'message_callback',callback:{payload:'stock:confirm'}}).status,200);
+  assert.equal(f.updates.length,5);
+});
