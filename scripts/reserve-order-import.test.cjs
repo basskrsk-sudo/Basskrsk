@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
 const {initializeRecovery}=require('../server/order-recovery');
-const {previewReserveImport,importReserveOrder}=require('../server/reserve-order-import');
+const {previewReserveImport,importReserveOrder,discoverReserveOrders,previewReserveOrders,importReserveOrders}=require('../server/reserve-order-import');
 const paymentId='12345678-0000-4000-8000-0123456789ab';
 const admin={id:1,login:'operator'};
 function setup(t){
@@ -118,4 +118,80 @@ test('unknown advisor source without recipient is flagged, not automatically ass
   await assert.rejects(f.apply({...f.request(self),commission_percent:0,confirm_unattributed:true}),/неприменимо/);
   f.payment.metadata.partner_id='11';f.payment.metadata.advisor_source='unknown';
   await assert.rejects(f.preview(),/Неизвестный источник/);
+});
+
+function batchFixture(t){
+ const f=setup(t),secondId='22345678-0000-4000-8000-0123456789ab';
+ const second=structuredClone(f.payment);second.id=secondId;second.metadata.emergency_order='EM-'+'c'.repeat(32);
+ const payments=new Map([[f.payment.id,f.payment],[secondId,second]]);
+ const gateway={isConfigured:()=>true,getPayment:async id=>structuredClone(payments.get(id))};
+ const ids=[f.payment.id,secondId];
+ const preview=()=>previewReserveOrders(f.db,gateway,ids);
+ const apply=p=>importReserveOrders(f.db,gateway,p.map(v=>({payment_id:v.payment_id,fingerprint:v.fingerprint,commission_percent:15,inventory_mode:'deduct'})),admin);
+ return {...f,second,ids,gateway,previewBatch:preview,applyBatch:apply};
+}
+test('batch discovery is read-only and distinguishes exact imports, collisions and ineligible rows',async t=>{
+ const f=batchFixture(t),range={from:'2025-01-01T00:00:00Z',to:'2025-01-02T00:00:00Z'};
+ const row=p=>({paymentId:p.id,order:p.metadata.emergency_order,createdAt:p.created_at,amount:'90.00',pointId:'OWN-123',partnerId:'11',eligible:true,receiptRegistration:'succeeded',reason:null,private:'never return'});
+ let rows=[row(f.payment),row(f.second)];
+ f.gateway.listReservePaymentCandidates=async params=>{assert.deepEqual(params,range);return rows;};
+ let report=await discoverReserveOrders(f.db,f.gateway,range);
+ assert.deepEqual(report.rows.map(r=>r.state),['candidate','candidate']);
+ assert.equal(f.count('orders'),0);assert.equal(f.stock(),5);assert.doesNotMatch(JSON.stringify(report),/never return/);
+ await f.apply(f.request(await f.preview()));
+ report=await discoverReserveOrders(f.db,f.gateway,range);
+ assert.deepEqual(report.rows.map(r=>r.state),['already_imported','candidate']);
+ rows[1]={...rows[1],order:rows[0].order};
+ assert.equal((await discoverReserveOrders(f.db,f.gateway,range)).rows[1].state,'conflict');
+ rows[1]={...rows[1],eligible:false,reason:'multiple_payments'};
+ assert.equal((await discoverReserveOrders(f.db,f.gateway,range)).rows[1].state,'review_required');
+ await assert.rejects(discoverReserveOrders(f.db,f.gateway,{...range,to:'2025-01-03T00:00:00Z'}),/период/);
+ f.gateway.listReservePaymentCandidates=async()=>{throw Error('range_too_large');};
+ await assert.rejects(discoverReserveOrders(f.db,f.gateway,range),/сократите/);
+ assert.equal(f.count('orders'),1);assert.equal(f.stock(),3);
+});
+test('batch commits two verified sales of same SKU atomically with correct historical rate',async t=>{
+ const f=batchFixture(t),p=await f.previewBatch();
+ assert.equal(f.count('orders'),0);assert.equal(f.stock(),5);
+ const results=await f.applyBatch(p);
+ assert.equal(results.length,2);assert.equal(new Set(results.map(r=>r.display_number)).size,2);
+ assert.equal(f.count('orders'),2);assert.equal(f.count('order_items'),2);assert.equal(f.count('order_recovery_log'),2);assert.equal(f.stock(),1);
+ assert.deepEqual(f.db.prepare('SELECT commission_rate,status FROM orders ORDER BY id').all().map(r=>[r.commission_rate,r.status]),[[0.15,'paid'],[0.15,'paid']]);
+ await assert.rejects(f.applyBatch(p),/уже/);assert.equal(f.stock(),1);
+});
+test('batch insufficient aggregate stock or second audit failure rolls back every sale',async t=>{
+ const f=batchFixture(t);f.db.exec('UPDATE stock SET qty=3');
+ const p=await f.previewBatch();assert.ok(p.every(v=>v.stock_sufficient));
+ await assert.rejects(f.applyBatch(p),/Остаток изменился/);
+ assert.equal(f.count('orders'),0);assert.equal(f.count('order_items'),0);assert.equal(f.count('order_recovery_log'),0);assert.equal(f.stock(),3);
+ f.db.exec("UPDATE stock SET qty=5; CREATE TRIGGER reject_second BEFORE INSERT ON order_recovery_log WHEN NEW.payment_id='"+f.ids[1]+"' BEGIN SELECT RAISE(ABORT,'audit failure'); END;");
+ await assert.rejects(f.applyBatch(await f.previewBatch()),/audit failure/);
+ assert.equal(f.count('orders'),0);assert.equal(f.count('order_recovery_log'),0);assert.equal(f.stock(),5);
+});
+test('batch rejects duplicate IDs, same-order payments, stale decisions and refunds',async t=>{
+ const f=batchFixture(t);
+ await assert.rejects(previewReserveOrders(f.db,f.gateway,[f.ids[0],f.ids[0]]),/разных/);
+ f.second.metadata.emergency_order=f.payment.metadata.emergency_order;
+ await assert.rejects(f.previewBatch(),/одного заказа/);
+ f.second.metadata.emergency_order='EM-'+'c'.repeat(32);
+ const p=await f.previewBatch();
+ f.second.refunded_amount={currency:'RUB',value:'90.00'};
+ await assert.rejects(f.applyBatch(p),/возврат/);
+ delete f.second.refunded_amount;
+ f.db.exec('UPDATE stock SET qty=4');
+ await assert.rejects(f.applyBatch(p),/изменились/);
+ assert.equal(f.count('orders'),0);assert.equal(f.stock(),4);
+});
+test('batch does not guess commission or accept disabled administrator',async t=>{
+ const f=batchFixture(t),p=await f.previewBatch();
+ const bodies=p.map(v=>({payment_id:v.payment_id,fingerprint:v.fingerprint,commission_percent:15,inventory_mode:'deduct'}));
+ delete bodies[1].commission_percent;
+ await assert.rejects(importReserveOrders(f.db,f.gateway,bodies,admin),/историческую ставку/);
+ f.db.exec('UPDATE admins SET active=0');
+ await assert.rejects(f.applyBatch(p),/Доступ/);
+ assert.equal(f.count('orders'),0);assert.equal(f.stock(),5);
+});
+test('batch UI parses',()=>{
+ const fs=require('node:fs'),vm=require('node:vm');
+ assert.doesNotThrow(()=>new vm.Script(fs.readFileSync(require('node:path').join(__dirname,'../public/reserve-order-import.js'),'utf8')));
 });

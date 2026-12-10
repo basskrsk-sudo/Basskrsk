@@ -190,4 +190,27 @@ async function createRefund({ paymentId, amount, description, orderCode }) {
   return data; // { id, status, amount, payment_id, ... }
 }
 
-module.exports = { createPayment, getPayment, cancelPayment, createRefund, isConfigured };
+// Fixed read-only listing, capped by the reserve journal helper.
+// Use a total request/body timeout and avoid logging provider payloads/cursors.
+async function listReservePaymentCandidates({from,to}) {
+  if(!isConfigured())throw Error('payment_not_configured');
+  const {listReservePayments}=require('../scripts/reserve-event-journal.cjs');
+  return listReservePayments(async path=>{
+    const response=await fetch(API_BASE+path,{
+      method:'GET',headers:{Authorization:authHeader(),Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(4000)
+    });
+    if(!response.ok||!response.body)throw Error('provider_response');
+    const reader=response.body.getReader(),chunks=[];let size=0;
+    try{
+      for(;;){
+        const {done,value}=await reader.read();
+        if(done)break;
+        size+=value.byteLength;
+        if(size>4*1024*1024)throw Error('provider_response');
+        chunks.push(Buffer.from(value));
+      }
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }finally{try{await reader.cancel();}catch{}}
+  },{shop:YOOKASSA_SHOP_ID,from,to});
+}
+module.exports = { createPayment, getPayment, cancelPayment, createRefund, isConfigured, listReservePaymentCandidates };

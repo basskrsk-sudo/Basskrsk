@@ -13,7 +13,7 @@ const { requireAuth, requireSuperAdmin } = require('./routes-auth');
 const { numberForId } = require('./order-display-number');
 const yookassa = require('./yookassa');
 const { initializeRecovery, verifyRecoveryPayment, recoverOrder } = require('./order-recovery');
-const {previewReserveImport,importReserveOrder}=require('./reserve-order-import');
+const {previewReserveImport,importReserveOrder,discoverReserveOrders,previewReserveOrders,importReserveOrders}=require('./reserve-order-import');
 const { reverseOrderSideEffects } = require('./order-reversal');
 const {
   releaseOrderReservation,
@@ -41,6 +41,27 @@ function registerOrderRoutes(router) {
       sendJson(res, 201, { ok: true, order: await recoverOrder(db, yookassa, ctx.body || {}, admin) });
     } catch (e) { sendJson(res, e.statusCode || 500, { error: e.message }); }
   });
+  // On-demand bounded discovery, preview and atomic import.
+  for(const [suffix,operation] of [
+    ['discover',async(body)=>discoverReserveOrders(db,yookassa,body)],
+    ['batch-preview',async(body)=>{
+      if(!body||Object.keys(body).join(',')!=='payment_ids')throw Object.assign(Error('Выберите платежи'),{statusCode:400});
+      return {read_only:true,orders:await previewReserveOrders(db,yookassa,body.payment_ids)};
+    }],
+    ['batch',async(body,admin)=>{
+      if(!body||Object.keys(body).join(',')!=='orders')throw Object.assign(Error('Подтвердите список продаж'),{statusCode:400});
+      return {ok:true,orders:await importReserveOrders(db,yookassa,body.orders,admin)};
+    }]
+  ]){
+    router.post('/api/orders/reserve-import/'+suffix,async(req,res,ctx)=>{
+      const admin=requireSuperAdmin(req,res,ctx);
+      if(!admin)return;
+      if(!db.prepare("SELECT id FROM admins WHERE id=? AND active=1 AND role='super'").get(admin.id))
+        return sendJson(res,403,{error:'Доступ отключён'});
+      try{sendJson(res,suffix==='batch'?201:200,await operation(ctx.body,admin));}
+      catch(e){sendJson(res,e.statusCode||502,{error:e.statusCode?e.message:'Сверка не подтверждена. Проверьте журнал перед повтором.'});}
+    });
+  }
   // Explicit superadmin-only import. No changes until a verified preview is confirmed.
   router.post('/api/orders/reserve-import/preview',async(req,res,ctx)=>{
     const admin=requireSuperAdmin(req,res,ctx);

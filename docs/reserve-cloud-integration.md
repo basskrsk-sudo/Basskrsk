@@ -171,3 +171,19 @@ manual detach action checks the original before removing the test.
 Rollback is verified, not assumed; a failed rollback needs immediate
 operator attention. No subscription compatibility is claimed until this
 trial passes. No group publication or real payment is enabled.
+
+## Main-store batch recovery (on demand)
+
+The superadmin's reserve import dialog can discover completed live reserve
+payments over a bounded 24-hour interval directly through the existing YooKassa
+client. The provider list helper filters reserve source and validates historical
+metadata, duplicates and refunds. Discovery distinguishes already imported paid
+orders, identity conflicts and candidates; it does not write accounting data.
+Up to five distinct payments can be reviewed and imported in one transaction.
+Each still requires explicit historical commission and stock mode; unresolved
+attribution requires separate confirmation. Exact payments are reverified outside
+the transaction; all fingerprints are checked against the starting SQLite
+snapshot. Orders, items, stock and recovery-log rows all commit or all roll back.
+After an uncertain HTTP result, repeat discovery instead of blindly resubmitting.
+This is on-demand recovery, not an always-on job. No payment creation, loyalty
+bonuses, DNS, IAM or messenger subscription changes are included.
