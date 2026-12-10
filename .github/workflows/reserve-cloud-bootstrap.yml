@@ -8,8 +8,6 @@ on:
       acceptance:
         type: boolean
         required: true
-  schedule:
-    - cron: '17 */6 * * *'
   workflow_dispatch:
     inputs:
       folder_id:
@@ -48,7 +46,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   bootstrap:
-    if: github.ref == 'refs/heads/main' && github.repository == 'basskrsk-sudo/Basskrsk' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.RESERVE_CATALOG_SYNC_ENABLED == '1') || (github.event_name == 'push' && inputs.acceptance && (inputs.mode == 'deploy-ydb-probe' || inputs.mode == 'deploy-notice-worker-audit')))
+    if: github.ref == 'refs/heads/main' && github.repository == 'basskrsk-sudo/Basskrsk' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && inputs.acceptance && (inputs.mode == 'deploy-ydb-probe' || inputs.mode == 'deploy-notice-worker-audit')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -152,7 +150,7 @@ jobs:
           # Cloud Functions installs dependencies from package.json and package-lock.json.
           zip -q "$RUNNER_TEMP/reserve-probe.zip" index.js reserve-ydb-store.cjs reserve-notification-outbox.cjs reserve-club-moderation.cjs reserve-club-max-ingress.cjs package.json package-lock.json
       - name: Collect and validate live reserve catalog (never a synthetic fallback)
-        if: github.event_name == 'schedule' || inputs.mode == 'refresh-catalog'
+        if: inputs.mode == 'refresh-catalog'
         run: |
           set -euo pipefail
           umask 077
@@ -162,7 +160,7 @@ jobs:
         env:
           YC_FOLDER_ID: ${{ inputs.folder_id || 'b1ga2ubagm7oghmjb5i1' }}
           YC_SERVICE_ACCOUNT_ID: ${{ inputs.service_account_id || 'aje0incu0mskuknm4jf0' }}
-          SETUP_MODE: ${{ github.event_name == 'schedule' && 'refresh-catalog' || inputs.mode }}
+          SETUP_MODE: ${{ inputs.mode }}
           RESERVE_ACCEPTANCE: ${{ inputs.acceptance && '1' || '0' }}
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_MAX_CHAT_ID: ${{ secrets.RESERVE_MAX_CHAT_ID }}

@@ -67,7 +67,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(run(1)["object"],"fresh")
         self.assertEqual(run(15)["object"],"expired")
         self.assertEqual(run(1,{"read":True})["bucket"],"review_required")
-        self.assertEqual(catalog_state(lambda url:(404,{},b""),now)["bucket"],"missing")
+        self.assertEqual(catalog_state(lambda url:(404,{},b""),now)["bucket"],"not_found_or_not_visible")
 
     def test_domain_and_public_smoke(self):
         g={"id":"d"*20,"folderId":FOLDER,"attachedDomains":[{"enabled":True,"domain":PAY_HOST}]}
@@ -92,6 +92,26 @@ class Tests(unittest.TestCase):
         self.assertFalse(result["complete"])
         self.assertTrue(result["readOnly"])
         self.assertEqual(result["checks"]["liveCheckout"]["status"],"not_found_or_unavailable")
+
+    def test_empty_bindings_and_invalid_results(self):
+        self.assertTrue(scope_private({}))
+        self.assertTrue(scope_private({"accessBindings":[]}))
+        self.assertFalse(scope_private({"accessBindings":[{"roleId":"viewer","subject":{"id":"allUsers","type":"system"}}]}))
+        for bad in ({"nextPageToken":"next"},{"error":"forbidden"},{"accessBindings":None},{"accessBindings":[{}]}):
+            with self.assertRaises(Incomplete):
+                scope_private(bad)
+
+    def test_access_report_keeps_scope_diagnostics(self):
+        def get(url):
+            if url==RM+"/folders/"+FOLDER:return {"id":FOLDER,"cloudId":"b"*20}
+            if url==RM+"/clouds/"+"b"*20:return {"id":"b"*20,"organizationId":"c"*20}
+            if url.startswith(FUNCTIONS):return {}
+            if url.startswith(ORG):raise SystemExit("Read-only cloud inspection: HTTP 403")
+            return {"accessBindings":[]}
+        result=access_report(get,FID)
+        self.assertFalse(result["private"])
+        self.assertEqual(result["scopes"]["function"],"private")
+        self.assertEqual(result["scopes"]["organization"],"http_403")
 
     def test_http_rejects_unapproved_hosts(self):
         for url in ("http://"+PAY_HOST,"https://unapproved.example/","https://api.yookassa.ru/v3/refunds"):

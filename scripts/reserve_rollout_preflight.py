@@ -97,19 +97,46 @@ def cloud_list(get,base,key):
     return object_list(get(base+"?"+u.urlencode({"folderId":FOLDER,"pageSize":"100"})),key)
 
 
-def private_access(get,fid):
-    folder=get(RM+"/folders/"+FOLDER)
-    require(folder.get("id")==FOLDER and valid_id(folder.get("cloudId")))
-    cloud=get(RM+"/clouds/"+folder["cloudId"])
-    require(cloud.get("id")==folder["cloudId"] and valid_id(cloud.get("organizationId")))
-    scopes=[FUNCTIONS+"/functions/"+fid,RM+"/folders/"+FOLDER,RM+"/clouds/"+cloud["id"],ORG+cloud["organizationId"]]
-    for i,scope in enumerate(scopes):
-        for binding in object_list(get(scope+":listAccessBindings?pageSize=100"),"accessBindings"):
-            subject=binding.get("subject")
-            require(isinstance(subject,dict) and subject.get("id") and subject.get("type"))
-            if subject["id"] in {"allUsers","allAuthenticatedUsers"} or (i==0 and subject["type"]=="system"):
-                return False
+def access_rows(result):
+    # Protobuf JSON may omit an empty repeated field; only a successful,
+    # non-paginated response with the expected schema counts as empty.
+    require(isinstance(result,dict) and not (set(result)-{"accessBindings","nextPageToken"}))
+    rows=object_list({"accessBindings":result.get("accessBindings",[]),"nextPageToken":result.get("nextPageToken")},"accessBindings")
+    for binding in rows:
+        subject=binding.get("subject")
+        require(isinstance(subject,dict) and isinstance(subject.get("id"),str) and bool(subject["id"]) and isinstance(subject.get("type"),str) and bool(subject["type"]) and isinstance(binding.get("roleId"),str) and bool(binding["roleId"]))
+    return rows
+
+
+def scope_private(result,direct=False):
+    for binding in access_rows(result):
+        subject=binding["subject"]
+        if subject["id"] in {"allUsers","allAuthenticatedUsers"} or (direct and subject["type"]=="system"):
+            return False
     return True
+
+
+def access_report(get,fid):
+    scopes={}
+    try:
+        folder=get(RM+"/folders/"+FOLDER)
+        require(folder.get("id")==FOLDER and valid_id(folder.get("cloudId")))
+        cloud=get(RM+"/clouds/"+folder["cloudId"])
+        require(cloud.get("id")==folder["cloudId"] and valid_id(cloud.get("organizationId")))
+        paths=[("function",FUNCTIONS+"/functions/"+fid),("folder",RM+"/folders/"+FOLDER),("cloud",RM+"/clouds/"+cloud["id"]),("organization",ORG+cloud["organizationId"])]
+    except (Exception,SystemExit):
+        return {"private":False,"scopes":{"identity":"unavailable_or_invalid"}}
+    for label,path in paths:
+        try:
+            scopes[label]="private" if scope_private(get(path+":listAccessBindings?pageSize=100"),label=="function") else "public_or_broad"
+        except (Exception,SystemExit) as e:
+            m=re.fullmatch(r"Read-only cloud inspection: HTTP (401|403|404|429|5[0-9]{2})",str(e))
+            scopes[label]="http_"+m.group(1) if m else "unavailable_or_invalid"
+    return {"private":all(x=="private" for x in scopes.values()),"scopes":scopes}
+
+
+def private_access(get,fid):
+    return access_report(get,fid)["private"]
 
 
 def version(get,fid,tag):
@@ -271,7 +298,7 @@ def provider_pending(get,credentials):
 def catalog_state(get,now):
     code,_,raw=get(META)
     if code==404:
-        return {"bucket":"missing","object":"not_checked"}
+        return {"bucket":"not_found_or_not_visible","object":"not_checked"}
     require(code==200)
     b=json.loads(raw)
     flags=b.get("anonymousAccessFlags")
@@ -307,7 +334,7 @@ def public_state(get):
 
 def audit(get,provider,public,storage,settings,now=None):
     now=now or dt.datetime.now(dt.timezone.utc)
-    report={"readOnly":True,"complete":True,"catalogScheduleEnabled":settings.get("RESERVE_CATALOG_SYNC_ENABLED")=="1","checks":{}}
+    report={"readOnly":True,"complete":True,"catalogScheduleEnabled":settings.get("RESERVE_CATALOG_SYNC_ENABLED")!="0","checks":{}}
     c=report["checks"]
     def section(name,fn):
         try:
@@ -350,11 +377,7 @@ def audit(get,provider,public,storage,settings,now=None):
         report["complete"]=False
         return report
     fid=source["id"]
-    access=section("privateAccess",lambda:{"private":private_access(get,fid)})
-    if not access or not access["private"]:
-        c["liveCheckout"]={"status":"blocked_by_access_check"}
-        report["complete"]=False
-        return report
+    access=section("privateAccess",lambda:access_report(get,fid))
     def qr_state():
         qr=[g for g in gs if g.get("id")==QR_ID and g.get("folderId")==FOLDER]
         require(len(qr)==1)
@@ -368,10 +391,14 @@ def audit(get,provider,public,storage,settings,now=None):
         else:
             info,tag=route_info(spec(get,gateway),fid)
             c["checkoutGateway"]={"active":gateway.get("status")=="ACTIVE","canaryDisabled":str((gateway.get("canary") or {}).get("weight","0"))=="0",**info}
-            if tag:
+            if tag and access and access["private"]:
                 current=version(get,fid,tag)
     except (Exception,SystemExit):
         c.setdefault("checkoutGateway",{"status":"unavailable_or_invalid"})
+    if not access or not access["private"]:
+        c["liveCheckout"]={"status":"blocked_by_access_check"}
+        report["complete"]=False
+        return report
     if current is None:
         c["liveCheckout"]={"status":"serving_version_unverified"}
         report["complete"]=False
