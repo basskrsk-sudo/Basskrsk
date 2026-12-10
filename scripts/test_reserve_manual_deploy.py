@@ -1,7 +1,7 @@
 import copy
 import unittest
 from unittest.mock import patch
-from reserve_manual_deploy import extend,NEW,OLD,ANY,EXT,TAG,HOOK,QR_HOST,safe_status,same_spec,await_spec,subscription_summary
+from reserve_manual_deploy import extend,NEW,OLD,ANY,EXT,TAG,HOOK,QR_HOST,safe_status,same_spec,await_spec,subscription_summary,PRODUCT_PATH,parameter_shape
 
 class Tests(unittest.TestCase):
     def test_only_new_paths_added_original_pinned(self):
@@ -74,3 +74,39 @@ class Tests(unittest.TestCase):
         self.assertFalse(subscription_summary({"subscriptions":[]})["manualPresent"])
         with self.assertRaises(SystemExit):
             subscription_summary({"subscriptions":[{"url":"bad","update_types":"bad"}]})
+
+
+    def test_product_parameter_defaults_only(self):
+        old,wanted=self.fixture()
+        actual=copy.deepcopy(wanted)
+        for op in actual["paths"][PRODUCT_PATH].values():
+            for v in op["parameters"]:
+                v.update(style="simple",explode=False,deprecated=False,allowReserved=False,allowEmptyValue=False)
+                v["schema"].update(format="",nullable=False,readOnly=False,writeOnly=False,deprecated=False,uniqueItems=False,minLength=0)
+        self.assertTrue(same_spec(actual,wanted))
+        for mutation in (
+            lambda v:v.update(required=False),
+            lambda v:v.update(style="matrix"),
+            lambda v:v.update(explode=True),
+            lambda v:v.update(allowReserved=True),
+            lambda v:v.update(name="another"),
+            lambda v:v.update(**{"$ref":"#/components/parameters/unsafe"}),
+            lambda v:v.update(content={"application/json":{}}),
+            lambda v:v["schema"].update(type="integer"),
+            lambda v:v["schema"].update(nullable=True),
+            lambda v:v["schema"].update(pattern="[0-9]+"),
+            lambda v:v["schema"].update(minLength=1),
+            lambda v:v["schema"].update(maxLength=100),
+            lambda v:v["schema"].update(default="a"),
+        ):
+            changed=copy.deepcopy(actual)
+            mutation(changed["paths"][PRODUCT_PATH]["get"]["parameters"][0])
+            self.assertFalse(same_spec(changed,wanted))
+
+    def test_parameter_diagnostics_do_not_expose_values(self):
+        row=parameter_shape([{"name":"point","in":"path","required":True,
+                              "schema":{"type":"string","default":"private-value"},
+                              "example":"private-example","x-unknown":"private-extra"}])
+        self.assertEqual(row["rows"][0]["unknownFields"],1)
+        self.assertIn("default",row["rows"][0]["schemaFields"])
+        self.assertNotIn("private-",str(row))
