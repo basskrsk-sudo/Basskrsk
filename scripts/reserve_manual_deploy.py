@@ -16,7 +16,9 @@ from reserve_rollout_preflight import FOLDER,FUNCTIONS,GATEWAYS,QR_ID,QR_HOST,BU
 from reserve_integrated_deploy import RUNTIME,max_environment,wait,require
 from reserve_live_activation import versions,owner,timers
 
-TAG="manual-qr-v1"
+PREVIOUS_TAG="manual-qr-v1"
+TAG="manual-qr-v2"
+DESCRIPTION="Manual QR router v2"
 NAME="hvostmarket-reserve-qr-router"
 EXT="x-yc-apigateway-integration"
 ANY="x-yc-apigateway-any-method"
@@ -40,13 +42,14 @@ def integration(s,fid):
     return next(iter(callers))
 
 
-def extend(s,fid):
+def extend(s,fid,tag=TAG):
+    require(tag in (TAG,PREVIOUS_TAG),"Unexpected QR release tag")
     caller=integration(s,fid)
     out=copy.deepcopy(s)
     for p in NEW:out["paths"].pop(p,None)
     def operation(path):
         params=[{"name":n,"in":"path","required":True,"schema":{"type":"string"}} for n in ("point","product")] if path=="/q/p/{point}/{product}" else []
-        r={"responses":{str(k):{"description":v} for k,v in ((200,"Webhook"),(302,"Temporary redirect"),(400,"Invalid input"),(401,"Unauthorized"),(503,"Unavailable"))},EXT:{"type":"cloud_functions","function_id":fid,"tag":TAG,"service_account_id":caller,"payload_format_version":"1.0"}}
+        r={"responses":{str(k):{"description":v} for k,v in ((200,"Webhook"),(302,"Temporary redirect"),(400,"Invalid input"),(401,"Unauthorized"),(503,"Unavailable"))},EXT:{"type":"cloud_functions","function_id":fid,"tag":tag,"service_account_id":caller,"payload_format_version":"1.0"}}
         if params:r["parameters"]=params
         return r
     for p in sorted(NEW):
@@ -293,6 +296,73 @@ def inspect_primary():
     print("Direct main health inventory: "+json.dumps(report,sort_keys=True),flush=True)
 
 
+PROBE_CODES={"ok","form_available","http_5xx","unexpected_http","unexpected_form","invalid_json",
+    "unexpected_live","database_or_storage","unexpected_health","unexpected_checkout","timeout",
+    "request_failed","no_stock","sample_changed","invalid_price","pricing_mismatch","receipt_mismatch",
+    "db_read_error","payment_not_configured","unknown"}
+DRILL_FLAGS=("mainReady","reserveReady","initial","reserveRedirect","mainRedirect","staleRejected","cleanup")
+
+
+def safe_cloud_inventory(value):
+    unavailable={"available":False,"reason":"unconfirmed","changed":False}
+    if not isinstance(value,dict) or value.get("changed") is not False:
+        return unavailable
+    if value.get("available") is not True:
+        reason=value.get("reason")
+        out={**unavailable,"reason":reason if reason in ("timeout","http","unconfirmed") else "unconfirmed"}
+        if type(value.get("http")) is int and 100<=value["http"]<=599:
+            out["http"]=value["http"]
+        return out
+    if (type(value.get("count")) is not int or not 0<=value["count"]<=100
+        or type(value.get("otherCount")) is not int or not 0<=value["otherCount"]<=value["count"]
+        or value.get("primaryKind") not in ("current_domain","legacy_domain","amvera_origin","ambiguous","absent")
+        or any(type(value.get(k)) is not bool for k in ("primaryEvents","manualPresent","manualEvents"))):
+        return unavailable
+    return {k:value[k] for k in ("available","count","primaryKind","primaryEvents","manualPresent","manualEvents","otherCount","changed")}
+
+
+def primary_rollback_preflight(inventory,settings,opener_factory=lambda:build_opener(NoRedirect)):
+    # No subscription mutation. The secret never enters the cloud function,
+    # URL, result, or logs. Only the known authenticated primary no-op.
+    hosts={"current_domain":"хвостмаркет.рф","legacy_domain":"тайга-корм.рф",
+           "amvera_origin":"tajga-basskrsk.msk1.amvera.tech"}
+    secret=settings.get("RESERVE_MAIN_MAX_WEBHOOK_SECRET","")
+    configured=isinstance(secret,str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{5,256}",secret))
+    out={"secretConfigured":configured,"verified":False,"changed":False}
+    kind=inventory.get("primaryKind")
+    if (not configured or not inventory.get("available") or kind not in hosts
+        or inventory.get("primaryEvents") is not True or inventory.get("otherCount")!=0):
+        return out
+    url="https://"+hosts[kind].encode("idna").decode("ascii")+"/api/max/webhook"
+    try:
+        req=Request(url,data=b'{"update_type":"reserve_subscription_preflight_noop"}',
+                    headers={"X-Max-Bot-Api-Secret":secret,"Content-Type":"application/json"},method="POST")
+        with opener_factory().open(req,timeout=10) as r:
+            raw=r.read(2049)
+            out["verified"]=r.status==200 and len(raw)<=2048 and json.loads(raw).get("ok") is True
+    except Exception:
+        pass
+    return out
+
+
+def verify_drill(envelope):
+    r=envelope.get("report",{})
+    require(isinstance(r,dict),"Invalid isolated manual report")
+    safe={k:r.get(k) is True for k in ("ok","test",*DRILL_FLAGS)}
+    safe["liveRoutingUnchanged"]=r.get("liveRoutingChanged") is False
+    safe["noRealPayments"]=type(r.get("realPayments")) is int and r["realPayments"]==0
+    safe["noRealMessages"]=type(r.get("realMessages")) is int and r["realMessages"]==0
+    if r.get("stage") in ("open","readiness","initial","reserve","main","done","cleanup"):
+        safe["stage"]=r["stage"]
+    codes=r.get("probeCodes")
+    if isinstance(codes,dict):
+        safe["probeCodes"]={k:codes[k] for k in ("live","health","checkout","reserve")
+                            if isinstance(codes.get(k),str) and codes[k] in PROBE_CODES}
+    print("Isolated manual mode acceptance: "+json.dumps(safe,sort_keys=True),flush=True)
+    require(all(safe[k] is True for k in ("ok","test",*DRILL_FLAGS,"liveRoutingUnchanged","noRealPayments","noRealMessages")),
+            "Isolated acceptance not confirmed; prior serving routes unchanged")
+
+
 def smoke(target):
     origin=PAY if target=="reserve" else MAIN
     for path,destination in (("/q","/"),("/q/p/TEST/TEST","/p/TEST/TEST"),("/q?ref=TEST&product=TEST","/p/TEST/TEST")):
@@ -331,28 +401,40 @@ def deploy(request,bundle,settings):
     fid=f["id"];g=get(GATEWAYS+"/"+QR_ID)
     require(g.get("id")==QR_ID and g.get("folderId")==FOLDER and g.get("status")=="ACTIVE" and g.get("domain")==QR_HOST and not domains(g),"Unexpected QR gateway identity or attached domains")
     before=spec(get,g);after=extend(before,fid)
-    # Inspect the existing identity and subscriptions even when readback
-    # differs. No function/version/gateway/mode mutation before the guard.
-    env=environment(get,settings)
-    inspect_max_subscriptions(env["EMERGENCY_MAX_BOT_TOKEN"])
-    inspect_primary()
-    if set(before["paths"])!=OLD and not same_spec(before,after):
+    initial=set(before["paths"])==OLD
+    previous=not initial and same_spec(before,extend(before,fid,PREVIOUS_TAG))
+    current_routes=not initial and same_spec(before,after)
+    if not (initial or previous or current_routes):
         report_difference(before,after)
         raise SystemExit("Existing manual routes differ; no change")
+    require(current_routes or action=="deploy","Publish verified manual release before mode changes")
+    env=environment(get,settings)
+    inspect_primary()
     for other in cloud_list(get,GATEWAYS,"apiGateways"):
         if other["id"]!=QR_ID:require(fid not in json.dumps(spec(get,other)),"Other gateway references QR router")
     require(not any(fid in json.dumps(t) for t in timers(get)),"A trigger references QR router")
     old=version(get,fid,"qr-redirect")
     require(old.get("environment")=={"RESERVE_QR_REDIRECT_ENABLED":"1"},"Original QR runtime differs")
+    def verified_release(tag,description):
+        release=version(get,fid,tag)
+        require(release.get("description")==description and release.get("environment")==env
+            and release.get("serviceAccountId")==RUNTIME and release.get("runtime")=="nodejs22"
+            and release.get("entrypoint")=="index.handler" and not release.get("secrets"),"Exact private manual version not verified")
+        return release
+    previous_release=verified_release(PREVIOUS_TAG,"Manual QR router v1") if previous else None
     existing=owner(versions(get,fid),TAG)
     if existing is None:
-        require(action=="deploy" and set(before["paths"])==OLD and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"Manual release absent; run deploy first")
-        v=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Manual QR router v1","resources":{"memory":"268435456"},"executionTimeout":"28s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[TAG]},label="Create one manual-only QR version"))
+        require(action=="deploy" and (initial or previous) and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"Manual release absent; run deploy first")
+        require(spec(get,g)==before,"Gateway changed before publication")
+        v=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":DESCRIPTION,"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[TAG]},label="Create candidate manual QR v2; keep serving tags pinned"))
         existing=v.get("id")
-    current=version(get,fid,TAG)
-    require(current.get("id")==existing and current.get("description")=="Manual QR router v1" and current.get("environment")==env and current.get("serviceAccountId")==RUNTIME and current.get("runtime")=="nodejs22" and current.get("entrypoint")=="index.handler" and not current.get("secrets") and private_access(get,fid) and version(get,fid,"qr-redirect")["id"]==old["id"],"Exact private manual version not verified")
-    def invoke(payload):
-        r=request("https://functions.yandexcloud.net/"+fid+"?"+urlencode({"tag":TAG,"integration":"raw"}),payload,label="Private manual control")
+    current=verified_release(TAG,DESCRIPTION)
+    require(current.get("id")==existing and private_access(get,fid) and version(get,fid,"qr-redirect")["id"]==old["id"],"Exact private manual version not verified")
+    if previous:
+        require(version(get,fid,PREVIOUS_TAG)["id"]==previous_release["id"],"Serving manual tag changed")
+    def invoke(payload,tag=TAG):
+        require(tag in (TAG,PREVIOUS_TAG),"Unexpected manual invocation tag")
+        r=request("https://functions.yandexcloud.net/"+fid+"?"+urlencode({"tag":tag,"integration":"raw"}),payload,label="Private manual control")
         try:
             body=json.loads(r["body"])
             require(r.get("statusCode")==200 and body.get("ok") is True and body.get("oldQrSwitches") is False,"Manual control response not confirmed")
@@ -363,11 +445,23 @@ def deploy(request,bundle,settings):
     safe=safe_status(status)
     print("Manual router status: "+json.dumps({**safe,"maxIdentity":status.get("maxIdentity") is True,"oldQrSwitches":False},sort_keys=True),flush=True)
     require(status.get("maxIdentity") is True,"Existing MAX identity not verified")
-    if set(before["paths"])==OLD:
-        require(action=="deploy" and safe["target"]=="main","Initial manual router must default to main")
+    inventory=safe_cloud_inventory(status.get("maxInventory"))
+    print("Cloud MAX subscription inventory: "+json.dumps(inventory,sort_keys=True),flush=True)
+    print("Primary MAX rollback preflight: "+json.dumps(primary_rollback_preflight(inventory,settings),sort_keys=True),flush=True)
+    if not current_routes:
+        require(action=="deploy","Only deploy may upgrade manual routing")
+        if initial:
+            require(safe["target"]=="main","Initial manual router must default to main")
+        if previous:
+            prior=safe_status(invoke({"action":"reserve-manual-status"},PREVIOUS_TAG))
+            require((prior["mode"],prior["revision"])==(safe["mode"],safe["revision"]),"Manual state changed concurrently")
+            smoke_with_retry(prior["target"])
+        verify_drill(invoke({"action":"reserve-manual-acceptance"}))
+        recheck=safe_status(invoke({"action":"reserve-manual-status"}))
+        require((recheck["mode"],recheck["revision"])==(safe["mode"],safe["revision"]),"Live mode changed during isolated acceptance")
         require(spec(get,g)==before,"Gateway changed before update")
         try:
-            wait(get,request(GATEWAYS+"/"+QR_ID,{"updateMask":"openapiSpec","openapiSpec":json.dumps(after,ensure_ascii=False)},label="Add only manual QR and authenticated MAX routes",method="PATCH"))
+            wait(get,request(GATEWAYS+"/"+QR_ID,{"updateMask":"openapiSpec","openapiSpec":json.dumps(after,ensure_ascii=False)},label="Switch only independent QR and MAX routes to verified candidate",method="PATCH"))
             await_spec(get,g,after)
             smoke_with_retry(safe["target"])
         except (Exception,SystemExit):
@@ -390,4 +484,4 @@ def deploy(request,bundle,settings):
         print("Manual mode committed and read back: "+wanted,flush=True)
     smoke_with_retry(safe["target"])
     require(not domains(get(GATEWAYS+"/"+QR_ID)),"QR domains changed")
-    print("Manual QR ready: https://"+QR_HOST+"/q ; mode="+safe["target"]+"; legacy QR domains, reserve checkout and MAX subscriptions unchanged. Native MAX commands still require verified delivery.",flush=True)
+    print("Manual QR ready: https://"+QR_HOST+"/q ; mode="+safe["target"]+"; verified release="+TAG+"; legacy QR domains, reserve checkout and MAX subscriptions unchanged. Native MAX commands still require verified delivery.",flush=True)
