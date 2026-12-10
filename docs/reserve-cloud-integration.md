@@ -224,3 +224,18 @@ with respect to messages. It is also available as a manual workflow action on
 a fresh session. The private recipient is verified against the existing binding,
 not taken from user input or the club group. A failed or ambiguous result is
 reported, never treated as live delivery or permission to activate production.
+
+### Exact private-session invocation version
+
+A failed post-deploy readiness invocation returned an expired session even
+though the control plane had verified a new active version. To remove the
+reused-tag ambiguity, private raw invocations pin the specific inspected
+test-function version under a separate version-ID-derived tag, verify it by
+tag, and invoke only that tag. Collision, unexpected function/configuration
+or incomplete listing stops execution. The per-version tag is released
+after confirmed cleanup of that expired session; the stable club-session
+tag and public gateway are not changed. The previous compatible build may
+be reused without discarding its YDB claims. The private technical notice
+does not depend on the public webhook, so its one-shot acceptance runs
+after private readiness and before gateway smoke. A failed or uncertain
+send is never automatically replayed.

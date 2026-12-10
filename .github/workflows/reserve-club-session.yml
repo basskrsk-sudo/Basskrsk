@@ -27,6 +27,8 @@ on:
       - 'scripts/reserve-club-max-ingress*.cjs'
       - 'server/reserve-club-binding*.js'
       - 'scripts/reserve-max-subscription-trial*.py'
+      - 'scripts/reserve_session_version.py'
+      - 'scripts/test_reserve_session_version.py'
       - 'scripts/build-emergency-payment.cjs'
 permissions: {}
 concurrency:
@@ -49,6 +51,7 @@ jobs:
         run: |
           node --test scripts/reserve-club-session.test.cjs scripts/reserve-club-max-ingress.test.cjs scripts/reserve-club-moderation.test.cjs server/reserve-club-binding.test.js
           python3 scripts/reserve-max-subscription-trial.test.py
+          python3 -m unittest discover -s scripts -p 'test_reserve_session_version.py'
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-club-session.yml").read_text(); compile(textwrap.dedent(s.split("          # session-deploy-v1\n",1)[1].split("          # session-deploy-end",1)[0]),"session-deploy.py","exec"); print("Private deployment syntax OK")'
   deploy:
     needs: validate
@@ -226,17 +229,27 @@ jobs:
                   ve=v.get("environment",{})
                   if not str(v.get("description","")).startswith("Synthetic MAX club session ") or ve.get("RESERVE_CLUB_SESSION_ONLY")!="1" or ve.get("EMERGENCY_ENABLED")!="0" or ve.get("EMERGENCY_EXPECT_TEST")!="1" or v.get("serviceAccountId")!="aje72hustortsrgjrk88" or v.get("secrets"):
                       raise SystemExit("Unexpected existing session version")
-          def invoke(fid,action):
+          import sys
+          sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
+          from reserve_session_version import pin_version, release_version
+          version_tags={}
+          def invoke(fid,action,version):
               private(fid)
-              envelope=request("https://functions.yandexcloud.net/"+fid+"?tag=club-session&integration=raw",iam,{"action":"reserve-club-session-"+action},label="Private "+action+" invocation")
+              key=version["id"]
+              if key not in version_tags:
+                  version_tags[key]=pin_version(yc,wait,fid,version)
+              tag=version_tags[key]
+              # A newly minted tag cannot resolve to a previously cached version.
+              query=urllib.parse.urlencode({"tag":tag,"integration":"raw"})
+              envelope=request("https://functions.yandexcloud.net/"+fid+"?"+query,iam,{"action":"reserve-club-session-"+action},label="Private "+action+" invocation")
               body=json.loads(envelope["body"])
               if envelope.get("statusCode")!=200 or body.get("ok") is not True or body.get("test") is not True:
                   stage=body.get("stage")
                   print("Session invocation failed; stage="+(stage if stage in ("configuration","expired","session","session_active","preview_claimed","preview_not_ready","notice_claimed","notice_identity") else "unknown"))
                   raise SystemExit("Private session action not confirmed")
               return body
-          def notice_smoke(fid):
-              report=invoke(fid,"notice-smoke")
+          def notice_smoke(fid,version):
+              report=invoke(fid,"notice-smoke",version)
               if report.get("notice") is not True or report.get("privateDialog") is not True:
                   raise SystemExit("Synthetic private technical MAX delivery not confirmed")
               print("One synthetic private MAX technical notification accepted by API for bound moderator. No real sale, groups or subscriptions changed.")
@@ -354,7 +367,7 @@ jobs:
               checks["wrongMethod"]=status in (400,403,404,405)
               status,obj=probe("wrong path","POST","/api/max/webhook",event,secret)
               checks["wrongPath"]=status in (400,403,404,405)
-              report=invoke(fid,"status")
+              report=invoke(fid,"status",version)
               checks["noDraftCreated"]=report.get("state")=="not_created" and report.get("version") is None
               print("Reserve MAX HTTPS smoke: "+json.dumps(checks))
               if not all(checks.values()):
@@ -369,7 +382,7 @@ jobs:
               if current.get("functionId")!=f["id"] or current.get("status")!="ACTIVE":
                   raise SystemExit("Private session version not active")
               if action=="trial":
-                  if current.get("description") not in {"Synthetic MAX club session "+sha for sha in {os.environ["GITHUB_SHA"][:12],"ebc91a926cb9","bb6e221c6c59"}}:
+                  if current.get("description") not in {"Synthetic MAX club session "+sha for sha in {os.environ["GITHUB_SHA"][:12],"ebc91a926cb9","bb6e221c6c59","d394338c211d"}}:
                       raise SystemExit("Unexpected session code version; no subscription changes")
                   ve=current.get("environment",{})
                   if int(ve.get("RESERVE_CLUB_EXPIRES","0"))<int(time.time()*1000)+360000:
@@ -378,17 +391,19 @@ jobs:
                       raise SystemExit("Unexpected trial gateway; no subscription changes")
                   try:
                       trial.run_trial(api_max,main_secret,ve.get("RESERVE_CLUB_WEBHOOK_SECRET",""),
-                          lambda:invoke(f["id"],"start"),
-                          lambda:invoke(f["id"],"status"),duration=120,
+                          lambda:invoke(f["id"],"start",current),
+                          lambda:invoke(f["id"],"status",current),duration=120,
                           report=lambda line:print(line,flush=True))
                   except trial.TrialError as error:
                       raise SystemExit("MAX trial failed: "+str(error)) from None
                   print("Native callback trial passed; no group publication")
                   raise SystemExit(0)
               if action=="notice-smoke":
-                  notice_smoke(f["id"])
+                  if current.get("description") not in {"Synthetic MAX club session "+s for s in {os.environ["GITHUB_SHA"][:12],"d394338c211d"}}:
+                      raise SystemExit("Fresh compatible session required for technical notice")
+                  notice_smoke(f["id"],current)
                   raise SystemExit(0)
-              report=invoke(f["id"],"start" if action=="preview" else action)
+              report=invoke(f["id"],"start" if action=="preview" else action,current)
               if action=="status":
                   state=report.get("state")
                   version=report.get("version")
@@ -400,6 +415,7 @@ jobs:
                       raise SystemExit("Private preview not confirmed")
                   print("One synthetic preview delivered only to the moderator. No group publication.")
               else:
+                  release_version(yc,wait,f["id"],current)
                   print("Synthetic session rows cleaned")
               raise SystemExit(0)
           # Never replace an active session, or discard a previous test's
@@ -411,25 +427,26 @@ jobs:
               old=current.get("environment",{})
               expires=int(old.get("RESERVE_CLUB_EXPIRES","0"))
               if expires>int(time.time()*1000):
-                  report=invoke(f["id"],"readiness")
+                  report=invoke(f["id"],"readiness",current)
                   if report.get("privateDialog") is not True or report.get("ydb") is not True:
                       raise SystemExit("Existing readiness check failed")
                   print("Existing private session readiness passed. No version replaced.")
                   # The immediately preceding release contains the identical
                   # function sources. This workflow-only fix can reuse it
                   # without replacing an active synthetic session.
-                  compatible_builds={os.environ["GITHUB_SHA"][:12],"ebc91a926cb9","bb6e221c6c59"}
+                  compatible_builds={os.environ["GITHUB_SHA"][:12],"ebc91a926cb9","bb6e221c6c59","d394338c211d"}
                   if current.get("description") not in {"Synthetic MAX club session "+sha for sha in compatible_builds}:
                       raise SystemExit("Active session uses an older build; isolated gateway activation not attempted")
-                  verify_gateway(f["id"],current)
                   if notice_on_deploy:
-                      if current.get("description")!="Synthetic MAX club session "+os.environ["GITHUB_SHA"][:12]:
+                      if current.get("description") not in {"Synthetic MAX club session "+s for s in {os.environ["GITHUB_SHA"][:12],"d394338c211d"}}:
                           raise SystemExit("Active session uses older code; wait for its normal expiry before notice-smoke")
-                      notice_smoke(f["id"])
+                      notice_smoke(f["id"],current)
+                  verify_gateway(f["id"],current)
                   raise SystemExit(0)
               if expires+60000>int(time.time()*1000):
                   raise SystemExit("Prior session grace period has not ended")
-              invoke(f["id"],"cleanup")
+              invoke(f["id"],"cleanup",current)
+              release_version(yc,wait,f["id"],current)
               print("Previous expired synthetic session cleaned")
           token=os.environ.get("RESERVE_MAX_BOT_TOKEN","")
           binding=os.environ.get("RESERVE_CLUB_BINDING","")
@@ -472,13 +489,13 @@ jobs:
           current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":fid,"tag":"club-session"}),label="Verify private version")
           if current.get("id")!=v["id"] or current.get("functionId")!=fid or current.get("status")!="ACTIVE" or current.get("environment")!=env or current.get("serviceAccountId")!="aje72hustortsrgjrk88" or current.get("secrets") or current.get("entrypoint")!="index.handler":
               raise SystemExit("Session version configuration mismatch")
-          report=invoke(fid,"readiness")
+          report=invoke(fid,"readiness",current)
           if report.get("privateDialog") is not True or report.get("ydb") is not True:
               raise SystemExit("Private readiness not confirmed")
           print("Private MAX session readiness: YDB and verified human dialog passed")
-          verify_gateway(fid,current)
           if notice_on_deploy:
-              notice_smoke(fid)
+              notice_smoke(fid,current)
+          verify_gateway(fid,current)
           print("No group preview, IAM, existing gateway, subscription, DNS or payment settings changed.")
           # session-deploy-end
           PY
