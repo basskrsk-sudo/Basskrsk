@@ -7,7 +7,8 @@ const {createModeration,sourceKey,ledgerKey}=require('./reserve-club-moderation.
 const start=1800000000000,session='a'.repeat(32),order='EM-'+session,paymentId='probe-'+session;
 const reviewer={chatId:'-701',userId:'702',botId:'703'},groups={telegram:'-101',max:'-102'};
 const secret='synthetic_webhook_secret_1234567890';
-const env={RESERVE_CLUB_SESSION_ONLY:'1',EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',RESERVE_CLUB_SESSION:session,RESERVE_CLUB_EXPIRES:String(start+3600000),RESERVE_CLUB_WEBHOOK_SECRET:secret,RESERVE_CLUB_MAX_TOKEN:'synthetic-token',RESERVE_CLUB_BINDING:JSON.stringify({reviewer,groups}),RESERVE_YDB_ENDPOINT:'grpcs://ydb.serverless.yandexcloud.net:2135',RESERVE_YDB_DATABASE:'/ru-central1/'+'b'.repeat(20)+'/etn61avdo771bma82st2'};
+const operatorKey='synthetic_operator_secret_1234567890';
+const env={RESERVE_CLUB_SESSION_ONLY:'1',EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',RESERVE_CLUB_SESSION:session,RESERVE_CLUB_EXPIRES:String(start+3600000),RESERVE_CLUB_WEBHOOK_SECRET:secret,RESERVE_CLUB_OPERATOR_KEY:operatorKey,RESERVE_CLUB_MAX_TOKEN:'synthetic-token',RESERVE_CLUB_BINDING:JSON.stringify({reviewer,groups}),RESERVE_YDB_ENDPOINT:'grpcs://ydb.serverless.yandexcloud.net:2135',RESERVE_YDB_DATABASE:'/ru-central1/'+'b'.repeat(20)+'/etn61avdo771bma82st2'};
 const body=r=>JSON.parse(r.body);
 function fixture(delta={}){
  let clock=start,opens=0,closes=0,claimed=false,source=null,cleaned=false,failSend=false,human=702;
@@ -131,12 +132,13 @@ test('subscription control only accepts pinned operations and verifies primary b
    }
    return {ok:true,json:async()=>value};
  }});
- const call=(operation,extra={})=>handle({action:CONTROL,operation,operatorKey:secret,mainSecret:'primary-secret',...extra});
+ const call=(operation,extra={})=>handle({action:CONTROL,operation,operatorKey,mainSecret:'primary-secret',...extra});
  assert.equal((await call('attach',{operatorKey:'wrong'})).statusCode,401);
+ assert.equal((await call('attach',{operatorKey:secret})).statusCode,401);
  assert.equal((await call('attach',{url:'https://example.test'})).statusCode,400);
  assert.equal((await call('POST')).statusCode,400);
  assert.equal(calls.length,0);
- const wrapped=await handle({httpMethod:'POST',path:ROUTE,headers:{'X-Max-Bot-Api-Secret':secret},body:JSON.stringify({action:CONTROL,operation:'attach',operatorKey:secret,mainSecret:'primary-secret'})});
+ const wrapped=await handle({httpMethod:'POST',path:ROUTE,headers:{'X-Max-Bot-Api-Secret':secret},body:JSON.stringify({action:CONTROL,operation:'attach',operatorKey,mainSecret:'primary-secret'})});
  assert.equal(body(wrapped).ignored,true);assert.equal(calls.length,0);
  verified=false;assert.equal((await call('attach')).statusCode,409);
  assert.equal(calls.length,1);assert.equal(subscriptions.size,1);
