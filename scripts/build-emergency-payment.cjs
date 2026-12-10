@@ -301,6 +301,12 @@ function maxNotificationConfig(env=process.env){
   if(typeof token!=="string"||! /^[!-~]{1,512}$/.test(token)||/^\*+$/.test(token)||
      typeof chat!=="string"||! /^-?[1-9]\d{0,15}$/.test(chat)||
      !Number.isSafeInteger(Number(chat)))return null;
+  const user=env.EMERGENCY_MAX_PRIVATE_USER_ID,bot=env.EMERGENCY_MAX_PRIVATE_BOT_ID;
+  if(user!==undefined||bot!==undefined){
+    const positive=v=>typeof v==="string"&&/^[1-9]\d{0,15}$/.test(v)&&Number.isSafeInteger(Number(v));
+    if(!positive(user)||!positive(bot)||user===bot)return null;
+    return {token,chat,privateIdentity:{user,bot}};
+  }
   return {token,chat};
 }
 function maxChatMatches(value,chat){
@@ -310,6 +316,18 @@ async function sendReserveMaxNotification(kind,order,env=process.env,transport=f
   const c=maxNotificationConfig(env);
   if(!c)return false;
   try{
+    // Private administrator fallback revalidates the human and bot before sending.
+    if(c.privateIdentity){
+      const read=async path=>{
+        const reply=await transport(MAX_RESERVE_API+path,{method:"GET",headers:{Authorization:c.token,Accept:"application/json"},signal:AbortSignal.timeout(2500),redirect:"error"});
+        if(!reply.ok)throw Error("MAX identity unavailable");
+        return reply.json();
+      };
+      const [bot,chat]=await Promise.all([read("/me"),read("/chats/"+encodeURIComponent(c.chat))]);
+      if(bot?.is_bot!==true||!maxChatMatches(bot.user_id,c.privateIdentity.bot)||
+         chat?.type!=="dialog"||chat.status!=="active"||!maxChatMatches(chat.chat_id,c.chat)||
+         chat.dialog_with_user?.is_bot!==false||!maxChatMatches(chat.dialog_with_user.user_id,c.privateIdentity.user))return false;
+    }
     const res=await transport(MAX_RESERVE_API+"/messages?chat_id="+encodeURIComponent(c.chat),
       {method:"POST",headers:{Authorization:c.token,"Content-Type":"application/json"},
        body:JSON.stringify({text:notificationText(kind,order)}),
@@ -317,7 +335,8 @@ async function sendReserveMaxNotification(kind,order,env=process.env,transport=f
     if(!res.ok)return false;
     const result=await res.json(),message=result?.message;
     return result?.success!==false&&typeof message?.body?.mid==="string"&&message.body.mid.length>0&&
-      maxChatMatches(message.recipient?.chat_id,c.chat);
+      maxChatMatches(message.recipient?.chat_id,c.chat)&&
+      (!c.privateIdentity||(message.recipient?.chat_type==="dialog"&&maxChatMatches(message.recipient.user_id,c.privateIdentity.user)));
   }catch{return false;}
 }
 async function sendReserveNotification(kind,order,env=process.env,transport=fetch){

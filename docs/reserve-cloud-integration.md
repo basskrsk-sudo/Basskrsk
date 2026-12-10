@@ -199,3 +199,28 @@ for restoration, even if it is the legacy URL; the authenticated no-op only
 targets that allowlisted origin. This does not activate a second subscription,
 change DNS, send messages, or prove delivery. A MAX API transport failure on the
 GitHub runner still blocks the manual trial; do not disable certificate checks.
+
+## Private MAX technical notification fallback
+
+A separately configured private administrator destination may use the existing
+MAX token and the verified reviewer from RESERVE_CLUB_BINDING: set
+EMERGENCY_MAX_CHAT_ID to reviewer.chatId and additionally set
+EMERGENCY_MAX_PRIVATE_USER_ID and EMERGENCY_MAX_PRIVATE_BOT_ID to the exact
+reviewer.userId and reviewer.botId. Keep the token secret. Both identity
+settings are mandatory as a pair; the transport revalidates the active human
+dialog and exact bot before POST and checks the returned recipient. A partner
+club group is not a technical notification destination. The existing explicit
+group configuration is unchanged; private fallback is not automatically enabled
+on live checkout. An ambiguous delivery still must not be blindly replayed.
+
+The existing isolated private session supports notice-smoke: one fixed
+synthetic technical notice, using the exact checkout transport, without a
+real order, buttons, draft, group publication or subscription change. A separate
+YDB claim limits the operation to one attempt per session, including uncertain
+results; it does not consume the moderation preview claim. On main, an explicit
+merge commit marker [reserve-private-notice-smoke] requests this one-shot
+smoke only on the first workflow run attempt. Ordinary deploys remain read-only
+with respect to messages. It is also available as a manual workflow action on
+a fresh session. The private recipient is verified against the existing binding,
+not taken from user input or the club group. A failed or ambiguous result is
+reported, never treated as live delivery or permission to activate production.

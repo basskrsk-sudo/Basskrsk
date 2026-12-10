@@ -5,8 +5,9 @@
 const {ROUTE,preview,createWebhook,createPrivateTransport}=require('./reserve-club-max-ingress.cjs');
 const {ledgerKey,sourceKey,createModerationRepository,createModeration,MAX_VERSION}=require('./reserve-club-moderation.cjs');
 const {createStore}=require('./reserve-ydb-store.cjs');
+const {sendReserveMaxNotification}=require('./build-emergency-payment.cjs');
 const {validateBinding}=require('../server/reserve-club-binding');
-const forbidden=['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_SIGNING_KEY','RESERVE_RECONCILE_SECRET','EMERGENCY_TELEGRAM_BOT_TOKEN','EMERGENCY_MAX_BOT_TOKEN'];
+const forbidden=['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_SIGNING_KEY','RESERVE_RECONCILE_SECRET','EMERGENCY_TELEGRAM_BOT_TOKEN','EMERGENCY_MAX_BOT_TOKEN','EMERGENCY_MAX_PRIVATE_USER_ID','EMERGENCY_MAX_PRIVATE_BOT_ID'];
 const json=(statusCode,body)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(body)});
 function configuration(env,now){
  if(env.RESERVE_CLUB_SESSION_ONLY!=='1'||env.EMERGENCY_ENABLED!=='0'||env.EMERGENCY_EXPECT_TEST!=='1'||forbidden.some(k=>env[k]))throw Error('disabled_guard');
@@ -14,7 +15,7 @@ function configuration(env,now){
  if(!/^[a-f0-9]{32}$/.test(session||'')||!Number.isSafeInteger(expires)||expires<=0||expires-now()>2*60*60*1000||!/^[A-Za-z0-9_-]{32,128}$/.test(env.RESERVE_CLUB_WEBHOOK_SECRET||''))throw Error('invalid_session');
  if(!/^grpcs:\/\/ydb\.serverless\.yandexcloud\.net:2135$/.test(env.RESERVE_YDB_ENDPOINT||'')||!/^\/ru-central1\/[a-z0-9]{20}\/etn61avdo771bma82st2$/.test(env.RESERVE_YDB_DATABASE||''))throw Error('invalid_database');
  const binding=validateBinding(JSON.parse(env.RESERVE_CLUB_BINDING||'null'));
- return {session,expires,binding,order:'EM-'+session,paymentId:'probe-'+session,claim:'test:club:session:preview:'+session,secret:env.RESERVE_CLUB_WEBHOOK_SECRET,token:env.RESERVE_CLUB_MAX_TOKEN};
+ return {session,expires,binding,order:'EM-'+session,paymentId:'probe-'+session,claim:'test:club:session:preview:'+session,noticeClaim:'test:club:session:notice:'+session,secret:env.RESERVE_CLUB_WEBHOOK_SECRET,token:env.RESERVE_CLUB_MAX_TOKEN};
 }
 async function connect(env,c){
  const {Driver,TokenAuthService,TypedValues,TypedData}=require('ydb-sdk');
@@ -30,7 +31,7 @@ async function connect(env,c){
    const moderation=createModeration({repository,groups:c.binding.groups});
    const store=createStore(pool,typed,{testNamespace:true});
    const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
-   const allowed=new Set([sourceKey(c.paymentId,true),c.claim,...Array.from({length:MAX_VERSION+1},(_,i)=>ledgerKey(c.order,true,i))]);
+   const allowed=new Set([sourceKey(c.paymentId,true),c.claim,c.noticeClaim,...Array.from({length:MAX_VERSION+1},(_,i)=>ledgerKey(c.order,true,i))]);
    async function exists(key){
      if(!allowed.has(key))throw Error('scope');
      const r=await query('DECLARE $key AS Utf8; SELECT event_key FROM reserve_events WHERE event_key=$key;',{'$key':key});
@@ -46,11 +47,13 @@ async function connect(env,c){
        await store.insertIfAbsent('paid:'+c.paymentId,{key:'paid:'+c.paymentId,paymentId:c.paymentId,order:c.order,pointId:'synthetic-point',partnerId:null,amount:'1.00',items:[['synthetic',1,100]],catalogVersion:'0'.repeat(24)});
        return (await moderation.ensureDraft(c.paymentId)).draft;
      },
-     async claim(){
+     async claim(kind='preview'){
+       const key=kind==='preview'?c.claim:kind==='notice'?c.noticeClaim:null;
+       if(!key)throw Error('scope');
        try{
-         await query('DECLARE $key AS Utf8; DECLARE $value AS Utf8; INSERT INTO reserve_events (event_key,payload) VALUES ($key,$value);',{'$key':c.claim,'$value':JSON.stringify({test:true,at:Date.now()})});
+         await query('DECLARE $key AS Utf8; DECLARE $value AS Utf8; INSERT INTO reserve_events (event_key,payload) VALUES ($key,$value);',{'$key':key,'$value':JSON.stringify({test:true,at:Date.now()})});
          return true;
-       }catch(e){if(![e?.constructor?.status,e?.code,e?.status].includes(400120)||!await exists(c.claim))throw e;return false;}
+       }catch(e){if(![e?.constructor?.status,e?.code,e?.status].includes(400120)||!await exists(key))throw e;return false;}
      },
      async cleanup(){
        // No session requests can still be active after expiry plus grace.
@@ -83,7 +86,7 @@ function createHandler({env=process.env,now=Date.now,open=c=>connect(env,c),tran
      if(expired&&raw)return json(503,{ok:false,stage:'expired'});
      const max=createPrivateTransport({token:c.token,reviewer:c.binding.reviewer,transport});
      if(raw){
-       if(!['reserve-club-session-readiness','reserve-club-session-seed','reserve-club-session-start','reserve-club-session-status'].includes(input.action))return json(400,{ok:false});
+       if(!['reserve-club-session-readiness','reserve-club-session-seed','reserve-club-session-start','reserve-club-session-status','reserve-club-session-notice-smoke'].includes(input.action))return json(400,{ok:false});
        resource=await open(c);
        if(resource?.testNamespace!==true)throw Error('scope');
        if(input.action==='reserve-club-session-readiness'){
@@ -94,6 +97,17 @@ function createHandler({env=process.env,now=Date.now,open=c=>connect(env,c),tran
        if(input.action==='reserve-club-session-status'){
          const d=await resource.moderation.get(c.order);
          return json(200,{ok:true,test:true,state:d?.state??'not_created',version:d?.version??null});
+       }
+       if(input.action==='reserve-club-session-notice-smoke'){
+         // Same checkout transport, fixed synthetic content, exact bound private administrator.
+         if(!await max.verify())return json(409,{ok:false,test:true,stage:'notice_identity'});
+         if(!await resource.claim('notice'))return json(409,{ok:false,test:true,stage:'notice_claimed'});
+         const recipient=c.binding.reviewer;
+         const delivered=await sendReserveMaxNotification('paid',{point:'Тестовая точка',advisor:'Тестовый грумер',items:'Тестовый товар × 1',amount:'1.00',code:'TEST-RESERVE-MAX',test:true},{
+           EMERGENCY_MAX_BOT_TOKEN:c.token,EMERGENCY_MAX_CHAT_ID:recipient.chatId,
+           EMERGENCY_MAX_PRIVATE_USER_ID:recipient.userId,EMERGENCY_MAX_PRIVATE_BOT_ID:recipient.botId
+         },transport);
+         return json(delivered?200:503,{ok:delivered,test:true,notice:delivered,privateDialog:true});
        }
        // Only an explicit IAM operator action may create this synthetic draft.
        const draft=await resource.seed();

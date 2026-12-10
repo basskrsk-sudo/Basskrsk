@@ -349,6 +349,7 @@ async function maxNotificationCheck(input,transport){
    stage='chat';
    const chat=await read('/chats/'+encodeURIComponent(c.chat));
    if(!maxChatMatches(chat.chat_id,c.chat)||!['chat','channel','dialog'].includes(chat.type))throw Error('MAX chat identity mismatch');
+   if(c.privateIdentity&&(!maxChatMatches(bot.user_id,c.privateIdentity.bot)||chat.type!=='dialog'||chat.status!=='active'||chat.dialog_with_user?.is_bot!==false||!maxChatMatches(chat.dialog_with_user.user_id,c.privateIdentity.user)))throw Error('MAX private identity mismatch');
    if(inspect)return json(200,{ok:true,channel:'max',bot:bot.username,chatId:c.chat,chatType:chat.type,paymentsEnabled:false});
    stage='delivery';reason='delivery_not_confirmed';
    const sent=await sendReserveMaxNotification(kind,{point:'Тестовая точка',advisor:'Тестовый грумер',items:'Тестовый товар × 1',amount:'90.00',code:'TEST-NOTIFY-MAX',test:true},process.env,transport);

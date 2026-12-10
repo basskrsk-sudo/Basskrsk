@@ -53,13 +53,13 @@ async function openRepository(env){
  }catch(e){try{await driver.destroy();}catch{}throw e;}
 }
 const PAYMENT_SETTINGS=['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','RESERVE_RECONCILE_SHOP','RESERVE_RECONCILE_SECRET','EMERGENCY_SIGNING_KEY'];
-const NOTICE_SETTINGS=['EMERGENCY_TELEGRAM_BOT_TOKEN','EMERGENCY_TELEGRAM_CHAT_ID','EMERGENCY_MAX_BOT_TOKEN','EMERGENCY_MAX_CHAT_ID'];
+const NOTICE_SETTINGS=['EMERGENCY_TELEGRAM_BOT_TOKEN','EMERGENCY_TELEGRAM_CHAT_ID','EMERGENCY_MAX_BOT_TOKEN','EMERGENCY_MAX_CHAT_ID','EMERGENCY_MAX_PRIVATE_USER_ID','EMERGENCY_MAX_PRIVATE_BOT_ID'];
 function configured(env){
  const tg=/^\d+:[A-Za-z0-9_-]+$/.test(env.EMERGENCY_TELEGRAM_BOT_TOKEN||'')&&/^-?\d+$/.test(env.EMERGENCY_TELEGRAM_CHAT_ID||'');
  const max=!!maxNotificationConfig(env);
  // A malformed partial pair must not accidentally enable another channel.
  if((env.EMERGENCY_TELEGRAM_BOT_TOKEN||env.EMERGENCY_TELEGRAM_CHAT_ID)&&!tg)return false;
- if((env.EMERGENCY_MAX_BOT_TOKEN||env.EMERGENCY_MAX_CHAT_ID)&&!max)return false;
+ if((env.EMERGENCY_MAX_BOT_TOKEN||env.EMERGENCY_MAX_CHAT_ID||env.EMERGENCY_MAX_PRIVATE_USER_ID!==undefined||env.EMERGENCY_MAX_PRIVATE_BOT_ID!==undefined)&&!max)return false;
  return tg||max;
 }
 function json(statusCode,data){
