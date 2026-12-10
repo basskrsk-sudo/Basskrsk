@@ -218,7 +218,7 @@ jobs:
                   return spec
               qr_spec=spec_for(qr[0]["id"])
               root=qr_spec.get("x-yc-apigateway",{})
-              default_account=root.get("service_account_id") if isinstance(root,dict) else None
+              default_account=(root.get("serviceAccountId") or root.get("service_account_id")) if isinstance(root,dict) else None
               integrations=[]
               for methods in qr_spec.get("paths",{}).values():
                   if not isinstance(methods,dict):
