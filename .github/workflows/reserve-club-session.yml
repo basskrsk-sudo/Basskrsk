@@ -153,15 +153,18 @@ jobs:
               scopes=[(rm+"/folders/"+folder,"Folder"),(rm+"/clouds/"+cloud,"Cloud"),("https://organization-manager.api.cloud.yandex.net/organization-manager/v1/organizations/"+org,"Organization")]
               if fid:
                   scopes.insert(0,(api+"/functions/"+fid,"Function"))
+              verified={}
               for path,label in scopes:
                   bindings=request(path+":listAccessBindings?pageSize=100",iam,label=label+" access")
                   if bindings.get("nextPageToken") or not isinstance(bindings.get("accessBindings",[]),list):
                       raise SystemExit("Incomplete access inspection")
-                  for binding in bindings.get("accessBindings",[]):
+                  verified[label]=bindings.get("accessBindings",[])
+                  for binding in verified[label]:
                       subject=binding.get("subject",{})
                       if not subject.get("id") or not subject.get("type") or subject["id"] in ("allUsers","allAuthenticatedUsers") or (label=="Function" and subject["type"]=="system"):
                           raise SystemExit("Unexpected or broad inspection access")
               print("Private access checks passed")
+              return verified
           def by_name(functions,n):
               matches=[f for f in functions if f.get("name")==n]
               if len(matches)>1:
@@ -237,22 +240,14 @@ jobs:
               service=request("https://iam.api.cloud.yandex.net/iam/v1/serviceAccounts/"+caller,iam,label="Verify gateway caller identity")
               if service.get("id")!=caller or service.get("folderId")!=folder:
                   raise SystemExit("Gateway caller is outside the approved folder")
-              # Only the test function can receive the additional invoker
-              # binding. Never change folder IAM, QR permissions or payments.
-              private(fid)
+              # A direct or inherited exact invoker grant is sufficient.
+              # Read-only verification: the deployment identity never changes IAM.
+              scopes=private(fid)
               target={"roleId":"functions.functionInvoker","subject":{"id":caller,"type":"serviceAccount"}}
-              def direct_bindings():
-                  result=yc("/functions/"+fid+":listAccessBindings?pageSize=100",label="Private function invoker bindings")
-                  if result.get("nextPageToken") or not isinstance(result.get("accessBindings",[]),list):
-                      raise SystemExit("Incomplete invoker binding listing")
-                  return result.get("accessBindings",[])
-              before=direct_bindings()
-              if target not in before:
-                  wait(yc("/functions/"+fid+":updateAccessBindings",{"accessBindingDeltas":[{"action":"ADD","accessBinding":target}]},label="Grant invoker on synthetic function only"))
-                  if target not in direct_bindings():
-                      raise SystemExit("Scoped invoker grant not confirmed")
-                  print("Added function-only invoker binding for existing QR gateway caller")
-              private(fid)
+              invoker_scopes=[label for label,bindings in scopes.items() if target in bindings]
+              if not invoker_scopes:
+                  raise SystemExit("Gateway caller lacks a verified invoker binding; assign functions.functionInvoker on the synthetic function only")
+              print("Verified existing gateway invoker grant: "+", ".join(invoker_scopes)+"; no IAM changes")
               # Generate exactly the same OpenAPI contract the Node tests use.
               code='const m=require("./scripts/reserve-club-session.cjs");process.stdout.write(JSON.stringify(m.gateway(process.argv[1],process.argv[2])));'
               spec=json.loads(subprocess.check_output(["node","-e",code,fid,caller],text=True,timeout=10))
@@ -359,7 +354,11 @@ jobs:
                   if report.get("privateDialog") is not True or report.get("ydb") is not True:
                       raise SystemExit("Existing readiness check failed")
                   print("Existing private session readiness passed. No version replaced.")
-                  if current.get("description")!="Synthetic MAX club session "+os.environ["GITHUB_SHA"][:12]:
+                  # The immediately preceding release contains the identical
+                  # function sources. This workflow-only fix can reuse it
+                  # without replacing an active synthetic session.
+                  compatible_builds={os.environ["GITHUB_SHA"][:12],"ebc91a926cb9"}
+                  if current.get("description") not in {"Synthetic MAX club session "+sha for sha in compatible_builds}:
                       raise SystemExit("Active session uses an older build; isolated gateway activation not attempted")
                   verify_gateway(f["id"],current)
                   raise SystemExit(0)
@@ -413,6 +412,6 @@ jobs:
               raise SystemExit("Private readiness not confirmed")
           print("Private MAX session readiness: YDB and verified human dialog passed")
           verify_gateway(fid,current)
-          print("No preview sent, no existing gateway, subscription, DNS or payment settings changed.")
+          print("No preview sent, no IAM, existing gateway, subscription, DNS or payment settings changed.")
           # session-deploy-end
           PY
