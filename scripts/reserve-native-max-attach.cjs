@@ -78,7 +78,8 @@ async function inspectOriginal({api,verifyIdentity,verifyPrimary,verifyReserve,p
  const original=validateOriginal({primary:known[0],types:current.get(known[0])});
  const {primary,types}=original,alreadyAttached=exact(current,primary,types,true);
  requireOk(alreadyAttached||exact(current,primary,types,false),'unexpected_inventory');
- requireOk(await verifyPrimary(primary,primarySecret)&&await verifyReserve(reserveSecret),'webhook_guard');
+ requireOk(await verifyPrimary(primary,primarySecret),'primary_guard_failed');
+ requireOk(await verifyReserve(reserveSecret),'reserve_guard_failed');
  return {original,alreadyAttached};
 }
 async function restoreOriginal({api,verifyPrimary,primarySecret,original,list=async()=>snapshot(await api('GET'))}){
@@ -160,6 +161,7 @@ function configuration(env,now){
  requireOk(validToken(token)&&Object.values(reviewer).every(validId)&&!reviewer.userId.startsWith('-')&&!reviewer.botId.startsWith('-')&&reviewer.userId!==reviewer.botId,'binding_guard');
  return {token,reviewer,reserveSecret:createHmac('sha256',token).update('hvostmarket-reserve-manual-webhook-v1').digest('hex')};
 }
+const diagnosticStages=new Set(['invalid_secret','identity_failed','invalid_inventory','unexpected_primary','unexpected_inventory','original_guard','primary_guard_failed','reserve_guard_failed','http_failed','response_invalid']);
 function createHandler({env=process.env,clock=Date.now,transport=fetch,transportFactory=createPrivateTransport}={}){
  return async event=>{
    try{
@@ -172,8 +174,13 @@ function createHandler({env=process.env,clock=Date.now,transport=fetch,transport
        verifyPrimary:(u,s)=>noOp(u,s,true,transport),verifyReserve:s=>noOp(HOOK,s,false,transport),
        primarySecret:event.primarySecret,reserveSecret:c.reserveSecret,clock};
      if(event.action==='reserve-native-max-preflight'&&keys==='action,primarySecret'){
-       const result=await inspectOriginal(args);
-       return response(200,{ok:true,...result});
+       try{
+         const result=await inspectOriginal(args);
+         return response(200,{ok:true,...result});
+       }catch(e){
+         const stage=diagnosticStages.has(e?.message)?e.message:'request_unconfirmed';
+         return response(503,{ok:false,stage,modeChanged:false,realPayments:0,realMessages:0});
+       }
      }
      if(event.action==='reserve-native-max-restore'&&keys==='action,original,primarySecret'){
        requireOk(await max.verify()===true,'identity_failed');
