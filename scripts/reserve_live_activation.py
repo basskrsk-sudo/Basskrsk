@@ -1,0 +1,258 @@
+"""Initial guarded cutover of the existing reserve checkout only.
+Never change DNS, primary payment webhooks, IAM, or create a payment.
+"""
+import base64
+import copy
+import datetime as dt
+import json
+import re
+import time
+from urllib.parse import urlencode,quote
+
+from reserve_rollout_preflight import (FOLDER,FUNCTIONS,GATEWAYS,BUCKET,META,OBJECT,PAY_HOST,ROUTES,ROLLBACK,
+    cloud_list,by_name,private_access,spec,version,object_list,checkout_gateway,domains,route_info,creds,signing,origin_ok,
+    rollback_state,provider_pending,catalog_state,public_state,valid_id)
+from reserve_integrated_deploy import environment,wait,max_environment,RUNTIME
+
+TRIGGERS="https://serverless-triggers.api.cloud.yandex.net/triggers/v1/triggers"
+NAME="hvostmarket-emergency-payment"
+TIMER="hvostmarket-reserve-payment-maintenance"
+CRON="0/5 * * * ? *"
+PAYLOAD="reserve-payment-maintenance-v1"
+CORE=set(ROUTES)-{"/payment-notify"}
+EXT="x-yc-apigateway-integration"
+MAX_SIZE=3500000
+
+
+def need(ok,message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def release_tag(settings):
+    sha=settings.get("GITHUB_SHA","")
+    need(re.fullmatch(r"[a-f0-9]{40}",sha),"Unexpected deployment commit")
+    return "live-integrated-"+sha[:12]
+
+
+def operations(s,fid,expected_paths):
+    need(set(s.get("paths",{}))==expected_paths,"Unexpected reserve gateway paths")
+    found={}
+    default=(s.get("x-yc-apigateway") or {}).get("service_account_id")
+    for p in expected_paths:
+        route=s["paths"][p]
+        method=ROUTES[p]
+        need(isinstance(route,dict) and set(route)=={method},"Unexpected reserve route method")
+        x=route[method].get(EXT)
+        need(isinstance(x,dict) and x.get("type")=="cloud_functions" and x.get("function_id")==fid and str(x.get("payload_format_version","1.0"))=="1.0","Unexpected reserve route integration")
+        tag=x.get("tag","$latest")
+        caller=x.get("service_account_id",default)
+        need(isinstance(tag,str) and re.fullmatch(r"\$latest|[a-z][-_0-9a-z]{0,62}",tag) and valid_id(caller),"Invalid gateway tag or invoker")
+        found[p]=(tag,caller)
+    need(len(set(found.values()))==1,"Reserve routes have mixed versions or invokers")
+    return next(iter(found.values()))
+
+
+def tagged(s,tag,callback=False):
+    result=copy.deepcopy(s)
+    if callback and "/payment-notify" not in result["paths"]:
+        result["paths"]["/payment-notify"]={"post":{"responses":{"200":{"description":"Notification accepted"},"400":{"description":"Invalid request"},"503":{"description":"Retry later"}},EXT:copy.deepcopy(result["paths"]["/pay"]["post"][EXT])}}
+    for p,route in result["paths"].items():
+        route[ROUTES[p]][EXT]["tag"]=tag
+    return result
+
+
+def versions(get,fid):
+    return object_list(get(FUNCTIONS+"/versions?"+urlencode({"functionId":fid,"pageSize":"100"})),"versions")
+
+
+def owner(rows,tag):
+    found=[v.get("id") for v in rows if tag in v.get("tags",[])]
+    need(len(found)<=1 and all(valid_id(x) for x in found),"Version tag collision")
+    return found[0] if found else None
+
+
+def pin(request,get,fid,old,tag):
+    found=owner(versions(get,fid),tag)
+    need(found in (None,old["id"]),"Rollback tag collision")
+    if found is None:
+        need(version(get,fid,"$latest")["id"]==old["id"],"Serving version changed before pin")
+        wait(get,request(FUNCTIONS+"/versions/"+old["id"]+":setTag",{"tag":tag},label="Pin exact previously serving version"))
+    need(version(get,fid,tag)["id"]==old["id"],"Rollback version not confirmed")
+
+
+def gateway_update(request,get,g,before,after):
+    need(spec(get,g)==before,"Gateway changed concurrently; no update")
+    path=GATEWAYS+"/"+g["id"]
+    wait(get,request(path,{"updateMask":"openapiSpec","openapiSpec":json.dumps(after,ensure_ascii=False)},label="Update only reserve OpenAPI specification",method="PATCH"))
+    need(spec(get,g)==after,"Gateway spec readback differs; inspect before proceeding")
+    current=get(path)
+    need(current.get("id")==g["id"] and current.get("folderId")==FOLDER and current.get("status")=="ACTIVE" and domains(current)=={PAY_HOST},"Reserve gateway identity or domain changed")
+
+
+def live_env(old,settings,get,since):
+    e=old["environment"]
+    need(creds(e) and signing(e) and origin_ok(e) and e.get("EMERGENCY_ENABLED")=="1" and e.get("EMERGENCY_EXPECT_TEST")=="0" and not old.get("secrets"),"Approved live checkout settings not verified")
+    shop,secret=creds(e)
+    # Only the approved payment pair and signing/origin, plus the old Telegram
+    # pair if valid. No unrelated environment or other secret is copied.
+    result={"YOOKASSA_SHOP_ID":shop,"YOOKASSA_SECRET_KEY":secret,"EMERGENCY_SIGNING_KEY":signing(e),"EMERGENCY_BASE_URL":e["EMERGENCY_BASE_URL"],"EMERGENCY_ENABLED":"1","EMERGENCY_EXPECT_TEST":"0"}
+    tg=e.get("EMERGENCY_TELEGRAM_BOT_TOKEN");chat=e.get("EMERGENCY_TELEGRAM_CHAT_ID")
+    if tg or chat:
+        need(isinstance(tg,str) and re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+",tg) and isinstance(chat,str) and re.fullmatch(r"-?[0-9]+",chat),"Existing Telegram configuration incomplete")
+        result.update({"EMERGENCY_TELEGRAM_BOT_TOKEN":tg,"EMERGENCY_TELEGRAM_CHAT_ID":chat})
+    candidate=environment(get,settings,time.time())
+    for k in ("RESERVE_YDB_ENDPOINT","RESERVE_YDB_DATABASE","RESERVE_CATALOG_BUCKET","RESERVE_NOTIFICATION_OUTBOX"):
+        result[k]=candidate[k]
+    result.update(max_environment(settings))
+    result.update({"RESERVE_LIVE_MAINTENANCE":"1","RESERVE_MAINTENANCE_SINCE":str(since)})
+    return result
+
+
+def body(envelope,label):
+    try:
+        result=json.loads(envelope["body"])
+        need(envelope.get("statusCode")==200 and isinstance(result,dict) and result.get("ok") is True,label+" failed: "+str(result.get("stage") if result.get("stage") in ("catalog","max","provider","journal","ydb","heartbeat","configuration","request") else "unverified"))
+        return result
+    except (KeyError,TypeError,ValueError):
+        raise SystemExit(label+" response invalid") from None
+
+
+def timer_rule(fid,tag,caller):
+    return {"timer":{"cronExpression":CRON,"payload":PAYLOAD,"invokeFunction":{"functionId":fid,"functionTag":tag,"serviceAccountId":caller}}}
+
+
+def timers(get):
+    r=get(TRIGGERS+"?"+urlencode({"folderId":FOLDER,"pageSize":"100"}))
+    return object_list({"triggers":r.get("triggers",[]),"nextPageToken":r.get("nextPageToken")},"triggers")
+
+
+def timer_matches(t,rule):
+    return t.get("name")==TIMER and t.get("folderId")==FOLDER and valid_id(t.get("id")) and t.get("labels",{}).get("purpose")=="reserve-payment-maintenance" and t.get("rule")==rule and t.get("status")=="ACTIVE"
+
+
+def ensure_timer(request,get,rows,fid,tag,caller):
+    rule=timer_rule(fid,tag,caller)
+    matches=[r for r in rows if r.get("name")==TIMER]
+    need(len(matches)<=1,"Duplicate reserve maintenance timer")
+    if matches:
+        t=matches[0]
+    else:
+        t=wait(get,request(TRIGGERS,{"folderId":FOLDER,"name":TIMER,"description":"Independent reserve payment confirmation and notification retry","labels":{"project":"hvostmarket","purpose":"reserve-payment-maintenance"},"rule":rule},label="Create one reserve maintenance timer"))
+    need(valid_id(t.get("id")),"Maintenance timer identity unavailable")
+    t=get(TRIGGERS+"/"+t["id"])
+    need(timer_matches(t,rule),"Maintenance timer configuration not confirmed")
+    return t
+
+
+def smoke(public,storage):
+    report=public_state(public)
+    need(report.get("formAvailable") and all(report.get("qrRedirects",{}).values()),"Public reserve form or QR smoke failed")
+    code,_,raw=storage(OBJECT)
+    need(code==200 and len(raw)<=2*1024*1024,"Private catalog unavailable for QR smoke")
+    c=json.loads(raw);p=next((x for x in c["points"] if x.get("defaultPartner")),None)
+    v=next((x for x in c["variants"] if sum(1 for y in c["variants"] if y["slug"]==x["slug"] or y["productId"]==x["slug"])==1),None)
+    need(p and v,"No catalog entry for QR smoke")
+    for path in ("/point/"+quote(p["id"],safe=""),"/p/"+quote(p["id"],safe="")+"/"+quote(v["slug"],safe="")):
+        code,_,html=public("https://"+PAY_HOST+path)
+        text=html.decode("utf-8","replace")
+        need(code==200 and 'value="'+p["id"]+'" selected' in text and 'value="'+p["defaultPartner"]+'" selected' in text,"QR point or advisor smoke failed")
+        if path.startswith("/p/"):
+            need('value="'+v["id"]+'" selected' in text,"QR product smoke failed")
+    print("Public reserve and actual catalog QR GET checks passed",flush=True)
+
+
+def activate(request,provider,public,storage,bundle,settings):
+    get=lambda url:request(url,label="Read-only reserve activation inspection")
+    tag=release_tag(settings)
+    f=by_name(cloud_list(get,FUNCTIONS+"/functions","functions"),NAME)
+    need(f and f.get("status")=="ACTIVE" and f.get("labels",{}).get("purpose")=="reserve-checkout","Expected reserve function identity not verified")
+    fid=f["id"]
+    need(private_access(get,fid),"Live function not confirmed private")
+    gateways=cloud_list(get,GATEWAYS,"apiGateways")
+    g=checkout_gateway(gateways)
+    need(g and g.get("status")=="ACTIVE" and domains(g)=={PAY_HOST} and str((g.get("canary") or {}).get("weight","0"))=="0","Expected reserve-only gateway unavailable")
+    for other in gateways:
+        if other["id"]!=g["id"]:
+            need(fid not in json.dumps(spec(get,other)),"Another gateway references the reserve function")
+    current=spec(get,g)
+    already=set(current["paths"])==set(ROUTES)
+    serving,caller=operations(current,fid,set(ROUTES) if already else CORE)
+    if already:
+        need(serving==tag,"Unexpected previously activated reserve release; no replacement")
+        live=version(get,fid,tag)
+        before=None
+    else:
+        before=version(get,fid,serving)
+        need(serving in ("$latest","live-before-"+before["id"]),"Unexpected initial checkout tag")
+        need(before.get("runtime")=="nodejs22" and before.get("entrypoint")=="index.handler" and not before.get("secrets"),"Unexpected old checkout runtime")
+        need(all(v for k,v in rollback_state(before,version(get,fid,ROLLBACK)).items() if k not in ("sameVersion",)),"Old rollback payment compatibility not verified")
+    rows=timers(get)
+    for t in rows:
+        if t.get("name")!=TIMER:
+            need(fid not in json.dumps(t.get("rule",{})),"Another trigger references live reserve function")
+    catalog=catalog_state(storage,dt.datetime.now(dt.timezone.utc))
+    need(catalog.get("bucket")=="private" and catalog.get("object")=="fresh" and catalog.get("ageHours",999)<=12,"Fresh private catalog not confirmed")
+    need(bundle.is_file() and 0<bundle.stat().st_size<=MAX_SIZE,"Live bundle missing or oversized")
+    if not already:
+        pending=provider_pending(provider,creds(before["environment"]))
+        need(all(p["complete"] and p["reserveCount"]==0 for p in pending.values()),"Open reserve payments or incomplete provider list; no activation")
+        pin_tag="live-before-"+before["id"]
+        pinned=tagged(current,pin_tag)
+        if serving=="$latest":
+            pin(request,get,fid,before,pin_tag)
+            gateway_update(request,get,g,current,pinned)
+        else:
+            need(current==pinned and version(get,fid,pin_tag)["id"]==before["id"],"Existing rollback pin mismatch")
+        smoke(public,storage)
+        print("Previous serving checkout pinned and public route verified before version creation",flush=True)
+        existing=owner(versions(get,fid),tag)
+        if existing:
+            live=version(get,fid,tag)
+            since=int(live["environment"].get("RESERVE_MAINTENANCE_SINCE","0"))
+        else:
+            since=int(time.time()*1000)
+        env=live_env(before,settings,get,since)
+        if not existing:
+            v=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Integrated live reserve "+settings["GITHUB_SHA"][:12],"resources":{"memory":"268435456"},"executionTimeout":"90s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[tag]},label="Create new version while gateway serves pinned old version"))
+            live=version(get,fid,tag)
+            need(live["id"]==v.get("id"),"Exact new version not confirmed")
+        need(live.get("environment")==env and live.get("description")=="Integrated live reserve "+settings["GITHUB_SHA"][:12],"Unexpected candidate environment or build")
+        need(spec(get,g)==pinned,"Gateway no longer pinned")
+    else:
+        env=live["environment"]
+        need(env.get("RESERVE_LIVE_MAINTENANCE")=="1" and all(env.get(k)==v for k,v in max_environment(settings).items()),"Activated configuration differs")
+    need(live.get("runtime")=="nodejs22" and live.get("entrypoint")=="index.handler" and live.get("serviceAccountId")==RUNTIME and not live.get("secrets") and private_access(get,fid),"New live version not verified private")
+    def invoke(action):
+        return body(request("https://functions.yandexcloud.net/"+fid+"?"+urlencode({"tag":tag,"integration":"raw"}),{"action":action},label="Private reserve "+action),action)
+    ready=invoke("reserve-live-readiness")
+    need(all(ready.get(k) is True for k in ("catalog","ydb","maxIdentity","providerRead")),"Integrated live readiness failed")
+    print("New exact version: real catalog, YDB, MAX identity and YooKassa GET verified",flush=True)
+    t=ensure_timer(request,get,timers(get),fid,tag,caller)
+    deadline=time.monotonic()+390
+    while True:
+        h=invoke("reserve-maintenance-status").get("heartbeat")
+        if isinstance(h,dict) and h.get("triggerId")==t["id"] and h.get("ok") is True and h.get("complete") is True and type(h.get("at")) is int and abs(time.time()*1000-h["at"])<=420000:
+            break
+        need(time.monotonic()<deadline,"No successful actual timer invocation; old checkout remains pinned")
+        time.sleep(15)
+    print("Actual five-minute cloud timer invocation and durable heartbeat confirmed",flush=True)
+    if not already:
+        pending=provider_pending(provider,creds(before["environment"]))
+        need(all(p["complete"] and p["reserveCount"]==0 for p in pending.values()),"New pending reserve payment; old checkout remains pinned")
+        after=tagged(pinned,tag,callback=True)
+        # Preserve the old tag. If the gateway change succeeds but its public
+        # smoke fails, return only this exact gateway to the pinned prior spec.
+        try:
+            gateway_update(request,get,g,pinned,after)
+            smoke(public,storage)
+        except (Exception,SystemExit):
+            observed=spec(get,g)
+            if observed==after:
+                gateway_update(request,get,g,after,pinned)
+                smoke(public,storage)
+                print("Restored pinned prior checkout after failed activation smoke",flush=True)
+            raise SystemExit("Activation not confirmed; inspect gateway and pending payments before retry") from None
+    else:
+        smoke(public,storage)
+    print("Reserve activation confirmed: six routes use exact integrated version; independent cloud timer active. Main webhook and DNS unchanged. No payment created by workflow.",flush=True)
