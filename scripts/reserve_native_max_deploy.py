@@ -1,0 +1,116 @@
+"""One-shot private MAX registration, using existing disabled staging only."""
+import base64
+import json
+import re
+import time
+from urllib.parse import urlencode
+
+from reserve_integrated_deploy import FID, max_environment, target, unique_tag, wait, require
+from reserve_rollout_preflight import FUNCTIONS, private_access, version
+from reserve_live_activation import timers
+
+PRIMARY = {"https://"+host+"/api/max/webhook" for raw in
+           ("хвостмаркет.рф","тайга-корм.рф","tajga-basskrsk.msk1.amvera.tech")
+           for host in (raw,raw.encode("idna").decode("ascii"))}
+REQUIRED = {"bot_started","message_created","message_callback"}
+
+
+def original_snapshot(result):
+    original=result.get("original")
+    require(result.get("ok") is True and type(result.get("alreadyAttached")) is bool
+            and isinstance(original,dict) and set(original)=={"primary","types"}
+            and original.get("primary") in PRIMARY,"Native MAX preflight not confirmed")
+    types=original["types"]
+    require(types is None or isinstance(types,list) and len(types)<=100
+            and all(isinstance(t,str) and re.fullmatch(r"[a-z_]{1,60}",t) for t in types)
+            and types==sorted(set(types)) and REQUIRED.issubset(types),"Unexpected original MAX events")
+    return original,result["alreadyAttached"]
+
+
+def attach_report(result):
+    flags=("ok","primaryPreserved","manualRegistered","alreadyAttached","attempted","rolledBack","rollbackRequired")
+    safe={k:result.get(k) is True for k in flags}
+    safe["modeUnchanged"]=result.get("modeChanged") is False
+    safe["noPayments"]=type(result.get("realPayments")) is int and result["realPayments"]==0
+    safe["noMessages"]=type(result.get("realMessages")) is int and result["realMessages"]==0
+    if result.get("stage") in ("preflight","identity","primary_guard","reserve_guard","inventory_changed","attach","parallel_not_verified","rollback","done"):
+        safe["stage"]=result["stage"]
+    return safe
+
+
+def run_attachment(invoke,primary_secret,*,sleep=time.sleep,report=print,attempts=25):
+    # The primary application deploys independently; never register a second
+    # subscription until the exact new authenticated no-op is observed.
+    require(isinstance(primary_secret,str) and re.fullmatch(r"[A-Za-z0-9_-]{5,256}",primary_secret),"Primary recovery secret unavailable")
+    original=None
+    for i in range(attempts):
+        try:
+            original,already=original_snapshot(invoke({"action":"reserve-native-max-preflight","primarySecret":primary_secret}))
+            break
+        except (Exception,SystemExit):
+            if i+1==attempts:
+                raise SystemExit("Native MAX preflight not confirmed; no subscriptions changed") from None
+            sleep(10)
+    report("Native MAX preflight verified: exact original snapshot, both authenticated receivers, bound identity")
+    if already:
+        report("Native MAX parallel subscription already verified; no registration write")
+        return {"ok":True,"primaryPreserved":True,"manualRegistered":True,"alreadyAttached":True}
+    try:
+        safe=attach_report(invoke({"action":"reserve-native-max-attach","primarySecret":primary_secret,"original":original}))
+        report("Native MAX attach: "+json.dumps(safe,sort_keys=True))
+        require(all(safe[k] for k in ("ok","primaryPreserved","manualRegistered","modeUnchanged","noPayments","noMessages"))
+                and not safe["rollbackRequired"],"Parallel subscription not confirmed")
+        observed,attached=original_snapshot(invoke({"action":"reserve-native-max-preflight","primarySecret":primary_secret}))
+        require(observed==original and attached,"Final subscription readback not confirmed")
+    except (Exception,SystemExit):
+        # A timed-out invocation may have completed remotely. Reconcile from
+        # the in-memory original snapshot; never blindly repeat attachment.
+        for n in range(3):
+            try:
+                restored=invoke({"action":"reserve-native-max-restore","primarySecret":primary_secret,"original":original})
+                require(restored.get("ok") is True and restored.get("primaryPreserved") is True
+                        and restored.get("manualRegistered") is False,"Original subscription not confirmed")
+                report("Original MAX subscription restored and independently verified; attachment not activated")
+                break
+            except (Exception,SystemExit):
+                if n==2:
+                    raise SystemExit("MAX RECOVERY UNCONFIRMED: inspect primary subscription immediately") from None
+                sleep(5)
+        raise SystemExit("Parallel MAX attachment rejected; original configuration restored") from None
+    report("Both MAX subscriptions verified; independent native command delivery requires owner smoke test")
+    return safe
+
+
+def deploy_native(request,bundle,settings):
+    get=lambda url:request(url,label="Read-only native MAX staging inspection")
+    rows=target(get)
+    require(not any(FID in json.dumps(t) for t in timers(get)),"A trigger references disabled staging")
+    tag="native-max-"+unique_tag(settings).removeprefix("integrated-")
+    require(not any(tag in v.get("tags",[]) for v in rows),"Native MAX tag already exists; use a new run")
+    primary_secret=settings.get("RESERVE_MAIN_MAX_WEBHOOK_SECRET","")
+    require(re.fullmatch(r"[A-Za-z0-9_-]{5,256}",primary_secret),"Primary recovery secret unavailable")
+    env={"RESERVE_NATIVE_MAX_ATTACH":"1","RESERVE_STAGE_ONLY":"1","EMERGENCY_ENABLED":"0",
+         "EMERGENCY_EXPECT_TEST":"1","RESERVE_NATIVE_MAX_EXPIRES":str(int(time.time()*1000)+14*60*1000),
+         **max_environment(settings)}
+    require(bundle.is_file() and 0<bundle.stat().st_size<=500000,"Unexpected native MAX management bundle")
+    v=wait(get,request(FUNCTIONS+"/versions",{"functionId":FID,"runtime":"nodejs22",
+        "entrypoint":"index.handler","description":"Disabled checkout staging native MAX "+settings["GITHUB_SHA"][:12],
+        "resources":{"memory":"134217728"},"executionTimeout":"120s",
+        "content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,
+        "logOptions":{"disabled":True},"tag":[tag]},label="Create one expiring private native MAX manager"))
+    current=version(get,FID,tag)
+    require(current.get("id")==v.get("id") and current.get("environment")==env and current.get("runtime")=="nodejs22"
+            and current.get("entrypoint")=="index.handler" and not current.get("serviceAccountId")
+            and not current.get("secrets") and private_access(get,FID),"Native MAX private manager configuration mismatch")
+    print("Private disabled staging manager verified; no payment credentials, gateway or trigger references",flush=True)
+    url="https://functions.yandexcloud.net/"+FID+"?"+urlencode({"tag":tag,"integration":"raw"})
+    def invoke(payload):
+        raw=request(url,payload,label="Private native MAX management")
+        try:
+            require(raw.get("statusCode")==200,"Native MAX private invocation rejected")
+            result=json.loads(raw["body"])
+            require(isinstance(result,dict),"Native MAX response invalid")
+            return result
+        except (Exception,SystemExit):
+            raise SystemExit("Native MAX management response unconfirmed") from None
+    return run_attachment(invoke,primary_secret,report=lambda s:print(s,flush=True))
