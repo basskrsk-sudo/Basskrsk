@@ -1,7 +1,7 @@
 import copy
 import unittest
 from unittest.mock import patch
-from reserve_manual_deploy import extend,NEW,OLD,ANY,EXT,TAG,HOOK,QR_HOST,safe_status,same_spec,await_spec,subscription_summary,PRODUCT_PATH,parameter_shape,PREVIOUS_TAG,safe_cloud_inventory,primary_rollback_preflight,verify_drill
+from reserve_manual_deploy import extend,NEW,OLD,ANY,EXT,TAG,HOOK,QR_HOST,safe_status,same_spec,await_spec,subscription_summary,PRODUCT_PATH,parameter_shape,PREVIOUS_TAG,safe_cloud_inventory,primary_rollback_preflight,verify_drill,smoke,MAIN,PAY
 
 class Tests(unittest.TestCase):
     def test_only_new_paths_added_original_pinned(self):
@@ -145,11 +145,33 @@ class Tests(unittest.TestCase):
 
     def test_drill_acceptance_requires_both_redirects_cleanup_and_no_live_mutation(self):
         report={"ok":True,"test":True,"mainReady":True,"reserveReady":True,"initial":True,
-                "reserveRedirect":True,"mainRedirect":True,"staleRejected":True,"cleanup":True,
+                "reserveRedirect":True,"mainRedirect":True,"trackingRedirect":True,"staleRejected":True,"cleanup":True,
                 "liveRoutingChanged":False,"realPayments":0,"realMessages":0,"stage":"done"}
         verify_drill({"report":report})
-        for key in ("mainReady","reserveReady","reserveRedirect","mainRedirect","cleanup"):
+        for key in ("mainReady","reserveReady","reserveRedirect","mainRedirect","trackingRedirect","cleanup"):
             with self.assertRaises(SystemExit):
                 verify_drill({"report":{**report,key:False}})
         with self.assertRaises(SystemExit):
             verify_drill({"report":{**report,"liveRoutingChanged":True}})
+
+
+    def test_public_smoke_covers_tracking_and_strict_unknown_rejection(self):
+        for target,origin in (("main",MAIN),("reserve",PAY)):
+            def read(url):
+                path=url.split(QR_HOST,1)[1]
+                if "unexpected=TEST" in path:
+                    return 503,{},b"rejected"
+                destination="/p/TEST/TEST" if "/q/p/" in path or "ref=TEST" in path else "/"
+                return 302,{"Location":origin+destination,"Cache-Control":"no-store"},b""
+            legacy={"formAvailable":True,"qrRedirects":dict.fromkeys(("legacy","point","product","root"),True)}
+            with patch("reserve_manual_deploy.http",side_effect=read) as http_mock,patch("reserve_manual_deploy.unauthorized",return_value=401),patch("reserve_manual_deploy.public_state",return_value=legacy):
+                smoke(target)
+                self.assertEqual(http_mock.call_count,7)
+                urls=[call.args[0] for call in http_mock.call_args_list]
+                self.assertTrue(any(u.endswith("/q?utm_source=chatgpt.com") for u in urls))
+                self.assertTrue(any(u.endswith("/q/p/TEST/TEST?utm_source=chatgpt.com") for u in urls))
+                self.assertTrue(any(u.endswith("/q?ref=TEST&product=TEST&utm_source=chatgpt.com") for u in urls))
+                self.assertTrue(any("unexpected=TEST" in u for u in urls))
+                http_mock.reset_mock()
+                smoke(target,tracking=False)
+                self.assertEqual(http_mock.call_count,3)
