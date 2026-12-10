@@ -54,10 +54,73 @@ def extend(s,fid):
     return out
 
 
+PRODUCT_PATH="/q/p/{point}/{product}"
+
+
+def normalize_path_parameter(v):
+    # OAS 3.0 path parameters use simple serialization by default.
+    # Preserve required=true, the string type, all constraints and extensions.
+    # Never normalize unexpected names, locations, refs or non-string schemas.
+    if v.get("in")!="path" or v.get("name") not in {"point","product"}:
+        return
+    if v.get("required") is not True:
+        return
+    schema=v.get("schema")
+    if not isinstance(schema,dict) or schema.get("type")!="string":
+        return
+    if v.get("style")=="simple":
+        v.pop("style")
+    if v.get("explode") is False:
+        v.pop("explode")
+    # explode has no effect on a scalar; preserve non-default values anyway.
+    for key in ("deprecated","allowReserved","allowEmptyValue"):
+        if v.get(key) is False:
+            v.pop(key)
+    for key in ("nullable","readOnly","writeOnly","deprecated","uniqueItems"):
+        if schema.get(key) is False:
+            schema.pop(key)
+    if type(schema.get("minLength")) is int and schema["minLength"]==0:
+        schema.pop("minLength")
+    if schema.get("format")=="":
+        schema.pop("format")
+    for key in ("title","description"):
+        if isinstance(schema.get(key),str):
+            schema.pop(key)
+
+
+def parameter_shape(params):
+    # Only the two public, fixed parameter names and a short allowlist of
+    # structural field names are reported. Never print raw values or examples.
+    if not isinstance(params,list):
+        return {"list":False}
+    rows=[]
+    known={"name","in","required","schema","style","explode","deprecated","allowReserved",
+           "allowEmptyValue","description","example","examples","content","$ref"}
+    schema_known={"type","format","title","description","nullable","readOnly","writeOnly",
+                  "deprecated","uniqueItems","minLength","maxLength","pattern","enum","default",
+                  "additionalProperties","example","$ref","items"}
+    for v in params[:4]:
+        if not isinstance(v,dict):
+            rows.append({"object":False})
+            continue
+        schema=v.get("schema")
+        row={"name":v.get("name") if v.get("name") in ("point","product") else "unexpected",
+             "path":v.get("in")=="path","required":v.get("required") is True,
+             "fields":sorted(set(v)&known),"unknownFields":len(set(v)-known),
+             "simple":v.get("style")=="simple","explodeFalse":v.get("explode") is False,
+             "stringSchema":isinstance(schema,dict) and schema.get("type")=="string"}
+        if isinstance(schema,dict):
+            row["schemaFields"]=sorted(set(schema)&schema_known)
+            row["unknownSchemaFields"]=len(set(schema)-schema_known)
+            row["schemaEmptyFormat"]=schema.get("format")==""
+        rows.append(row)
+    return {"count":len(params),"rows":rows}
+
+
 def normalized_spec(value):
     """Allow only non-runtime OpenAPI documentation and the v1 default."""
     out=copy.deepcopy(value)
-    for route in out.get("paths",{}).values():
+    for path,route in out.get("paths",{}).items():
         if not isinstance(route,dict):
             continue
         for op in route.values():
@@ -87,6 +150,8 @@ def normalized_spec(value):
                     for v in params:
                         if isinstance(v.get("description"),str):
                             v.pop("description")
+                        if path==PRODUCT_PATH:
+                            normalize_path_parameter(v)
                     op["parameters"]=sorted(params,key=lambda v:(v["in"],v["name"]))
     return out
 
@@ -113,6 +178,9 @@ def report_difference(actual,wanted):
                     "sameFields":isinstance(u,dict) and set(u)==set(v),
                     "sameIntegration":isinstance(u,dict) and u.get(EXT)==v.get(EXT),
                     "sameParameters":isinstance(u,dict) and u.get("parameters")==v.get("parameters")}
+                if path==PRODUCT_PATH and isinstance(u,dict) and u.get("parameters")!=v.get("parameters"):
+                    row["methods"][method]["observedParameters"]=parameter_shape(actual["paths"][path][method].get("parameters"))
+                    row["methods"][method]["expectedParameters"]=parameter_shape(wanted["paths"][path][method].get("parameters"))
         report["routes"][path]=row
     print("Manual gateway comparison: "+json.dumps(report,sort_keys=True),flush=True)
 
@@ -188,6 +256,43 @@ def inspect_max_subscriptions(token):
         print("MAX subscription inventory unavailable; no subscriptions changed",flush=True)
 
 
+def inspect_primary():
+    # Read-only probes of the fixed direct origin. Report only fixed codes,
+    # never response payloads, headers, arbitrary strings or customer data.
+    direct="https://tajga-basskrsk.msk1.amvera.tech"
+    allowed_codes={"ok","no_stock","sample_changed","invalid_price","pricing_mismatch",
+                   "receipt_mismatch","db_read_error","timeout","payment_not_configured"}
+    def label(value,allowed):
+        return value if isinstance(value,str) and value in allowed else "other"
+    report={}
+    for path in ("/api/live","/api/health","/api/checkout-health"):
+        row={"http":None}
+        try:
+            req=Request(direct+path,headers={"Accept":"application/json","Cache-Control":"no-cache"})
+            try:
+                with build_opener(NoRedirect).open(req,timeout=8) as r:
+                    row["http"]=r.status
+                    raw=r.read(131073)
+            except HTTPError as e:
+                row["http"]=e.code
+                raw=e.read(131073)
+            if len(raw)<=131072:
+                data=json.loads(raw)
+                if isinstance(data,dict):
+                    row["status"]=label(data.get("status"),{"ok","degraded","error","healthy"})
+                    row["code"]=label(data.get("code"),allowed_codes)
+                    checks=data.get("checks")
+                    if isinstance(checks,dict):
+                        for key in ("database","storage"):
+                            row[key]=label(checks.get(key),{"ok","error","degraded"})
+                    else:
+                        row["hasChecks"]=False
+        except (Exception,SystemExit):
+            row["jsonVerified"]=False
+        report[path]=row
+    print("Direct main health inventory: "+json.dumps(report,sort_keys=True),flush=True)
+
+
 def smoke(target):
     origin=PAY if target=="reserve" else MAIN
     for path,destination in (("/q","/"),("/q/p/TEST/TEST","/p/TEST/TEST"),("/q?ref=TEST&product=TEST","/p/TEST/TEST")):
@@ -226,6 +331,11 @@ def deploy(request,bundle,settings):
     fid=f["id"];g=get(GATEWAYS+"/"+QR_ID)
     require(g.get("id")==QR_ID and g.get("folderId")==FOLDER and g.get("status")=="ACTIVE" and g.get("domain")==QR_HOST and not domains(g),"Unexpected QR gateway identity or attached domains")
     before=spec(get,g);after=extend(before,fid)
+    # Inspect the existing identity and subscriptions even when readback
+    # differs. No function/version/gateway/mode mutation before the guard.
+    env=environment(get,settings)
+    inspect_max_subscriptions(env["EMERGENCY_MAX_BOT_TOKEN"])
+    inspect_primary()
     if set(before["paths"])!=OLD and not same_spec(before,after):
         report_difference(before,after)
         raise SystemExit("Existing manual routes differ; no change")
@@ -235,7 +345,6 @@ def deploy(request,bundle,settings):
     old=version(get,fid,"qr-redirect")
     require(old.get("environment")=={"RESERVE_QR_REDIRECT_ENABLED":"1"},"Original QR runtime differs")
     existing=owner(versions(get,fid),TAG)
-    env=environment(get,settings)
     if existing is None:
         require(action=="deploy" and set(before["paths"])==OLD and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"Manual release absent; run deploy first")
         v=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Manual QR router v1","resources":{"memory":"268435456"},"executionTimeout":"28s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[TAG]},label="Create one manual-only QR version"))
@@ -254,7 +363,6 @@ def deploy(request,bundle,settings):
     safe=safe_status(status)
     print("Manual router status: "+json.dumps({**safe,"maxIdentity":status.get("maxIdentity") is True,"oldQrSwitches":False},sort_keys=True),flush=True)
     require(status.get("maxIdentity") is True,"Existing MAX identity not verified")
-    inspect_max_subscriptions(env["EMERGENCY_MAX_BOT_TOKEN"])
     if set(before["paths"])==OLD:
         require(action=="deploy" and safe["target"]=="main","Initial manual router must default to main")
         require(spec(get,g)==before,"Gateway changed before update")
