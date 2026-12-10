@@ -135,7 +135,7 @@ async function readMaxInventory(token,{transport=fetch}={}){
  }catch(e){return {available:false,reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'unconfirmed',changed:false};}
 }
 async function acceptance({openTest=openResource,inspect=health,context,clock=Date.now}={}){
- const report={ok:false,test:true,liveRoutingChanged:false,realPayments:0,realMessages:0,mainReady:false,reserveReady:false,initial:false,reserveRedirect:false,mainRedirect:false,trackingRedirect:false,staleRejected:false,cleanup:false,stage:'open'};
+ const report={ok:false,test:true,liveRoutingChanged:false,realPayments:0,realMessages:0,mainReady:false,reserveReady:false,mainRecoverySimulated:false,mainUnavailableRejected:false,initial:false,reserveRedirect:false,mainRedirect:false,trackingRedirect:false,staleRejected:false,cleanup:false,stage:'open'};
  let resource;
  try{
    resource=await openTest(randomBytes(16).toString('hex'));
@@ -146,7 +146,10 @@ async function acceptance({openTest=openResource,inspect=health,context,clock=Da
    const h=await inspect(resource,context);
    report.mainReady=h.mainHealthy===true;report.reserveReady=h.reserveReady===true;
    report.probeCodes=h.probeCodes||{};
-   need(report.mainReady&&report.reserveReady);
+   // A reserve-router release must be verifiable while the primary is down.
+   // Require real reserve readiness. All mode changes below are restricted
+   // to the newly opened random test namespace, never the live repository.
+   need(report.reserveReady);
    const c=controller(resource,context,{inspect:async()=>h,now:clock});
    report.stage='initial';
    const initial=await c.status();
@@ -164,8 +167,22 @@ async function acceptance({openTest=openResource,inspect=health,context,clock=Da
    need(redirectTo(tracked,on.status.mode).headers.Location===PAY+'/'&&redirectTo(trackedProduct,on.status.mode).headers.Location===PAY+'/p/TEST/item'&&redirectTo(trackedPath,on.status.mode).headers.Location===PAY+'/p/TEST/item');
    const stale=await c.setMode('force_main',0);
    need(stale.reason==='stale'&&(await c.status()).revision===1);report.staleRejected=true;
+   report.stage='main_guard';
+   // Verify the exact production controller refuses an unavailable primary,
+   // even with the current revision. Do not write a mode or revision here.
+   const unavailableMain=report.mainReady?{...h,main:'down',mainHealthy:false}:h;
+   const guarded=controller(resource,context,{inspect:async()=>unavailableMain,now:clock});
+   const refused=await guarded.setMode('force_main',1);
+   need(!refused.changed&&refused.reason==='unverified'&&refused.status.target==='reserve'&&refused.status.revision===1&&(await repo.getMode()).rev===1);
+   report.mainUnavailableRejected=true;
    report.stage='main';
-   const off=await c.setMode('force_main',1);
+   // Simulate recovery ONLY inside the isolated acceptance repository.
+   // Preserve the actual readiness measurement in the result; do not make
+   // live setMode, health checks or any public webhook use this test input.
+   const returnHealth=report.mainReady?h:{...h,main:'healthy',mainHealthy:true};
+   report.mainRecoverySimulated=!report.mainReady;
+   const recovered=controller(resource,context,{inspect:async()=>returnHealth,now:clock});
+   const off=await recovered.setMode('force_main',1);
    need(off.changed&&off.status.revision===2&&off.status.target==='main'&&redirectTo(checked,off.status.mode).headers.Location===MAIN+'/p/TEST/item'&&redirectTo(root,off.status.mode).headers.Location===MAIN+'/');
    need((await repo.getMode()).rev===2);report.mainRedirect=true;
    need(redirectTo(tracked,off.status.mode).headers.Location===MAIN+'/'&&redirectTo(trackedProduct,off.status.mode).headers.Location===MAIN+'/p/TEST/item'&&redirectTo(trackedPath,off.status.mode).headers.Location===MAIN+'/p/TEST/item');
@@ -177,7 +194,7 @@ async function acceptance({openTest=openResource,inspect=health,context,clock=Da
      if(!report.cleanup)report.stage='cleanup';
    }
  }
- report.ok=report.stage==='done'&&report.cleanup&&report.mainReady&&report.reserveReady&&report.initial&&report.reserveRedirect&&report.mainRedirect&&report.trackingRedirect&&report.staleRejected;
+ report.ok=report.stage==='done'&&report.cleanup&&report.reserveReady&&report.mainUnavailableRejected&&report.initial&&report.reserveRedirect&&report.mainRedirect&&report.trackingRedirect&&report.staleRejected;
  return report;
 }
 function isHttp(e){return !!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));}
