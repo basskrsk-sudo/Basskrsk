@@ -26,7 +26,7 @@ class Mock:
                 if self.mode=="timeout":
                     raise m.TrialError("max_request_unconfirmed")
             else:
-                self.state[m.PRIMARY]=body.get("update_types")
+                self.state[body["url"]]=body.get("update_types")
             return {"success":True}
         if method=="DELETE":
             assert body=={"url":m.RESERVE}
