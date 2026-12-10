@@ -180,29 +180,31 @@ jobs:
           action=os.environ.get("SESSION_ACTION","deploy")
           if action not in ("deploy","status","preview","cleanup","preflight","trial","detach") or (action!="deploy" and os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch"):
               raise SystemExit("Unexpected private operation")
-          if action in ("preflight","trial","detach"):
+          if action in ("deploy","preflight","trial","detach"):
               module_spec=importlib.util.spec_from_file_location("reserve_max_trial",Path("scripts/reserve-max-subscription-trial.py").resolve())
               trial=importlib.util.module_from_spec(module_spec)
               module_spec.loader.exec_module(trial)
               main_secret=os.environ.get("RESERVE_MAIN_MAX_WEBHOOK_SECRET","")
               if not trial.secret_ok(main_secret):
-                  raise SystemExit("Original MAX webhook secret missing; no subscription changes")
-              print("::add-mask::"+main_secret,flush=True)
-              api_max=trial.make_api(os.environ.get("RESERVE_MAX_BOT_TOKEN",""))
-              if action=="detach":
+                  if action!="deploy":
+                      raise SystemExit("Original MAX webhook secret missing; no subscription changes")
+                  print("MAX trial readiness: rollback_secret_missing")
+              else:
+                  print("::add-mask::"+main_secret,flush=True)
                   try:
-                      trial.detach(api_max,main_secret)
+                      api_max=trial.make_api(os.environ.get("RESERVE_MAX_BOT_TOKEN",""))
+                      if action=="detach":
+                          trial.detach(api_max,main_secret)
+                          print("Primary verified; test subscription absent")
+                          raise SystemExit(0)
+                      trial.preflight(api_max,main_secret)
+                      print("MAX trial readiness: primary_verified; no subscription changes")
+                      if action=="preflight":
+                          raise SystemExit(0)
                   except trial.TrialError as error:
-                      raise SystemExit("Detach failed: "+str(error)) from None
-                  print("Primary verified; test subscription absent")
-                  raise SystemExit(0)
-              try:
-                  trial.preflight(api_max,main_secret)
-              except trial.TrialError as error:
-                  raise SystemExit("Primary preflight failed: "+str(error)) from None
-              print("Primary webhook preflight passed; no subscription changes")
-              if action=="preflight":
-                  raise SystemExit(0)
+                      if action!="deploy":
+                          raise SystemExit("MAX preflight or detach failed: "+str(error)) from None
+                      print("MAX trial readiness: "+str(error)+"; no subscription changes")
           private()
           result=yc("/functions?"+urllib.parse.urlencode({"folderId":folder,"pageSize":"100"}))
           if result.get("nextPageToken") or not isinstance(result.get("functions",[]),list):
