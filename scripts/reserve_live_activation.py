@@ -5,13 +5,14 @@ import base64
 import copy
 import datetime as dt
 import json
+import math
 import re
 import time
 from urllib.parse import urlencode,quote
 
 from reserve_rollout_preflight import (FOLDER,FUNCTIONS,GATEWAYS,BUCKET,META,OBJECT,PAY_HOST,ROUTES,ROLLBACK,
     cloud_list,by_name,private_access,spec,version,object_list,checkout_gateway,domains,route_info,creds,signing,origin_ok,
-    rollback_state,provider_pending,catalog_state,public_state,valid_id)
+    rollback_state,provider_pending,catalog_state,public_state,valid_id,RM,ORG,access_rows)
 from reserve_integrated_deploy import environment,wait,max_environment,RUNTIME
 
 TRIGGERS="https://serverless-triggers.api.cloud.yandex.net/triggers/v1/triggers"
@@ -215,6 +216,101 @@ def ensure_timer(request,get,rows,fid,tag,caller):
         time.sleep(5)
 
 
+MONITORING="https://monitoring.api.cloud.yandex.net/monitoring/v2/data/read"
+IAM_ACCOUNTS="https://iam.api.cloud.yandex.net/iam/v1/serviceAccounts/"
+METRICS={
+    "readEvents":("serverless.triggers.read_events_per_second","trigger","incoming"),
+    "accessErrors":("serverless.triggers.access_error_per_second","trigger","request"),
+    "callErrors":("serverless.triggers.error_per_second","trigger","request"),
+    "functionFinished":("serverless.functions.finished_per_second","version",None),
+    "functionErrors":("serverless.functions.errors_per_second","version",None),
+}
+
+
+def safe_failure(error):
+    # Only emit fixed status categories, never API bodies or credentials.
+    m=re.search(r"HTTP (401|403|404|429|5[0-9]{2})$",str(error))
+    return "http_"+m.group(1) if m else "unavailable_or_invalid"
+
+
+def metric_state(response):
+    rows=response.get("metrics",[])
+    need(isinstance(rows,list) and len(rows)<=20,"Unexpected monitoring response")
+    points=[]
+    for row in rows:
+        series=row.get("timeseries")
+        need(isinstance(series,dict),"Unexpected metric series")
+        values=series.get("doubleValues",series.get("int64Values",[]))
+        need(isinstance(values,list) and len(values)<=200,"Unexpected metric values")
+        for value in values:
+            if value is None or value in ("NaN","Infinity","-Infinity"):
+                continue
+            need(type(value) in (str,int,float),"Unexpected metric value")
+            number=float(value)
+            if math.isfinite(number):
+                points.append(number)
+    return {"series":len(rows),"samples":len(points),"positive":any(x>0 for x in points)}
+
+
+def timer_delivery_report(request,get,t,fid,caller,vid,now):
+    need(all(valid_id(x) for x in (t.get("id"),fid,caller,vid)),"Unexpected diagnostic resource identity")
+    report={"triggerId":t["id"],"invokerId":caller,"versionId":vid,"scopeRoles":{},"metrics":{}}
+    try:
+        account=get(IAM_ACCOUNTS+caller)
+        if account.get("id")==caller and re.fullmatch(r"[a-z][a-z0-9-]{0,62}",account.get("name","")):
+            report["invokerName"]=account["name"]
+    except (Exception,SystemExit) as e:
+        report["invokerLookup"]=safe_failure(e)
+    scopes={"function":FUNCTIONS+"/functions/"+fid,"folder":RM+"/folders/"+FOLDER}
+    try:
+        folder=get(scopes["folder"])
+        need(folder.get("id")==FOLDER and valid_id(folder.get("cloudId")),"Unexpected folder identity")
+        cloud=get(RM+"/clouds/"+folder["cloudId"])
+        need(cloud.get("id")==folder["cloudId"] and valid_id(cloud.get("organizationId")),"Unexpected cloud identity")
+        scopes.update({"cloud":RM+"/clouds/"+cloud["id"],"organization":ORG+cloud["organizationId"]})
+    except (Exception,SystemExit) as e:
+        report["parentLookup"]=safe_failure(e)
+    for scope,url in scopes.items():
+        try:
+            rows=access_rows(get(url+":listAccessBindings?pageSize=100"))
+            roles=sorted({b["roleId"] for b in rows if b["subject"]["id"]==caller})
+            need(all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}",role) for role in roles),"Unexpected role identifier")
+            report["scopeRoles"][scope]=roles
+        except (Exception,SystemExit) as e:
+            report["scopeRoles"][scope]=safe_failure(e)
+    for key,(metric,label,kind) in METRICS.items():
+        ident=t["id"] if label=="trigger" else vid
+        selector='{service="serverless-functions",name="'+metric+'",'+label+'="'+ident+'"'
+        if kind:
+            selector+=',type="'+kind+'"'
+        selector+='}'
+        try:
+            response=request(MONITORING+"?"+urlencode({"folderId":FOLDER}),{
+                "query":selector,"fromTime":(now-dt.timedelta(minutes=60)).isoformat(),
+                "toTime":now.isoformat(),
+                "downsampling":{"gridAggregation":"MAX","gapFilling":"NONE","maxPoints":"120"}},
+                label="Read-only reserve timer metrics")
+            report["metrics"][key]=metric_state(response)
+        except (Exception,SystemExit) as e:
+            report["metrics"][key]=safe_failure(e)
+    print("Timer delivery diagnostics: "+json.dumps(report,sort_keys=True),flush=True)
+    return report
+
+
+def diagnose_delivery(report):
+    """Distinguish observed errors from absent/unreadable data."""
+    metrics=report["metrics"]
+    def positive(k):
+        return isinstance(metrics.get(k),dict) and metrics[k].get("positive") is True
+    if positive("accessErrors"):
+        return "trigger_access_errors"
+    if positive("callErrors"):
+        return "trigger_call_errors"
+    if positive("readEvents"):
+        return "events_observed_heartbeat_missing"
+    return "delivery_unconfirmed"
+
+
 def smoke(public,storage):
     report=public_state(public)
     need(report.get("formAvailable") and all(report.get("qrRedirects",{}).values()),"Public reserve form or QR smoke failed")
@@ -295,7 +391,17 @@ def activate(request,provider,public,storage,bundle,settings):
     need(all(ready.get(k) is True for k in ("catalog","ydb","maxIdentity","providerRead")),"Integrated live readiness failed")
     print("New exact version: real catalog, YDB, MAX identity and YooKassa GET verified",flush=True)
     t=ensure_timer(request,get,timers(get),fid,tag,caller)
-    deadline=time.monotonic()+660
+    # A previous run spent eleven minutes without receiving any heartbeat.
+    # Inspect the existing timer rather than blindly repeating the same wait.
+    h=invoke("reserve-maintenance-status").get("heartbeat")
+    recent=isinstance(h,dict) and h.get("triggerId")==t["id"] and type(h.get("at")) is int and -60000<=time.time()*1000-h["at"]<=420000
+    if not (recent and h.get("ok") is True and h.get("complete") is True):
+        diagnostic=timer_delivery_report(request,get,t,fid,caller,live["id"],dt.datetime.now(dt.timezone.utc))
+        reason=diagnose_delivery(diagnostic)
+        print("Timer delivery classification: "+reason,flush=True)
+        if reason in ("trigger_access_errors","trigger_call_errors"):
+            raise SystemExit("Observed timer delivery errors; old checkout remains pinned")
+    deadline=time.monotonic()+360
     while True:
         h=invoke("reserve-maintenance-status").get("heartbeat")
         observed=isinstance(h,dict) and h.get("triggerId")==t["id"]
@@ -304,6 +410,7 @@ def activate(request,provider,public,storage,bundle,settings):
             break
         if time.monotonic()>=deadline:
             print("Timer heartbeat readback: "+json.dumps({"expectedTrigger":bool(observed),"recent":bool(recent),"ok":bool(observed and h.get("ok") is True),"complete":bool(observed and h.get("complete") is True)},sort_keys=True),flush=True)
+            timer_delivery_report(request,get,t,fid,caller,live["id"],dt.datetime.now(dt.timezone.utc))
             raise SystemExit("No successful actual timer invocation; old checkout remains pinned")
         time.sleep(20)
     need(timer_matches(get(TRIGGERS+"/"+t["id"]),timer_rule(fid,tag,caller)),"Maintenance timer changed before activation")
