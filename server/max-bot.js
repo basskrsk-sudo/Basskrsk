@@ -482,6 +482,8 @@ async function processUpdate(update) {
     const chatId = update.chat_id || callback.chat_id || (message.recipient && message.recipient.chat_id);
 
     const callbackId = callback.callback_id || update.callback_id;
+    // Reserve moderation is handled only by its isolated cloud receiver.
+    if(typeof payload==='string'&&payload.startsWith('rclub:'))return;
     if(/^club:(?:send|edit|reject|reroll):\d+:[a-f0-9]{16}$/.test(String(payload||''))){
       const club=require('./routes-partner-club');
       const recipient=message.recipient;
@@ -578,6 +580,8 @@ async function processUpdate(update) {
   const text = update.message.body && update.message.body.text;
   const chatId = update.message.recipient && update.message.recipient.chat_id;
   const cleaned = String(text || '').trim();
+  // Never consume reserve review commands as a support or task response.
+  if(/^\/rclub(?:text)?(?:\s|$)/i.test(cleaned))return;
   const senderId=update.message.sender && update.message.sender.user_id;
   // MAX webhook is already authenticated. Reject groups and notifications
   // without an actual sender (never treat a chat identifier as sender proof).

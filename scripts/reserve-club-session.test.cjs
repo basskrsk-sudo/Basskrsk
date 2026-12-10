@@ -63,7 +63,7 @@ test('ambiguous preview delivery does not cause a second send',async()=>{
 test('only the configured session order is actionable; authenticated callback persists decision',async()=>{
  const f=fixture();await f.raw('seed');const draft=await f.moderation.get(order);
  const unknown=await f.handle(f.callback('approve',draft.revision,'EM-'+'c'.repeat(32)));
- assert.equal(body(unknown).replied,true);assert.equal((await f.moderation.get(order)).state,'pending');
+ assert.equal(body(unknown).ignored,true);assert.equal((await f.moderation.get(order)).state,'pending');
  const valid=await f.handle(f.callback('approve',draft.revision));
  assert.equal(body(valid).replied,true);assert.equal(body(await f.raw('status')).state,'approved');
  assert.equal((await f.moderation.get(order)).version,1);
@@ -79,7 +79,10 @@ test('revoked dialog identity blocks all callback state changes',async()=>{
 test('expired session rejects all except explicit cleanup after a grace period',async()=>{
  const f=fixture();await f.raw('seed');
  assert.equal((await f.raw('cleanup')).statusCode,409);
+ const draft=await f.moderation.get(order);
  f.advance(3600000);
+ assert.equal(body(await f.handle(f.callback('approve',draft.revision))).ignored,true);
+ assert.equal((await f.moderation.get(order)).state,'pending');
  assert.equal(body(await f.raw('start')).stage,'expired');
  assert.equal((await f.raw('cleanup')).statusCode,409);
  f.advance(60000);

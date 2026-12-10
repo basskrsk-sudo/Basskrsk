@@ -138,3 +138,12 @@ test('unlinked user cannot receive working stock or task buttons',async()=>{
   assert.equal(calls[0].body.attachments[0].payload.buttons[1][0].type,'open_app');
   assert.match(calls[1].body.text,/доступен только сотрудникам/);
 });
+
+test('main MAX bot ignores reserve-only commands and callbacks without replying',async()=>{
+  const calls=await recordMax(async()=>{
+    await bot.processUpdate(updateMessage('88001','/rclub EM-'+'a'.repeat(32)));
+    await bot.processUpdate(updateMessage('88001','/rclubtext EM-'+'a'.repeat(32)+' '+'b'.repeat(64)+' Test'));
+    await bot.processUpdate(updateCallback('88001','rclub:approve:EM-'+'a'.repeat(32)+':'+'b'.repeat(64)));
+  });
+  assert.equal(calls.length,0);
+});

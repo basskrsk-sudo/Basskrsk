@@ -124,3 +124,26 @@ The generated gateway contract describes a single POST webhook path only.
 It is not installed. Ordinary bot commands remain on the existing Amvera
 subscription. No partner-group publication, IAM grants, DNS changes,
 new permanent scheduler or live orders are included.
+
+
+## Separate HTTPS ingress smoke (no MAX subscription change)
+
+The private session deploy now optionally provisions one purpose-labelled
+API Gateway with exactly POST /api/reserve-club/max-webhook. It derives
+the existing QR gateway's unique service-account identity, confirms its
+folder, and grants only functions.functionInvoker on the synthetic test
+function if necessary. Broad public access to the function, folder, cloud
+or organization remains forbidden. The existing QR gateway is read-only.
+No existing gateway specification is overwritten. No production payment
+credentials are copied, no DNS or MAX subscriptions are changed.
+
+The public endpoint requires the expiring session's webhook secret.
+Unrelated events, other orders and expired authenticated events are ignored
+before opening YDB. Raw operator commands remain IAM-private. The normal
+Amvera bot ignores reserve-only commands/callbacks. The smoke checks missing
+and wrong secrets, ignored events, operator and query injection, wrong
+method/path, and verifies that no test draft was created. Function and
+gateway logging is disabled. A successful smoke does not establish that
+MAX delivers updates simultaneously to two subscriptions. Before registering
+a subscription, separately confirm its compatibility, the current deployed
+Amvera version, cost limits and a rollback plan. No live sending is enabled.

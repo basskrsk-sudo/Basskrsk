@@ -90,7 +90,7 @@ async function resolve(action,moderation){
 // A receiver is constructed only for an explicitly enabled, private staging
 // instance. The caller supplies the YDB-backed moderation service and transport.
 // The API gateway must route only this exact path; no credentials in the body.
-function createWebhook({enabled=false,secret,reviewer,open,deliver,ack=async()=>{},now=Date.now}={}){
+function createWebhook({enabled=false,secret,reviewer,open,deliver,ack=async()=>{},now=Date.now,scopeOrder=null,expiresAt=null}={}){
  const bound=enabled?identity(reviewer):null;
  if(enabled&&(!validSecret(secret)||typeof open!=='function'||typeof deliver!=='function'))throw Error('invalid_configuration');
  return async function handler(event){
@@ -102,7 +102,7 @@ function createWebhook({enabled=false,secret,reviewer,open,deliver,ack=async()=>
    let update;
    try{update=JSON.parse(event.body);}catch{return json(400,{ok:false});}
    const action=actionOf(update,bound,now());
-   if(!action)return json(200,{ok:true,ignored:true});
+   if(!action||(scopeOrder!==null&&action.order!==scopeOrder)||(expiresAt!==null&&now()>=expiresAt))return json(200,{ok:true,ignored:true});
    let resource;
    try{
      resource=await open();
