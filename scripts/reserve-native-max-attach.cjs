@@ -65,7 +65,7 @@ async function noOp(url,secret,primary,transport=fetch){
  }catch{return false;}
 }
 const stages=new Set(['preflight','identity','primary_guard','reserve_guard','inventory_changed','attach','parallel_not_verified','rollback','done']);
-async function attach({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecret,reserveSecret,clock=Date.now,deadline=clock()+65000}){
+async function attach({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecret,reserveSecret,clock=Date.now,deadline=clock()+110000}){
  const report={ok:false,primaryPreserved:false,manualRegistered:false,alreadyAttached:false,attempted:false,rolledBack:false,rollbackRequired:false,modeChanged:false,realPayments:0,realMessages:0,stage:'preflight'};
  let primary,types,before;
  const checkTime=()=>requireOk(clock()<deadline,'deadline');
@@ -105,15 +105,15 @@ async function attach({api,verifyIdentity,verifyPrimary,verifyReserve,primarySec
    report.stage='primary_guard';requireOk(await verifyPrimary(primary,primarySecret),'primary_guard_failed');
    report.primaryPreserved=true;
    report.stage='reserve_guard';requireOk(await verifyReserve(reserveSecret),'reserve_guard_failed');
-   report.stage='inventory_changed';
-   requireOk(exact(await list(),primary,types,existing),'inventory_changed');
+   report.stage='inventory_changed';report.primaryPreserved=false;
+   requireOk(exact(await list(),primary,types,existing),'inventory_changed');report.primaryPreserved=true;
    if(existing){
      report.manualRegistered=true;report.alreadyAttached=true;report.ok=true;report.stage='done';return report;
    }
    report.stage='attach';
    // Only one initial POST. Regardless of its result, read back actual state.
    // Keep enough time for a bounded recovery sequence inside the same call.
-   requireOk(deadline-clock()>=30000,'insufficient_rollback_time');
+   requireOk(deadline-clock()>=60000,'insufficient_rollback_time');
    report.attempted=true;report.primaryPreserved=false;
    try{await api('POST',{url:HOOK,update_types:TYPES,secret:reserveSecret});}catch{}
    report.stage='parallel_not_verified';
