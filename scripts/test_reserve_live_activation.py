@@ -70,6 +70,39 @@ class Tests(unittest.TestCase):
         bad["rule"]["timer"]["invokeFunction"]=x
         self.assertFalse(timer_matches(bad,wanted))
 
+    def test_monitoring_reports_only_counts_and_observed_positive_values(self):
+        self.assertEqual(metric_state({"metrics":[{"timeseries":{"doubleValues":[0,None,"NaN",0.1]}}]}),{"series":1,"samples":2,"positive":True})
+        self.assertFalse(metric_state({"metrics":[]})["positive"])
+        with self.assertRaises(SystemExit):
+            metric_state({"metrics":[{"timeseries":{"doubleValues":[{}]}}]})
+        for metrics,reason in (
+            ({"accessErrors":{"positive":True}},"trigger_access_errors"),
+            ({"callErrors":{"positive":True}},"trigger_call_errors"),
+            ({"readEvents":{"positive":True}},"events_observed_heartbeat_missing"),
+            ({"accessErrors":"http_403","readEvents":{"positive":False}},"delivery_unconfirmed")):
+            self.assertEqual(diagnose_delivery({"metrics":metrics}),reason)
+
+    def test_timer_diagnostics_queries_only_exact_trigger_version_and_role_subject(self):
+        t={"id":"e"*20}
+        scope_rows={"accessBindings":[{"roleId":"functions.functionInvoker","subject":{"id":CALLER,"type":"serviceAccount"}},{"roleId":"editor","subject":{"id":"z"*20,"type":"serviceAccount"}}]}
+        def get(url):
+            if url==IAM_ACCOUNTS+CALLER:return {"id":CALLER,"name":"reserve-invoker"}
+            if url==RM+"/folders/"+FOLDER:return {"id":FOLDER,"cloudId":"f"*20}
+            if url==RM+"/clouds/"+"f"*20:return {"id":"f"*20,"organizationId":"g"*20}
+            if url.endswith(":listAccessBindings?pageSize=100"):return scope_rows
+            raise AssertionError(url)
+        calls=[]
+        def request(url,body,label):
+            self.assertEqual(url,MONITORING+"?"+urlencode({"folderId":FOLDER}))
+            calls.append(body["query"])
+            return {"metrics":[{"timeseries":{"doubleValues":[0,1]}}]}
+        d=timer_delivery_report(request,get,t,FID,CALLER,OLD,dt.datetime.now(dt.timezone.utc))
+        self.assertEqual(len(calls),5)
+        self.assertTrue(all(('trigger="'+t["id"]+'"') in q or ('version="'+OLD+'"') in q for q in calls))
+        self.assertEqual(d["scopeRoles"]["function"],["functions.functionInvoker"])
+        self.assertEqual(d["invokerName"],"reserve-invoker")
+        self.assertEqual(diagnose_delivery(d),"trigger_access_errors")
+
     def test_gateway_update_uses_only_spec_and_rejects_concurrent_changes(self):
         g={"id":"e"*20}
         s=sample();after=tagged(s,"live-before-"+OLD)
