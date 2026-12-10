@@ -8,25 +8,63 @@ const {lookupJournalPresence}=require('./reserve-ydb-store.cjs');
 const {createNotificationRepository}=require('./reserve-notification-outbox.cjs');
 const {createWorker}=require('./reserve-notice-worker.cjs');
 const SHOP='1409606',FOLDER='b1ga2ubagm7oghmjb5i1',SOURCE='hvostmarket_emergency_v2';
-const CURSOR='maintenance:reserve:captured-through:v1',HEARTBEAT='maintenance:reserve:timer:v1';
+const CURSOR='maintenance:reserve:captured-through:v1',HEARTBEAT='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
+const TRIGGER_ID='a1siua5oijdgjfj32gga',RELEASE='live-integrated-timer-r2';
+const TIMER_TYPE='yandex.cloud.events.serverless.triggers.TimerMessage',TIMER_PAYLOAD='reserve-payment-maintenance-v1';
+const STAGES=new Set(['invalid_event','received','heartbeat_failed','poll_failed','outbox_failed','incomplete','done']);
 const WINDOW=30*60000,OVERLAP=10*60000,MAX_MISSING=3;
 const KEY=/^[A-Za-z0-9-]{10,100}$/;
 const json=(statusCode,body)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(body)});
 function need(ok){if(!ok)throw Error('reserve maintenance guard');}
-function configuration(env){
+function configuration(env,now=Date.now()){
  const c=paymentCredentials(env),since=Number(env.RESERVE_MAINTENANCE_SINCE);
  need(env.RESERVE_LIVE_MAINTENANCE==='1'&&env.EMERGENCY_ENABLED==='1'&&env.EMERGENCY_EXPECT_TEST==='0'&&c.shop===SHOP&&/^live_[A-Za-z0-9_-]+$/.test(c.secret)&&
    env.RESERVE_NOTIFICATION_OUTBOX==='1'&&env.RESERVE_CATALOG_BUCKET===CATALOG_BUCKET&&env.RESERVE_YDB_ENDPOINT==='grpcs://ydb.serverless.yandexcloud.net:2135'&&
    /^\/ru-central1\/[a-z0-9]{20}\/etn61avdo771bma82st2$/.test(env.RESERVE_YDB_DATABASE||'')&&
-   Number.isSafeInteger(since)&&since>0&&since<=Date.now()+60000&&!!maxNotificationConfig(env)?.privateIdentity);
- return {...c,test:false,since};
+   Number.isSafeInteger(since)&&since>0&&since<=now+60000&&!!maxNotificationConfig(env)?.privateIdentity&&
+   env.RESERVE_MAINTENANCE_TRIGGER===TRIGGER_ID&&env.RESERVE_MAINTENANCE_RELEASE===RELEASE&&/^[a-f0-9]{64}$/.test(env.RESERVE_RUNTIME_DIGEST||''));
+ return {...c,test:false,since,release:RELEASE};
+}
+function isHttp(event){
+ return !!(event&&typeof event==='object'&&('httpMethod' in event||'requestContext' in event||'rawPath' in event||'headers' in event||'body' in event));
+}
+function normalizeRaw(event){
+ if(Buffer.isBuffer(event)){
+   if(event.length>32768)return null;
+   event=event.toString('utf8');
+ }
+ if(typeof event==='string'){
+   if(Buffer.byteLength(event)>32768)return null;
+   try{return JSON.parse(event);}catch{return null;}
+ }
+ return event;
+}
+function timerShape(event,now){
+ const object=!!event&&typeof event==='object'&&!Array.isArray(event)&&!isHttp(event);
+ const messages=object&&Array.isArray(event.messages)?event.messages:null;
+ const bounded=!!messages&&messages.length>=1&&messages.length<=16;
+ const rows=bounded?messages:[];
+ const every=fn=>bounded&&rows.every(fn);
+ return {
+   object,hasMessages:!!messages,bounded,
+   type:every(row=>row?.event_metadata?.event_type===TIMER_TYPE),
+   folder:every(row=>row?.event_metadata?.folder_id===FOLDER),
+   trigger:every(row=>row?.details?.trigger_id===TRIGGER_ID),
+   payload:every(row=>row?.details?.payload===TIMER_PAYLOAD),
+   fresh:every(row=>{
+     const at=typeof row?.event_metadata?.created_at==='string'?Date.parse(row.event_metadata.created_at):NaN;
+     return Number.isFinite(at)&&at<=now+60000&&at>=now-15*60000;
+   }),
+   noOperatorAction:object&&!Object.hasOwn(event,'action')
+ };
 }
 function timerMessage(event,now){
- if(!event||typeof event!=='object'||Array.isArray(event)||Object.keys(event).join(',')!=='messages'||!Array.isArray(event.messages)||event.messages.length!==1)return null;
- const {event_metadata:m,details:d}=event.messages[0]||{};
- const at=Date.parse(m?.created_at);
- return m?.event_type==='yandex.cloud.events.serverless.triggers.TimerMessage'&&m.folder_id===FOLDER&&
-   /^[a-z0-9]{20}$/.test(d?.trigger_id||'')&&d.payload==='reserve-payment-maintenance-v1'&&Number.isFinite(at)&&at<=now+60000&&at>=now-15*60000?d.trigger_id:null;
+ return Object.values(timerShape(event,now)).every(Boolean)?TRIGGER_ID:null;
+}
+function safeTrace(t){
+ if(t?.v!==2||t.release!==RELEASE||!STAGES.has(t.stage)||!Number.isSafeInteger(t.at))return null;
+ const fields=['object','hasMessages','bounded','type','folder','trigger','payload','fresh','noOperatorAction'];
+ return {at:t.at,release:t.release,stage:t.stage,shape:Object.fromEntries(fields.map(k=>[k,t.shape?.[k]===true]))};
 }
 async function captured(get,from,to){
  const q=new URLSearchParams({'captured_at.gte':new Date(from).toISOString(),'captured_at.lt':new Date(to).toISOString(),status:'succeeded',limit:'100'});
@@ -79,7 +117,7 @@ async function open(){
  const driver=await checkout.getDriver(),{TypedValues:typed,TypedData}=require('ydb-sdk'),pool=driver.tableClient,decode=set=>TypedData.createNativeObjects(set);
  const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
  async function read(key){
-   need(key===CURSOR||key===HEARTBEAT);
+   need([CURSOR,HEARTBEAT,TRACE].includes(key));
    const r=await query('DECLARE $key AS Utf8; SELECT payload AS v FROM reserve_events WHERE event_key=$key;',{'$key':key});
    const set=r?.resultSets?.[0];need(Array.isArray(set?.rows)&&set.rows.length<=1&&!set.truncated);
    if(!set.rows.length)return null;
@@ -87,7 +125,7 @@ async function open(){
    return JSON.parse(rows[0].v);
  }
  async function write(key,value){
-   need(key===CURSOR||key===HEARTBEAT);
+   need([CURSOR,HEARTBEAT,TRACE].includes(key));
    await query('DECLARE $key AS Utf8; DECLARE $value AS Utf8; UPSERT INTO reserve_events (event_key,payload) VALUES ($key,$value);',{'$key':key,'$value':JSON.stringify(value)});
  }
  return {pool,typed,decode,read,write,known:keys=>lookupJournalPresence(pool,typed,keys),
@@ -95,23 +133,32 @@ async function open(){
 }
 function createHandler({env=process.env,clock=Date.now,loadCatalog=resolveCatalog,openResource=open,call=provider,verifyMax=verifyPrivateMaxIdentity,serve=checkout.handler,notify=(kind,order)=>sendReserveNotification(kind,order,env)}={}){
  return async function handler(event,context){
-   // Normal API Gateway events cannot enter the raw operator/timer branches.
-   if(event?.httpMethod||event?.requestContext||event?.rawPath||event?.headers||event?.body!==undefined)return serve(event,context);
-   if(typeof event==='string'){try{event=JSON.parse(event);}catch{return json(400,{ok:false});}}
-   let c;try{c=configuration(env);}catch{return json(503,{ok:false,stage:'configuration'});}
+   // Never interpret an API Gateway body as a privileged timer event.
+   if(isHttp(event))return serve(event,context);
+   event=normalizeRaw(event);
+   if(isHttp(event))return serve(event,context);
    const rawAction=event&&typeof event==='object'&&!Array.isArray(event)&&Object.keys(event).join(',')==='action'?event.action:null;
-   const trigger=timerMessage(event,clock());
-   if(!trigger&&!['reserve-live-readiness','reserve-maintenance-status'].includes(rawAction))return json(400,{ok:false,stage:'request'});
+   const operator=['reserve-live-readiness','reserve-maintenance-status'].includes(rawAction);
+   if(!operator&&event&&typeof event==='object'&&Object.hasOwn(event,'action'))return json(400,{ok:false,stage:'request'});
+   let c;
+   try{c=configuration(env,clock());}
+   catch{if(operator)return json(503,{ok:false,stage:'configuration'});throw Error('reserve_timer_configuration');}
+   const shape=timerShape(event,clock()),trigger=Object.values(shape).every(Boolean)?TRIGGER_ID:null;
    const get=path=>{
      // All calls use the fixed authenticated provider and GET only.
      need(path.startsWith('/payments?')||/^\/payments\/[A-Za-z0-9-]{10,100}$/.test(path));
      return call(c,path);
    };
    let resource;
-   try{resource=await openResource();}catch{return json(503,{ok:false,stage:'ydb'});}
+   try{resource=await openResource();}
+   catch{if(operator)return json(503,{ok:false,stage:'ydb'});throw Error('reserve_timer_ydb');}
    if(rawAction==='reserve-maintenance-status'){
-     try{const h=await resource.read(HEARTBEAT);return json(200,{ok:true,heartbeat:h&&h.v===1?{at:h.at,triggerId:h.triggerId,ok:h.ok,complete:h.complete}:null});}
-     catch{return json(503,{ok:false,stage:'heartbeat'});}
+     try{
+       const h=await resource.read(HEARTBEAT),trace=safeTrace(await resource.read(TRACE));
+       const heartbeat=h?.v===2&&h.release===RELEASE&&h.triggerId===TRIGGER_ID&&Number.isSafeInteger(h.at)&&STAGES.has(h.stage)?
+         {at:h.at,triggerId:TRIGGER_ID,release:RELEASE,stage:h.stage,ok:h.ok===true,complete:h.complete===true}:null;
+       return json(200,{ok:true,release:RELEASE,heartbeat,trace});
+     }catch{return json(503,{ok:false,stage:'heartbeat'});}
    }
    if(rawAction==='reserve-live-readiness'){
      let stage='catalog';
@@ -120,9 +167,18 @@ function createHandler({env=process.env,clock=Date.now,loadCatalog=resolveCatalo
        stage='max';need(await verifyMax(maxNotificationConfig(env))===true);
        stage='provider';const now=clock();await captured(get,now-60000,now);
        stage='journal';await resource.read(CURSOR);
-       return json(200,{ok:true,catalog:true,ydb:true,maxIdentity:true,providerRead:true,points:cat.points.length,variants:cat.variants.length});
+       return json(200,{ok:true,release:RELEASE,catalog:true,ydb:true,maxIdentity:true,providerRead:true,points:cat.points.length,variants:cat.variants.length});
      }catch{return json(503,{ok:false,stage});}
    }
+   // Raw invocation HTTP status is always 200 for a returned value. Persist
+   // only bounded booleans and fixed stage labels; throw sanitized errors on
+   // actual failures so Cloud Functions does not count them as success.
+   async function trace(stage,at=clock()){
+     try{await resource.write(TRACE,{v:2,release:RELEASE,at,stage,shape});}
+     catch{throw Error('reserve_timer_trace_write');}
+   }
+   if(!trigger){await trace('invalid_event');throw Error('reserve_timer_invalid_event');}
+   await trace('received');
    let poll=null,drain=null;
    try{
      const flow=checkout.createCheckoutFlow({...resource,c,outboxEnabled:true,notify,now:clock,
@@ -133,9 +189,13 @@ function createHandler({env=process.env,clock=Date.now,loadCatalog=resolveCatalo
    }catch{/* No watermark advance on failed checks. */}
    try{drain=await createWorker({repository:resource.repository,notify,now:clock,reportError:()=>{}}).drain();}catch{}
    const ok=!!poll&&!!drain&&!drain.partial;
-   const heartbeat={v:1,at:clock(),triggerId:trigger,ok,complete:!!poll?.complete};
-   try{await resource.write(HEARTBEAT,heartbeat);}catch{return json(503,{ok:false,stage:'heartbeat'});}
-   return json(ok?200:503,{ok,complete:heartbeat.complete,checked:poll?.checked??0,recorded:poll?.recorded??0,refunded:poll?.refunded??0,retries:drain?.retries??0});
+   const stage=!poll?'poll_failed':!drain||drain.partial?'outbox_failed':!poll.complete?'incomplete':'done';
+   const heartbeat={v:2,at:clock(),triggerId:trigger,release:RELEASE,stage,ok,complete:!!poll?.complete};
+   await trace(stage,heartbeat.at);
+   try{await resource.write(HEARTBEAT,heartbeat);}
+   catch{await trace('heartbeat_failed');throw Error('reserve_timer_heartbeat_write');}
+   if(!ok)throw Error('reserve_timer_'+stage);
+   return json(200,{ok,complete:heartbeat.complete,checked:poll?.checked??0,recorded:poll?.recorded??0,refunded:poll?.refunded??0,retries:drain?.retries??0});
  };
 }
-module.exports={handler:createHandler(),createHandler,configuration,timerMessage,captured,reconcileWindow};
+module.exports={handler:createHandler(),createHandler,configuration,timerMessage,timerShape,captured,reconcileWindow,TRIGGER_ID,RELEASE};

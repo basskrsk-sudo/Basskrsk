@@ -4,10 +4,12 @@ Never change DNS, primary payment webhooks, IAM, or create a payment.
 import base64
 import copy
 import datetime as dt
+import hashlib
 import json
 import math
 import re
 import time
+import zipfile
 from urllib.parse import urlencode,quote
 
 from reserve_rollout_preflight import (FOLDER,FUNCTIONS,GATEWAYS,BUCKET,META,OBJECT,PAY_HOST,ROUTES,ROLLBACK,
@@ -23,9 +25,15 @@ PAYLOAD="reserve-payment-maintenance-v1"
 CORE=set(ROUTES)-{"/payment-notify"}
 EXT="x-yc-apigateway-integration"
 MAX_SIZE=3500000
-# PR 449 already created and checked this exact live runtime. A deployment
-# control-plane repair must resume that release, not create another version.
+# Keep the already inspected runtime immutable and repair only the exact
+# timer target. A stable repair tag makes retries idempotent.
 RESUME_RELEASE_SHA="380c5eccf71470e378ef201be5cc048894da95b3"
+OLD_RELEASE_TAG="live-integrated-"+RESUME_RELEASE_SHA[:12]
+OLD_RELEASE_ID="d4ekjs08n3rlooaqhsgm"
+REPAIR_TAG="live-integrated-timer-r2"
+TRIGGER_ID="a1siua5oijdgjfj32gga"
+CALLER_ID="ajeh5i64u0hipgqsrcrp"
+REPAIR_DESCRIPTION="Integrated live reserve "+REPAIR_TAG
 
 
 def need(ok,message):
@@ -36,7 +44,7 @@ def need(ok,message):
 def release_tag(settings):
     sha=settings.get("GITHUB_SHA","")
     need(re.fullmatch(r"[a-f0-9]{40}",sha),"Unexpected deployment commit")
-    return "live-integrated-"+RESUME_RELEASE_SHA[:12]
+    return REPAIR_TAG
 
 
 def operations(s,fid,expected_paths):
@@ -216,6 +224,75 @@ def ensure_timer(request,get,rows,fid,tag,caller):
         time.sleep(5)
 
 
+def bundle_digest(bundle):
+    need(bundle.is_file() and 0<bundle.stat().st_size<=MAX_SIZE,"Live bundle missing or oversized")
+    expected={"index.js","build-emergency-payment.cjs","reserve-cloud-entry.cjs","reserve-flow.cjs","reserve-event-journal.cjs","reserve-ydb-store.cjs","reserve-notification-outbox.cjs","reserve-notice-worker.cjs","package.json","package-lock.json"}
+    digest=hashlib.sha256()
+    with zipfile.ZipFile(bundle) as archive:
+        names=archive.namelist()
+        need(set(names)==expected and len(names)==len(expected),"Unexpected repair bundle contents")
+        for name in sorted(names):
+            info=archive.getinfo(name)
+            need(0<info.file_size<=2000000,"Unexpected repair bundle member size")
+            raw=archive.read(name)
+            digest.update(name.encode()+b"\0"+str(len(raw)).encode()+b"\0"+raw)
+    return digest.hexdigest()
+
+
+def exact_timer(get,rows,fid,caller,tag):
+    need(caller==CALLER_ID,"Unexpected timer invoker")
+    matches=[row for row in rows if row.get("name")==TIMER]
+    need(len(matches)==1 and matches[0].get("id")==TRIGGER_ID,"Expected exact existing timer")
+    t=get(TRIGGERS+"/"+TRIGGER_ID)
+    need(t.get("id")==TRIGGER_ID and (timer_matches(t,timer_rule(fid,OLD_RELEASE_TAG,caller)) or timer_matches(t,timer_rule(fid,tag,caller))),"Existing timer target or configuration differs")
+    return t
+
+
+def retarget_timer(request,get,t,fid,tag,caller):
+    path=TRIGGERS+"/"+TRIGGER_ID
+    need(t.get("id")==TRIGGER_ID and caller==CALLER_ID,"Unexpected timer target")
+    wanted=timer_rule(fid,tag,caller)
+    current=get(path)
+    if timer_matches(current,wanted):
+        print("Existing timer already targets the exact repair version",flush=True)
+        return current
+    need(current==t and timer_matches(t,timer_rule(fid,OLD_RELEASE_TAG,caller)),"Timer changed before repair")
+    rule=copy.deepcopy(t["rule"])
+    timer=rule["timer"]
+    action="invokeFunction" if "invokeFunction" in timer else "invokeFunctionWithRetry"
+    timer[action]["functionTag"]=tag
+    # Change only the already verified timer rule, preserving schedule,
+    # payload, caller, retry settings and all other resource properties.
+    wait(get,request(path,{"updateMask":"rule","rule":rule},label="Retarget exact existing reserve timer",method="PATCH"))
+    deadline=time.monotonic()+120
+    while True:
+        t=get(path)
+        checks=timer_diagnostics(t,wanted)
+        if t.get("id")==TRIGGER_ID and all(checks.values()):
+            print("Existing timer retargeted to exact repair version",flush=True)
+            return t
+        need(t.get("id")==TRIGGER_ID and t.get("status")!="PAUSED" and all(v for k,v in checks.items() if k!="active") and time.monotonic()<deadline,"Retargeted timer configuration not confirmed")
+        time.sleep(5)
+
+
+def timer_result(status,tag,now):
+    h=status.get("heartbeat")
+    trace=status.get("trace")
+    recent=isinstance(h,dict) and h.get("release")==tag and h.get("triggerId")==TRIGGER_ID and type(h.get("at")) is int and -60000<=now-h["at"]<=420000
+    done=isinstance(trace,dict) and trace.get("release")==tag and trace.get("stage")=="done" and recent and trace.get("at")==h["at"] and isinstance(trace.get("shape"),dict) and set(trace["shape"])=={"object","hasMessages","bounded","type","folder","trigger","payload","fresh","noOperatorAction"} and all(v is True for v in trace["shape"].values())
+    return bool(recent and done and h.get("stage")=="done" and h.get("ok") is True and h.get("complete") is True)
+
+
+def trace_summary(status,tag,now):
+    t=status.get("trace")
+    if not isinstance(t,dict) or t.get("release")!=tag or type(t.get("at")) is not int or not -60000<=now-t["at"]<=900000:
+        return {"stage":"not_observed"}
+    stages={"invalid_event","received","heartbeat_failed","poll_failed","outbox_failed","incomplete","done"}
+    fields=("object","hasMessages","bounded","type","folder","trigger","payload","fresh","noOperatorAction")
+    shape=t.get("shape") if isinstance(t.get("shape"),dict) else {}
+    return {"stage":t.get("stage") if t.get("stage") in stages else "unknown","shape":{k:shape.get(k) is True for k in fields}}
+
+
 MONITORING="https://monitoring.api.cloud.yandex.net/monitoring/v2/data/read"
 IAM_ACCOUNTS="https://iam.api.cloud.yandex.net/iam/v1/serviceAccounts/"
 METRICS={
@@ -344,6 +421,9 @@ def activate(request,provider,public,storage,bundle,settings):
     current=spec(get,g)
     already=set(current["paths"])==set(ROUTES)
     serving,caller=operations(current,fid,set(ROUTES) if already else CORE)
+    need(caller==CALLER_ID,"Unexpected checkout invoker")
+    original=version(get,fid,OLD_RELEASE_TAG)
+    need(original.get("id")==OLD_RELEASE_ID and original.get("description")=="Integrated live reserve "+RESUME_RELEASE_SHA[:12] and original.get("serviceAccountId")==RUNTIME and original.get("runtime")=="nodejs22" and original.get("entrypoint")=="index.handler" and not original.get("secrets"),"Previously inspected runtime identity differs")
     if already:
         need(serving==tag,"Unexpected previously activated reserve release; no replacement")
         live=version(get,fid,tag)
@@ -357,9 +437,18 @@ def activate(request,provider,public,storage,bundle,settings):
     for t in rows:
         if t.get("name")!=TIMER:
             need(fid not in json.dumps(t.get("rule",{})),"Another trigger references live reserve function")
+    t=exact_timer(get,rows,fid,caller,tag)
     catalog=catalog_state(storage,dt.datetime.now(dt.timezone.utc))
     need(catalog.get("bucket")=="private" and catalog.get("object")=="fresh" and catalog.get("ageHours",999)<=12,"Fresh private catalog not confirmed")
-    need(bundle.is_file() and 0<bundle.stat().st_size<=MAX_SIZE,"Live bundle missing or oversized")
+    digest=bundle_digest(bundle)
+    try:
+        since=int(original["environment"].get("RESERVE_MAINTENANCE_SINCE","0"))
+    except (ValueError,TypeError):
+        raise SystemExit("Invalid existing release start") from None
+    need(0<since<=int(time.time()*1000)+60000,"Invalid existing release start")
+    old_env=live_env(original,settings,get,since)
+    need(original["environment"]==old_env,"Original approved runtime environment differs")
+    env={**old_env,"RESERVE_MAINTENANCE_TRIGGER":TRIGGER_ID,"RESERVE_MAINTENANCE_RELEASE":tag,"RESERVE_RUNTIME_DIGEST":digest}
     if not already:
         pending=provider_pending(provider,creds(before["environment"]))
         need(all(p["complete"] and p["reserveCount"]==0 for p in pending.values()),"Open reserve payments or incomplete provider list; no activation")
@@ -368,52 +457,43 @@ def activate(request,provider,public,storage,bundle,settings):
         need(current==pinned and version(get,fid,pin_tag)["id"]==before["id"],"Existing rollback pin mismatch")
         smoke(public,storage)
         print("Previous serving checkout pinned and public route verified before version creation",flush=True)
+        need(live_env(before,settings,get,since)==old_env,"Previous serving checkout is not compatible with approved runtime")
         existing=owner(versions(get,fid),tag)
-        need(existing is not None,"Previously verified release not found; no new version created")
-        live=version(get,fid,tag)
-        need(live["id"]==existing,"Exact existing release identity mismatch")
-        try:
-            since=int(live["environment"].get("RESERVE_MAINTENANCE_SINCE","0"))
-        except (ValueError,TypeError):
-            raise SystemExit("Invalid existing release start") from None
-        need(0<since<=int(time.time()*1000)+60000,"Invalid existing release start")
-        env=live_env(before,settings,get,since)
-        need(live.get("environment")==env and live.get("description")=="Integrated live reserve "+RESUME_RELEASE_SHA[:12],"Unexpected candidate environment or build")
-        print("Reusing previously verified exact live version; no duplicate version created",flush=True)
+        if existing:
+            live=version(get,fid,tag)
+            need(live["id"]==existing,"Exact repair version identity mismatch")
+        else:
+            need(spec(get,g)==pinned and timer_matches(get(TRIGGERS+"/"+TRIGGER_ID),timer_rule(fid,OLD_RELEASE_TAG,caller)),"Unexpected gateway or timer before repair publication")
+            v=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":REPAIR_DESCRIPTION,"resources":{"memory":"268435456"},"executionTimeout":"90s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[tag]},label="Create one exact timer repair version while old checkout stays pinned"))
+            live=version(get,fid,tag)
+            need(live["id"]==v.get("id"),"Exact repair version not confirmed")
         need(spec(get,g)==pinned,"Gateway no longer pinned")
-    else:
-        env=live["environment"]
-        need(live.get("description")=="Integrated live reserve "+RESUME_RELEASE_SHA[:12] and env.get("RESERVE_LIVE_MAINTENANCE")=="1" and all(env.get(k)==v for k,v in max_environment(settings).items()),"Activated configuration differs")
+    need(live.get("environment")==env and live.get("description")==REPAIR_DESCRIPTION,"Repair runtime configuration or source digest differs")
     need(live.get("runtime")=="nodejs22" and live.get("entrypoint")=="index.handler" and live.get("serviceAccountId")==RUNTIME and not live.get("secrets") and private_access(get,fid),"New live version not verified private")
     def invoke(action):
         return body(request("https://functions.yandexcloud.net/"+fid+"?"+urlencode({"tag":tag,"integration":"raw"}),{"action":action},label="Private reserve "+action),action)
     ready=invoke("reserve-live-readiness")
-    need(all(ready.get(k) is True for k in ("catalog","ydb","maxIdentity","providerRead")),"Integrated live readiness failed")
-    print("New exact version: real catalog, YDB, MAX identity and YooKassa GET verified",flush=True)
-    t=ensure_timer(request,get,timers(get),fid,tag,caller)
-    # A previous run spent eleven minutes without receiving any heartbeat.
-    # Inspect the existing timer rather than blindly repeating the same wait.
-    h=invoke("reserve-maintenance-status").get("heartbeat")
-    recent=isinstance(h,dict) and h.get("triggerId")==t["id"] and type(h.get("at")) is int and -60000<=time.time()*1000-h["at"]<=420000
-    if not (recent and h.get("ok") is True and h.get("complete") is True):
-        diagnostic=timer_delivery_report(request,get,t,fid,caller,live["id"],dt.datetime.now(dt.timezone.utc))
-        reason=diagnose_delivery(diagnostic)
-        print("Timer delivery classification: "+reason,flush=True)
-        if reason in ("trigger_access_errors","trigger_call_errors"):
-            raise SystemExit("Observed timer delivery errors; old checkout remains pinned")
-    deadline=time.monotonic()+360
+    need(ready.get("release")==tag and all(ready.get(k) is True for k in ("catalog","ydb","maxIdentity","providerRead")),"Integrated live readiness failed")
+    print("Repair version exact source, real catalog, YDB, MAX identity and YooKassa GET verified",flush=True)
+    t=retarget_timer(request,get,t,fid,tag,caller)
+    deadline=time.monotonic()+420
+    previous=None
     while True:
-        h=invoke("reserve-maintenance-status").get("heartbeat")
-        observed=isinstance(h,dict) and h.get("triggerId")==t["id"]
-        recent=observed and type(h.get("at")) is int and -60000<=time.time()*1000-h["at"]<=420000
-        if recent and h.get("ok") is True and h.get("complete") is True:
+        status=invoke("reserve-maintenance-status")
+        now=int(time.time()*1000)
+        need(status.get("release")==tag,"Unexpected maintenance status version")
+        if timer_result(status,tag,now):
             break
+        diagnostic=trace_summary(status,tag,now)
+        if diagnostic!=previous:
+            print("Actual timer runtime trace: "+json.dumps(diagnostic,sort_keys=True),flush=True)
+            previous=diagnostic
+        if diagnostic["stage"]=="invalid_event":
+            raise SystemExit("Actual timer event failed exact validation; old checkout remains pinned")
         if time.monotonic()>=deadline:
-            print("Timer heartbeat readback: "+json.dumps({"expectedTrigger":bool(observed),"recent":bool(recent),"ok":bool(observed and h.get("ok") is True),"complete":bool(observed and h.get("complete") is True)},sort_keys=True),flush=True)
-            timer_delivery_report(request,get,t,fid,caller,live["id"],dt.datetime.now(dt.timezone.utc))
             raise SystemExit("No successful actual timer invocation; old checkout remains pinned")
-        time.sleep(20)
-    need(timer_matches(get(TRIGGERS+"/"+t["id"]),timer_rule(fid,tag,caller)),"Maintenance timer changed before activation")
+        time.sleep(15)
+    need(timer_matches(get(TRIGGERS+"/"+TRIGGER_ID),timer_rule(fid,tag,caller)),"Maintenance timer changed before activation")
     print("Actual five-minute cloud timer invocation and durable heartbeat confirmed",flush=True)
     if not already:
         pending=provider_pending(provider,creds(before["environment"]))
