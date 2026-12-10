@@ -103,3 +103,54 @@ test('invalid settings and gateway raw-action injection fail closed',async()=>{
  assert.deepEqual(Object.keys(spec.paths),[ROUTE]);assert.deepEqual(Object.keys(spec.paths[ROUTE]),['post']);
  assert.throws(()=>gateway('bad','b'.repeat(20)));
 });
+
+test('subscription control only accepts pinned operations and verifies primary before any mutation',async()=>{
+ const {PRIMARY,RESERVE,CONTROL}=require('./reserve-club-session.cjs');
+ const calls=[],subscriptions=new Map([[PRIMARY,['message_callback','message_created','bot_started']]]);
+ let verified=true,clock=start;
+ const handle=createHandler({env,now:()=>clock,open:()=>{throw Error('must not open YDB');},transport:async(url,opt)=>{
+   calls.push({url,opt});
+   let value;
+   if(url===PRIMARY){
+     assert.equal(opt.method,'POST');
+     assert.equal(opt.headers['X-Max-Bot-Api-Secret'],'primary-secret');
+     assert.equal(JSON.parse(opt.body).update_type,'reserve_subscription_preflight_noop');
+     return {ok:verified,json:async()=>({ok:verified})};
+   }
+   assert.ok(url.startsWith('https://platform-api2.max.ru/subscriptions'));
+   assert.equal(opt.headers.Authorization,'synthetic-token');
+   if(opt.method==='GET')value={subscriptions:[...subscriptions].map(([url,update_types])=>({url,update_types}))};
+   if(opt.method==='POST'){
+     const p=JSON.parse(opt.body);
+     assert.ok([PRIMARY,RESERVE].includes(p.url));
+     subscriptions.set(p.url,p.update_types??null);value={success:true};
+   }
+   if(opt.method==='DELETE'){
+     assert.equal(new URL(url).searchParams.get('url'),RESERVE);
+     subscriptions.delete(RESERVE);value={success:true};
+   }
+   return {ok:true,json:async()=>value};
+ }});
+ const call=(operation,extra={})=>handle({action:CONTROL,operation,operatorKey:secret,mainSecret:'primary-secret',...extra});
+ assert.equal((await call('attach',{operatorKey:'wrong'})).statusCode,401);
+ assert.equal((await call('attach',{url:'https://example.test'})).statusCode,400);
+ assert.equal((await call('POST')).statusCode,400);
+ assert.equal(calls.length,0);
+ const wrapped=await handle({httpMethod:'POST',path:ROUTE,headers:{'X-Max-Bot-Api-Secret':secret},body:JSON.stringify({action:CONTROL,operation:'attach',operatorKey:secret,mainSecret:'primary-secret'})});
+ assert.equal(body(wrapped).ignored,true);assert.equal(calls.length,0);
+ verified=false;assert.equal((await call('attach')).statusCode,409);
+ assert.equal(calls.length,1);assert.equal(subscriptions.size,1);
+ verified=true;assert.equal(body(await call('verify')).verified,true);
+ assert.equal(body(await call('attach')).success,true);
+ assert.equal(subscriptions.size,2);
+ assert.equal((await call('attach')).statusCode,409);
+ subscriptions.delete(PRIMARY);
+ assert.equal((await call('detach')).statusCode,409);
+ assert.equal(body(await call('restore',{updateTypes:['bot_started','message_callback','message_created']})).success,true);
+ clock=start+3600000;
+ assert.equal((await call('attach')).statusCode,409);
+ assert.equal(body(await call('detach')).success,true);
+ assert.deepEqual([...subscriptions.keys()],[PRIMARY]);
+ assert.equal(body(await call('list')).subscriptions.length,1);
+ assert.ok(calls.every(c=>c.opt.redirect==='error'));
+});
