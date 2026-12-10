@@ -1,7 +1,7 @@
 import copy
 import unittest
 from unittest.mock import patch
-from reserve_manual_deploy import extend,NEW,OLD,ANY,EXT,TAG,HOOK,QR_HOST,safe_status,same_spec,await_spec,subscription_summary,PRODUCT_PATH,parameter_shape
+from reserve_manual_deploy import extend,NEW,OLD,ANY,EXT,TAG,HOOK,QR_HOST,safe_status,same_spec,await_spec,subscription_summary,PRODUCT_PATH,parameter_shape,PREVIOUS_TAG,safe_cloud_inventory,primary_rollback_preflight,verify_drill
 
 class Tests(unittest.TestCase):
     def test_only_new_paths_added_original_pinned(self):
@@ -110,3 +110,46 @@ class Tests(unittest.TestCase):
         self.assertEqual(row["rows"][0]["unknownFields"],1)
         self.assertIn("default",row["rows"][0]["schemaFields"])
         self.assertNotIn("private-",str(row))
+
+
+    def test_release_upgrade_only_changes_new_route_tags(self):
+        old,current=self.fixture()
+        previous=extend(old,"a"*20,PREVIOUS_TAG)
+        self.assertEqual(extend(previous,"a"*20),current)
+        self.assertFalse(same_spec(previous,current))
+        self.assertEqual({p:previous["paths"][p] for p in OLD},{p:current["paths"][p] for p in OLD})
+        with self.assertRaises(SystemExit):
+            extend(old,"a"*20,"$latest")
+
+    def test_cloud_inventory_and_rollback_secret_fail_closed(self):
+        inventory=safe_cloud_inventory({"available":True,"count":1,"primaryKind":"legacy_domain",
+                  "primaryEvents":True,"manualPresent":False,"manualEvents":False,"otherCount":0,
+                  "changed":False,"secret":"do-not-return"})
+        self.assertTrue(inventory["available"])
+        self.assertNotIn("secret",inventory)
+        self.assertFalse(safe_cloud_inventory({**inventory,"changed":True})["available"])
+        self.assertFalse(primary_rollback_preflight(inventory,{},opener_factory=lambda:None)["verified"])
+        from unittest.mock import Mock
+        opener=Mock()
+        response=opener.open.return_value.__enter__.return_value
+        response.status=200
+        response.read.return_value=b'{"ok":true}'
+        result=primary_rollback_preflight(inventory,{"RESERVE_MAIN_MAX_WEBHOOK_SECRET":"test-strong-secret"},opener_factory=lambda:opener)
+        self.assertEqual(result,{"secretConfigured":True,"verified":True,"changed":False})
+        req=opener.open.call_args.args[0]
+        self.assertEqual(req.full_url,"https://"+ "тайга-корм.рф".encode("idna").decode("ascii")+"/api/max/webhook")
+        self.assertEqual(req.get_method(),"POST")
+        opener.reset_mock()
+        self.assertFalse(primary_rollback_preflight({**inventory,"otherCount":1},{"RESERVE_MAIN_MAX_WEBHOOK_SECRET":"test-strong-secret"},opener_factory=lambda:opener)["verified"])
+        opener.open.assert_not_called()
+
+    def test_drill_acceptance_requires_both_redirects_cleanup_and_no_live_mutation(self):
+        report={"ok":True,"test":True,"mainReady":True,"reserveReady":True,"initial":True,
+                "reserveRedirect":True,"mainRedirect":True,"staleRejected":True,"cleanup":True,
+                "liveRoutingChanged":False,"realPayments":0,"realMessages":0,"stage":"done"}
+        verify_drill({"report":report})
+        for key in ("mainReady","reserveReady","reserveRedirect","mainRedirect","cleanup"):
+            with self.assertRaises(SystemExit):
+                verify_drill({"report":{**report,key:False}})
+        with self.assertRaises(SystemExit):
+            verify_drill({"report":{**report,"liveRoutingChanged":True}})
