@@ -1,0 +1,114 @@
+'use strict';
+// Manual only. New independent links; original incident routes remain pinned.
+// Never writes DNS, creates payments, or registers a MAX subscription.
+const {route}=require('./reserve-qr-redirect.cjs');
+const {getDriver}=require('./reserve-cloud-entry.cjs');
+const {createRepository,heartbeatReady}=require('./reserve-failover-control.cjs');
+const {probe,PROBES}=require('./reserve-health-observer.cjs');
+const {CATALOG_BUCKET,resolveCatalog,validateRemoteCatalog,maxNotificationConfig}=require('./build-emergency-payment.cjs');
+const {createPrivateTransport}=require('./reserve-club-max-ingress.cjs');
+const {createWebhook,ROUTE}=require('./reserve-failover-max.cjs');
+const MAIN=new URL('https://хвостмаркет.рф').origin,PAY=new URL('https://pay.хвостмаркет.рф').origin;
+const HB='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
+const MODES=new Set(['force_main','force_reserve']),int=n=>Number.isSafeInteger(n)&&n>=0;
+const need=ok=>{if(!ok)throw Error('manual_router_guard');};
+const json=(statusCode,body)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(body)});
+const unavailable=()=>({statusCode:503,headers:{'Cache-Control':'no-store','Content-Type':'text/plain; charset=utf-8','Retry-After':'60'},body:'Маршрут временно недоступен. Резервная оплата: https://pay.хвостмаркет.рф. Не повторяйте уже начатый платёж.'});
+function configuration(env){
+ const c=maxNotificationConfig(env);
+ need(env.RESERVE_MANUAL_ROUTER==='1'&&env.EMERGENCY_ENABLED==='0'&&env.EMERGENCY_EXPECT_TEST==='1'&&env.RESERVE_YDB_ENDPOINT==='grpcs://ydb.serverless.yandexcloud.net:2135'&&/^\/ru-central1\/[a-z0-9]{20}\/etn61avdo771bma82st2$/.test(env.RESERVE_YDB_DATABASE||'')&&env.RESERVE_CATALOG_BUCKET===CATALOG_BUCKET&&/^[a-f0-9]{64}$/.test(env.RESERVE_MANUAL_SECRET||'')&&!!c?.privateIdentity&&
+ !['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_SIGNING_KEY','RESERVE_RECONCILE_SECRET','EMERGENCY_TELEGRAM_BOT_TOKEN'].some(k=>env[k]!==undefined));
+ return {token:c.token,reviewer:{chatId:c.chat,userId:c.privateIdentity.user,botId:c.privateIdentity.bot},secret:env.RESERVE_MANUAL_SECRET};
+}
+async function openResource(){
+ const driver=await getDriver(),{TypedValues:typed,TypedData}=require('ydb-sdk'),pool=driver.tableClient,decode=set=>TypedData.createNativeObjects(set);
+ return {repo:createRepository(pool,typed,decode,{live:true}),async maintenance(){
+   const r=await pool.withSessionRetry(s=>s.executeQuery('DECLARE $h AS Utf8; DECLARE $t AS Utf8; SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key IN ($h,$t);',{'$h':typed.utf8(HB),'$t':typed.utf8(TRACE)}));
+   const set=r?.resultSets?.[0];need(Array.isArray(set?.rows)&&set.rows.length<=2&&!set.truncated);
+   const rows=decode(set);need(Array.isArray(rows)&&rows.length===set.rows.length&&new Set(rows.map(r=>r.k)).size===rows.length);
+   const found=new Map(rows.map(r=>{need([HB,TRACE].includes(r.k)&&typeof r.v==='string'&&r.v.length<=2048);return [r.k,JSON.parse(r.v)];}));
+   return {heartbeat:found.get(HB),trace:found.get(TRACE)};
+ }};
+}
+async function health(resource,context,{scan=async()=>Object.fromEntries(await Promise.all(PROBES.map(async p=>[p[0],await probe(p)]))),load=resolveCatalog,now=Date.now}={}){
+ const [p,cat,heartbeat]=await Promise.all([
+   scan(),
+   Promise.resolve().then(()=>load(context,true)).then(c=>validateRemoteCatalog(c,now())).then(c=>{const age=now()-Date.parse(c.createdAt);return Number.isFinite(age)&&age>=-60000&&age<=12*3600000;}).catch(()=>false),
+   Promise.resolve().then(()=>resource.maintenance()).then(m=>heartbeatReady(m.heartbeat,m.trace,now())).catch(()=>false)
+ ]);
+ const healthy=['live','health','checkout'].every(k=>p?.[k]?.state==='ok');
+ const down=['live','health','checkout'].some(k=>p?.[k]?.state==='down');
+ const checks=Object.fromEntries(['live','health','checkout','reserve'].map(k=>[k,['ok','down','unknown'].includes(p?.[k]?.state)?p[k].state:'unknown']));
+ return {main:healthy?'healthy':down?'down':'uncertain',mainHealthy:healthy,reserveReady:!!(p?.reserve?.state==='ok'&&cat&&heartbeat),telemetryFresh:true,catalog:cat,maintenance:heartbeat,checks};
+}
+function controller(resource,context,{inspect=health,now=Date.now}={}){
+ const repo=resource.repo;
+ const statusWith=(m,h)=>({mode:m.mode,revision:m.rev,target:m.mode==='force_reserve'?'reserve':'main',...h,manualOnly:true});
+ return {
+   async status(){const [m,h]=await Promise.all([repo.getMode(),inspect(resource,context)]);return statusWith(m,h);},
+   async setMode(mode,revision){
+     need(MODES.has(mode)&&int(revision));
+     const [m,h]=await Promise.all([repo.getMode(),inspect(resource,context)]);
+     if(m.rev!==revision)return {changed:false,reason:'stale',status:statusWith(m,h)};
+     if(!(mode==='force_reserve'?h.reserveReady:h.mainHealthy))return {changed:false,reason:'unverified',status:statusWith(m,h)};
+     if(m.mode===mode)return {changed:false,reason:'already',status:statusWith(m,h)};
+     const saved=await repo.insertMode({rev:m.rev+1,mode,at:now(),actor:'owner'});
+     return {changed:saved,reason:saved?'saved':'stale',status:statusWith(await repo.getMode(),h)};
+   }
+ };
+}
+function qrPath(event){
+ const path=event.version==='2.0'?event.rawPath:event.url??event.path??event.rawPath;
+ if(typeof path!=='string'||(path!=='/q'&&!path.startsWith('/q/')))return null;
+ const suffix=path.slice(2)||'/';
+ const checked=route({...event,url:suffix,path:suffix,rawPath:suffix},true);
+ if(checked.statusCode!==302)return checked;
+ const loc=new URL(checked.headers.Location);
+ need(loc.origin===PAY&&!loc.search&&!loc.hash);
+ if(loc.pathname!=='/'&&!loc.pathname.startsWith('/p/'))return {statusCode:400,headers:{'Cache-Control':'no-store'},body:'Используйте QR товара /q/p/ТОЧКА/ТОВАР или /q.'};
+ return checked;
+}
+function redirectTo(checked,mode){
+ if(!checked||checked.statusCode!==302)return checked||unavailable();
+ need(['auto','force_main','force_reserve'].includes(mode));
+ if(mode==='force_reserve')return checked;
+ const url=new URL(checked.headers.Location);need(url.origin===PAY);
+ return {...checked,headers:{...checked.headers,Location:MAIN+url.pathname}};
+}
+function isHttp(e){return !!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));}
+function createHandler({env=process.env,open=openResource,inspect=health,transportFactory=createPrivateTransport,clock=Date.now}={}){
+ return async(event,context)=>{
+   let config;try{config=configuration(env);}catch{return json(503,{ok:false,stage:'configuration'});}
+   try{
+     if(isHttp(event)){
+       if(event.path===ROUTE){
+         let resource;
+         const get=async()=>resource||(resource=await open());
+         const control={status:async()=>controller(await get(),context,{inspect,now:clock}).status(),setMode:async(m,r)=>controller(await get(),context,{inspect,now:clock}).setMode(m,r)};
+         const max=transportFactory({token:config.token,reviewer:config.reviewer});
+         return createWebhook({enabled:true,active:true,manualOnly:true,secret:config.secret,reviewer:config.reviewer,controller:control,verify:max.verify,deliver:max.deliver,ack:max.ack,now:clock})(event);
+       }
+       const checked=qrPath(event);
+       if(checked?.statusCode!==302)return checked||json(404,{ok:false});
+       const resource=await open(),mode=await resource.repo.getMode();
+       return redirectTo(checked,mode.mode);
+     }
+     if(Buffer.isBuffer(event)){need(event.length<=4096);event=event.toString('utf8');}
+     if(typeof event==='string'){need(Buffer.byteLength(event)<=4096);event=JSON.parse(event);}
+     need(event&&typeof event==='object'&&!Array.isArray(event)&&!isHttp(event));
+     const keys=Object.keys(event).sort().join(',');
+     if(event.action==='reserve-manual-status'&&keys==='action'){
+       const max=transportFactory({token:config.token,reviewer:config.reviewer});
+       const resource=await open(),control=controller(resource,context,{inspect,now:clock});
+       const [status,maxIdentity]=await Promise.all([control.status(),Promise.resolve().then(()=>max.verify()).catch(()=>false)]);
+       return json(200,{ok:true,status,maxIdentity:maxIdentity===true,oldQrSwitches:false});
+     }
+     if(event.action==='reserve-manual-set'&&keys==='action,mode,revision'&&MODES.has(event.mode)&&int(event.revision)){
+       const resource=await open(),control=controller(resource,context,{inspect,now:clock});
+       return json(200,{ok:true,result:await control.setMode(event.mode,event.revision),oldQrSwitches:false});
+     }
+     return json(400,{ok:false});
+   }catch{return isHttp(event)&&event.path!==ROUTE?unavailable():json(503,{ok:false,stage:'manual_control'});}
+ };
+}
+module.exports={handler:createHandler(),createHandler,configuration,controller,health,qrPath,redirectTo,MAIN,PAY};

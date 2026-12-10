@@ -50,12 +50,12 @@ function parseAction(u,r,secret,now){
  }
  return null;
 }
-function statusText(s,active){
- const names={auto:'Автоматический',force_main:'Основной (ручной)',force_reserve:'Резерв (ручной)'};
+function statusText(s,active,manualOnly=false){
+ const names={auto:manualOnly?'Основной (ручной, по умолчанию)':'Автоматический',force_main:'Основной (ручной)',force_reserve:'Резерв (ручной)'};
  const main={healthy:'доступен',down:'недоступен',uncertain:'не подтверждён',unknown:'нет свежей проверки'};
  return (active?'Управление оплатой':'ТЕСТ — управление маршрутизацией не включено')+'\nРежим: '+names[s.mode]+'\nАмвера: '+main[s.main]+'\nРезерв: '+(s.reserveReady?'готов':'не подтверждён')+'\nВыбранный маршрут: '+({main:'основной',reserve:'резервный',hold:'пауза'}[s.target])+'\nВерсия режима: '+s.revision;
 }
-function createWebhook({enabled=false,active=false,secret,reviewer,controller,verify,deliver,ack=async()=>{},now=Date.now}={}){
+function createWebhook({enabled=false,active=false,manualOnly=false,secret,reviewer,controller,verify,deliver,ack=async()=>{},now=Date.now}={}){
  const r=enabled?identity(reviewer):null;
  if(enabled&&(!validSecret(secret)||!controller||typeof verify!=='function'||typeof deliver!=='function'))throw Error('invalid_control_config');
  return async event=>{
@@ -70,15 +70,17 @@ function createWebhook({enabled=false,active=false,secret,reviewer,controller,ve
      // exposing state or permitting even a confirmed mode change.
      if(await verify()!==true)return json(503,{ok:false,stage:'identity'});
      let message;
-     if(action.type==='status')message={text:statusText(await controller.status(),active)};
+     const format=s=>statusText(s,active,manualOnly)+(manualOnly?'\nРежим действует только для новых независимых QR /q. Старые QR не переключаются.\nРезерв: https://pay.хвостмаркет.рф':'');
+     if(action.type==='status')message={text:format(await controller.status())};
+     else if(manualOnly&&action.mode==='auto')message={text:'Автоматический режим отключён. Используйте /reserve_on, /reserve_off, /reserve_status.'};
      else if(action.type==='request'){
        const status=await controller.status(),label={force_reserve:'Включить резервную оплату',force_main:'Вернуть основной сайт',auto:'Включить автоматический режим'}[action.mode];
        const payload=sign(secret,r,action.mode,status.revision,now()+TTL);
-       message={text:statusText(status,active)+'\n\nПодтвердите: '+label,attachments:[{type:'inline_keyboard',payload:{buttons:[[{type:'callback',text:'Подтвердить',payload}]]}}]};
+       message={text:format(status)+'\n\nПодтвердите: '+label,attachments:[{type:'inline_keyboard',payload:{buttons:[[{type:'callback',text:'Подтвердить',payload}]]}}]};
      }else{
        const result=await controller.setMode(action.mode,action.revision);
        const label=result.reason==='saved'?'Режим сохранён.':result.reason==='unverified'?'Переключение отклонено: нет свежей проверки.':result.reason==='already'?'Этот режим уже выбран.':'Подтверждение устарело.';
-       message={text:label+'\n'+statusText(result.status,active)};
+       message={text:label+'\n'+format(result.status)};
      }
      let replied=false;try{replied=await deliver(message)===true;}catch{}
      if(action.callbackId){try{await ack(action.callbackId,replied?'Решение обработано':'Проверьте /reserve_status');}catch{}}
