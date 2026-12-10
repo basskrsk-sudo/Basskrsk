@@ -80,7 +80,7 @@ function createHandler({env=process.env,now=Date.now,open=c=>connect(env,c),tran
        if(resource?.testNamespace!==true)throw Error('scope');
        return json(200,{ok:await resource.cleanup()===true,test:true});
      }
-     if(expired)return json(503,{ok:false,stage:'expired'});
+     if(expired&&raw)return json(503,{ok:false,stage:'expired'});
      const max=createPrivateTransport({token:c.token,reviewer:c.binding.reviewer,transport});
      if(raw){
        if(!['reserve-club-session-readiness','reserve-club-session-seed','reserve-club-session-start','reserve-club-session-status'].includes(input.action))return json(400,{ok:false});
@@ -108,7 +108,7 @@ function createHandler({env=process.env,now=Date.now,open=c=>connect(env,c),tran
      // The webhook opens no database connection for unrelated MAX events.
      // Confirm the human identity before accepting state changes, not only
      // before sending a reply. This remains a test-only scoped receiver.
-     const receive=createWebhook({enabled:true,secret:c.secret,reviewer:c.binding.reviewer,now,
+     const receive=createWebhook({enabled:true,secret:c.secret,reviewer:c.binding.reviewer,now,scopeOrder:c.order,expiresAt:c.expires,
        open:async()=>{if(!await max.verify())throw Error('identity');return open(c);},
        deliver:result=>max.deliver(result),ack:(id,text)=>max.ack(id,text)});
      return receive(input);
