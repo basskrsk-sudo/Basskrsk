@@ -1,6 +1,8 @@
 name: Telegram Mini App checks
 
 on:
+  # Required check: every PR targeting main must produce miniapp-smoke.
+  # Path filters could otherwise leave a protected PR waiting forever.
   pull_request:
     branches: [main]
   workflow_dispatch:
