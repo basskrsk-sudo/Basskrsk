@@ -6,6 +6,7 @@ const {ROUTE,preview,createWebhook,createPrivateTransport}=require('./reserve-cl
 const {ledgerKey,sourceKey,createModerationRepository,createModeration,MAX_VERSION}=require('./reserve-club-moderation.cjs');
 const {createStore}=require('./reserve-ydb-store.cjs');
 const {validateBinding}=require('../server/reserve-club-binding');
+const {timingSafeEqual}=require('node:crypto');
 const forbidden=['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_SIGNING_KEY','RESERVE_RECONCILE_SECRET','EMERGENCY_TELEGRAM_BOT_TOKEN','EMERGENCY_MAX_BOT_TOKEN'];
 const json=(statusCode,body)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(body)});
 function configuration(env,now){
@@ -15,6 +16,84 @@ function configuration(env,now){
  if(!/^grpcs:\/\/ydb\.serverless\.yandexcloud\.net:2135$/.test(env.RESERVE_YDB_ENDPOINT||'')||!/^\/ru-central1\/[a-z0-9]{20}\/etn61avdo771bma82st2$/.test(env.RESERVE_YDB_DATABASE||''))throw Error('invalid_database');
  const binding=validateBinding(JSON.parse(env.RESERVE_CLUB_BINDING||'null'));
  return {session,expires,binding,order:'EM-'+session,paymentId:'probe-'+session,claim:'test:club:session:preview:'+session,secret:env.RESERVE_CLUB_WEBHOOK_SECRET,token:env.RESERVE_CLUB_MAX_TOKEN};
+}
+// IAM-only, session-bound MAX subscription control. Never a general proxy.
+// Only the two pinned URLs are accepted. Mutations also require a currently
+// working primary webhook credential, which is not stored or returned.
+const MAX_API='https://platform-api2.max.ru/subscriptions';
+const PRIMARY=new URL('https://хвостмаркет.рф/api/max/webhook').href;
+const RESERVE='https://d5du01fdrtiekem612qo.xxg4zr82.apigw.yandexcloud.net/api/reserve-club/max-webhook';
+const REQUIRED=['bot_started','message_created','message_callback'];
+const CONTROL='reserve-club-session-subscription';
+function safeEqual(a,b){
+ if(typeof a!=='string'||typeof b!=='string'||a.length>256)return false;
+ const l=Buffer.from(a),r=Buffer.from(b);
+ return l.length===r.length&&timingSafeEqual(l,r);
+}
+function eventTypes(value){
+ if(value==null)return null;
+ if(!Array.isArray(value)||value.length>60||value.some(t=>typeof t!=='string'||!/^[a-z_]{1,60}$/.test(t)))throw Error('invalid_types');
+ return value.length?[...new Set(value)].sort():null;
+}
+function complete(types){return types===null||REQUIRED.every(t=>types.includes(t));}
+async function control(input,c,transport,now){
+ const operation=input.operation;
+ const keys=['action','operation','operatorKey','mainSecret',...(operation==='restore'?['updateTypes']:[])].sort().join(',');
+ if(Object.keys(input).sort().join(',')!==keys||!['list','verify','attach','restore','detach'].includes(operation))return json(400,{ok:false,stage:'control_scope'});
+ if(!safeEqual(input.operatorKey,c.secret)||typeof input.mainSecret!=='string'||!/^[A-Za-z0-9_-]{5,256}$/.test(input.mainSecret)||safeEqual(input.mainSecret,c.secret))
+   return json(401,{ok:false,stage:'control_auth'});
+ if(operation==='attach'&&c.expires-now()<360000)return json(409,{ok:false,stage:'expired'});
+ let stage='cloud_max_request';
+ async function api(method,body){
+   const url=method==='DELETE'?MAX_API+'?url='+encodeURIComponent(RESERVE):MAX_API;
+   const response=await transport(url,{method,headers:{Authorization:c.token,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(6000)});
+   if(!response.ok)throw Error('max_http');
+   const result=await response.json();
+   if(!result||typeof result!=='object'||Array.isArray(result))throw Error('max_response');
+   return result;
+ }
+ async function list(){
+   const result=await api('GET'),rows=result.subscriptions;
+   if(!Array.isArray(rows)||rows.length>2)throw Error('unexpected_subscriptions');
+   const seen=new Set();
+   return rows.map(row=>{
+     if(!row||![PRIMARY,RESERVE].includes(row.url)||seen.has(row.url))throw Error('unexpected_subscriptions');
+     seen.add(row.url);
+     return {url:row.url,update_types:eventTypes(row.update_types)};
+   });
+ }
+ async function verify(){
+   stage='primary_verify';
+   const response=await transport(PRIMARY,{method:'POST',headers:{'X-Max-Bot-Api-Secret':input.mainSecret,'Content-Type':'application/json'},body:JSON.stringify({update_type:'reserve_subscription_preflight_noop'}),redirect:'error',signal:AbortSignal.timeout(6000)});
+   if(!response.ok)return false;
+   return (await response.json())?.ok===true;
+ }
+ try{
+   if(operation==='list')return json(200,{ok:true,test:true,subscriptions:await list()});
+   if(operation==='verify')return json(200,{ok:true,test:true,verified:await verify()});
+   // The original credential is verified again immediately before every
+   // subscription mutation, including rollback. No arbitrary URLs or tokens.
+   if(!await verify())return json(409,{ok:false,stage:'primary_verify'});
+   stage='cloud_max_request';
+   const rows=await list(),primary=rows.find(x=>x.url===PRIMARY),reserve=rows.find(x=>x.url===RESERVE);
+   if(operation==='attach'){
+     if(!primary||!complete(primary.update_types)||reserve||rows.length!==1)return json(409,{ok:false,stage:'control_scope'});
+     const result=await api('POST',{url:RESERVE,update_types:['message_callback'],secret:c.secret});
+     return json(200,{ok:true,test:true,success:result.success===true});
+   }
+   if(operation==='restore'){
+     const types=eventTypes(input.updateTypes);
+     if(!complete(types))return json(409,{ok:false,stage:'control_scope'});
+     if(primary)return json(200,{ok:true,test:true,success:JSON.stringify(primary.update_types)===JSON.stringify(types)});
+     const result=await api('POST',{url:PRIMARY,secret:input.mainSecret,...(types===null?{}:{update_types:types})});
+     return json(200,{ok:true,test:true,success:result.success===true});
+   }
+   // Detach can be used after expiry, but never when the primary is absent.
+   if(!primary||!complete(primary.update_types))return json(409,{ok:false,stage:'control_scope'});
+   if(!reserve)return json(200,{ok:true,test:true,success:true});
+   const result=await api('DELETE');
+   return json(200,{ok:true,test:true,success:result.success===true});
+ }catch{return json(503,{ok:false,stage});}
 }
 async function connect(env,c){
  const {Driver,TokenAuthService,TypedValues,TypedData}=require('ydb-sdk');
@@ -67,9 +146,13 @@ function createHandler({env=process.env,now=Date.now,open=c=>connect(env,c),tran
    try{c=configuration(env,now);}catch{return json(503,{ok:false,stage:'configuration'});}
    let input=event;
    if(typeof input==='string'){
-     if(Buffer.byteLength(input)>256)return json(400,{ok:false});
+     if(Buffer.byteLength(input)>2048)return json(400,{ok:false});
      try{input=JSON.parse(input);}catch{return json(400,{ok:false});}
    }
+   // Gateway requests always carry an HTTP envelope. Never parse their body
+   // as an IAM operator command. Only the exact top-level action is allowed.
+   if(input&&typeof input==='object'&&!Array.isArray(input)&&input.action===CONTROL)
+     return control(input,c,transport,now);
    const expired=now()>=c.expires;
    const raw=input&&typeof input==='object'&&!Array.isArray(input)&&Object.keys(input).length===1&&typeof input.action==='string';
    let resource;
@@ -123,4 +206,4 @@ function gateway(functionId,serviceAccount){
    'x-yc-apigateway-integration':{type:'cloud_functions',function_id:functionId,tag:'club-session',service_account_id:serviceAccount,payload_format_version:'1.0'}
  }}}};
 }
-module.exports={handler:createHandler(),createHandler,gateway};
+module.exports={handler:createHandler(),createHandler,gateway,PRIMARY,RESERVE,CONTROL};
