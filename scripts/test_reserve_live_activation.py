@@ -42,7 +42,7 @@ class Tests(unittest.TestCase):
 
     def test_resume_reuses_verified_release_across_controller_commits(self):
         for sha in ("a"*40,"b"*40,RESUME_RELEASE_SHA):
-            self.assertEqual(release_tag({"GITHUB_SHA":sha}),"live-integrated-"+RESUME_RELEASE_SHA[:12])
+            self.assertEqual(release_tag({"GITHUB_SHA":sha}),REPAIR_TAG)
         with self.assertRaises(SystemExit):
             release_tag({"GITHUB_SHA":"invalid"})
 
@@ -102,6 +102,39 @@ class Tests(unittest.TestCase):
         self.assertEqual(d["scopeRoles"]["function"],["functions.functionInvoker"])
         self.assertEqual(d["invokerName"],"reserve-invoker")
         self.assertEqual(diagnose_delivery(d),"trigger_access_errors")
+
+    def test_retarget_changes_only_existing_rule_tag(self):
+        old={"name":TIMER,"folderId":FOLDER,"id":TRIGGER_ID,"labels":{"purpose":"reserve-payment-maintenance"},"rule":timer_rule(FID,OLD_RELEASE_TAG,CALLER_ID),"status":"ACTIVE"}
+        new=copy.deepcopy(old)
+        new["rule"]["timer"]["invokeFunction"]["functionTag"]=REPAIR_TAG
+        requests=[]
+        def request(url,data,label,method):
+            requests.append((url,data,method))
+            return {"done":True}
+        observations=iter([old,new])
+        self.assertEqual(retarget_timer(request,lambda url:next(observations),old,FID,REPAIR_TAG,CALLER_ID),new)
+        self.assertEqual(requests,[(TRIGGERS+"/"+TRIGGER_ID,{"updateMask":"rule","rule":new["rule"]},"PATCH")])
+        self.assertEqual(retarget_timer(request,lambda url:new,new,FID,REPAIR_TAG,CALLER_ID),new)
+        self.assertEqual(len(requests),1)
+        wrong=copy.deepcopy(old)
+        wrong["rule"]["timer"]["payload"]="wrong"
+        with self.assertRaises(SystemExit):
+            retarget_timer(request,lambda url:wrong,wrong,FID,REPAIR_TAG,CALLER_ID)
+        self.assertEqual(len(requests),1)
+
+    def test_cutover_requires_real_release_bound_heartbeat_and_matching_complete_trace(self):
+        now=1700000000000
+        shape={k:True for k in ("object","hasMessages","bounded","type","folder","trigger","payload","fresh","noOperatorAction")}
+        status={"heartbeat":{"release":REPAIR_TAG,"triggerId":TRIGGER_ID,"at":now,"stage":"done","ok":True,"complete":True},"trace":{"release":REPAIR_TAG,"at":now,"stage":"done","shape":shape}}
+        self.assertTrue(timer_result(status,REPAIR_TAG,now))
+        for key,value in (("release",OLD_RELEASE_TAG),("triggerId","b"*20),("at",now-600000),("ok",False),("complete",False)):
+            bad=copy.deepcopy(status);bad["heartbeat"][key]=value
+            self.assertFalse(timer_result(bad,REPAIR_TAG,now))
+        for key,value in (("stage","received"),("at",now-1),("shape",{**shape,"payload":False})):
+            bad=copy.deepcopy(status);bad["trace"][key]=value
+            self.assertFalse(timer_result(bad,REPAIR_TAG,now))
+        self.assertFalse(timer_result({"heartbeat":status["heartbeat"]},REPAIR_TAG,now))
+        self.assertEqual(trace_summary({"trace":{"release":REPAIR_TAG,"at":now,"stage":"invalid_event","shape":{"payload":"secret"},"untrusted":"secret"}},REPAIR_TAG,now)["shape"]["payload"],False)
 
     def test_gateway_update_uses_only_spec_and_rejects_concurrent_changes(self):
         g={"id":"e"*20}
