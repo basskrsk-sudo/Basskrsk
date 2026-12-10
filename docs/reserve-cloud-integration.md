@@ -131,8 +131,9 @@ new permanent scheduler or live orders are included.
 The private session deploy now optionally provisions one purpose-labelled
 API Gateway with exactly POST /api/reserve-club/max-webhook. It derives
 the existing QR gateway's unique service-account identity, confirms its
-folder, and grants only functions.functionInvoker on the synthetic test
-function if necessary. Broad public access to the function, folder, cloud
+folder, and verifies an existing exact functions.functionInvoker binding on
+the function or inherited from its ancestors. It never writes IAM bindings;
+if no grant exists, the owner can assign it on the synthetic function only. Broad public access to the function, folder, cloud
 or organization remains forbidden. The existing QR gateway is read-only.
 No existing gateway specification is overwritten. No production payment
 credentials are copied, no DNS or MAX subscriptions are changed.
