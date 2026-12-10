@@ -1,0 +1,94 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {observation,decision,createController,initial,routePlan,heartbeatReady,classifyObservation,MINUTE,MAX_AGE}=require('./reserve-failover-control.cjs');
+const {createWebhook,ROUTE}=require('./reserve-failover-max.cjs');
+const base=1800000000000;
+const qr={httpMethod:'GET',path:'/p/P1/treat',queryStringParameters:{}};
+function model(){
+ let mode=initial(),sample=null,time=base;
+ const repo={getMode:async()=>mode,getSample:async()=>sample,
+ insertMode:async v=>{if(v.rev!==mode.rev+1)return false;mode=v;return true;},
+ insertSample:async v=>{if(sample&&v.slot<=sample.slot)return false;sample=v;return true;}};
+ return {controller:createController(repo,{now:()=>time}),get now(){return time;},set now(v){time=v;},repo};
+}
+test('three consecutive minute failures switch, recovery takes five complete minutes; stale and missing samples do not switch',async()=>{
+ const f=model(),c=f.controller;
+ let s;
+ for(let i=0;i<3;i++){f.now=base+i*MINUTE;s=await c.observe({at:f.now,main:'down',reserveReady:true});assert.equal(s.target,i<2?'main':'reserve');}
+ assert.equal(f.now-base,120000);
+ assert.equal(routePlan(qr,s).action,'redirect');
+ assert.match(routePlan(qr,s).response.headers.Location,/\/p\/P1\/treat$/);
+ for(const e of [{...qr,httpMethod:'POST'},{httpMethod:'POST',path:'/api/max/webhook'},{...qr,queryStringParameters:{token:'private'}},{httpMethod:'GET',path:'/admin'}])assert.equal(routePlan(e,s).action,'main');
+ f.now+=MAX_AGE+1;
+ assert.equal((await c.status()).target,'hold');
+ assert.equal(routePlan(qr,await c.status()).response.statusCode,503);
+ for(let i=0;i<6;i++){f.now+=MINUTE;s=await c.observe({at:f.now,main:'healthy',reserveReady:true});assert.equal(s.target,i<5?'reserve':'main');}
+ const gap=model();await gap.controller.observe({at:gap.now,main:'down',reserveReady:true});
+ gap.now+=2*MINUTE;assert.equal((await gap.controller.observe({at:gap.now,main:'down',reserveReady:true})).failures,1);
+});
+test('uncertain or reserve not ready resets outage streak; duplicate and late sample cannot advance',async()=>{
+ const f=model(),c=f.controller;
+ await c.observe({at:f.now,main:'down',reserveReady:true});
+ assert.equal((await c.observe({at:f.now,main:'down',reserveReady:true})).failures,1);
+ f.now+=MINUTE;assert.equal((await c.observe({at:f.now,main:'uncertain',reserveReady:true})).failures,0);
+ f.now+=MINUTE;assert.equal((await c.observe({at:f.now,main:'down',reserveReady:false})).target,'main');
+ assert.equal((await c.observe({at:f.now-MINUTE,main:'down',reserveReady:true})).failures,0);
+});
+test('manual control persists through recovery, stale revision cannot undo; no force main during outage',async()=>{
+ const f=model(),c=f.controller;
+ assert.equal((await c.setMode('force_reserve',0)).reason,'unverified');
+ await c.observe({at:f.now,main:'down',reserveReady:true});
+ const on=await c.setMode('force_reserve',0);
+ assert.equal(on.changed,true);assert.equal(on.status.target,'reserve');
+ assert.equal((await c.setMode('force_main',1)).reason,'unverified');
+ assert.equal((await c.setMode('auto',0)).reason,'stale');
+ for(let i=0;i<6;i++){f.now+=MINUTE;await c.observe({at:f.now,main:'healthy',reserveReady:true});}
+ assert.equal((await c.status()).target,'reserve');
+ const off=await c.setMode('force_main',1);
+ assert.equal(off.changed,true);assert.equal(off.status.target,'main');
+ assert.equal((await c.setMode('auto',2)).changed,true);
+});
+test('concurrent commands compare-and-set one revision',async()=>{
+ const f=model();await f.controller.observe({at:f.now,main:'healthy',reserveReady:true});
+ const r=await Promise.all([f.controller.setMode('force_main',0),f.controller.setMode('force_reserve',0)]);
+ assert.equal(r.filter(x=>x.changed).length,1);assert.equal((await f.controller.status()).revision,1);
+});
+const reviewer={chatId:'-701',userId:'702',botId:'703'},secret='synthetic_webhook_secret_1234567890';
+function maxFixture(f){
+ const outputs=[];let verifies=0;
+ const h=createWebhook({enabled:true,secret,reviewer,controller:f.controller,verify:async()=>{verifies++;return true;},deliver:async m=>{outputs.push(m);return true;},now:()=>f.now});
+ const user={user_id:702,is_bot:false},bot={user_id:703,is_bot:true};
+ const message=text=>({update_type:'message_created',message:{timestamp:f.now,sender:user,recipient:{chat_id:-701,chat_type:'dialog',user_id:703},body:{mid:'fake-input',text}}});
+ const callback=payload=>({update_type:'message_callback',callback:{timestamp:f.now,callback_id:'fake-callback',payload,user},message:{sender:bot,recipient:{chat_id:-701,chat_type:'dialog',user_id:702},body:{mid:'fake-preview'}}});
+ const send=(u,patch={})=>h({httpMethod:'POST',path:ROUTE,headers:{'X-Max-Bot-Api-Secret':secret},body:JSON.stringify(u),...patch});
+ return {outputs,message,callback,send,verifies:()=>verifies};
+}
+test('MAX commands require authenticated fresh exact private dialog and explicit signed confirmation',async()=>{
+ const f=model(),m=maxFixture(f);await f.controller.observe({at:f.now,main:'healthy',reserveReady:true});
+ assert.equal((await m.send(m.message('/reserve_on'),{headers:{}})).statusCode,401);
+ const wrong=m.message('/reserve_on');wrong.message.recipient.chat_type='chat';
+ assert.equal(JSON.parse((await m.send(wrong)).body).ignored,true);
+ assert.equal(m.verifies(),0);
+ await m.send(m.message('/reserve_status'));assert.match(m.outputs.at(-1).text,/ТЕСТ/);
+ await m.send(m.message('/reserve_on'));
+ assert.equal((await f.controller.status()).revision,0);
+ const payload=m.outputs.at(-1).attachments[0].payload.buttons[0][0].payload;
+ await m.send(m.callback(payload.slice(0,-1)+(payload.endsWith('0')?'1':'0')));
+ assert.equal((await f.controller.status()).revision,0);
+ await m.send(m.callback(payload));assert.equal((await f.controller.status()).target,'reserve');
+ await m.send(m.callback(payload));assert.equal((await f.controller.status()).revision,1);
+ await m.send(m.message('/reserve_off'));const old=m.outputs.at(-1).attachments[0].payload.buttons[0][0].payload;
+ f.now+=121000;await m.send(m.callback(old));assert.equal((await f.controller.status()).mode,'force_reserve');
+});
+test('reserve readiness requires exact real heartbeat, trace, catalog freshness and public form',()=>{
+ const h={v:2,release:'live-integrated-timer-r2',triggerId:'a1siua5oijdgjfj32gga',stage:'done',ok:true,complete:true,at:base};
+ const t={v:2,release:h.release,stage:'done',at:base,shape:Object.fromEntries(['object','hasMessages','bounded','type','folder','trigger','payload','fresh','noOperatorAction'].map(k=>[k,true]))};
+ assert.equal(heartbeatReady(h,t,base),true);
+ assert.equal(heartbeatReady(h,{...t,at:base-1},base),false);
+ assert.equal(heartbeatReady(h,t,base+421000),false);
+ const report={decision:'candidate_reserve',first:{reserve:{state:'ok'}},second:{reserve:{state:'ok'}}};
+ assert.deepEqual(classifyObservation(report,{heartbeat:true,catalogFresh:true},base),{at:base,main:'down',reserveReady:true});
+ assert.equal(classifyObservation(report,{heartbeat:false,catalogFresh:true},base).reserveReady,false);
+ assert.equal(classifyObservation(report,{heartbeat:true,catalogFresh:false},base).reserveReady,false);
+});
