@@ -17,8 +17,8 @@ from reserve_integrated_deploy import RUNTIME,max_environment,wait,require
 from reserve_live_activation import versions,owner,timers
 
 PREVIOUS_TAG="manual-qr-v2"
-TAG="manual-qr-v3"
-DESCRIPTION="Manual QR router v3"
+TAG="manual-qr-v4"
+DESCRIPTION="Manual QR router v4"
 NAME="hvostmarket-reserve-qr-router"
 EXT="x-yc-apigateway-integration"
 ANY="x-yc-apigateway-any-method"
@@ -300,7 +300,7 @@ PROBE_CODES={"ok","form_available","http_5xx","unexpected_http","unexpected_form
     "unexpected_live","database_or_storage","unexpected_health","unexpected_checkout","timeout",
     "request_failed","no_stock","sample_changed","invalid_price","pricing_mismatch","receipt_mismatch",
     "db_read_error","payment_not_configured","unknown"}
-DRILL_FLAGS=("mainReady","reserveReady","initial","reserveRedirect","mainRedirect","trackingRedirect","staleRejected","cleanup")
+DRILL_FLAGS=("reserveReady","mainUnavailableRejected","initial","reserveRedirect","mainRedirect","trackingRedirect","staleRejected","cleanup")
 
 
 def safe_cloud_inventory(value):
@@ -349,17 +349,24 @@ def verify_drill(envelope):
     r=envelope.get("report",{})
     require(isinstance(r,dict),"Invalid isolated manual report")
     safe={k:r.get(k) is True for k in ("ok","test",*DRILL_FLAGS)}
+    # A primary outage is real, not a successful live health check. An
+    # isolated simulated recovery is allowed only with an explicit false
+    # mainReady measurement and a true simulation flag (or the converse).
+    safe["mainReady"]=r.get("mainReady") is True
+    safe["mainRecoverySimulated"]=r.get("mainRecoverySimulated") is True
+    safe["recoveryEvidenceValid"]=(type(r.get("mainReady")) is bool and type(r.get("mainRecoverySimulated")) is bool
+                                   and r["mainRecoverySimulated"] is (not r["mainReady"]))
     safe["liveRoutingUnchanged"]=r.get("liveRoutingChanged") is False
     safe["noRealPayments"]=type(r.get("realPayments")) is int and r["realPayments"]==0
     safe["noRealMessages"]=type(r.get("realMessages")) is int and r["realMessages"]==0
-    if r.get("stage") in ("open","readiness","initial","reserve","main","done","cleanup"):
+    if r.get("stage") in ("open","readiness","initial","reserve","main_guard","main","done","cleanup"):
         safe["stage"]=r["stage"]
     codes=r.get("probeCodes")
     if isinstance(codes,dict):
         safe["probeCodes"]={k:codes[k] for k in ("live","health","checkout","reserve")
                             if isinstance(codes.get(k),str) and codes[k] in PROBE_CODES}
     print("Isolated manual mode acceptance: "+json.dumps(safe,sort_keys=True),flush=True)
-    require(all(safe[k] is True for k in ("ok","test",*DRILL_FLAGS,"liveRoutingUnchanged","noRealPayments","noRealMessages")),
+    require(all(safe[k] is True for k in ("ok","test",*DRILL_FLAGS,"recoveryEvidenceValid","liveRoutingUnchanged","noRealPayments","noRealMessages")),
             "Isolated acceptance not confirmed; prior serving routes unchanged")
 
 
@@ -435,7 +442,7 @@ def deploy(request,bundle,settings):
     if existing is None:
         require(action=="deploy" and (initial or previous) and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"Manual release absent; run deploy first")
         require(spec(get,g)==before,"Gateway changed before publication")
-        v=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":DESCRIPTION,"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[TAG]},label="Create candidate manual QR v3; keep serving tags pinned"))
+        v=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":DESCRIPTION,"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[TAG]},label="Create candidate manual QR v4; keep serving tags pinned"))
         existing=v.get("id")
     current=verified_release(TAG,DESCRIPTION)
     require(current.get("id")==existing and private_access(get,fid) and version(get,fid,"qr-redirect")["id"]==old["id"],"Exact private manual version not verified")
@@ -465,9 +472,9 @@ def deploy(request,bundle,settings):
             prior=safe_status(invoke({"action":"reserve-manual-status"},PREVIOUS_TAG))
             require((prior["mode"],prior["revision"])==(safe["mode"],safe["revision"]),"Manual state changed concurrently")
             smoke_with_retry(prior["target"],tracking=False)
-        # A temporary health probe failure must not trigger a publish. Retry
-        # only a cleanly completed, isolated readiness refusal. All other
-        # acceptance failures stop immediately.
+        # Real reserve readiness is mandatory. Primary recovery may be
+        # simulated only in the isolated test namespace and must be labeled.
+        # Retry only a cleanly completed, isolated readiness refusal.
         for attempt in range(3):
             result=invoke({"action":"reserve-manual-acceptance"})
             try:
