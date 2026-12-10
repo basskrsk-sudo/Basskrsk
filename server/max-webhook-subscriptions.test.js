@@ -90,3 +90,50 @@ test('MAX API failures report a redacted error without leaking tokens',async()=>
     assert.equal(serialized.includes(process.env.MAX_WEBHOOK_SECRET),false);
   }finally{global.fetch=original;}
 });
+
+
+// The rollback credential is independently configured and optional.
+// Verify both credentials at the actual HTTP route without network or DB work.
+const {registerMaxWebhookRoutes,secretsMatch}=require('./routes-max-webhook');
+const strongRecovery='synthetic-recovery-key-0123456789-abcdefghijk';
+function webhookFixture(env){
+  let handler;
+  const updates=[];
+  registerMaxWebhookRoutes({post(path,fn){assert.equal(path,'/api/max/webhook');handler=fn;}},{
+    env,onUpdate:async body=>{updates.push(body);}
+  });
+  return {updates,request(secret,body={update_type:'message_created'}){
+    const res={writeHead(status,headers){this.status=status;this.headers=headers;},end(raw){this.body=JSON.parse(raw);}};
+    handler({headers:{'x-max-bot-api-secret':secret}},res,{body});
+    return {status:res.status,body:res.body};
+  }};
+}
+test('primary webhook continues unchanged without a recovery credential',()=>{
+  const f=webhookFixture({MAX_WEBHOOK_SECRET:'existing-secret'});
+  assert.equal(f.request('existing-secret').status,200);
+  assert.equal(f.request(undefined).status,401);
+  assert.equal(f.request(strongRecovery).status,401);
+  assert.equal(f.updates.length,1);
+});
+test('configured recovery credential verifies safely and can receive restored webhook events',()=>{
+  const f=webhookFixture({MAX_WEBHOOK_SECRET:'existing-secret',RESERVE_MAIN_MAX_WEBHOOK_SECRET:strongRecovery});
+  assert.deepEqual(f.request(strongRecovery,{update_type:'reserve_subscription_preflight_noop'}),{status:200,body:{ok:true}});
+  assert.equal(f.updates.length,0);
+  assert.equal(f.request('existing-secret').status,200);
+  assert.equal(f.request(strongRecovery).status,200);
+  assert.equal(f.request(strongRecovery+'x').status,401);
+  assert.equal(f.request([strongRecovery]).status,401);
+  assert.equal(f.updates.length,2);
+});
+test('invalid recovery configuration cannot weaken primary authentication',()=>{
+  for(const recovery of ['',undefined,'short-secret','a'.repeat(129),'!'.repeat(48)]){
+    const f=webhookFixture({MAX_WEBHOOK_SECRET:'existing-secret',RESERVE_MAIN_MAX_WEBHOOK_SECRET:recovery});
+    assert.equal(f.request(recovery).status,401);
+    assert.equal(f.request('existing-secret').status,200);
+  }
+  const f=webhookFixture({RESERVE_MAIN_MAX_WEBHOOK_SECRET:strongRecovery});
+  assert.equal(f.request(strongRecovery).status,503);
+  assert.equal(f.updates.length,0);
+  assert.equal(secretsMatch(undefined,undefined),false);
+  assert.equal(secretsMatch('', ''),false);
+});
