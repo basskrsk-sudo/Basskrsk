@@ -7,7 +7,7 @@ import urllib.error
 import urllib.parse as u
 import urllib.request as req
 
-from reserve_catalog_sync import FOLDER, BUCKET, META, LIMIT, stamp, publish_catalog
+from reserve_catalog_sync import FOLDER, BUCKET, META, LIMIT, stamp, publish_catalog, bucket_privacy_issue
 from reserve_rollout_preflight import RM, ORG, access_rows, valid_id
 
 STORAGE = "https://storage.api.cloud.yandex.net/storage/v1/buckets"
@@ -96,11 +96,13 @@ def validate_bucket(b):
     # a guessed name or to an ID returned from a different resource.
     ident=b.get("resourceId")
     require(isinstance(ident,str) and re.fullmatch(r"[a-z0-9][a-z0-9.-]{2,63}",ident),"Catalog IAM resource ID not confirmed")
-    flags=b.get("anonymousAccessFlags")
-    acl=b.get("acl") or {}
-    require(isinstance(flags,dict) and all(flags.get(k,False) is False for k in ("read","list","configRead")) and not b.get("policy") and not b.get("websiteSettings") and isinstance(acl,dict) and isinstance(acl.get("grants",[]),list),"Catalog bucket is not private")
-    require(all(isinstance(g,dict) and g.get("grantType")=="GRANT_TYPE_ACCOUNT" for g in acl.get("grants",[])),"Unexpected bucket ACL")
-    require(str(b.get("maxSize"))==str(MAX_SIZE) and b.get("defaultStorageClass")=="STANDARD" and b.get("versioning")=="VERSIONING_DISABLED","Unexpected bucket capacity, class or versioning; no reconfiguration")
+    issue=bucket_privacy_issue(b)
+    require(issue is None,"Catalog metadata privacy check failed: "+str(issue))
+    # Manually created buckets use the console's GiB control. Accept only
+    # a bounded size sufficient for one snapshot; do not resize resources.
+    capacity=str(b.get("maxSize",""))
+    require(re.fullmatch(r"[1-9][0-9]{0,9}",capacity) is not None and LIMIT<=int(capacity)<=1024**3,"Catalog capacity outside approved 2 MiB to 1 GiB range")
+    require(b.get("defaultStorageClass")=="STANDARD" and b.get("versioning","VERSIONING_DISABLED")=="VERSIONING_DISABLED","Unexpected bucket class or versioning; no reconfiguration")
     require(not b.get("lifecycleRules") and not (b.get("encryption") or {}).get("rules"),"Unexpected bucket lifecycle or custom encryption")
     return ident
 
@@ -163,8 +165,9 @@ def prepare(control,provision,wait_for=wait):
         rows=bindings(control,resource,"Verify catalog bucket roles")
         require(REQUIRED<=direct_pairs(rows),"Catalog bucket roles not confirmed")
         print("Bucket-local uploader, config viewer and runtime viewer roles verified",flush=True)
-    require(ident==validate_bucket(call(control,"GET",META,"Recheck catalog privacy")),"Catalog identity changed")
-    print("Catalog bucket private; capacity 16 MiB; standard storage; scoped roles verified",flush=True)
+    final=call(control,"GET",META,"Recheck catalog privacy")
+    require(ident==validate_bucket(final),"Catalog identity changed")
+    print("Catalog metadata private; capacity bytes="+str(final["maxSize"])+"; standard storage; scoped roles verified",flush=True)
 
 
 def prepare_and_publish(iam,file,provision):

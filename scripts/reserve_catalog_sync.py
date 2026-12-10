@@ -10,6 +10,7 @@ BUCKET = "hvostmarket-reserve-catalog-b1ga2ubagm7oghmjb5i1"
 META = "https://storage.api.cloud.yandex.net/storage/v1/buckets/" + BUCKET + "?view=VIEW_FULL"
 OBJECT = "https://storage.yandexcloud.net/" + BUCKET + "/catalog.json"
 LIMIT = 2 * 1024 * 1024
+BUCKET_LIST = "https://storage.yandexcloud.net/" + BUCKET + "?list-type=2&max-keys=1"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -35,6 +36,54 @@ def transport(method, url, token, body=None, headers=None):
         raise SystemExit("Catalog transport failed; inspect before retry") from None
 
 
+def bucket_privacy_issue(bucket):
+    """Check the exact bucket's documented full metadata, including omitted proto defaults."""
+    if not isinstance(bucket,dict) or bucket.get("name")!=BUCKET or bucket.get("folderId")!=FOLDER:
+        return "identity"
+    # The REST API can omit an entire default-valued message. False is the
+    # documented default for each anonymous permission, not an access grant.
+    flags=bucket.get("anonymousAccessFlags",{})
+    if not isinstance(flags,dict) or set(flags)-{"read","list","configRead"} or any(flags.get(k,False) is not False for k in ("read","list","configRead")):
+        return "anonymous_flags"
+    if bucket.get("policy") not in (None,{},"","{}"):
+        return "policy"
+    website=bucket.get("websiteSettings")
+    if website is not None:
+        if not isinstance(website,dict) or set(website)-{"index","error","redirectAllRequests","routingRules"}:
+            return "website"
+        if website.get("index") not in (None,"") or website.get("error") not in (None,"") or website.get("redirectAllRequests") not in (None,{}) or website.get("routingRules") not in (None,[]):
+            return "website"
+    acl=bucket.get("acl",{})
+    if not isinstance(acl,dict) or set(acl)-{"grants"}:
+        return "acl"
+    grants=acl.get("grants",[])
+    if not isinstance(grants,list) or any(not isinstance(g,dict) or g.get("grantType")!="GRANT_TYPE_ACCOUNT" for g in grants):
+        return "acl"
+    return None
+
+
+def anonymous_status(method,url):
+    # No IAM token, cookies, redirect, body consumption or raw response logs.
+    if (method,url) not in (("GET",BUCKET_LIST),("HEAD",OBJECT)):
+        raise SystemExit("Unexpected anonymous catalog probe")
+    request=urllib.request.Request(url,method=method,headers={"Cache-Control":"no-cache"})
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(request,timeout=12) as result:
+            return result.status
+    except urllib.error.HTTPError as error:
+        return error.code
+    except Exception:
+        raise SystemExit("Anonymous catalog access probe unavailable") from None
+
+
+def require_anonymous_denied(probe):
+    listing=probe("GET",BUCKET_LIST)
+    head=probe("HEAD",OBJECT)
+    if listing not in (401,403) or head not in (401,403,404):
+        raise SystemExit("Anonymous catalog access not confirmed denied: list="+str(listing)+", object="+str(head))
+    print("Anonymous catalog access denied: list="+str(listing)+", object="+str(head),flush=True)
+
+
 def stamp(raw):
     try:
         data = json.loads(raw)
@@ -48,7 +97,7 @@ def stamp(raw):
         raise SystemExit("Invalid catalog snapshot; no overwrite") from None
 
 
-def publish_catalog(iam, folder, file, request=transport, now=None):
+def publish_catalog(iam, folder, file, request=transport, now=None, anonymous=anonymous_status):
     if folder != FOLDER or not iam:
         raise SystemExit("Unexpected catalog identity")
     raw = file.read_bytes()
@@ -62,13 +111,10 @@ def publish_catalog(iam, folder, file, request=transport, now=None):
     if status != 200:
         raise SystemExit(f"Private catalog bucket metadata: HTTP {status}; no overwrite")
     bucket = json.loads(info)
-    flags = bucket.get("anonymousAccessFlags")
-    grants = (bucket.get("acl") or {}).get("grants", [])
-    if (bucket.get("name") != BUCKET or bucket.get("folderId") != FOLDER
-            or not isinstance(flags, dict) or any(flags.get(k, False) is not False for k in ("read", "list", "configRead"))
-            or bucket.get("policy") or bucket.get("websiteSettings")
-            or any(g.get("grantType") != "GRANT_TYPE_ACCOUNT" for g in grants)):
-        raise SystemExit("Bucket identity or private-access checks failed; no overwrite")
+    issue=bucket_privacy_issue(bucket)
+    if issue:
+        raise SystemExit("Catalog metadata privacy check failed: "+issue+"; no overwrite")
+    require_anonymous_denied(anonymous)
     status, headers, old = request("GET", OBJECT, iam)
     if status == 404:
         condition = {"If-None-Match": "*"}
@@ -90,6 +136,7 @@ def publish_catalog(iam, folder, file, request=transport, now=None):
     status, _, confirmed = request("GET", OBJECT, iam)
     if status != 200 or hashlib.sha256(confirmed).digest() != hashlib.sha256(raw).digest():
         raise SystemExit("Catalog publication not confirmed; inspect storage before retry")
+    require_anonymous_denied(anonymous)
     data = json.loads(raw)
     print(f"Catalog refresh confirmed: {data['createdAt']}; {len(data['points'])} points, {len(data['variants'])} variants")
     print("No function version, payment configuration, DNS or IAM changes.")

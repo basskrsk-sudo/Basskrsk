@@ -26,6 +26,17 @@ class Tests(unittest.TestCase):
         s["paths"]["/pay"]["post"]["x-yc-apigateway-integration"]["function_id"]="d"*20
         self.assertIsNone(route_info(s,FID)[1])
 
+    def test_five_checkout_routes_resolve_without_claiming_callback_ready(self):
+        s={"paths":{p:{m:{"x-yc-apigateway-integration":{"type":"cloud_functions","function_id":FID,"service_account_id":CALLER}}} for p,m in ROUTES.items() if p!="/payment-notify"}}
+        info,tag=route_info(s,FID)
+        self.assertEqual(tag,"$latest")
+        self.assertTrue(info["coreVersionVerified"])
+        self.assertFalse(info["singleVersion"])
+        self.assertFalse(info["singleInvoker"])
+        self.assertEqual(info["routes"]["/payment-notify"],"missing_path")
+        s["paths"]["/pay"]["post"]["x-yc-apigateway-integration"]["service_account_id"]="c"*20
+        self.assertIsNone(route_info(s,FID)[1])
+
     def test_flags_and_rollback(self):
         env={"YOOKASSA_SHOP_ID":SHOP,"YOOKASSA_SECRET_KEY":"live_secret_test",
              "EMERGENCY_SIGNING_KEY":"a"*64,"EMERGENCY_BASE_URL":"https://"+PAY_HOST,
