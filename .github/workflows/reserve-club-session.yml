@@ -12,6 +12,9 @@ on:
           - status
           - preview
           - cleanup
+          - preflight
+          - trial
+          - detach
   push:
     branches: [main]
     paths:
@@ -22,6 +25,7 @@ on:
       - 'scripts/reserve-club-session*.cjs'
       - 'scripts/reserve-club-max-ingress*.cjs'
       - 'server/reserve-club-binding*.js'
+      - 'scripts/reserve-max-subscription-trial*.py'
 permissions: {}
 concurrency:
   group: reserve-club-private-session
@@ -42,6 +46,7 @@ jobs:
       - name: Validate isolated session
         run: |
           node --test scripts/reserve-club-session.test.cjs scripts/reserve-club-max-ingress.test.cjs scripts/reserve-club-moderation.test.cjs server/reserve-club-binding.test.js
+          python3 scripts/reserve-max-subscription-trial.test.py
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-club-session.yml").read_text(); compile(textwrap.dedent(s.split("          # session-deploy-v1\n",1)[1].split("          # session-deploy-end",1)[0]),"session-deploy.py","exec"); print("Private deployment syntax OK")'
   deploy:
     needs: validate
@@ -74,6 +79,7 @@ jobs:
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
+          RESERVE_MAIN_MAX_WEBHOOK_SECRET: ${{ secrets.MAX_WEBHOOK_SECRET || secrets.RESERVE_MAIN_MAX_WEBHOOK_SECRET }}
           SESSION_ACTION: ${{ inputs.action || 'deploy' }}
         run: |
           python3 - <<'PY'
@@ -170,10 +176,33 @@ jobs:
               if len(matches)>1:
                   raise SystemExit("Duplicate cloud function name")
               return matches[0] if matches else None
-          import secrets, subprocess
+          import secrets, subprocess, importlib.util
           action=os.environ.get("SESSION_ACTION","deploy")
-          if action not in ("deploy","status","preview","cleanup") or (action!="deploy" and os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch"):
+          if action not in ("deploy","status","preview","cleanup","preflight","trial","detach") or (action!="deploy" and os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch"):
               raise SystemExit("Unexpected private operation")
+          if action in ("preflight","trial","detach"):
+              module_spec=importlib.util.spec_from_file_location("reserve_max_trial",Path("scripts/reserve-max-subscription-trial.py").resolve())
+              trial=importlib.util.module_from_spec(module_spec)
+              module_spec.loader.exec_module(trial)
+              main_secret=os.environ.get("RESERVE_MAIN_MAX_WEBHOOK_SECRET","")
+              if not trial.secret_ok(main_secret):
+                  raise SystemExit("Original MAX webhook secret missing; no subscription changes")
+              print("::add-mask::"+main_secret,flush=True)
+              api_max=trial.make_api(os.environ.get("RESERVE_MAX_BOT_TOKEN",""))
+              if action=="detach":
+                  try:
+                      trial.detach(api_max,main_secret)
+                  except trial.TrialError as error:
+                      raise SystemExit("Detach failed: "+str(error)) from None
+                  print("Primary verified; test subscription absent")
+                  raise SystemExit(0)
+              try:
+                  trial.preflight(api_max,main_secret)
+              except trial.TrialError as error:
+                  raise SystemExit("Primary preflight failed: "+str(error)) from None
+              print("Primary webhook preflight passed; no subscription changes")
+              if action=="preflight":
+                  raise SystemExit(0)
           private()
           result=yc("/functions?"+urllib.parse.urlencode({"folderId":folder,"pageSize":"100"}))
           if result.get("nextPageToken") or not isinstance(result.get("functions",[]),list):
@@ -321,12 +350,30 @@ jobs:
                   raise SystemExit("Synthetic gateway acceptance not confirmed")
               print("Separate HTTPS gateway verified; no MAX subscription changes or group sends")
               print("Gateway endpoint: https://"+domain+route)
+              return "https://"+domain+route
           if action!="deploy":
               if not f:
                   raise SystemExit("Private session not deployed")
               current=yc("/versions:byTag?"+urllib.parse.urlencode({"functionId":f["id"],"tag":"club-session"}),label="Read private session version")
               if current.get("functionId")!=f["id"] or current.get("status")!="ACTIVE":
                   raise SystemExit("Private session version not active")
+              if action=="trial":
+                  if current.get("description") not in {"Synthetic MAX club session "+sha for sha in {os.environ["GITHUB_SHA"][:12],"ebc91a926cb9","bb6e221c6c59"}}:
+                      raise SystemExit("Unexpected session code version; no subscription changes")
+                  ve=current.get("environment",{})
+                  if int(ve.get("RESERVE_CLUB_EXPIRES","0"))<int(time.time()*1000)+360000:
+                      raise SystemExit("Need fresh deploy before trial; no subscription changes")
+                  if verify_gateway(f["id"],current)!=trial.RESERVE:
+                      raise SystemExit("Unexpected trial gateway; no subscription changes")
+                  try:
+                      trial.run_trial(api_max,main_secret,ve.get("RESERVE_CLUB_WEBHOOK_SECRET",""),
+                          lambda:invoke(f["id"],"start"),
+                          lambda:invoke(f["id"],"status"),duration=120,
+                          report=lambda line:print(line,flush=True))
+                  except trial.TrialError as error:
+                      raise SystemExit("MAX trial failed: "+str(error)) from None
+                  print("Native callback trial passed; no group publication")
+                  raise SystemExit(0)
               report=invoke(f["id"],"start" if action=="preview" else action)
               if action=="status":
                   state=report.get("state")
@@ -357,7 +404,7 @@ jobs:
                   # The immediately preceding release contains the identical
                   # function sources. This workflow-only fix can reuse it
                   # without replacing an active synthetic session.
-                  compatible_builds={os.environ["GITHUB_SHA"][:12],"ebc91a926cb9"}
+                  compatible_builds={os.environ["GITHUB_SHA"][:12],"ebc91a926cb9","bb6e221c6c59"}
                   if current.get("description") not in {"Synthetic MAX club session "+sha for sha in compatible_builds}:
                       raise SystemExit("Active session uses an older build; isolated gateway activation not attempted")
                   verify_gateway(f["id"],current)
