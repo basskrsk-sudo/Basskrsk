@@ -127,4 +127,4 @@ async function listReservePayments(get,{shop,from,to}){
   // An incomplete page set must never look like an empty or complete report.
   throw Error('range_too_large');
 }
-module.exports={paidEvent,recordPaid,attemptEvent,reconcilePayment,findReservePayment,listReservePayments};
+module.exports={paidEvent,recordPaid,attemptEvent,reconcilePayment,findReservePayment,listReservePayments,validateReconcileRange};
