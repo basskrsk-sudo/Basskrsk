@@ -55,16 +55,26 @@ def run_attachment(invoke,primary_secret,*,sleep=time.sleep,report=print,attempt
     if already:
         report("Native MAX parallel subscription already verified; no registration write")
         return {"ok":True,"primaryPreserved":True,"manualRegistered":True,"alreadyAttached":True}
+    safe=None
     try:
-        safe=attach_report(invoke({"action":"reserve-native-max-attach","primarySecret":primary_secret,"original":original}))
+        result=invoke({"action":"reserve-native-max-attach","primarySecret":primary_secret,"original":original})
+        require(isinstance(result,dict) and type(result.get("attempted")) is bool,
+                "Attachment result unconfirmed")
+        safe=attach_report(result)
         report("Native MAX attach: "+json.dumps(safe,sort_keys=True))
         require(all(safe[k] for k in ("ok","primaryPreserved","manualRegistered","modeUnchanged","noPayments","noMessages"))
                 and not safe["rollbackRequired"],"Parallel subscription not confirmed")
         observed,attached=original_snapshot(invoke({"action":"reserve-native-max-preflight","primarySecret":primary_secret}))
         require(observed==original and attached,"Final subscription readback not confirmed")
     except (Exception,SystemExit):
-        # A timed-out invocation may have completed remotely. Reconcile from
-        # the in-memory original snapshot; never blindly repeat attachment.
+        if safe is not None and not safe["attempted"]:
+            raise SystemExit("Native MAX attachment stopped before mutation; inspect current subscriptions") from None
+        if safe is None:
+            # The cloud call may still be running after a transport failure.
+            # Wait out its bounded 120-second execution window before recovery.
+            report("Attachment response ambiguous; allow the bounded cloud invocation to terminate before recovery")
+            sleep(125)
+        # Reconcile from the in-memory original snapshot; never blindly repeat attachment.
         for n in range(3):
             try:
                 restored=invoke({"action":"reserve-native-max-restore","primarySecret":primary_secret,"original":original})
