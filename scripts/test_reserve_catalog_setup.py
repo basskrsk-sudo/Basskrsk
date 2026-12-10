@@ -79,6 +79,19 @@ class Tests(unittest.TestCase):
             with self.assertRaises(Blocked):
                 prepare(m.control,True)
             self.assertEqual(m.mutations(),[])
+    def test_console_capacity_and_default_private_metadata(self):
+        for size in (2*1024**2,16*1024**2,171798691,1000000000,1024**3):
+            m=Mock()
+            m.bucket["maxSize"]=str(size)
+            m.bucket.pop("anonymousAccessFlags")
+            m.bucket.pop("versioning")
+            self.assertEqual(validate_bucket(m.bucket),BUCKET_ID)
+        for size in (0,1,1024**3+1,16*1024**3):
+            m=Mock()
+            m.bucket["maxSize"]=str(size)
+            with self.assertRaises(Blocked):
+                validate_bucket(m.bucket)
+
     def test_permission_denial_does_not_expand_scope(self):
         m=Mock(False);m.deny_create=True
         with self.assertRaisesRegex(Blocked,"HTTP 403"):

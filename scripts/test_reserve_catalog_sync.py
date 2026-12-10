@@ -1,7 +1,7 @@
 import datetime
 import json
 import unittest
-from reserve_catalog_sync import FOLDER, BUCKET, META, OBJECT, publish_catalog
+from reserve_catalog_sync import FOLDER, BUCKET, META, OBJECT, BUCKET_LIST, publish_catalog, bucket_privacy_issue
 
 NOW = datetime.datetime(2026, 12, 9, tzinfo=datetime.timezone.utc)
 
@@ -25,6 +25,13 @@ class CatalogSyncTests(unittest.TestCase):
         self.puts = []
         self.put_status = 200
         self.read_status = None
+        self.anonymous_calls=[]
+        self.anonymous_list=403
+        self.anonymous_head=403
+
+    def anonymous(self,method,url):
+        self.anonymous_calls.append((method,url))
+        return self.anonymous_list if url==BUCKET_LIST else self.anonymous_head
 
     def request(self, method, url, token, body=None, headers=None):
         self.assertEqual(token, "temporary")
@@ -43,7 +50,7 @@ class CatalogSyncTests(unittest.TestCase):
         return self.put_status, {}, b""
 
     def publish(self, raw=None):
-        publish_catalog("temporary", FOLDER, File(snapshot() if raw is None else raw), self.request, NOW)
+        publish_catalog("temporary", FOLDER, File(snapshot() if raw is None else raw), self.request, NOW, self.anonymous)
 
     def test_initial_and_update(self):
         self.publish()
@@ -81,3 +88,26 @@ class CatalogSyncTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.publish()
         self.assertEqual(self.raw, snapshot(60))
+
+    def test_default_metadata_and_anonymous_denial(self):
+        self.meta.pop("anonymousAccessFlags")
+        self.meta.pop("acl")
+        self.meta["websiteSettings"]={"index":"","error":"","redirectAllRequests":{}}
+        self.publish()
+        self.assertEqual(len(self.anonymous_calls),4)
+        self.assertEqual(self.raw,snapshot())
+
+    def test_anonymous_access_or_nonempty_website_stops_before_upload(self):
+        self.anonymous_list=200
+        with self.assertRaises(SystemExit):
+            self.publish()
+        self.assertEqual(self.puts,[])
+        self.anonymous_list=403
+        self.anonymous_head=200
+        with self.assertRaises(SystemExit):
+            self.publish()
+        self.assertEqual(self.puts,[])
+        self.anonymous_head=403
+        for changes in ({"anonymousAccessFlags":None},{"anonymousAccessFlags":{"read":"false"}},{"websiteSettings":{"redirectAllRequests":{"hostName":"example.org"}}},{"acl":None}):
+            meta={**self.meta,**changes}
+            self.assertIsNotNone(bucket_privacy_issue(meta))

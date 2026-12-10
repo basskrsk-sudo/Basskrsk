@@ -7,7 +7,7 @@ import urllib.error
 import urllib.parse as u
 import urllib.request as req
 
-from reserve_catalog_sync import META, OBJECT, BUCKET, transport as catalog_transport
+from reserve_catalog_sync import META, OBJECT, BUCKET, bucket_privacy_issue, transport as catalog_transport
 
 FOLDER = "b1ga2ubagm7oghmjb5i1"
 FUNCTIONS = "https://serverless-functions.api.cloud.yandex.net/functions/v1"
@@ -175,26 +175,42 @@ def route_info(s,fid):
     require(isinstance(root,dict))
     default=root.get("service_account_id",root.get("serviceAccountId"))
     found={}
+    detail={}
     for path,method in ROUTES.items():
-        op=s["paths"].get(path,{})
+        op=s["paths"].get(path)
         if not isinstance(op,dict):
+            detail[path]="missing_path"
             continue
         op=op.get(method) or op.get("x-yc-apigateway-any-method")
         if not isinstance(op,dict):
+            detail[path]="missing_method"
             continue
         x=op.get("x-yc-apigateway-integration")
         if not isinstance(x,dict) or x.get("type")!="cloud_functions" or x.get("function_id")!=fid:
+            detail[path]="unexpected_integration"
             continue
         tag=x.get("tag","$latest")
         caller=x.get("service_account_id",default)
-        if isinstance(tag,str) and re.fullmatch(r"[$A-Za-z0-9_-]{1,63}",tag) and valid_id(caller):
-            found[path]=(tag,caller)
+        if not isinstance(tag,str) or not re.fullmatch(r"[$A-Za-z0-9_-]{1,63}",tag):
+            detail[path]="invalid_tag"
+            continue
+        if not valid_id(caller):
+            detail[path]="invalid_invoker"
+            continue
+        detail[path]="matched"
+        found[path]=(tag,caller)
     tags={x[0] for x in found.values()}
     callers={x[1] for x in found.values()}
     single=len(tags)==1 and len(found)==len(ROUTES)
+    # Read-only inspection of the five buyer-facing routes is useful even
+    # before the payment callback is installed. Never mark rollout complete.
+    core=set(ROUTES)-{"/payment-notify"}
+    core_verified=core<=set(found) and len({found[p] for p in core})==1
+    core_tag=found["/"][0] if core_verified else None
     return {"matched":len(found),"required":len(ROUTES),"unexpectedPaths":len(set(s["paths"])-set(ROUTES)),
-            "singleVersion":single,"singleInvoker":len(callers)==1 and len(found)==len(ROUTES),
-            "usesLatest":tags=={"$latest"} and single},next(iter(tags)) if single else None
+            "routes":detail,"singleVersion":single,"singleInvoker":len(callers)==1 and len(found)==len(ROUTES),
+            "coreVersionVerified":core_verified,"usesLatest":tags=={"$latest"} and single,
+            "coreUsesLatest":core_tag=="$latest"},core_tag
 
 
 def alias(env,keys):
@@ -301,12 +317,9 @@ def catalog_state(get,now):
         return {"bucket":"not_found_or_not_visible","object":"not_checked"}
     require(code==200)
     b=json.loads(raw)
-    flags=b.get("anonymousAccessFlags")
-    grants=(b.get("acl") or {}).get("grants",[])
-    require(b.get("name")==BUCKET and b.get("folderId")==FOLDER and isinstance(flags,dict) and isinstance(grants,list))
-    private=all(flags.get(k,False) is False for k in ("read","list","configRead")) and not b.get("policy") and not b.get("websiteSettings") and all(isinstance(g,dict) and g.get("grantType")=="GRANT_TYPE_ACCOUNT" for g in grants)
-    if not private:
-        return {"bucket":"review_required","object":"not_checked"}
+    issue=bucket_privacy_issue(b)
+    if issue:
+        return {"bucket":"review_required","object":"not_checked","reason":issue}
     code,_,raw=get(OBJECT)
     if code==404:
         return {"bucket":"private","object":"missing"}
@@ -391,6 +404,8 @@ def audit(get,provider,public,storage,settings,now=None):
         else:
             info,tag=route_info(spec(get,gateway),fid)
             c["checkoutGateway"]={"active":gateway.get("status")=="ACTIVE","canaryDisabled":str((gateway.get("canary") or {}).get("weight","0"))=="0",**info}
+            if not (info["singleVersion"] and info["singleInvoker"] and not info["unexpectedPaths"]):
+                report["complete"]=False
             if tag and access and access["private"]:
                 current=version(get,fid,tag)
     except (Exception,SystemExit):
