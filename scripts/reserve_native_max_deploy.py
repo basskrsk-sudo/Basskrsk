@@ -6,7 +6,7 @@ import time
 from urllib.parse import urlencode
 
 from reserve_integrated_deploy import FID, max_environment, target, unique_tag, wait, require
-from reserve_rollout_preflight import FUNCTIONS, private_access, version
+from reserve_rollout_preflight import FUNCTIONS, private_access, version, valid_id
 from reserve_live_activation import timers
 
 PRIMARY = {"https://"+host+"/api/max/webhook" for raw in
@@ -93,10 +93,112 @@ def run_attachment(invoke,primary_secret,*,sleep=time.sleep,report=print,attempt
     return safe
 
 
-def deploy_native(request,bundle,settings):
-    get=lambda url:request(url,label="Read-only native MAX staging inspection")
+# Only disposable, expired acceptance tags of this exact private staging
+# function may be retired. Native managers and rollback/serving tags are not
+# candidates. Never delete a version or move/remove the $latest tag.
+EXPIRED_TESTS={
+    "integrated":("integrated","RESERVE_INTEGRATED_CANDIDATE","RESERVE_INTEGRATED_EXPIRES"),
+    "control":("failover control","RESERVE_CONTROL_CANDIDATE","RESERVE_CONTROL_EXPIRES"),
+    "minute-test":("actual minute monitor","RESERVE_MONITOR_TRIAL","RESERVE_MONITOR_EXPIRES"),
+}
+CREATE_LABEL="Create one expiring private native MAX manager"
+DEFAULT_TAG_QUOTA=10
+
+
+def tag_inventory(rows):
+    result={}
+    for v in rows:
+        require(v.get("functionId")==FID and valid_id(v.get("id")),"Unexpected staging version identity")
+        tags=v.get("tags",[])
+        require(isinstance(tags,list) and all(isinstance(t,str) and re.fullmatch(r"[$A-Za-z0-9_-]{1,63}",t) for t in tags),"Unexpected staging tag inventory")
+        for t in tags:
+            require(t not in result,"Duplicate staging tag")
+            result[t]=v["id"]
+    require("$latest" in result,"Staging latest tag missing")
+    return result
+
+
+def expired_test_tags(rows,now_ms):
+    candidates=[]
+    for v in rows:
+        tags=v.get("tags",[])
+        if v.get("functionId")!=FID or not valid_id(v.get("id")) or v.get("status")!="ACTIVE" or not isinstance(tags,list) or len(tags)!=1:
+            continue
+        tag=tags[0]
+        if not isinstance(tag,str):continue
+        match=re.fullmatch(r"(integrated|control|minute-test)-([a-f0-9]{12})-[1-9][0-9]{0,19}-[1-9][0-9]{0,8}",tag)
+        if not match:continue
+        kind,sha=match.groups()
+        desc,flag,expiry_key=EXPIRED_TESTS[kind]
+        env=v.get("environment",{})
+        if v.get("description")!="Disabled checkout staging "+desc+" "+sha or not isinstance(env,dict):
+            continue
+        if any(env.get(k)!=expected for k,expected in (("EMERGENCY_ENABLED","0"),("EMERGENCY_EXPECT_TEST","1"),("RESERVE_STAGE_ONLY","1"),(flag,"1"))):
+            continue
+        expires=env.get(expiry_key)
+        if not isinstance(expires,str) or not re.fullmatch(r"[1-9][0-9]{12}",expires) or int(expires)>now_ms-600000:
+            continue
+        if v.get("secrets") or any(k.startswith(("YOOKASSA_","YUKASSA_","EMERGENCY_SHOP","EMERGENCY_SECRET","EMERGENCY_SIGNING")) for k in env):
+            continue
+        candidates.append((int(expires),tag,v["id"]))
+    return sorted(candidates)
+
+
+def inspect_staging(get):
     rows=target(get)
     require(not any(FID in json.dumps(t) for t in timers(get)),"A trigger references disabled staging")
+    return rows
+
+
+def retire_one_expired_tag(request,get,rows,now_ms):
+    before=tag_inventory(rows)
+    candidates=expired_test_tags(rows,now_ms)
+    if not candidates:
+        return False
+    candidate=candidates[0]
+    _,tag,vid=candidate
+    # Repeat the complete privacy/reference check and verify exact ownership
+    # immediately before the single targeted tag mutation.
+    latest=inspect_staging(get)
+    require(tag_inventory(latest)==before and candidate in expired_test_tags(latest,now_ms),"Staging inventory changed; no tag removed")
+    current=version(get,FID,tag)
+    require(current.get("id")==vid and current.get("tags")==[tag] and expired_test_tags([current],now_ms)==[candidate],"Expired test tag not confirmed")
+    wait(get,request(FUNCTIONS+"/versions/"+vid+":removeTag",{"tag":tag},label="Retire one expired isolated test tag"))
+    after=tag_inventory(inspect_staging(get))
+    expected={k:v for k,v in before.items() if k!=tag}
+    require(after==expected,"Staging tag readback differs; stop before publication")
+    print("Retired one expired private acceptance tag; all other tags and latest unchanged",flush=True)
+    return True
+
+
+def create_native_version(request,get,payload,tag,*,sleep=time.sleep,clock=time.time):
+    retired=False
+    for attempt in range(3):
+        rows=inspect_staging(get)
+        inventory=tag_inventory(rows)
+        require(tag not in inventory,"Native MAX tag already exists; no duplicate publication")
+        print("Private staging tag count: "+str(len(inventory)),flush=True)
+        try:
+            op=request(FUNCTIONS+"/versions",payload,label=CREATE_LABEL)
+        except SystemExit as error:
+            # Retry only an explicit HTTP 429 rejection, never an ambiguous
+            # transport error or a failed operation with unknown outcome.
+            if str(error)!=CREATE_LABEL+": HTTP 429" or attempt==2:
+                raise
+            if len(inventory)>=DEFAULT_TAG_QUOTA and not retired:
+                retired=retire_one_expired_tag(request,get,rows,int(clock()*1000))
+                require(retired,"Staging tag quota may be exhausted; no safely expired test tag available")
+            else:
+                print("Cloud rejected creation with HTTP 429; bounded retry without further tag removal",flush=True)
+            sleep(10*(attempt+1))
+            continue
+        return wait(get,op)
+    raise SystemExit("Native MAX version creation not confirmed")
+
+
+def deploy_native(request,bundle,settings):
+    get=lambda url:request(url,label="Read-only native MAX staging inspection")
+    rows=inspect_staging(get)
     tag="native-max-"+unique_tag(settings).removeprefix("integrated-")
     require(not any(tag in v.get("tags",[]) for v in rows),"Native MAX tag already exists; use a new run")
     primary_secret=settings.get("RESERVE_MAIN_MAX_WEBHOOK_SECRET","")
@@ -106,11 +208,11 @@ def deploy_native(request,bundle,settings):
          "EMERGENCY_EXPECT_TEST":"1","RESERVE_NATIVE_MAX_EXPIRES":str(expires),
          **max_environment(settings)}
     require(bundle.is_file() and 0<bundle.stat().st_size<=500000,"Unexpected native MAX management bundle")
-    v=wait(get,request(FUNCTIONS+"/versions",{"functionId":FID,"runtime":"nodejs22",
+    v=create_native_version(request,get,{"functionId":FID,"runtime":"nodejs22",
         "entrypoint":"index.handler","description":"Disabled checkout staging native MAX "+settings["GITHUB_SHA"][:12],
         "resources":{"memory":"134217728"},"executionTimeout":"120s",
         "content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,
-        "logOptions":{"disabled":True},"tag":[tag]},label="Create one expiring private native MAX manager"))
+        "logOptions":{"disabled":True},"tag":[tag]},tag)
     current=version(get,FID,tag)
     require(current.get("id")==v.get("id") and current.get("environment")==env and current.get("runtime")=="nodejs22"
             and current.get("entrypoint")=="index.handler" and not current.get("serviceAccountId")
