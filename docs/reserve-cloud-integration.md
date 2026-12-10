@@ -187,3 +187,15 @@ snapshot. Orders, items, stock and recovery-log rows all commit or all roll back
 After an uncertain HTTP result, repeat discovery instead of blindly resubmitting.
 This is on-demand recovery, not an always-on job. No payment creation, loyalty
 bonuses, DNS, IAM or messenger subscription changes are included.
+
+### Existing MAX primary URL (read-only classification)
+The private inspector classifies exactly one registered webhook as the current
+domain, legacy domain (тайга-корм.рф), or pinned Amvera origin. Unicode and
+IDNA spellings are accepted only for these exact URLs. Unknown hosts, explicit
+ports, extra subscriptions, query strings and credentials are rejected. The
+workflow prints only a fixed origin category and flags, never the raw URL.
+The explicit callback trial keeps the exact registered URL and update types
+for restoration, even if it is the legacy URL; the authenticated no-op only
+targets that allowlisted origin. This does not activate a second subscription,
+change DNS, send messages, or prove delivery. A MAX API transport failure on the
+GitHub runner still blocks the manual trial; do not disable certificate checks.

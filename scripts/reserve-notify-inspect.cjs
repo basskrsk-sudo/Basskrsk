@@ -2,6 +2,12 @@
 // A separate entrypoint for private notification acceptance: no sends, checkout,
 // arbitrary recipient lookups, journal access or payment credentials.
 const ACTIONS=new Set(['reserve-notify-check','reserve-notify-max-check','reserve-notify-network-check','reserve-club-binding-check','reserve-club-primary-check']);
+// Exact known primary URLs; never accept an arbitrary host by path alone.
+const PRIMARY_ORIGINS=new Map([
+ ['https://хвостмаркет.рф','current_domain'],
+ ['https://тайга-корм.рф','legacy_domain'],
+ ['https://tajga-basskrsk.msk1.amvera.tech','amvera_origin']
+].flatMap(([origin,kind])=>[[origin+'/api/max/webhook',kind],[new URL(origin).origin+'/api/max/webhook',kind]]));
 const FORBIDDEN=['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','RESERVE_RECONCILE_SHOP','RESERVE_RECONCILE_SECRET','EMERGENCY_SIGNING_KEY','RESERVE_YDB_ENDPOINT','RESERVE_YDB_DATABASE'];
 function fail(statusCode,stage){
  return {statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify({ok:false,stage,paymentsEnabled:false})};
@@ -20,16 +26,16 @@ function createHandler({env=process.env,inspect=input=>require('./reserve-cloud-
    if(!Number.isSafeInteger(expires)||expires<=Date.now()||expires-Date.now()>2*60*60*1000)return fail(503,'test_session');
    const token=env.RESERVE_CLUB_MAX_TOKEN;
    if(typeof token!=='string'||!/^[!-~]{1,512}$/.test(token)||/^\*+$/.test(token))return fail(503,'club_configuration');
-   const primary=new URL('https://хвостмаркет.рф/api/max/webhook').href;
    try{
     const response=await transport('https://platform-api2.max.ru/subscriptions',{method:'GET',headers:{Authorization:token},redirect:'error',signal:AbortSignal.timeout(6000)});
     if(!response.ok)return fail(503,'club_inspection');
     const data=await response.json(),subs=data?.subscriptions;
     if(!Array.isArray(subs)||subs.length>100)return fail(503,'club_inspection');
-    const onlyPrimary=subs.length===1&&subs[0]?.url===primary;
+    const primaryKind=subs.length===0?'absent':subs.length!==1?'ambiguous':PRIMARY_ORIGINS.get(subs[0]?.url)||'unrecognized';
+    const onlyPrimary=['current_domain','legacy_domain','amvera_origin'].includes(primaryKind);
     const types=onlyPrimary?subs[0].update_types:undefined;
     const events=onlyPrimary&&(types==null||(Array.isArray(types)&&(!types.length||['bot_started','message_created','message_callback'].every(t=>types.includes(t)))));
-    return {statusCode:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify({ok:true,paymentsEnabled:false,onlyPrimary,events,subscriptionCount:subs.length})};
+    return {statusCode:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify({ok:true,paymentsEnabled:false,onlyPrimary,events,primaryKind,subscriptionCount:subs.length})};
    }catch{return fail(503,'club_inspection');}
   }
   if(input.action==='reserve-club-binding-check'){
