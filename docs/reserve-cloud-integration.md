@@ -239,3 +239,21 @@ be reused without discarding its YDB claims. The private technical notice
 does not depend on the public webhook, so its one-shot acceptance runs
 after private readiness and before gateway smoke. A failed or uncertain
 send is never automatically replayed.
+
+## Consolidated read-only live rollout preflight
+
+The Reserve live rollout preflight workflow runs automatically on changes to
+its workflow or implementation on main, or manually on main. Pull requests
+run tests without cloud credentials. The main job reads only the known reserve
+folder, resolves the six checkout routes to their serving version, checks
+inherited/direct private access, existing rollback compatibility, YDB, catalog
+age and configuration, public reserve form and four synthetic QR redirects.
+It checks whether live private MAX settings match the previously verified
+reviewer binding. For the approved live YooKassa shop it uses only bounded
+GET lists of pending and waiting_for_capture payments; only counts for the
+reserve source marker and completeness flags are returned. No customer data,
+payment identifiers, token, signing key, raw specification or environment is
+printed. An incomplete list is not a zero result. A successful form GET is
+not a payment test. No resources are created or mutated; even a complete report
+is not activation authorization. Recheck the version and new payments before
+any actual rollout. See https://yandex.cloud/en/docs/api-gateway/apigateway/api-ref/ApiGateway/list and https://yookassa.ru/developers/using-api/lists .

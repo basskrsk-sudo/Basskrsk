@@ -1,0 +1,110 @@
+name: Reserve live rollout preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/reserve-rollout-preflight.yml'
+      - 'scripts/reserve_rollout_preflight.py'
+  pull_request:
+    paths:
+      - '.github/workflows/reserve-rollout-preflight.yml'
+      - 'scripts/reserve_rollout_preflight.py'
+      - 'scripts/test_reserve_rollout_preflight.py'
+permissions: {}
+concurrency:
+  group: reserve-live-rollout-preflight
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m unittest discover -s scripts -p 'test_reserve_rollout_preflight.py'
+          python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-rollout-preflight.yml").read_text(); compile(textwrap.dedent(s.split("          # rollout-preflight-v1\n",1)[1].split("          # rollout-preflight-end",1)[0]),"rollout-preflight.py","exec")'
+  inspect:
+    needs: validate
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect live routing, configuration, rollback, catalog and provider state without mutations
+        env:
+          RESERVE_CATALOG_SYNC_ENABLED: ${{ vars.RESERVE_CATALOG_SYNC_ENABLED }}
+          RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
+          RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
+        run: |
+          python3 - <<'PY'
+          # rollout-preflight-v1
+          import os,re,json,base64,time,urllib.request,urllib.error,urllib.parse
+          from pathlib import Path
+
+          folder="b1ga2ubagm7oghmjb5i1"
+          account="aje0incu0mskuknm4jf0"
+          audience="https://github.com/basskrsk-sudo"
+          if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-rollout-preflight.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch"):
+              raise SystemExit("Unexpected rollout preflight caller")
+          def valid_id(value):
+              return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def request(url,token=None,data=None,form=False,label="API"):
+              headers={"Accept":"application/json"}
+              if token:
+                  headers["Authorization"]="Bearer "+token
+              body=None
+              if data is not None:
+                  headers["Content-Type"]="application/x-www-form-urlencoded" if form else "application/json"
+                  body=(urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
+              try:
+                  with opener.open(urllib.request.Request(url,data=body,headers=headers),timeout=45) as r:
+                      raw=r.read(8_000_001)
+                  if len(raw)>8_000_000:
+                      raise ValueError("Oversized response")
+                  result=json.loads(raw)
+                  if not isinstance(result,dict):
+                      raise ValueError("Unexpected response")
+                  return result
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"{label}: HTTP {e.code}") from None
+              except Exception as e:
+                  raise SystemExit(f"{label}: {type(e).__name__}") from None
+
+          url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          url+=("&" if "?" in url else "?")+urllib.parse.urlencode({"audience":audience})
+          jwt=request(url,os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],label="GitHub OIDC")["value"]
+          print("::add-mask::"+jwt,flush=True)
+          part=jwt.split(".")[1]
+          claims=json.loads(base64.urlsafe_b64decode(part+"="*(-len(part)%4)))
+          expected={"iss":"https://token.actions.githubusercontent.com","sub":"repo:basskrsk-sudo@331745451/Basskrsk@1378691703:ref:refs/heads/main","aud":audience,"ref":"refs/heads/main","repository":"basskrsk-sudo/Basskrsk","repository_id":"1378691703","repository_owner_id":"331745451"}
+          if any(claims.get(k)!=v for k,v in expected.items()):
+              raise SystemExit("Unexpected OIDC identity")
+          iam=request("https://auth.yandex.cloud/oauth/token",data={"grant_type":"urn:ietf:params:oauth:grant-type:token-exchange","requested_token_type":"urn:ietf:params:oauth:token-type:access_token","audience":account,"subject_token":jwt,"subject_token_type":"urn:ietf:params:oauth:token-type:id_token"},form=True,label="Yandex OIDC exchange")["access_token"]
+          print("::add-mask::"+iam,flush=True)
+          print("Verified OIDC identity and cloud authentication")
+          import sys
+          sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
+          from reserve_rollout_preflight import audit, http, storage_get
+          report=audit(lambda url:request(url,iam,label="Read-only cloud inspection"),
+              lambda path,shop,secret:http("https://api.yookassa.ru/v3"+path,shop=shop,secret=secret),
+              lambda url:http(url),lambda url:storage_get(url,iam),os.environ)
+          print("Reserve rollout preflight: "+json.dumps(report,ensure_ascii=True,sort_keys=True))
+          print("Observation only: no payments, messages, versions, IAM, DNS, gateway or storage writes.")
+          if not report.get("complete"):
+              raise SystemExit("Some read-only checks were unavailable or inconclusive; inspect fixed result codes")
+          # rollout-preflight-end
+          PY
