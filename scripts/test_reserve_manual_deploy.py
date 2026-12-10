@@ -129,8 +129,8 @@ class Tests(unittest.TestCase):
         self.assertNotIn("secret",inventory)
         self.assertFalse(safe_cloud_inventory({**inventory,"changed":True})["available"])
         self.assertFalse(primary_rollback_preflight(inventory,{},opener_factory=lambda:None)["verified"])
-        from unittest.mock import Mock
-        opener=Mock()
+        from unittest.mock import MagicMock
+        opener=MagicMock()
         response=opener.open.return_value.__enter__.return_value
         response.status=200
         response.read.return_value=b'{"ok":true}'
