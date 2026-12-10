@@ -38,6 +38,26 @@ def attach_report(result):
     return safe
 
 
+# Distinguish an unavailable readback from a confirmed configuration mismatch.
+# The latter always rolls back immediately. Never replay a registration POST.
+def verify_parallel(invoke,primary_secret,original,*,sleep=time.sleep,report=print,attempts=4):
+    for i in range(attempts):
+        try:
+            observed,attached=original_snapshot(invoke({"action":"reserve-native-max-preflight","primarySecret":primary_secret}))
+        except (Exception,SystemExit):
+            if i+1==attempts:
+                raise SystemExit("Independent MAX readback unavailable after bounded retries") from None
+            report("Independent MAX readback unavailable; retry "+str(i+2)+"/"+str(attempts))
+            sleep(3*(i+1))
+            continue
+        if observed!=original or not attached:
+            report("Independent MAX readback mismatch: "+json.dumps({"primaryMatches":observed==original,"manualPresent":attached}))
+            raise SystemExit("Final subscription readback mismatch")
+        report("Independent MAX readback verified: exact original and both authenticated receivers")
+        return
+    raise SystemExit("Independent MAX readback not confirmed")
+
+
 def run_attachment(invoke,primary_secret,*,sleep=time.sleep,report=print,attempts=25,deadline=None,clock=time.monotonic):
     # The primary application deploys independently; never register a second
     # subscription until the exact new authenticated no-op is observed.
@@ -66,8 +86,7 @@ def run_attachment(invoke,primary_secret,*,sleep=time.sleep,report=print,attempt
         report("Native MAX attach: "+json.dumps(safe,sort_keys=True))
         require(all(safe[k] for k in ("ok","primaryPreserved","manualRegistered","modeUnchanged","noPayments","noMessages"))
                 and not safe["rollbackRequired"],"Parallel subscription not confirmed")
-        observed,attached=original_snapshot(invoke({"action":"reserve-native-max-preflight","primarySecret":primary_secret}))
-        require(observed==original and attached,"Final subscription readback not confirmed")
+        verify_parallel(invoke,primary_secret,original,sleep=sleep,report=report)
     except (Exception,SystemExit):
         if safe is not None and not safe["attempted"]:
             raise SystemExit("Native MAX attachment stopped before mutation; inspect current subscriptions") from None
@@ -222,9 +241,13 @@ def deploy_native(request,bundle,settings):
     def invoke(payload):
         raw=request(url,payload,label="Private native MAX management")
         try:
-            require(raw.get("statusCode")==200,"Native MAX private invocation rejected")
             result=json.loads(raw["body"])
             require(isinstance(result,dict),"Native MAX response invalid")
+            if raw.get("statusCode")!=200:
+                stage=result.get("stage")
+                allowed=("guard","invalid_secret","identity_failed","invalid_inventory","unexpected_primary","unexpected_inventory","original_guard","primary_guard_failed","reserve_guard_failed","request_unconfirmed","http_failed","response_invalid")
+                print("Private MAX verification rejected; stage="+(stage if isinstance(stage,str) and stage in allowed else "unconfirmed"),flush=True)
+                raise SystemExit("Native MAX private invocation rejected")
             return result
         except (Exception,SystemExit):
             raise SystemExit("Native MAX management response unconfirmed") from None
