@@ -38,12 +38,13 @@ def attach_report(result):
     return safe
 
 
-def run_attachment(invoke,primary_secret,*,sleep=time.sleep,report=print,attempts=25):
+def run_attachment(invoke,primary_secret,*,sleep=time.sleep,report=print,attempts=25,deadline=None,clock=time.monotonic):
     # The primary application deploys independently; never register a second
     # subscription until the exact new authenticated no-op is observed.
     require(isinstance(primary_secret,str) and re.fullmatch(r"[A-Za-z0-9_-]{5,256}",primary_secret),"Primary recovery secret unavailable")
     original=None
     for i in range(attempts):
+        require(deadline is None or clock()<deadline,"Native MAX preflight deadline reached; no subscriptions changed")
         try:
             original,already=original_snapshot(invoke({"action":"reserve-native-max-preflight","primarySecret":primary_secret}))
             break
@@ -55,6 +56,7 @@ def run_attachment(invoke,primary_secret,*,sleep=time.sleep,report=print,attempt
     if already:
         report("Native MAX parallel subscription already verified; no registration write")
         return {"ok":True,"primaryPreserved":True,"manualRegistered":True,"alreadyAttached":True}
+    require(deadline is None or clock()<deadline,"Native MAX attachment deadline reached; no subscriptions changed")
     safe=None
     try:
         result=invoke({"action":"reserve-native-max-attach","primarySecret":primary_secret,"original":original})
@@ -99,8 +101,9 @@ def deploy_native(request,bundle,settings):
     require(not any(tag in v.get("tags",[]) for v in rows),"Native MAX tag already exists; use a new run")
     primary_secret=settings.get("RESERVE_MAIN_MAX_WEBHOOK_SECRET","")
     require(re.fullmatch(r"[A-Za-z0-9_-]{5,256}",primary_secret),"Primary recovery secret unavailable")
+    expires=int(time.time()*1000)+14*60*1000
     env={"RESERVE_NATIVE_MAX_ATTACH":"1","RESERVE_STAGE_ONLY":"1","EMERGENCY_ENABLED":"0",
-         "EMERGENCY_EXPECT_TEST":"1","RESERVE_NATIVE_MAX_EXPIRES":str(int(time.time()*1000)+14*60*1000),
+         "EMERGENCY_EXPECT_TEST":"1","RESERVE_NATIVE_MAX_EXPIRES":str(expires),
          **max_environment(settings)}
     require(bundle.is_file() and 0<bundle.stat().st_size<=500000,"Unexpected native MAX management bundle")
     v=wait(get,request(FUNCTIONS+"/versions",{"functionId":FID,"runtime":"nodejs22",
@@ -123,4 +126,5 @@ def deploy_native(request,bundle,settings):
             return result
         except (Exception,SystemExit):
             raise SystemExit("Native MAX management response unconfirmed") from None
-    return run_attachment(invoke,primary_secret,report=lambda s:print(s,flush=True))
+    deadline=time.monotonic()+min(360,(expires-int(time.time()*1000))/1000-300)
+    return run_attachment(invoke,primary_secret,deadline=deadline,report=lambda s:print(s,flush=True))
