@@ -44,7 +44,7 @@ function makeAPI(token,transport=fetch){
  return async(method,payload)=>{
    let url=API;
    if(method==='POST'){
-     requireOk(payload&&PRIMARY.has(payload.url)||payload?.url===HOOK,'url_guard');
+     requireOk(payload&&(PRIMARY.has(payload.url)||payload.url===HOOK),'url_guard');
      requireOk(secretOk(payload.secret),'secret_guard');
    }else if(method==='DELETE'){
      requireOk(payload?.url===HOOK,'delete_guard');
@@ -64,8 +64,42 @@ async function noOp(url,secret,primary,transport=fetch){
    return r.status===200&&j?.ok===true&&(primary?j.reserveControlIsolated===true:j.ignored===true);
  }catch{return false;}
 }
+function validateOriginal(original){
+ requireOk(original&&typeof original==='object'&&Object.keys(original).sort().join(',')==='primary,types'&&PRIMARY.has(original.primary),'original_guard');
+ const types=original.types;
+ requireOk(types===null||Array.isArray(types)&&types.length<=100&&types.every(t=>typeof t==='string'&&/^[a-z_]{1,60}$/.test(t))&&equal(types,[...new Set(types)].sort())&&REQUIRED.every(t=>types.includes(t)),'original_guard');
+ return {primary:original.primary,types};
+}
+async function inspectOriginal({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecret,reserveSecret}){
+ requireOk(secretOk(primarySecret)&&secretOk(reserveSecret)&&primarySecret!==reserveSecret,'invalid_secret');
+ requireOk(await verifyIdentity()===true,'identity_failed');
+ const current=snapshot(await api('GET')),known=[...current.keys()].filter(u=>PRIMARY.has(u));
+ requireOk(known.length===1,'unexpected_primary');
+ const original=validateOriginal({primary:known[0],types:current.get(known[0])});
+ const {primary,types}=original,alreadyAttached=exact(current,primary,types,true);
+ requireOk(alreadyAttached||exact(current,primary,types,false),'unexpected_inventory');
+ requireOk(await verifyPrimary(primary,primarySecret)&&await verifyReserve(reserveSecret),'webhook_guard');
+ return {original,alreadyAttached};
+}
+async function restoreOriginal({api,verifyPrimary,primarySecret,original,list=async()=>snapshot(await api('GET'))}){
+ const {primary,types}=validateOriginal(original);
+ requireOk(secretOk(primarySecret)&&await verifyPrimary(primary,primarySecret),'primary_guard_failed');
+ let current=await list();
+ requireOk([...current.keys()].every(u=>u===primary||u===HOOK),'unknown_subscription');
+ if(!current.has(primary)||!equal(current.get(primary),types)){
+   try{await api('POST',{url:primary,secret:primarySecret,...(types?{update_types:types}:{})});}catch{}
+   current=await list();
+ }
+ requireOk(current.has(primary)&&equal(current.get(primary),types)&&await verifyPrimary(primary,primarySecret),'primary_restore_failed');
+ if(current.has(HOOK)){
+   try{await api('DELETE',{url:HOOK});}catch{}
+ }
+ current=await list();
+ requireOk(exact(current,primary,types,false)&&await verifyPrimary(primary,primarySecret),'rollback_unconfirmed');
+ return true;
+}
 const stages=new Set(['preflight','identity','primary_guard','reserve_guard','inventory_changed','attach','parallel_not_verified','rollback','done']);
-async function attach({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecret,reserveSecret,clock=Date.now,deadline=clock()+110000}){
+async function attach({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecret,reserveSecret,original,clock=Date.now,deadline=clock()+110000}){
  const report={ok:false,primaryPreserved:false,manualRegistered:false,alreadyAttached:false,attempted:false,rolledBack:false,rollbackRequired:false,modeChanged:false,realPayments:0,realMessages:0,stage:'preflight'};
  let primary,types,before;
  const checkTime=()=>requireOk(clock()<deadline,'deadline');
@@ -77,19 +111,7 @@ async function attach({api,verifyIdentity,verifyPrimary,verifyReserve,primarySec
  // Only after a known original configuration has been captured. Never delete
  // the primary. If a provider replaces it, restore it first and verify.
  async function restore(){
-   let current=await list();
-   requireOk([...current.keys()].every(u=>u===primary||u===HOOK),'unknown_subscription');
-   if(!current.has(primary)||!equal(current.get(primary),types)){
-     checkTime();
-     try{await api('POST',{url:primary,secret:primarySecret,...(types?{update_types:types}:{})});}catch{}
-     current=await list();
-   }
-   requireOk(current.has(primary)&&equal(current.get(primary),types)&&await verifyPrimary(primary,primarySecret),'primary_restore_failed');
-   if(current.has(HOOK)){
-     checkTime();try{await api('DELETE',{url:HOOK});}catch{}
-   }
-   current=await list();
-   requireOk(exact(current,primary,types,false)&&await verifyPrimary(primary,primarySecret),'rollback_unconfirmed');
+   await restoreOriginal({api:async(...args)=>{checkTime();return api(...args);},verifyPrimary,primarySecret,original:{primary,types},list});
    report.primaryPreserved=true;report.rolledBack=true;
  }
  try{
@@ -99,6 +121,7 @@ async function attach({api,verifyIdentity,verifyPrimary,verifyReserve,primarySec
    const known=[...before.keys()].filter(u=>PRIMARY.has(u));
    requireOk(known.length===1,'unexpected_primary');
    primary=known[0];types=before.get(primary);
+   if(original!==undefined){const expected=validateOriginal(original);requireOk(primary===expected.primary&&equal(types,expected.types),'original_changed');}
    requireOk(types===null||REQUIRED.every(t=>types.includes(t)),'primary_events_missing');
    const existing=exact(before,primary,types,true);
    requireOk(existing||exact(before,primary,types,false),'unexpected_inventory');
@@ -119,6 +142,7 @@ async function attach({api,verifyIdentity,verifyPrimary,verifyReserve,primarySec
    report.stage='parallel_not_verified';
    const current=await list();
    requireOk(exact(current,primary,types,true)&&await verifyPrimary(primary,primarySecret)&&await verifyReserve(reserveSecret),'parallel_not_verified');
+   requireOk(exact(await list(),primary,types,true),'parallel_not_verified');
    report.primaryPreserved=true;report.manualRegistered=true;report.ok=true;report.stage='done';
  }catch{
    if(report.attempted){
@@ -141,13 +165,24 @@ function createHandler({env=process.env,clock=Date.now,transport=fetch,transport
    try{
      const c=configuration(env,clock());
      if(typeof event==='string'){requireOk(Buffer.byteLength(event)<=1024,'input');event=JSON.parse(event);}
-     requireOk(event&&typeof event==='object'&&!Array.isArray(event)&&Object.keys(event).sort().join(',')==='action,primarySecret'&&event.action==='reserve-native-max-attach'&&secretOk(event.primarySecret),'input');
+     requireOk(event&&typeof event==='object'&&!Array.isArray(event)&&secretOk(event.primarySecret),'input');
+     const keys=Object.keys(event).sort().join(',');
      const max=transportFactory({token:c.token,reviewer:c.reviewer,transport});
-     const result=await attach({api:makeAPI(c.token,transport),verifyIdentity:max.verify,
+     const args={api:makeAPI(c.token,transport),verifyIdentity:max.verify,
        verifyPrimary:(u,s)=>noOp(u,s,true,transport),verifyReserve:s=>noOp(HOOK,s,false,transport),
-       primarySecret:event.primarySecret,reserveSecret:c.reserveSecret,clock});
+       primarySecret:event.primarySecret,reserveSecret:c.reserveSecret,clock};
+     if(event.action==='reserve-native-max-preflight'&&keys==='action,primarySecret'){
+       const result=await inspectOriginal(args);
+       return response(200,{ok:true,...result});
+     }
+     if(event.action==='reserve-native-max-restore'&&keys==='action,original,primarySecret'){
+       requireOk(await max.verify()===true,'identity_failed');
+       return response(200,{ok:await restoreOriginal({...args,original:event.original}),primaryPreserved:true,manualRegistered:false});
+     }
+     requireOk(event.action==='reserve-native-max-attach'&&keys==='action,original,primarySecret','input');
+     const result=await attach({...args,original:validateOriginal(event.original)});
      return response(200,result);
    }catch{return response(503,{ok:false,stage:'guard',modeChanged:false,realPayments:0,realMessages:0});}
  };
 }
-module.exports={handler:createHandler(),createHandler,attach,snapshot,exact,makeAPI,HOOK,TYPES,PRIMARY};
+module.exports={handler:createHandler(),createHandler,attach,inspectOriginal,restoreOriginal,validateOriginal,snapshot,exact,makeAPI,HOOK,TYPES,PRIMARY};
