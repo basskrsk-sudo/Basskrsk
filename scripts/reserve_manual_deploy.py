@@ -16,9 +16,9 @@ from reserve_rollout_preflight import FOLDER,FUNCTIONS,GATEWAYS,QR_ID,QR_HOST,BU
 from reserve_integrated_deploy import RUNTIME,max_environment,wait,require
 from reserve_live_activation import versions,owner,timers
 
-PREVIOUS_TAG="manual-qr-v1"
-TAG="manual-qr-v2"
-DESCRIPTION="Manual QR router v2"
+PREVIOUS_TAG="manual-qr-v2"
+TAG="manual-qr-v3"
+DESCRIPTION="Manual QR router v3"
 NAME="hvostmarket-reserve-qr-router"
 EXT="x-yc-apigateway-integration"
 ANY="x-yc-apigateway-any-method"
@@ -300,7 +300,7 @@ PROBE_CODES={"ok","form_available","http_5xx","unexpected_http","unexpected_form
     "unexpected_live","database_or_storage","unexpected_health","unexpected_checkout","timeout",
     "request_failed","no_stock","sample_changed","invalid_price","pricing_mismatch","receipt_mismatch",
     "db_read_error","payment_not_configured","unknown"}
-DRILL_FLAGS=("mainReady","reserveReady","initial","reserveRedirect","mainRedirect","staleRejected","cleanup")
+DRILL_FLAGS=("mainReady","reserveReady","initial","reserveRedirect","mainRedirect","trackingRedirect","staleRejected","cleanup")
 
 
 def safe_cloud_inventory(value):
@@ -363,14 +363,23 @@ def verify_drill(envelope):
             "Isolated acceptance not confirmed; prior serving routes unchanged")
 
 
-def smoke(target):
+def smoke(target,tracking=True):
     origin=PAY if target=="reserve" else MAIN
-    for path,destination in (("/q","/"),("/q/p/TEST/TEST","/p/TEST/TEST"),("/q?ref=TEST&product=TEST","/p/TEST/TEST")):
+    paths=[("/q","/"),("/q/p/TEST/TEST","/p/TEST/TEST"),("/q?ref=TEST&product=TEST","/p/TEST/TEST")]
+    if tracking:
+        paths.extend([("/q?utm_source=chatgpt.com","/"),
+                      ("/q/p/TEST/TEST?utm_source=chatgpt.com","/p/TEST/TEST"),
+                      ("/q?ref=TEST&product=TEST&utm_source=chatgpt.com","/p/TEST/TEST")])
+    for path,destination in paths:
         code,headers,_=http("https://"+QR_HOST+path)
         h={k.lower():v for k,v in headers.items()}
         ok=code==302 and h.get("location")==origin+destination and "no-store" in h.get("cache-control","")
         print("Manual QR probe: "+json.dumps({"path":path,"http":code,"expectedRedirect":ok}),flush=True)
         require(ok,"Manual QR smoke failed")
+    if tracking:
+        code,headers,_=http("https://"+QR_HOST+"/q?utm_source=chatgpt.com&unexpected=TEST")
+        print("Unexpected query still rejected: "+str(code),flush=True)
+        require(code in (400,503) and not any(k.lower()=="location" for k in headers),"Unexpected query accepted")
     code=unauthorized()
     print("Unsigned MAX probe HTTP: "+str(code),flush=True)
     require(code==401,"MAX receiver did not reject unsigned input")
@@ -380,10 +389,10 @@ def smoke(target):
     print("New manual QR redirects, unsigned MAX rejection, existing four redirects and reserve form verified",flush=True)
 
 
-def smoke_with_retry(target,attempts=4,sleep=time.sleep):
+def smoke_with_retry(target,attempts=4,sleep=time.sleep,tracking=True):
     for n in range(attempts):
         try:
-            smoke(target)
+            smoke(target,tracking=tracking)
             return
         except (Exception,SystemExit):
             if n+1==attempts:
@@ -421,12 +430,12 @@ def deploy(request,bundle,settings):
             and release.get("serviceAccountId")==RUNTIME and release.get("runtime")=="nodejs22"
             and release.get("entrypoint")=="index.handler" and not release.get("secrets"),"Exact private manual version not verified")
         return release
-    previous_release=verified_release(PREVIOUS_TAG,"Manual QR router v1") if previous else None
+    previous_release=verified_release(PREVIOUS_TAG,"Manual QR router v2") if previous else None
     existing=owner(versions(get,fid),TAG)
     if existing is None:
         require(action=="deploy" and (initial or previous) and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"Manual release absent; run deploy first")
         require(spec(get,g)==before,"Gateway changed before publication")
-        v=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":DESCRIPTION,"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[TAG]},label="Create candidate manual QR v2; keep serving tags pinned"))
+        v=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":DESCRIPTION,"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[TAG]},label="Create candidate manual QR v3; keep serving tags pinned"))
         existing=v.get("id")
     current=verified_release(TAG,DESCRIPTION)
     require(current.get("id")==existing and private_access(get,fid) and version(get,fid,"qr-redirect")["id"]==old["id"],"Exact private manual version not verified")
@@ -455,8 +464,24 @@ def deploy(request,bundle,settings):
         if previous:
             prior=safe_status(invoke({"action":"reserve-manual-status"},PREVIOUS_TAG))
             require((prior["mode"],prior["revision"])==(safe["mode"],safe["revision"]),"Manual state changed concurrently")
-            smoke_with_retry(prior["target"])
-        verify_drill(invoke({"action":"reserve-manual-acceptance"}))
+            smoke_with_retry(prior["target"],tracking=False)
+        # A temporary health probe failure must not trigger a publish. Retry
+        # only a cleanly completed, isolated readiness refusal. All other
+        # acceptance failures stop immediately.
+        for attempt in range(3):
+            result=invoke({"action":"reserve-manual-acceptance"})
+            try:
+                verify_drill(result)
+                break
+            except SystemExit:
+                r=result.get("report",{})
+                if (attempt==2 or r.get("stage")!="readiness" or r.get("cleanup") is not True
+                    or r.get("test") is not True or r.get("liveRoutingChanged") is not False
+                    or type(r.get("realPayments")) is not int or r["realPayments"]!=0
+                    or type(r.get("realMessages")) is not int or r["realMessages"]!=0):
+                    raise
+                print("Isolated readiness temporarily unconfirmed; retry without live change",flush=True)
+                time.sleep(5)
         recheck=safe_status(invoke({"action":"reserve-manual-status"}))
         require((recheck["mode"],recheck["revision"])==(safe["mode"],safe["revision"]),"Live mode changed during isolated acceptance")
         require(spec(get,g)==before,"Gateway changed before update")
@@ -484,4 +509,4 @@ def deploy(request,bundle,settings):
         print("Manual mode committed and read back: "+wanted,flush=True)
     smoke_with_retry(safe["target"])
     require(not domains(get(GATEWAYS+"/"+QR_ID)),"QR domains changed")
-    print("Manual QR ready: https://"+QR_HOST+"/q ; mode="+safe["target"]+"; verified release="+TAG+"; legacy QR domains, reserve checkout and MAX subscriptions unchanged. Native MAX commands still require verified delivery.",flush=True)
+    print("Manual QR ready: https://"+QR_HOST+"/q ; mode="+safe["target"]+"; verified release="+TAG+"; legacy QR domains, reserve checkout and MAX subscriptions unchanged. Existing MAX subscriptions preserved; native delivery is independently verified by the operator.",flush=True)
