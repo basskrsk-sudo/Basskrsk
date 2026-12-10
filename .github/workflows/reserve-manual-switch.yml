@@ -7,13 +7,15 @@ on:
         required: true
         default: status
         type: choice
-        options: [status, reserve, main, deploy]
+        options: [status, reserve, main, deploy, max_attach]
   push:
     branches: [main]
     paths:
       - '.github/workflows/reserve-manual-switch.yml'
       - 'scripts/reserve-manual-router.cjs'
       - 'scripts/reserve_manual_deploy.py'
+      - 'scripts/reserve-native-max-attach.cjs'
+      - 'scripts/reserve_native_max_deploy.py'
   pull_request:
     paths:
       - '.github/workflows/reserve-manual-switch.yml'
@@ -21,6 +23,11 @@ on:
       - 'scripts/reserve_manual_deploy.py'
       - 'scripts/test_reserve_manual_deploy.py'
       - 'scripts/reserve-failover-max.cjs'
+      - 'scripts/reserve-native-max-attach*.cjs'
+      - 'scripts/reserve_native_max_deploy.py'
+      - 'scripts/test_reserve_native_max_deploy.py'
+      - 'server/routes-max-webhook.js'
+      - 'server/max-webhook-subscriptions.test.js'
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -39,14 +46,15 @@ jobs:
         with:
           node-version: '22'
       - run: |
-          node --test scripts/reserve-manual-router.test.cjs scripts/reserve-failover-control.test.cjs
+          node --test scripts/reserve-manual-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-native-max-attach.test.cjs
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
+          python3 -m unittest discover -s scripts -p 'test_reserve_native_max_deploy.py'
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-manual-switch.yml").read_text(); compile(textwrap.dedent(s.split("          # manual-switch-v1\n",1)[1].split("          # manual-switch-end",1)[0]),"manual.py","exec")'
   manual:
     needs: validate
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 22
     permissions:
       contents: read
       id-token: write
@@ -69,12 +77,19 @@ jobs:
           npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           zip -q "$RUNNER_TEMP/reserve-manual.zip" index.js *.cjs package.json package-lock.json
+          mkdir -p "$RUNNER_TEMP/reserve-native-max"
+          cp "$GITHUB_WORKSPACE/scripts/reserve-native-max-attach.cjs" "$RUNNER_TEMP/reserve-native-max/index.js"
+          cp "$GITHUB_WORKSPACE/scripts/reserve-club-max-ingress.cjs" "$RUNNER_TEMP/reserve-native-max/"
+          cd "$RUNNER_TEMP/reserve-native-max"
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/reserve-native-max.zip" index.js reserve-club-max-ingress.cjs
       - name: Deploy or explicitly switch independent QR mode
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
           RESERVE_MAIN_MAX_WEBHOOK_SECRET: ${{ secrets.RESERVE_MAIN_MAX_WEBHOOK_SECRET || secrets.MAX_WEBHOOK_SECRET }}
           MANUAL_ACTION: ${{ inputs.action || 'deploy' }}
+          NATIVE_MAX_ATTACH: ${{ (github.event_name == 'workflow_dispatch' && inputs.action == 'max_attach' || github.event_name == 'push' && github.run_attempt == 1 && contains(github.event.head_commit.message, '[reserve-native-max-attach]')) && '1' || '0' }}
         run: |
           python3 - <<'PY'
           # manual-switch-v1
@@ -92,7 +107,7 @@ jobs:
               def redirect_request(self,*args,**kwargs):
                   return None
           opener=urllib.request.build_opener(NoRedirect)
-          def request(url,token=None,data=None,form=False,label="API",method=None):
+          def request(url,token=None,data=None,form=False,label="API",method=None,timeout=75):
               headers={"Accept":"application/json"}
               if token:
                   headers["Authorization"]="Bearer "+token
@@ -101,7 +116,7 @@ jobs:
                   headers["Content-Type"]="application/x-www-form-urlencoded" if form else "application/json"
                   body=(urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
               try:
-                  with opener.open(urllib.request.Request(url,data=body,headers=headers,method=method),timeout=75) as r:
+                  with opener.open(urllib.request.Request(url,data=body,headers=headers,method=method),timeout=timeout) as r:
                       raw=r.read(8_000_001)
                   if len(raw)>8_000_000:
                       raise ValueError("Oversized response")
@@ -129,6 +144,17 @@ jobs:
           import sys
           sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
           from reserve_manual_deploy import deploy
-          deploy(lambda url,data=None,label="Manual router",method=None:request(url,iam,data,label=label,method=method),Path(os.environ["RUNNER_TEMP"])/"reserve-manual.zip",os.environ)
+          settings=dict(os.environ)
+          native=settings.get("NATIVE_MAX_ATTACH")=="1"
+          if native:
+              if settings["MANUAL_ACTION"] not in ("deploy","max_attach"):
+                  raise SystemExit("Native attach cannot be combined with a live mode change")
+              settings["MANUAL_ACTION"]="deploy"
+          elif settings.get("MANUAL_ACTION")=="max_attach":
+              raise SystemExit("Native attach authorization missing")
+          deploy(lambda url,data=None,label="Manual router",method=None:request(url,iam,data,label=label,method=method),Path(os.environ["RUNNER_TEMP"])/"reserve-manual.zip",settings)
+          if native:
+              from reserve_native_max_deploy import deploy_native
+              deploy_native(lambda url,data=None,label="Native MAX",method=None:request(url,iam,data,label=label,method=method,timeout=135 if url.startswith("https://functions.yandexcloud.net/") else 75),Path(os.environ["RUNNER_TEMP"])/"reserve-native-max.zip",settings)
           # manual-switch-end
           PY
