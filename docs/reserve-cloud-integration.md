@@ -148,3 +148,26 @@ gateway logging is disabled. A successful smoke does not establish that
 MAX delivers updates simultaneously to two subscriptions. Before registering
 a subscription, separately confirm its compatibility, the current deployed
 Amvera version, cost limits and a rollback plan. No live sending is enabled.
+
+
+## Bounded native MAX callback trial
+
+The session workflow now has explicit preflight, trial and detach actions.
+The default deploy only checks whether the primary webhook's existing
+secret is available and valid; it never changes subscriptions. The primary
+secret is read from the existing MAX_WEBHOOK_SECRET GitHub secret or a
+separate RESERVE_MAIN_MAX_WEBHOOK_SECRET. Do not copy it into chat, source
+code or logs. Preflight uses a harmless authenticated no-op and verifies
+the single pinned primary URL and required event types.
+
+Trial is manual only. It requires a fresh session, unchanged gateway,
+verified primary, and an unused draft. It temporarily adds a callback-only
+subscription to the exact test gateway, checks the original registration
+is still present, sends one synthetic preview privately and checks for one
+native decision for up to 120 seconds. Cleanup in finally verifies and
+restores the original registration if the provider replaced it, and
+removes only the test subscription. If execution is interrupted, the
+manual detach action checks the original before removing the test.
+Rollback is verified, not assumed; a failed rollback needs immediate
+operator attention. No subscription compatibility is claimed until this
+trial passes. No group publication or real payment is enabled.
