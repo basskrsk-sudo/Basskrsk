@@ -22,14 +22,16 @@ async function getDriver(){
  if(current.expiresAt<=Date.now()){driverPromise=undefined;await current.driver.destroy();return getDriver();}
  return current.driver;
 }
+function createCheckoutFlow({pool,typed,decode,c,outboxEnabled=false,callProvider=provider,notify=sendReserveNotification,now=Date.now,reportError=code=>console.warn(code)}){
+ const outbox=outboxEnabled?
+   createNotificationOutbox({repository:createNotificationRepository(pool,typed,decode,{testNamespace:c.test}),notify,now,reportError}):undefined;
+ return createReserveFlow({store:createStore(pool,typed,{testNamespace:c.test}),outbox,expectedTest:c.test,fetchPayment:id=>callProvider(c,'/payments/'+encodeURIComponent(id)),notify,reportError});
+}
 const checkoutHandler=createHandler(async c=>{
  const {TypedValues,TypedData}=require('ydb-sdk');
  const driver=await getDriver();
- const reportError=code=>console.warn(code);
- const outbox=process.env.RESERVE_NOTIFICATION_OUTBOX==='1'?
-   createNotificationOutbox({repository:createNotificationRepository(driver.tableClient,TypedValues,set=>TypedData.createNativeObjects(set),{testNamespace:c.test}),notify:sendReserveNotification,reportError}):undefined;
- return createReserveFlow({store:createStore(driver.tableClient,TypedValues,{testNamespace:c.test}),outbox,expectedTest:c.test,fetchPayment:id=>provider(c,'/payments/'+encodeURIComponent(id)),notify:sendReserveNotification,reportError});
-});
+ return createCheckoutFlow({pool:driver.tableClient,typed:TypedValues,decode:set=>TypedData.createNativeObjects(set),c,outboxEnabled:process.env.RESERVE_NOTIFICATION_OUTBOX==='1'});
+},{requireDurableAttempt:process.env.RESERVE_NOTIFICATION_OUTBOX==='1'});
 
 function json(statusCode,data){
  return {statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(data)};
@@ -357,6 +359,8 @@ async function maxNotificationCheck(input,transport){
    return json(200,{ok:true,channel:'max',kind,delivered:true,test:true,paymentsEnabled:false});
  }catch{return fail(503,stage,reason);}
 }
+exports.createCheckoutFlow=createCheckoutFlow;
+exports.getDriver=getDriver;
 exports.notificationCheck=notificationCheck;
 exports.testPurchase=testPurchase;
 exports.journalAudit=journalAudit;

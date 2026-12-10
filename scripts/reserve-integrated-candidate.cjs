@@ -1,0 +1,140 @@
+'use strict';
+// Private dry-run: real cloud catalog, real YDB, GET-only MAX identity.
+// The checkout handler uses synthetic provider and notification adapters.
+const {randomBytes}=require('node:crypto');
+const {createHandler,resolveCatalog,validateRemoteCatalog,CATALOG_BUCKET,catalogVersion,maxNotificationConfig,verifyPrivateMaxIdentity}=require('./build-emergency-payment.cjs');
+const {createCheckoutFlow,getDriver}=require('./reserve-cloud-entry.cjs');
+const {noticeKeys}=require('./reserve-notification-outbox.cjs');
+const ORIGIN=new URL('https://pay.хвостмаркет.рф').origin;
+const FORBIDDEN=['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_SIGNING_KEY','RESERVE_RECONCILE_SHOP','RESERVE_RECONCILE_SECRET','EMERGENCY_TELEGRAM_BOT_TOKEN','EMERGENCY_TELEGRAM_CHAT_ID'];
+const json=(statusCode,body)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(body)});
+const need=ok=>{if(!ok)throw Error('candidate check failed');};
+const allKeys=k=>{const x=noticeKeys(k,true);return [x.event,x.pending,x.sent,...x.claims];};
+function guard(env,now){
+ const expires=Number(env.RESERVE_INTEGRATED_EXPIRES);
+ return env.RESERVE_INTEGRATED_CANDIDATE==='1'&&env.RESERVE_STAGE_ONLY==='1'&&env.EMERGENCY_ENABLED==='0'&&env.EMERGENCY_EXPECT_TEST==='1'&&
+   env.RESERVE_NOTIFICATION_OUTBOX==='1'&&env.RESERVE_CATALOG_BUCKET===CATALOG_BUCKET&&
+   env.RESERVE_YDB_ENDPOINT==='grpcs://ydb.serverless.yandexcloud.net:2135'&&/^\/ru-central1\/[a-z0-9]{20}\/etn61avdo771bma82st2$/.test(env.RESERVE_YDB_DATABASE||'')&&
+   !FORBIDDEN.some(k=>env[k]!==undefined)&&Number.isSafeInteger(expires)&&expires>now&&expires-now<=3600000&&
+   !!maxNotificationConfig(env)?.privateIdentity;
+}
+async function openResource(){
+ const {TypedValues,TypedData}=require('ydb-sdk'),driver=await getDriver();
+ return {pool:driver.tableClient,typed:TypedValues,decode:set=>TypedData.createNativeObjects(set)};
+}
+async function keysQuery(resource,keys,remove=false){
+ need(keys.length===12&&new Set(keys).size===keys.length&&keys.every(k=>typeof k==='string'&&k.startsWith('test:')));
+ const names=keys.map((_,i)=>'$k'+i);
+ const params=Object.fromEntries(names.map((n,i)=>[n,resource.typed.utf8(keys[i])]));
+ const sql=names.map(n=>'DECLARE '+n+' AS Utf8;').join(' ')+(remove?' DELETE FROM reserve_events':' SELECT event_key AS k FROM reserve_events')+' WHERE event_key IN ('+names.join(',')+');';
+ const response=await resource.pool.withSessionRetry(s=>s.executeQuery(sql,params));
+ if(remove)return;
+ const set=response?.resultSets?.[0];
+ need(Array.isArray(set?.rows)&&set.rows.length<=keys.length&&!set.truncated);
+ const decoded=resource.decode(set);
+ need(Array.isArray(decoded)&&decoded.length===set.rows.length&&decoded.every(row=>keys.includes(row.k)));
+ return new Set(decoded.map(row=>row.k));
+}
+function createCandidateHandler({env=process.env,loadCatalog=resolveCatalog,open=openResource,verifyMax=verifyPrivateMaxIdentity,now=Date.now}={}){
+ return async function handler(input,context){
+   if(!guard(env,now()))return json(503,{ok:false,stage:'disabled_guard',paymentsEnabled:false});
+   if(typeof input==='string'){
+     if(Buffer.byteLength(input)>1024)return json(400,{ok:false,stage:'request',paymentsEnabled:false});
+     try{input=JSON.parse(input);}catch{return json(400,{ok:false,stage:'request',paymentsEnabled:false});}
+   }
+   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).join(',')!=='action'||input.action!=='reserve-integrated-checkout')return json(400,{ok:false,stage:'request',paymentsEnabled:false});
+   let stage='catalog',resource,keys,owned=false;
+   const report={ok:false,test:true,paymentsEnabled:false,realPayments:0,realMessages:0,catalog:false,maxIdentity:false,qr:false,priceAndAdvisor:false,idempotent:false,callback:false,returnPage:false,journal:false,outboxRetry:false,cleanup:false};
+   try{
+     const cat=validateRemoteCatalog(await loadCatalog(context,true),now());
+     const point=cat.points.find(p=>p.defaultPartner&&p.partners.some(a=>a.id===p.defaultPartner));
+     const variant=cat.variants.find(v=>v.price<=100000&&cat.variants.filter(x=>x.slug===v.slug||x.productId===v.slug).length===1)||cat.variants.find(v=>v.price<=100000);
+     need(point&&variant);
+     report.catalog=true;report.points=cat.points.length;report.variants=cat.variants.length;
+     stage='max_identity';
+     need(await verifyMax(maxNotificationConfig(env))===true);
+     report.maxIdentity=true;
+     stage='ydb';
+     resource=await open();
+     need(resource?.pool&&resource?.typed&&typeof resource.decode==='function');
+     const c={origin:ORIGIN,key:randomBytes(32).toString('hex'),shop:'synthetic-only',secret:'synthetic-only',test:true,enabled:true};
+     const paymentId='probe-'+randomBytes(16).toString('hex');
+     let order,params,providerPayload,providerKey,providerCreates=0,settled=false,clock=now();
+     const calls=[];
+     const fakeProvider=async(config,path,body,key)=>{
+       need(config===c&&config.test===true&&config.shop==='synthetic-only');
+       if(path==='/payments'){
+         need(body&&/^[a-f0-9]{64}$/.test(key||'')&&body.metadata.source==='hvostmarket_emergency_v2'&&body.metadata.emergency_order===order&&
+           body.metadata.point_id===point.id&&body.metadata.partner_id===point.defaultPartner&&body.metadata.advisor_source===point.defaultSource&&
+           body.metadata.items===JSON.stringify([[variant.id,1,variant.price]])&&body.amount.currency==='RUB'&&body.amount.value===(variant.price/100).toFixed(2)&&
+           body.receipt.customer.email==='reserve-test@example.com'&&body.receipt.items.length===1&&body.receipt.items[0].amount.value===body.amount.value);
+         if(providerPayload)need(JSON.stringify(body)===providerPayload&&key===providerKey);
+         else{providerPayload=JSON.stringify(body);providerKey=key;}
+         providerCreates++;
+       }else need(path==='/payments/'+paymentId&&body===undefined&&providerPayload);
+       const p=JSON.parse(providerPayload);
+       return {id:paymentId,test:true,status:settled?'succeeded':'pending',paid:settled,amount:p.amount,metadata:p.metadata,confirmation:{confirmation_url:'https://yoomoney.ru/checkout/pay'}};
+     };
+     const notify=async(kind,message)=>{
+       need(message.test===true&&message.code===order&&message.amount===(variant.price/100).toFixed(2)&&['attempt','paid'].includes(kind));
+       calls.push({kind,retry:message.retry});
+       return !(kind==='attempt'&&calls.filter(x=>x.kind==='attempt').length===1);
+     };
+     const checkout=createHandler(async cfg=>createCheckoutFlow({...resource,c:cfg,outboxEnabled:true,callProvider:fakeProvider,notify,now:()=>clock,reportError:()=>{}}),
+       {loadConfig:()=>c,loadCatalog,callProvider:fakeProvider,requireDurableAttempt:true});
+     stage='qr';
+     const get=path=>checkout({httpMethod:'GET',path},context);
+     need((await get('/')).statusCode===200);
+     need((await get('/point/'+encodeURIComponent(point.id))).statusCode===200);
+     const page=await get('/p/'+encodeURIComponent(point.id)+'/'+encodeURIComponent(variant.slug));
+     need(page.statusCode===200&&page.body.includes('value="'+point.id+'" selected')&&page.body.includes('value="'+point.defaultPartner+'" selected'));
+     if(cat.variants.filter(v=>v.slug===variant.slug||v.productId===variant.slug).length===1)need(page.body.includes('value="'+variant.id+'" selected'));
+     const token=page.body.match(/name="a" value="([^"]+)"/)?.[1];
+     need(typeof token==='string');
+     const signed=JSON.parse(Buffer.from(token.split('.')[0],'base64url').toString('utf8'));
+     need(/^[a-f0-9]{32}$/.test(signed.nonce)&&signed.version===catalogVersion(cat));
+     order='EM-'+signed.nonce;
+     const attemptKey='attempt:'+order,paidKey='paid:'+paymentId;
+     keys=[...allKeys(attemptKey),...allKeys(paidKey)];
+     need((await keysQuery(resource,keys)).size===0);
+     owned=true;report.qr=true;
+     stage='attempt';
+     params=new URLSearchParams({a:token,point:point.id,item:variant.id,qty:'1',amount:'',advisor:'auto',email:'reserve-test@example.com'});
+     const post=p=>checkout({httpMethod:'POST',path:'/pay',headers:{origin:ORIGIN,'content-type':'application/x-www-form-urlencoded'},body:p.toString()},context);
+     const invalid=new URLSearchParams(params);invalid.set('amount','0.01');
+     need((await post(invalid)).statusCode===400&&providerCreates===0);
+     const first=await post(params);
+     need(first.statusCode===303&&first.headers.Location==='https://yoomoney.ru/checkout/pay'&&providerCreates===1&&calls.length===1);
+     report.priceAndAdvisor=true;
+     need((await post(params)).statusCode===303&&providerCreates===2&&calls.length===1);
+     clock+=120000;
+     need((await post(params)).statusCode===303&&providerCreates===3&&calls.length===2&&calls[1].retry===true);
+     report.idempotent=true;report.outboxRetry=true;
+     stage='callback';
+     const callback=()=>checkout({httpMethod:'POST',path:'/payment-notify',body:JSON.stringify({event:'payment.succeeded',object:{id:paymentId}})},context);
+     need((await callback()).statusCode===503&&calls.length===2);
+     settled=true;
+     need((await callback()).statusCode===200&&(await callback()).statusCode===200&&calls.length===3&&calls[2].kind==='paid');
+     report.callback=true;
+     stage='return';
+     const cookie=first.headers['Set-Cookie']?.split(';')[0];
+     need(typeof cookie==='string');
+     const result=await checkout({httpMethod:'GET',path:'/return',queryStringParameters:{a:token},headers:{cookie}},context);
+     need(result.statusCode===200&&result.body.includes('Тестовый платёж подтверждён')&&calls.length===3);
+     report.returnPage=true;
+     stage='journal';
+     const found=await keysQuery(resource,keys),a=noticeKeys(attemptKey,true),p=noticeKeys(paidKey,true);
+     need([a.event,a.sent,a.claims[0],a.claims[1],p.event,p.sent,p.claims[0]].every(k=>found.has(k))&&!found.has(a.pending)&&!found.has(p.pending)&&found.size===7);
+     report.journal=true;stage='done';
+   }catch{report.stage=stage;}
+   finally{
+     if(owned){
+       try{await keysQuery(resource,keys,true);need((await keysQuery(resource,keys)).size===0);report.cleanup=true;}
+       catch{report.stage='cleanup';}
+     }
+   }
+   report.ok=stage==='done'&&report.cleanup&&!report.stage;
+   return json(report.ok?200:503,report);
+ };
+}
+module.exports={handler:createCandidateHandler(),createCandidateHandler,guard};
