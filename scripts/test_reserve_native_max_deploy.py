@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import Mock, patch
-from reserve_native_max_deploy import original_snapshot, run_attachment, FID, FUNCTIONS, CREATE_LABEL, tag_inventory, expired_test_tags, retire_one_expired_tag, create_native_version
+from reserve_native_max_deploy import original_snapshot, run_attachment, verify_parallel, FID, FUNCTIONS, CREATE_LABEL, tag_inventory, expired_test_tags, retire_one_expired_tag, create_native_version
 
 PRIMARY="https://тайга-корм.рф/api/max/webhook"
 ORIGINAL={"primary":PRIMARY,"types":["bot_started","message_callback","message_created"]}
@@ -66,6 +66,34 @@ class NativeMaxDeployTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit,"original configuration restored"):
             self.run_attach(inv)
         self.assertEqual(inv.call_args.args[0]["action"],"reserve-native-max-restore")
+
+    def test_transient_independent_readback_recovers_without_replaying_attach(self):
+        sleep=Mock()
+        inv=Mock(side_effect=[preflight(),attached(),SystemExit("temporary primary webhook failure"),
+                             SystemExit("temporary MAX API failure"),preflight(True)])
+        self.assertTrue(self.run_attach(inv,sleep=sleep)["ok"])
+        self.assertEqual([x.args[0]["action"] for x in inv.call_args_list],
+                         ["reserve-native-max-preflight","reserve-native-max-attach",
+                          "reserve-native-max-preflight","reserve-native-max-preflight","reserve-native-max-preflight"])
+        self.assertEqual([x.args[0] for x in sleep.call_args_list],[3,6])
+
+    def test_all_independent_readbacks_unavailable_roll_back_once(self):
+        sleep=Mock()
+        inv=Mock(side_effect=[preflight(),attached(),*[SystemExit("transient") for _ in range(4)],
+                             {"ok":True,"primaryPreserved":True,"manualRegistered":False}])
+        with self.assertRaisesRegex(SystemExit,"original configuration restored"):
+            self.run_attach(inv,sleep=sleep)
+        self.assertEqual(inv.call_count,7)
+        self.assertEqual(inv.call_args.args[0]["action"],"reserve-native-max-restore")
+        self.assertEqual([x.args[0] for x in sleep.call_args_list],[3,6,9])
+
+    def test_definitive_primary_mismatch_is_not_retried(self):
+        inv=Mock(return_value={"ok":True,"original":{**ORIGINAL,"types":None},"alreadyAttached":True})
+        sleep=Mock()
+        with self.assertRaisesRegex(SystemExit,"readback mismatch"):
+            verify_parallel(inv,SECRET,ORIGINAL,sleep=sleep,report=lambda _:None)
+        inv.assert_called_once()
+        sleep.assert_not_called()
 
     def test_failed_recovery_is_explicit_blocker(self):
         inv=Mock(side_effect=[preflight(),attached(ok=False,manualRegistered=False),

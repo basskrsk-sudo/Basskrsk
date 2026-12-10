@@ -97,3 +97,13 @@ test('private handler rejects absent or expired configuration',async()=>{
  assert.equal(result.statusCode,503);
  assert.equal(JSON.parse(result.body).stage,'guard');
 });
+
+
+test('preflight distinguishes primary and reserve webhook failures without writes',async()=>{
+ const p=fixture({primaryGuard:false});
+ await assert.rejects(inspectOriginal(p.args),/primary_guard_failed/);
+ assert.equal(p.writes.length,0);
+ const r=fixture({reserveGuard:false});
+ await assert.rejects(inspectOriginal(r.args),/reserve_guard_failed/);
+ assert.equal(r.writes.length,0);
+});
