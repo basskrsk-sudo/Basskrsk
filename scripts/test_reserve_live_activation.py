@@ -40,6 +40,36 @@ class Tests(unittest.TestCase):
         self.assertEqual(rule["timer"]["cronExpression"],CRON)
         self.assertEqual(rule["timer"]["invokeFunction"]["functionTag"],"live-integrated-abcdef")
 
+    def test_resume_reuses_verified_release_across_controller_commits(self):
+        for sha in ("a"*40,"b"*40,RESUME_RELEASE_SHA):
+            self.assertEqual(release_tag({"GITHUB_SHA":sha}),"live-integrated-"+RESUME_RELEASE_SHA[:12])
+        with self.assertRaises(SystemExit):
+            release_tag({"GITHUB_SHA":"invalid"})
+
+    def test_timer_readback_equivalent_cron_and_empty_defaults(self):
+        wanted=timer_rule(FID,"live-integrated-abcdef",CALLER)
+        t={"name":TIMER,"folderId":FOLDER,"id":"e"*20,"labels":{"purpose":"reserve-payment-maintenance"},"rule":copy.deepcopy(wanted),"status":"ACTIVE"}
+        for expr in ("*/5 * * * ? *","0/5 * ? * *","0-59/5 * * * ? *","0,5,10,15,20,25,30,35,40,45,50,55 * * * ? *"):
+            t["rule"]["timer"]["cronExpression"]=expr
+            self.assertTrue(timer_matches(t,wanted),expr)
+        x=t["rule"]["timer"].pop("invokeFunction")
+        t["rule"]["timer"]["invokeFunctionWithRetry"]={**x,"retrySettings":{"retryAttempts":"0","interval":"0s"},"deadLetterQueue":{}}
+        self.assertTrue(timer_matches(t,wanted))
+        t["rule"]["timer"]["invokeFunctionWithRetry"]["retrySettings"]={"retryAttempts":"1","interval":"10s"}
+        self.assertTrue(timer_matches(t,wanted))
+        for field,value,code in (("functionTag","$latest","tag"),("functionId","z"*20,"function"),("serviceAccountId","z"*20,"invoker"),("deadLetterQueue",{"queueId":"queue"},"dlq"),("retrySettings",{"retryAttempts":"5","interval":"60s"},"retry")):
+            bad=copy.deepcopy(t)
+            bad["rule"]["timer"]["invokeFunctionWithRetry"][field]=value
+            self.assertFalse(timer_matches(bad,wanted))
+            self.assertFalse(timer_diagnostics(bad,wanted)[code])
+        for expr in ("* * * * ? *","0/10 * * * ? *","0/5 8 * * ? *","0/5 * * * MON *","0/5 * * * ? 2026"):
+            bad=copy.deepcopy(t)
+            bad["rule"]["timer"]["cronExpression"]=expr
+            self.assertFalse(timer_matches(bad,wanted))
+        bad=copy.deepcopy(t)
+        bad["rule"]["timer"]["invokeFunction"]=x
+        self.assertFalse(timer_matches(bad,wanted))
+
     def test_gateway_update_uses_only_spec_and_rejects_concurrent_changes(self):
         g={"id":"e"*20}
         s=sample();after=tagged(s,"live-before-"+OLD)
