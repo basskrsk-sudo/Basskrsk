@@ -254,8 +254,9 @@ async function sendPaidOrderNotifications(order, items) {
   const deliveries=[...byChat.values()];
   const settled=await Promise.allSettled(deliveries.map(item=>sendToChat(item.chat,item.text)));
   settled.forEach((result, index) => {
-    if (result.status === 'rejected') {
-      console.error('[paid-order] Telegram-уведомление роли ' + deliveries[index].role + ' не отправлено:', result.reason && result.reason.message);
+    if(result.status==='rejected'||result.value?.ok!==true){
+      console.warn('[paid-order] Личная доставка Telegram не подтверждена:',deliveries[index].role,
+        'order_id='+order.id,result.status==='rejected'?'exception':result.value?.skipped?'not_configured':Number(result.value?.status)||'unconfirmed');
     }
   });
   return {

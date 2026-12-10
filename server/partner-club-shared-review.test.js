@@ -16,9 +16,13 @@ const admin=Number(db.prepare("INSERT INTO admins(login,password_hash,full_name,
 const settings={enabled:true,chat_id:TG,reviewer_admin_id:admin,club_started_at:'2026-01-01 00:00:00'};
 db.prepare('INSERT INTO partner_club_settings(id,config_json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json').run(JSON.stringify(settings));
 const old={tg:tg.sendToChat,max:max.postClubMaxMessage,review:max.sendClubMaxReview,chat:max.getClubMaxChat,fetch:global.fetch};
-let calls=[],tgMode='sent',maxMode='sent';
+let calls=[],tgMode='sent',maxMode='sent',tgPreviewMode='sent';
 tg.sendToChat=async(chat,html,options={})=>{
  calls.push({type:'tg',chat:String(chat),html,options});
+ if(String(chat)===T){
+   if(tgPreviewMode==='failed')return {ok:false,status:403,data:{ok:false}};
+   if(tgPreviewMode==='uncertain')return {ok:false,error:'timeout'};
+ }
  if(String(chat)===TG){
    if(tgMode==='failed')return {ok:false,status:403,data:{ok:false}};
    if(tgMode==='uncertain')return {ok:false,error:'timeout'};
@@ -127,6 +131,59 @@ test('MAX webhook ignores group and foreign-user approval callbacks',async()=>{
  }
  assert.equal(groupCalls().length,0);
  assert.equal(row(latest()).state,'pending');
+});
+test('automatic shared sale retries rejected Telegram preview only, then parks; uncertain preview is recoverable manually',async()=>{
+ const oldSet=global.setTimeout,oldClear=global.clearTimeout,oldNow=Date.now;
+ const timers=new Map();let seq=0,clock=oldNow();
+ global.setTimeout=(fn,delay)=>{const h={id:++seq,fn,delay,unref(){}};timers.set(h.id,h);return h;};
+ global.clearTimeout=h=>{if(h)timers.delete(h.id);};
+ Date.now=()=>clock;
+ async function tick(){
+   const timer=[...timers.values()].sort((a,b)=>a.delay-b.delay)[0];
+   assert.ok(timer);timers.delete(timer.id);clock+=timer.delay;timer.fn();
+   await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+   return timer.delay;
+ }
+ function sale(id){
+   assert.equal(club.recordPaidOrder({id,status:'paid',point_id:null,pickup_point:'Synthetic salon',total:250,refund_status:'none'},[{name:'Treat',qty:1}]),true);
+   return latest();
+ }
+ const state=id=>db.prepare('SELECT state,attempts FROM partner_club_tg_preview_jobs WHERE event_id=?').get(id);
+ try{
+   db.prepare('UPDATE partner_club_settings SET config_json=? WHERE id=1').run(JSON.stringify({...settings,record_day:false,first_sale:false,record_check:false,sales:true}));
+   calls=[];tgPreviewMode='failed';
+   const id=sale(990001);
+   club.startPartnerClubWorker();await tick();
+   assert.deepEqual({...state(id)},{state:'retry',attempts:1});
+   assert.equal(calls.filter(x=>x.type==='review').length,1);
+   assert.equal(groupCalls().length,0);
+   assert.equal(timers.size,1);
+   tgPreviewMode='sent';
+   assert.equal(await tick(),30000);
+   assert.deepEqual({...state(id)},{state:'sent',attempts:2});
+   assert.equal(calls.filter(x=>x.type==='review').length,1,'no repeat MAX preview');
+   assert.equal(timers.size,0);
+   calls=[];tgPreviewMode='uncertain';
+   const second=sale(990002);await tick();
+   assert.deepEqual({...state(second)},{state:'uncertain',attempts:1});
+   assert.equal(timers.size,0,'ambiguous sends do not retry');
+   tgPreviewMode='sent';
+   const result=await club.showClubDrafts(T,'telegram',String(second));
+   assert.match(result.message,/Показано/);
+   assert.deepEqual({...state(second)},{state:'sent',attempts:1});
+   assert.equal(groupCalls().length,0);
+   // A definite failure is bounded and retains the draft for the moderator.
+   calls=[];tgPreviewMode='failed';
+   const third=sale(990003);await tick();await tick();await tick();
+   assert.deepEqual({...state(third)},{state:'failed',attempts:3});
+   assert.equal(timers.size,0);
+   assert.equal(calls.filter(x=>x.type==='review').length,1);
+   assert.equal(row(third).state,'pending');
+   assert.match((await club.retryClubTelegram(T,'/clubtg status')).message,new RegExp('#'+third+' failed'));
+   assert.equal(groupCalls().length,0);
+ }finally{
+   club.stopPartnerClubWorker();tgPreviewMode='sent';global.setTimeout=oldSet;global.clearTimeout=oldClear;Date.now=oldNow;
+ }
 });
 test.after(()=>{
  tg.sendToChat=old.tg;max.postClubMaxMessage=old.max;max.sendClubMaxReview=old.review;max.getClubMaxChat=old.chat;global.fetch=old.fetch;

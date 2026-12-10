@@ -211,36 +211,34 @@ function createReservedOrder(orderData, pricedItems, inventorySource, bonesCusto
 }
 
 async function runPaidOrderSideEffects(order, items) {
-  if (order.point_id) {
-    try {
-      await checkAndPayManagerBonus(order.point_id);
-    } catch (e) {
-      console.error('[paid-order] checkAndPayManagerBonus упал:', e);
-    }
-  }
-  try {
-    await checkPartnerTierForOrder(order.point_id, order.partner_id);
-  } catch (e) {
-    console.error('[paid-order] checkPartnerTierForOrder упал:', e);
-  }
-  // Служебный чат, email и три персональных Telegram-уведомления независимы:
-  // сбой одного канала не отменяет оплаченную продажу и не блокирует другие.
-  const serviceMessage=buildOrderMessage(order,items);
-  const notificationResults = await Promise.allSettled([
-    sendTelegram(serviceMessage),
-    sendEmail({
+  // Start the notices independently of bonus/tier network calls.
+  // Each formatter and sender belongs to its own promise so a sync failure
+  // in one channel cannot prevent delivery through the other channels.
+  const notify=Promise.allSettled([
+    Promise.resolve().then(()=>sendTelegram(buildOrderMessage(order,items))),
+    Promise.resolve().then(()=>sendEmail({
       subject: 'Новый заказ ' + order.order_code,
-      text: serviceMessage.replace(/<\/?b>/g, ''),
-    }),
-    sendPaidOrderNotifications(order, items),
-    sendSuperadminSaleProfit(db, order),
-  ]);
-  ['служебный Telegram', 'email', 'персональный Telegram', 'личный расчёт суперадмину'].forEach((channel, index) => {
-    const result = notificationResults[index];
-    if (result.status === 'rejected') {
-      console.error('[paid-order] Канал «' + channel + '» завершился ошибкой:', result.reason && result.reason.message);
-    }
+      text: buildOrderMessage(order,items).replace(/<\/?b>/g,'').replace(/&(amp|lt|gt|quot);/g,(_,k)=>({amp:'&',lt:'<',gt:'>',quot:'"'}[k]))
+    })),
+    Promise.resolve().then(()=>sendPaidOrderNotifications(order,items)),
+    Promise.resolve().then(()=>sendSuperadminSaleProfit(db,order)),
+  ]).then(results=>{
+    ['служебный Telegram','email','персональный Telegram','личный расчёт суперадмину'].forEach((channel,index)=>{
+      const result=results[index];
+      if(result.status==='rejected'||result.value?.ok===false){
+        // No customer payload, provider token or remote error body in logs.
+        console.warn('[paid-order] Доставка не подтверждена:',channel,'order_id='+order.id,
+          result.status==='rejected'?'exception':result.value?.skipped?'not_configured':Number(result.value?.status)||'unconfirmed');
+      }
+    });
   });
+  if(order.point_id){
+    try{await checkAndPayManagerBonus(order.point_id);}
+    catch(e){console.error('[paid-order] checkAndPayManagerBonus упал:',e);}
+  }
+  try{await checkPartnerTierForOrder(order.point_id,order.partner_id);}
+  catch(e){console.error('[paid-order] checkPartnerTierForOrder упал:',e);}
+  await notify;
 }
 
 // Идемпотентно завершает оплаченный заказ. Для pending-заказов, созданных до

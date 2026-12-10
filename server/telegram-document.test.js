@@ -86,3 +86,29 @@ test('missing attachment never contacts Telegram',async t=>{
   assert.equal(typeof result.error,'string');
   assert.equal(send.mock.callCount(),0);
 });
+
+test('paid sale HTML escapes customer, product, salon and comments without breaking Telegram markup',()=>{
+ const {buildOrderMessage}=require('./telegram');
+ const order={id:7,order_code:'SALE-7',customer_name:'A & B <test>',customer_lname:'<name>',customer_phone:'123&',pickup_point:'Salon <3',comment:'<script> & text',promo_code:'X&Y',total:250,status:'paid',payment_method:'sbp'};
+ const items=[{name:'Treat < beef & fish',weight:'20&g',qty:1,price:250}];
+ const text=buildOrderMessage(order,items);
+ assert.match(text,/A &amp; B &lt;test&gt;/);
+ assert.match(text,/Treat &lt; beef &amp; fish/);
+ assert.match(text,/Salon &lt;3/);
+ assert.match(text,/&lt;script&gt; &amp; text/);
+ assert.match(text,/X&amp;Y/);
+ assert.doesNotMatch(text,/<script>|<test>|<name>/);
+ assert.match(text,/<b>Новая продажа/);
+ const large=buildOrderMessage({...order,comment:'&'.repeat(5000)},items);
+ assert.ok(large.length<=3500);assert.match(large,/SALE-7/);assert.match(large,/250 ₽/);
+ assert.match(large,/Полный состав/);
+});
+test('Telegram message delivery requires positive API confirmation',async t=>{
+ const {sendToChat}=require('./telegram');
+ const mock=t.mock.method(globalThis,'fetch',async(url,options)=>{
+   assert.equal(options.redirect,'error');
+   return response(200,{ok:false,description:'synthetic rejection'});
+ });
+ const result=await sendToChat('123','synthetic',{noRetry:true});
+ assert.equal(result.ok,false);assert.equal(mock.mock.callCount(),1);
+});
