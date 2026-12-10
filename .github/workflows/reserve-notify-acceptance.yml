@@ -298,6 +298,18 @@ jobs:
                   print("Reserve club private identity check failed")
                   club_outcome="failed"
           print("Reserve club readiness: "+club_outcome)
+          primary_outcome="not_configured"
+          if club_ready:
+              try:
+                  report=request("https://functions.yandexcloud.net/"+fid+"?tag=notify-inspect&integration=raw",iam,{"action":"reserve-club-primary-check"},label="Read-only primary subscription check")
+                  body=json.loads(report["body"])
+                  if report.get("statusCode")!=200 or body.get("ok") is not True or body.get("paymentsEnabled") is not False or any(type(body.get(k)) is not bool for k in ("onlyPrimary","events")) or type(body.get("subscriptionCount")) is not int or not 0<=body["subscriptionCount"]<=100:
+                      raise ValueError("Invalid primary check")
+                  primary_outcome="verified" if body["onlyPrimary"] and body["events"] and body["subscriptionCount"]==1 else "review_required"
+                  print("Primary MAX subscription read-only check: "+json.dumps({k:body[k] for k in ("onlyPrimary","events","subscriptionCount")}))
+              except (SystemExit,Exception):
+                  primary_outcome="failed"
+          print("Primary MAX subscription readiness: "+primary_outcome)
           outcomes={}
           stages={"bot","chat","guard","configuration","notification_credentials","test_session","disabled_guard","invalid_request","request"}
           reasons={"unauthorized","forbidden","bad_request","rate_limited","upstream_unavailable","http_error","timeout","network_error","invalid_response","unexpected_response","unexpected_identity","tls_certificate","not_found","notification_credentials","test_session","disabled_guard","invalid_request"}
@@ -323,6 +335,8 @@ jobs:
                   print(channel+" private result invalid: "+type(exc).__name__)
                   outcomes[channel]="failed"
           print("Independent notification identity checks: "+json.dumps(outcomes))
+          if primary_outcome in ("failed","review_required"):
+              raise SystemExit("Primary MAX subscription not verified")
           if club_outcome in ("failed","review_required"):
               raise SystemExit("Reserve club read-only inspection is not ready")
           if any(v!="passed" for v in outcomes.values()):
