@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import re
+import time
 from urllib.parse import urlencode,urlsplit,parse_qs
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.error import HTTPError
@@ -53,6 +54,82 @@ def extend(s,fid):
     return out
 
 
+def normalized_spec(value):
+    """Allow only non-runtime OpenAPI documentation and the v1 default."""
+    out=copy.deepcopy(value)
+    for route in out.get("paths",{}).values():
+        if not isinstance(route,dict):
+            continue
+        for op in route.values():
+            if not isinstance(op,dict) or not isinstance(op.get(EXT),dict):
+                continue
+            x=op[EXT]
+            if str(x.get("payload_format_version","1.0"))=="1.0":
+                x["payload_format_version"]="1.0"
+            for key in ("summary","description","operationId"):
+                if isinstance(op.get(key),str):
+                    op.pop(key)
+            # Do not discard headers, content, refs or other response semantics.
+            responses=op.get("responses")
+            if isinstance(responses,dict) and all(
+                isinstance(k,str) and re.fullmatch(r"[1-5][0-9][0-9]|[1-5]XX|default",k)
+                and isinstance(v,dict) and set(v)=={"description"} and isinstance(v["description"],str)
+                for k,v in responses.items()
+            ):
+                op.pop("responses")
+            params=op.get("parameters")
+            if isinstance(params,list) and all(
+                isinstance(v,dict) and isinstance(v.get("in"),str) and isinstance(v.get("name"),str)
+                for v in params
+            ):
+                keys=[(v["in"],v["name"]) for v in params]
+                if len(keys)==len(set(keys)):
+                    for v in params:
+                        if isinstance(v.get("description"),str):
+                            v.pop("description")
+                    op["parameters"]=sorted(params,key=lambda v:(v["in"],v["name"]))
+    return out
+
+
+def same_spec(actual,wanted):
+    return normalized_spec(actual)==normalized_spec(wanted)
+
+
+def report_difference(actual,wanted):
+    # Fixed route/method labels and boolean field comparisons only; no raw spec.
+    a,b=normalized_spec(actual),normalized_spec(wanted)
+    ap,bp=a.get("paths",{}),b.get("paths",{})
+    report={"sameRoot":{k:v for k,v in a.items() if k!="paths"}=={k:v for k,v in b.items() if k!="paths"},
+            "unexpectedPathCount":len(set(ap)-set(bp)),"routes":{}}
+    for path in sorted(OLD|NEW):
+        x,y=ap.get(path),bp.get(path)
+        row={"present":path in ap,"expected":path in bp,"equal":x==y}
+        if isinstance(x,dict) and isinstance(y,dict):
+            row["sameMethods"]=set(x)==set(y)
+            row["methods"]={}
+            for method in sorted({ANY,"get","head","post"}&set(y)):
+                u,v=x.get(method),y[method]
+                row["methods"][method]={"equal":u==v,
+                    "sameFields":isinstance(u,dict) and set(u)==set(v),
+                    "sameIntegration":isinstance(u,dict) and u.get(EXT)==v.get(EXT),
+                    "sameParameters":isinstance(u,dict) and u.get("parameters")==v.get("parameters")}
+        report["routes"][path]=row
+    print("Manual gateway comparison: "+json.dumps(report,sort_keys=True),flush=True)
+
+
+def await_spec(get,g,wanted,attempts=8,sleep=time.sleep):
+    require(type(attempts) is int and 1<=attempts<=12,"Invalid readback limit")
+    for n in range(attempts):
+        actual=spec(get,g)
+        if same_spec(actual,wanted):
+            print("Manual gateway readback verified",flush=True)
+            return actual
+        if n+1<attempts:
+            sleep(3)
+    report_difference(actual,wanted)
+    raise SystemExit("Manual gateway readback mismatch")
+
+
 def environment(get,settings):
     db=get(YDB)
     require(db.get("id")==YDB_ID and db.get("folderId")==FOLDER and db.get("name")=="hvostmarket-reserve-events" and db.get("status")=="RUNNING" and "serverlessDatabase" in db,"Expected YDB unavailable")
@@ -82,16 +159,61 @@ def unauthorized():
     except HTTPError as e:return e.code
 
 
+def subscription_summary(value):
+    require(isinstance(value,dict) and isinstance(value.get("subscriptions"),list)
+            and len(value["subscriptions"])<=100,"Unexpected MAX subscription list")
+    rows=value["subscriptions"]
+    require(all(isinstance(r,dict) and isinstance(r.get("url"),str)
+                and (r.get("update_types") is None or
+                     isinstance(r["update_types"],list) and all(isinstance(t,str) for t in r["update_types"]))
+                for r in rows),"Unexpected MAX subscription entries")
+    matches=[r for r in rows if r["url"]=="https://"+QR_HOST+HOOK]
+    require(len(matches)<=1,"Duplicate manual MAX subscription")
+    types=matches[0].get("update_types") if matches else None
+    return {"count":len(rows),"manualPresent":bool(matches),
+            "messageCreated":None if types is None else "message_created" in types,
+            "messageCallback":None if types is None else "message_callback" in types,
+            "changed":False}
+
+
+def inspect_max_subscriptions(token):
+    try:
+        req=Request("https://platform-api2.max.ru/subscriptions",headers={"Authorization":token,"Accept":"application/json"})
+        with build_opener(NoRedirect).open(req,timeout=10) as r:
+            raw=r.read(65537)
+        require(len(raw)<=65536,"MAX subscription response too large")
+        result=subscription_summary(json.loads(raw))
+        print("MAX subscription inventory: "+json.dumps(result,sort_keys=True),flush=True)
+    except (Exception,SystemExit):
+        print("MAX subscription inventory unavailable; no subscriptions changed",flush=True)
+
+
 def smoke(target):
     origin=PAY if target=="reserve" else MAIN
     for path,destination in (("/q","/"),("/q/p/TEST/TEST","/p/TEST/TEST"),("/q?ref=TEST&product=TEST","/p/TEST/TEST")):
         code,headers,_=http("https://"+QR_HOST+path)
         h={k.lower():v for k,v in headers.items()}
-        require(code==302 and h.get("location")==origin+destination and "no-store" in h.get("cache-control",""),"Manual QR smoke failed")
-    require(unauthorized()==401,"MAX receiver did not reject unsigned input")
+        ok=code==302 and h.get("location")==origin+destination and "no-store" in h.get("cache-control","")
+        print("Manual QR probe: "+json.dumps({"path":path,"http":code,"expectedRedirect":ok}),flush=True)
+        require(ok,"Manual QR smoke failed")
+    code=unauthorized()
+    print("Unsigned MAX probe HTTP: "+str(code),flush=True)
+    require(code==401,"MAX receiver did not reject unsigned input")
     current=public_state(http)
+    print("Legacy smoke: "+json.dumps(current,sort_keys=True),flush=True)
     require(current.get("formAvailable") is True and len(current.get("qrRedirects",{}))==4 and all(current["qrRedirects"].values()),"Existing reserve checkout/QR smoke failed")
     print("New manual QR redirects, unsigned MAX rejection, existing four redirects and reserve form verified",flush=True)
+
+
+def smoke_with_retry(target,attempts=4,sleep=time.sleep):
+    for n in range(attempts):
+        try:
+            smoke(target)
+            return
+        except (Exception,SystemExit):
+            if n+1==attempts:
+                raise
+            sleep(4)
 
 
 def deploy(request,bundle,settings):
@@ -104,7 +226,9 @@ def deploy(request,bundle,settings):
     fid=f["id"];g=get(GATEWAYS+"/"+QR_ID)
     require(g.get("id")==QR_ID and g.get("folderId")==FOLDER and g.get("status")=="ACTIVE" and g.get("domain")==QR_HOST and not domains(g),"Unexpected QR gateway identity or attached domains")
     before=spec(get,g);after=extend(before,fid)
-    require(set(before["paths"])==OLD or before==after,"Existing manual routes differ; no change")
+    if set(before["paths"])!=OLD and not same_spec(before,after):
+        report_difference(before,after)
+        raise SystemExit("Existing manual routes differ; no change")
     for other in cloud_list(get,GATEWAYS,"apiGateways"):
         if other["id"]!=QR_ID:require(fid not in json.dumps(spec(get,other)),"Other gateway references QR router")
     require(not any(fid in json.dumps(t) for t in timers(get)),"A trigger references QR router")
@@ -130,21 +254,22 @@ def deploy(request,bundle,settings):
     safe=safe_status(status)
     print("Manual router status: "+json.dumps({**safe,"maxIdentity":status.get("maxIdentity") is True,"oldQrSwitches":False},sort_keys=True),flush=True)
     require(status.get("maxIdentity") is True,"Existing MAX identity not verified")
+    inspect_max_subscriptions(env["EMERGENCY_MAX_BOT_TOKEN"])
     if set(before["paths"])==OLD:
         require(action=="deploy" and safe["target"]=="main","Initial manual router must default to main")
         require(spec(get,g)==before,"Gateway changed before update")
         try:
             wait(get,request(GATEWAYS+"/"+QR_ID,{"updateMask":"openapiSpec","openapiSpec":json.dumps(after,ensure_ascii=False)},label="Add only manual QR and authenticated MAX routes",method="PATCH"))
-            require(spec(get,g)==after,"Manual gateway readback mismatch")
-            smoke(safe["target"])
+            await_spec(get,g,after)
+            smoke_with_retry(safe["target"])
         except (Exception,SystemExit):
-            if spec(get,g)==after:
+            if same_spec(spec(get,g),after):
                 wait(get,request(GATEWAYS+"/"+QR_ID,{"updateMask":"openapiSpec","openapiSpec":json.dumps(before,ensure_ascii=False)},label="Restore previous exact QR spec",method="PATCH"))
-                require(spec(get,g)==before,"QR rollback readback mismatch")
+                await_spec(get,g,before)
                 print("Previous exact QR gateway restored",flush=True)
             raise
     else:
-        require(spec(get,g)==after,"Manual gateway changed")
+        await_spec(get,g,after)
     if action in ("reserve","main"):
         wanted="force_reserve" if action=="reserve" else "force_main"
         # Verify current path before mode change, then exact revision CAS.
@@ -155,6 +280,6 @@ def deploy(request,bundle,settings):
         safe=safe_status(invoke({"action":"reserve-manual-status"}))
         require(safe["mode"]==wanted,"Manual mode readback differs")
         print("Manual mode committed and read back: "+wanted,flush=True)
-    smoke(safe["target"])
+    smoke_with_retry(safe["target"])
     require(not domains(get(GATEWAYS+"/"+QR_ID)),"QR domains changed")
     print("Manual QR ready: https://"+QR_HOST+"/q ; mode="+safe["target"]+"; legacy QR domains, reserve checkout and MAX subscriptions unchanged. Native MAX commands still require verified delivery.",flush=True)

@@ -1,5 +1,7 @@
+import copy
 import unittest
-from reserve_manual_deploy import extend,NEW,OLD,ANY,EXT,TAG,safe_status
+from unittest.mock import patch
+from reserve_manual_deploy import extend,NEW,OLD,ANY,EXT,TAG,HOOK,QR_HOST,safe_status,same_spec,await_spec,subscription_summary
 
 class Tests(unittest.TestCase):
     def test_only_new_paths_added_original_pinned(self):
@@ -19,3 +21,56 @@ class Tests(unittest.TestCase):
         s={"mode":"force_reserve","revision":1,"target":"reserve","main":"healthy","mainHealthy":True,"reserveReady":True,"catalog":True,"maintenance":True,"manualOnly":True,"checks":{k:"ok" for k in ("live","health","checkout","reserve")}}
         self.assertEqual(safe_status({"status":s})["mode"],"force_reserve")
         with self.assertRaises(SystemExit):safe_status({"status":{**s,"target":"main"}})
+
+
+    def fixture(self):
+        fid="a"*20;caller="b"*20
+        old={"openapi":"3.0.0","paths":{p:{ANY:{EXT:{"type":"cloud_functions","function_id":fid,"tag":"qr-redirect","service_account_id":caller,"payload_format_version":"1.0"}}} for p in OLD}}
+        return old,extend(old,fid)
+
+    def test_readback_normalizes_only_documentation_and_v1(self):
+        old,wanted=self.fixture()
+        actual=copy.deepcopy(wanted)
+        for path in NEW:
+            for op in actual["paths"][path].values():
+                op.pop("responses")
+                op[EXT].pop("payload_format_version")
+                op["operationId"]="generated"
+                if "parameters" in op:
+                    op["parameters"].reverse()
+                    for param in op["parameters"]:
+                        param["description"]="Generated documentation"
+        self.assertTrue(same_spec(actual,wanted))
+        self.assertNotEqual(actual,wanted)
+        for mutation in (
+            lambda v:v["paths"]["/q"]["get"][EXT].update(tag="$latest"),
+            lambda v:v["paths"]["/q"]["get"].update(security=[]),
+            lambda v:v["paths"]["/q"].pop("head"),
+            lambda v:v["paths"].update({"/unexpected":{}}),
+            lambda v:v["paths"]["/q/p/{point}/{product}"]["get"]["parameters"][0].update(required=False),
+            lambda v:v["paths"]["/q"]["get"].update(responses={"200":{"description":"OK","headers":{"X-Test":{}}}}),
+            lambda v:v["paths"]["/q"]["get"][EXT].update(payload_format_version="2.0"),
+            lambda v:v["paths"]["/"][ANY][EXT].update(tag="$latest"),
+            lambda v:v.update(security=[{"unexpected":[]}]),
+        ):
+            changed=copy.deepcopy(actual)
+            mutation(changed)
+            self.assertFalse(same_spec(changed,wanted))
+
+    def test_readback_retries_stale_spec_and_fails_closed(self):
+        old,wanted=self.fixture()
+        with patch("reserve_manual_deploy.spec",side_effect=[old,old,wanted]) as read:
+            self.assertEqual(await_spec(None,None,wanted,attempts=3,sleep=lambda _:None),wanted)
+            self.assertEqual(read.call_count,3)
+        with patch("reserve_manual_deploy.spec",return_value=old):
+            with self.assertRaises(SystemExit):
+                await_spec(None,None,wanted,attempts=2,sleep=lambda _:None)
+
+    def test_subscription_inventory_no_urls_or_secrets_in_result(self):
+        result=subscription_summary({"subscriptions":[
+            {"url":"https://existing.example/private","update_types":None},
+            {"url":"https://"+QR_HOST+HOOK,"update_types":["message_created","message_callback"]}]})
+        self.assertEqual(result,{"count":2,"manualPresent":True,"messageCreated":True,"messageCallback":True,"changed":False})
+        self.assertFalse(subscription_summary({"subscriptions":[]})["manualPresent"])
+        with self.assertRaises(SystemExit):
+            subscription_summary({"subscriptions":[{"url":"bad","update_types":"bad"}]})
