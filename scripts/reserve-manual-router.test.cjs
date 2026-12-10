@@ -122,12 +122,23 @@ test('MAX cloud GET inventory recognizes known primary and does not disclose sub
  assert.equal(calls,1);assert.equal(actual.primaryKind,'legacy_domain');
  assert.equal((await readMaxInventory('fake',{transport:async()=>new Response('',{status:403})})).http,403);
 });
-test('manual cloud drill requires a random test namespace and both real readiness flags',async()=>{
+test('manual cloud drill requires a random test namespace, real reserve readiness and a guarded primary recovery',async()=>{
  const f=fixture();let cleared=0,opened=0;
  const openTest=async id=>{assert.match(id,/^[a-f0-9]{32}$/);opened++;return {...f.resource,testNamespace:true,repo:{...f.resource.repo,cleanup:async()=>{cleared++;return true;}}};};
  const r=await acceptance({openTest,inspect:f.inspect,clock:()=>base});
  assert.equal(r.ok,true);assert.equal(r.reserveRedirect,true);assert.equal(r.mainRedirect,true);assert.equal(r.trackingRedirect,true);assert.equal(r.staleRejected,true);assert.equal(cleared,1);assert.equal(opened,1);
- const g=fixture();g.setHealthy(false);
+ assert.equal(r.mainReady,true);assert.equal(r.mainRecoverySimulated,false);assert.equal(r.mainUnavailableRejected,true);
+ const outage=fixture();outage.setHealthy(false);
+ let outageWrites=0;
+ const originalInsert=outage.resource.repo.insertMode;
+ const duringOutage=await acceptance({openTest:async()=>({testNamespace:true,repo:{...outage.resource.repo,insertMode:async(...a)=>{outageWrites++;return originalInsert(...a);},cleanup:async()=>true}}),inspect:outage.inspect,clock:()=>base});
+ assert.equal(duringOutage.ok,true);
+ assert.equal(duringOutage.mainReady,false);assert.equal(duringOutage.reserveReady,true);
+ assert.equal(duringOutage.mainRecoverySimulated,true);assert.equal(duringOutage.mainUnavailableRejected,true);
+ assert.equal(duringOutage.reserveRedirect,true);assert.equal(duringOutage.mainRedirect,true);assert.equal(duringOutage.trackingRedirect,true);
+ assert.equal(duringOutage.liveRoutingChanged,false);assert.equal(outageWrites,2);
+ // A genuinely unavailable reserve still prevents any acceptance writes.
+ const g=fixture();g.setReserve(false);
  let writes=0;
  const rejected=await acceptance({openTest:async()=>({testNamespace:true,repo:{...g.resource.repo,insertMode:async()=>{writes++;},cleanup:async()=>true}}),inspect:g.inspect});
  assert.equal(rejected.ok,false);assert.equal(rejected.stage,'readiness');assert.equal(writes,0);assert.equal(rejected.cleanup,true);
