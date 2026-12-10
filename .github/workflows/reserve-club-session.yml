@@ -79,7 +79,7 @@ jobs:
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
-          RESERVE_MAIN_MAX_WEBHOOK_SECRET: ${{ secrets.MAX_WEBHOOK_SECRET || secrets.RESERVE_MAIN_MAX_WEBHOOK_SECRET }}
+          RESERVE_MAIN_MAX_WEBHOOK_SECRET: ${{ secrets.RESERVE_MAIN_MAX_WEBHOOK_SECRET || secrets.MAX_WEBHOOK_SECRET }}
           SESSION_ACTION: ${{ inputs.action || 'deploy' }}
         run: |
           python3 - <<'PY'
