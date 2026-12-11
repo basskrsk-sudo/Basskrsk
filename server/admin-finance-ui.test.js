@@ -120,7 +120,7 @@ test('Finance provides calendar 2026, every subsequent year, and all-time',async
 });
 
 
-test('five optional admin modules are not requested at login; QR implementation stays intact',()=>{
+test('five optional admin modules are not requested at login; QR implementation stays intact',async()=>{
   const optional=['partner-network-map.js','max-admin.js','telegram-connections.js','admin-referral-control.js','admin-qr.js'];
   for(const file of optional){
     assert.doesNotMatch(admin,new RegExp('<script[^>]+src="[^"]*'+file.replace('.','\\.')+'\\b'));
@@ -134,7 +134,26 @@ test('five optional admin modules are not requested at login; QR implementation 
   }
   assert.match(qr,/window\.HvostAdminQrReady=true/);
   assert.match(qr,/\/api\/sample-qr\/scan\?point=/);
-  assert.match(qr,/\/p\//);
+  // Exercise the real deferred QR builder instead of coupling the test to
+  // a path literal that now lives in the shared public configuration.
+  let independent=false;
+  const qrContext=vm.createContext({
+    window:{addEventListener(){}},AbortSignal,
+    fetch:async(url,options)=>{
+      assert.equal(url,'/api/product-qr-route');
+      assert.equal(options.cache,'no-store');
+      return {ok:true,json:async()=>({independent})};
+    }
+  });
+  vm.runInContext(read('config.js'),qrContext);
+  vm.runInContext(qr,qrContext);
+  assert.throws(()=>qrContext.qrBuildURL('point-1','item-2','city-1'),/QR route not loaded/);
+  await qrContext.window.TAIGA_QR.load();
+  assert.equal(qrContext.qrBuildURL('point-1','item-2','city-1'),'https://хвостмаркет.рф/p/point-1/item-2');
+  independent=true;
+  await qrContext.window.TAIGA_QR.load();
+  assert.equal(qrContext.qrBuildURL('point-1','item-2','city-1'),'https://qr.хвостмаркет.рф/q/p/point-1/item-2');
+  assert.equal(qrContext.qrBuildURL('point-1','__sample__','city-1'),'https://хвостмаркет.рф/api/sample-qr/scan?point=point-1');
   assert.match(read('admin-point.js'),/if\(await showSection\('qr'\)===false\)return;/);
 });
 
