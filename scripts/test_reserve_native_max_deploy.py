@@ -117,7 +117,8 @@ class NativeTagQuotaTests(unittest.TestCase):
         desc,flag,expiry={
             "control":("failover control","RESERVE_CONTROL_CANDIDATE","RESERVE_CONTROL_EXPIRES"),
             "integrated":("integrated","RESERVE_INTEGRATED_CANDIDATE","RESERVE_INTEGRATED_EXPIRES"),
-            "minute-test":("actual minute monitor","RESERVE_MONITOR_TRIAL","RESERVE_MONITOR_EXPIRES")
+            "minute-test":("actual minute monitor","RESERVE_MONITOR_TRIAL","RESERVE_MONITOR_EXPIRES"),
+            "native-max-migrate":("native MAX migration","RESERVE_NATIVE_MAX_MIGRATE","RESERVE_NATIVE_MAX_EXPIRES")
         }[kind]
         return {"functionId":FID,"id":vid,"status":"ACTIVE","tags":[tag],
                 "description":"Disabled checkout staging "+desc+" "+self.SHA,
@@ -176,3 +177,12 @@ class NativeTagQuotaTests(unittest.TestCase):
         with patch("reserve_native_max_deploy.inspect_staging",side_effect=[full,full[1:],full[1:]]),patch("reserve_native_max_deploy.retire_one_expired_tag",return_value=True) as retire:
             self.assertEqual(create_native_version(request,None,{},newtag,sleep=lambda _:None,clock=lambda:self.NOW/1000)["id"],"z"*20)
             retire.assert_called_once()
+
+    def test_expired_migration_manager_only_exact_own_single_tag(self):
+        row=self.row("native-max-migrate-"+self.SHA+"-100-1","c"*20,kind="native-max-migrate")
+        self.assertEqual(expired_test_tags([row],self.NOW),[(self.NOW-1200000,row["tags"][0],row["id"])])
+        for bad in ({**row,"tags":[row["tags"][0],"$latest"]},
+                    {**row,"environment":{**row["environment"],"RESERVE_NATIVE_MAX_EXPIRES":str(self.NOW-599999)}},
+                    {**row,"description":"Disabled checkout staging native MAX "+self.SHA},
+                    {**row,"environment":{**row["environment"],"RESERVE_NATIVE_MAX_MIGRATE":"0"}}):
+            self.assertEqual(expired_test_tags([bad],self.NOW),[])

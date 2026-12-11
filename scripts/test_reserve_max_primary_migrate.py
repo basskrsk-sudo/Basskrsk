@@ -1,5 +1,5 @@
 import unittest
-from reserve_max_primary_migrate import run, source_snapshot, LEGACY
+from reserve_max_primary_migrate import run, source_snapshot, LEGACY, ReadOnlyUnavailable
 
 class MigrationTest(unittest.TestCase):
     def fixture(self,final,fail=False):
@@ -30,3 +30,39 @@ class MigrationTest(unittest.TestCase):
             with self.assertRaises(SystemExit):run(fn,"secret","migrate")
     def test_unknown_source_rejected(self):
         with self.assertRaises(SystemExit):source_snapshot({"ok":True,"already":False,"original":{"primary":"https://unknown.example/","types":None}})
+
+    def test_transient_preflight_retries_only_read_only_action(self):
+        calls=[];sleeps=[]
+        def invoke(p):
+            calls.append(p["action"])
+            if len(calls)<3:raise ReadOnlyUnavailable("timeout")
+            return {"ok":True,"already":False,"original":{"primary":sorted(LEGACY)[0],"types":None}}
+        run(invoke,"secret","preflight",sleep=sleeps.append)
+        self.assertEqual(calls,["preflight"]*3)
+        self.assertEqual(sleeps,[3,6])
+    def test_persistent_preflight_never_calls_migrate(self):
+        calls=[];sleeps=[]
+        def invoke(p):
+            calls.append(p["action"])
+            raise ReadOnlyUnavailable("timeout")
+        with self.assertRaisesRegex(SystemExit,"no subscription writes"):
+            run(invoke,"secret","migrate",sleep=sleeps.append)
+        self.assertEqual(calls,["preflight"]*4)
+        self.assertEqual(sleeps,[3,6,9])
+    def test_definitive_preflight_guard_is_not_retried(self):
+        calls=[]
+        def invoke(p):
+            calls.append(p["action"])
+            raise SystemExit("inventory_invalid")
+        with self.assertRaises(SystemExit):
+            run(invoke,"secret","migrate",sleep=lambda _:self.fail("unexpected retry"))
+        self.assertEqual(calls,["preflight"])
+    def test_explicit_no_mutation_never_reconciles_old_snapshot(self):
+        calls=[]
+        def invoke(p):
+            calls.append(p["action"])
+            if p["action"]=="preflight":return {"ok":True,"already":False,"original":{"primary":sorted(LEGACY)[0],"types":None}}
+            return {"ok":False,"attempted":False,"stage":"new_receiver_unconfirmed"}
+        with self.assertRaisesRegex(SystemExit,"no subscription writes"):
+            run(invoke,"secret","migrate")
+        self.assertEqual(calls,["preflight","migrate"])

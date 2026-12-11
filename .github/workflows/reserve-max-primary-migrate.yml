@@ -14,6 +14,8 @@ on:
       - 'scripts/reserve-max-primary-migrate*.cjs'
       - 'scripts/reserve_max_primary_migrate.py'
       - 'scripts/test_reserve_max_primary_migrate.py'
+      - 'scripts/reserve_native_max_deploy.py'
+      - 'scripts/test_reserve_native_max_deploy.py'
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -34,6 +36,7 @@ jobs:
       - run: |
           node --test scripts/reserve-max-primary-migrate.test.cjs scripts/reserve-native-max-attach.test.cjs
           python3 -m unittest discover -s scripts -p 'test_reserve_max_primary_migrate.py'
+          python3 -m unittest discover -s scripts -p 'test_reserve_native_max_deploy.py'
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-max-primary-migrate.yml").read_text(); compile(textwrap.dedent(s.split("          # primary-migrate-v1\n",1)[1].split("          # primary-migrate-end",1)[0]),"migration.py","exec")'
   migration:
     needs: validate

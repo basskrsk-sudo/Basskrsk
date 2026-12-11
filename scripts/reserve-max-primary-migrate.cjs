@@ -7,7 +7,10 @@ const OLD=new URL('https://тайга-корм.рф/api/max/webhook').href;
 const NEW=new URL('https://хвостмаркет.рф/api/max/webhook').href;
 const REQUIRED=['bot_started','message_created','message_callback'];
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-const need=(v)=>{if(!v)throw Error('migration_guard');};
+const need=(v,stage='migration_guard')=>{if(!v)throw Error(stage);};
+const TRANSIENT=new Set(['identity_unavailable','inventory_unavailable','old_receiver_unconfirmed','new_receiver_unconfirmed','reserve_receiver_unconfirmed']);
+const DIAGNOSTIC=new Set([...TRANSIENT,'invalid_secret','identity_mismatch','inventory_invalid','inventory_changed','configuration_guard','input_guard','deadline','migration_guard']);
+const failureStage=e=>DIAGNOSTIC.has(e?.message)?e.message:'request_unconfirmed';
 const secretOk=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{5,256}$/.test(s);
 const allowed=u=>PRIMARY.has(u)&&[OLD,NEW].includes(new URL(u).href);
 const validTypes=t=>t===null||Array.isArray(t)&&t.length<=100&&t.every(x=>typeof x==='string'&&/^[a-z_]{1,60}$/.test(x))&&equal(t,[...new Set(t)].sort())&&REQUIRED.every(x=>t.includes(x));
@@ -43,24 +46,56 @@ async function noop(url,secret,primary,transport){
    const j=JSON.parse(Buffer.concat(chunks).toString('utf8'));return j?.ok===true&&(primary?j.reserveControlIsolated===true:j.ignored===true);
  }catch{return false;}
 }
-function operations({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecret,reserveSecret,clock=Date.now,deadline=clock()+105000}){
- const check=()=>need(clock()<deadline);
- async function read(){let e;for(let i=0;i<2;i++){try{check();return inventory(await api('GET'));}catch(x){e=x;}}throw e;}
+function operations({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecret,reserveSecret,clock=Date.now,deadline=clock()+105000,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
+ const check=()=>need(clock()<deadline,'deadline');
+ async function read(){
+   for(let i=0;i<2;i++){
+     check();let raw;
+     try{raw=await api('GET');}catch{if(i===1)throw Error('inventory_unavailable');continue;}
+     // An invalid or unexpected inventory is a definitive guard, not a
+     // transport failure. Never retry a mutation using a different snapshot.
+     try{return inventory(raw);}catch{throw Error('inventory_invalid');}
+   }
+   throw Error('inventory_unavailable');
+ }
  async function write(method,p){check();try{await api(method,p);}catch{}}
- async function init(){need(secretOk(primarySecret)&&secretOk(reserveSecret)&&primarySecret!==reserveSecret&&await verifyIdentity()===true);}
+ async function init(){
+   need(secretOk(primarySecret)&&secretOk(reserveSecret)&&primarySecret!==reserveSecret,'invalid_secret');
+   check();let identity;
+   try{identity=await verifyIdentity();}catch{throw Error('identity_unavailable');}
+   need(identity===true,'identity_mismatch');
+ }
  async function receivers(url,checkNew=false){
    check();
-   return (await Promise.all([verifyPrimary(url,primarySecret),checkNew?verifyPrimary(NEW,primarySecret):true,verifyReserve(reserveSecret)])).every(x=>x===true);
+   const checks=[{stage:new URL(url).href===NEW?'new_receiver_unconfirmed':'old_receiver_unconfirmed',call:()=>verifyPrimary(url,primarySecret)}];
+   if(checkNew&&new URL(url).href!==NEW)checks.push({stage:'new_receiver_unconfirmed',call:()=>verifyPrimary(NEW,primarySecret)});
+   checks.push({stage:'reserve_receiver_unconfirmed',call:()=>verifyReserve(reserveSecret)});
+   const results=await Promise.allSettled(checks.map(c=>Promise.resolve().then(c.call)));
+   for(let i=0;i<results.length;i++)need(results[i].status==='fulfilled'&&results[i].value===true,checks[i].stage);
+   return true;
  }
  async function preflight(){
    await init();const s=await read();
    if(s.has(NEW)&&validTypes(s.get(NEW).types)&&exact(s,NEW,s.get(NEW).types)){
-     need(await receivers(NEW)&&exact(await read(),NEW,s.get(NEW).types));
+     await receivers(NEW);need(exact(await read(),NEW,s.get(NEW).types),'inventory_changed');
      return {ok:true,already:true};
    }
-   const o=original({primary:s.get(OLD)?.url,types:s.get(OLD)?.types});
-   need(exact(s,OLD,o.types)&&await receivers(o.primary,true)&&exact(await read(),OLD,o.types));
+   let o;
+   try{o=original({primary:s.get(OLD)?.url,types:s.get(OLD)?.types});}catch{throw Error('inventory_invalid');}
+   need(exact(s,OLD,o.types),'inventory_invalid');
+   await receivers(o.primary,true);
+   need(exact(await read(),OLD,o.types),'inventory_changed');
    return {ok:true,already:false,original:o};
+ }
+ async function guardedPreflight(){
+   // Retry only read-only checks, never DELETE/registration. Keep sufficient
+   // time for recovery; a slow or mismatched receiver still blocks migration.
+   for(let i=0;i<2;i++){
+     try{return await preflight();}catch(e){
+       if(i===1||!TRANSIENT.has(failureStage(e))||deadline-clock()<85000)throw e;
+       await sleep(1200);
+     }
+   }
  }
  async function restore(o){
    // Do not touch an unknown inventory or remove the candidate when old
@@ -79,7 +114,7 @@ function operations({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecre
  async function migrate(expected){
    const o=original(expected);let attempted=false;
    try{
-     const p=await preflight();
+     const p=await guardedPreflight();
      if(p.already){need(exact(await read(),NEW,o.types));return {ok:true,attempted:false,target:true,restored:false};}
      need(p.original.primary===o.primary&&equal(p.original.types,o.types)&&deadline-clock()>=65000);
      // No deliberate overlap: main MAX handler does not deduplicate all
@@ -88,16 +123,37 @@ function operations({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecre
      await write('POST',{url:NEW,secret:primarySecret,...(o.types?{update_types:o.types}:{})});
      need(exact(await read(),NEW,o.types)&&await receivers(NEW)&&exact(await read(),NEW,o.types));
      return {ok:true,attempted:true,target:true,restored:false};
-   }catch{
-     if(!attempted)return {ok:false,attempted:false,target:false,restored:false};
+   }catch(e){
+     if(!attempted)return {ok:false,attempted:false,target:false,restored:false,stage:failureStage(e)};
      try{return {ok:false,attempted:true,target:false,restored:await restore(o)};}
      catch{return {ok:false,attempted:true,target:false,restored:false};}
    }
  }
  async function reconcile(expected){
    const o=original(expected);await init();const s=await read();
-   if(exact(s,NEW,o.types)&&await receivers(NEW)&&exact(await read(),NEW,o.types))return {ok:true,target:true,restored:false};
-   if(exact(s,OLD,o.types)&&await receivers(o.primary)&&exact(await read(),OLD,o.types))return {ok:false,target:false,restored:true};
+   if(exact(s,NEW,o.types)){
+     // A temporarily unavailable receiver is different from an invalid
+     // inventory. Give read-only checks a bounded retry before recovery.
+     // Diagnostic exceptions must not bypass the guarded rollback path.
+     let verified=false;
+     for(let i=0;i<2;i++){
+       try{await receivers(NEW);verified=true;break;}
+       catch(e){
+         if(!TRANSIENT.has(failureStage(e)))throw e;
+         if(i===1||deadline-clock()<85000)break;
+         await sleep(1200);
+       }
+     }
+     need(exact(await read(),NEW,o.types),'inventory_changed');
+     if(verified)return {ok:true,target:true,restored:false};
+     // restore verifies the old and reserve receivers again before writes.
+     return {ok:false,target:false,restored:await restore(o)};
+   }
+   if(exact(s,OLD,o.types)){
+     await receivers(o.primary);
+     need(exact(await read(),OLD,o.types),'inventory_changed');
+     return {ok:false,target:false,restored:true};
+   }
    return {ok:false,target:false,restored:await restore(o)};
  }
  return {preflight,migrate,reconcile};
@@ -107,18 +163,18 @@ function createHandler({env=process.env,clock=Date.now,transport=fetch}={}){
  return async event=>{
    try{
      const expires=Number(env.RESERVE_NATIVE_MAX_EXPIRES),now=clock();
-     need(env.RESERVE_NATIVE_MAX_MIGRATE==='1'&&env.RESERVE_STAGE_ONLY==='1'&&env.EMERGENCY_ENABLED==='0'&&env.EMERGENCY_EXPECT_TEST==='1'&&Number.isSafeInteger(expires)&&expires>now&&expires-now<=900000);
-     need(!Object.keys(env).some(k=>/^(?:YOOKASSA_|YUKASSA_|RESERVE_YDB_|RESERVE_RECONCILE_|EMERGENCY_(?:SHOP|SECRET|SIGNING|TELEGRAM))/.test(k)));
+     need(env.RESERVE_NATIVE_MAX_MIGRATE==='1'&&env.RESERVE_STAGE_ONLY==='1'&&env.EMERGENCY_ENABLED==='0'&&env.EMERGENCY_EXPECT_TEST==='1'&&Number.isSafeInteger(expires)&&expires>now&&expires-now<=900000,'configuration_guard');
+     need(!Object.keys(env).some(k=>/^(?:YOOKASSA_|YUKASSA_|RESERVE_YDB_|RESERVE_RECONCILE_|EMERGENCY_(?:SHOP|SECRET|SIGNING|TELEGRAM))/.test(k)),'configuration_guard');
      const token=env.EMERGENCY_MAX_BOT_TOKEN,reviewer={chatId:env.EMERGENCY_MAX_CHAT_ID,userId:env.EMERGENCY_MAX_PRIVATE_USER_ID,botId:env.EMERGENCY_MAX_PRIVATE_BOT_ID};
      const max=createPrivateTransport({token,reviewer,transport});
-     if(typeof event==='string'){need(Buffer.byteLength(event)<=4096);event=JSON.parse(event);}
-     need(event&&typeof event==='object'&&!Array.isArray(event)&&secretOk(event.primarySecret));
+     if(typeof event==='string'){need(Buffer.byteLength(event)<=4096,'input_guard');event=JSON.parse(event);}
+     need(event&&typeof event==='object'&&!Array.isArray(event)&&secretOk(event.primarySecret),'input_guard');
      const keys=Object.keys(event).sort().join(',');
      const ops=operations({api:apiFor(token,transport),verifyIdentity:max.verify,verifyPrimary:(u,s)=>noop(u,s,true,transport),verifyReserve:s=>noop(HOOK,s,false,transport),primarySecret:event.primarySecret,reserveSecret:createHmac('sha256',token).update('hvostmarket-reserve-manual-webhook-v1').digest('hex'),clock,deadline:Math.min(now+105000,expires-5000)});
      if(event.action==='preflight'&&keys==='action,primarySecret')return response(200,await ops.preflight());
-     need(keys==='action,original,primarySecret'&&['migrate','reconcile'].includes(event.action));
+     need(keys==='action,original,primarySecret'&&['migrate','reconcile'].includes(event.action),'input_guard');
      return response(200,await ops[event.action](event.original));
-   }catch{return response(503,{ok:false,stage:'guard_or_receiver'});}
+   }catch(e){return response(503,{ok:false,stage:failureStage(e)});}
  };
 }
 module.exports={handler:createHandler(),createHandler,operations,inventory,apiFor,OLD,NEW,HOOK,TYPES};
