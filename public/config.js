@@ -35,3 +35,42 @@ window.TAIGA_CONFIG = {
   COMPANY_CITY: 'Красноярск',
 
 };
+
+
+// QR generation is independent from SITE_URL. An explicit Amvera runtime
+// flag is set only after the independent hostname, TLS and both routes pass.
+// No remote destination is trusted from an API response.
+window.TAIGA_QR = (() => {
+  const MAIN = 'https://хвостмаркет.рф';
+  const INDEPENDENT = 'https://qr.хвостмаркет.рф/q';
+  let active = null;
+  let pending = null;
+  return {
+    load() {
+      if (pending) return pending;
+      active = null;
+      pending = (async () => {
+        const response = await fetch('/api/product-qr-route', {
+          cache: 'no-store', credentials: 'same-origin',
+          signal: AbortSignal.timeout(6000)
+        });
+        if (!response.ok) throw Error('QR route unavailable');
+        const data = await response.json();
+        if (typeof data?.independent !== 'boolean') throw Error('QR route invalid');
+        active = data.independent;
+      })().finally(() => { pending = null; });
+      return pending;
+    },
+    isLoaded() { return active !== null; },
+    product(point, item) {
+      if (active === null) throw Error('QR route not loaded');
+      const encode = value => encodeURIComponent(value).replace(/'/g, '%27');
+      return (active ? INDEPENDENT : MAIN) + '/p/' + encode(point) + '/' + encode(item);
+    },
+    status() {
+      return active === true ? 'Товарные QR: независимый адрес qr.хвостмаркет.рф (резервируемый)' :
+        active === false ? 'Товарные QR: прямой адрес хвостмаркет.рф — резервное переключение не подключено; не печатайте новую партию до активации.' :
+        'Маршрут товарных QR не проверен. Обновите страницу.';
+    }
+  };
+})();

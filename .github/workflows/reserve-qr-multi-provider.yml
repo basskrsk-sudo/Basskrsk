@@ -1,0 +1,55 @@
+name: Reserve multi-provider QR candidate
+on:
+  pull_request:
+    paths:
+      - 'public/config.js'
+      - 'public/admin-qr.js'
+      - 'public/taiga-manager.html'
+      - 'server/server.js'
+      - 'scripts/reserve-auto-router*.cjs'
+      - 'deploya/qr-gateway/**'
+      - '.github/workflows/reserve-qr-multi-provider.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check public/config.js
+          node --check public/admin-qr.js
+          node --check server/server.js
+          node --test scripts/reserve-deploya-gateway.test.cjs scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-manual-router.test.cjs scripts/reserve-health-observer.test.cjs scripts/reserve-qr-redirect.test.cjs
+      - name: Assemble candidate only (no cloud deployment)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/auto-router"
+          cp scripts/reserve-auto-router.cjs "$RUNNER_TEMP/auto-router/index.js"
+          cp scripts/{build-emergency-payment,reserve-cloud-entry,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox,reserve-failover-control,reserve-failover-max,reserve-qr-redirect,reserve-health-observer,reserve-club-max-ingress,reserve-manual-router}.cjs "$RUNNER_TEMP/auto-router/"
+          cd "$RUNNER_TEMP/auto-router"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/reserve-auto-router.zip" index.js *.cjs package.json package-lock.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reserve-auto-router-candidate
+          path: ${{ runner.temp }}/reserve-auto-router.zip
+          retention-days: 7
+      - name: Assemble static gateway candidate (not published)
+        run: |
+          cd deploya/qr-gateway
+          zip -q "$RUNNER_TEMP/reserve-deploya-v3.zip" index.html 404.html router.js qr-style.css robots.txt qr-check.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reserve-deploya-v3-candidate
+          path: ${{ runner.temp }}/reserve-deploya-v3.zip
+          retention-days: 7
