@@ -113,12 +113,14 @@ def run_attachment(invoke,primary_secret,*,sleep=time.sleep,report=print,attempt
 
 
 # Only disposable, expired acceptance tags of this exact private staging
-# function may be retired. Native managers and rollback/serving tags are not
-# candidates. Never delete a version or move/remove the $latest tag.
+# function may be retired. The migration manager is eligible only after its
+# private invocation expiry plus a ten-minute margin. Other native managers
+# and rollback/serving tags are excluded. Never delete a version or $latest.
 EXPIRED_TESTS={
     "integrated":("integrated","RESERVE_INTEGRATED_CANDIDATE","RESERVE_INTEGRATED_EXPIRES"),
     "control":("failover control","RESERVE_CONTROL_CANDIDATE","RESERVE_CONTROL_EXPIRES"),
     "minute-test":("actual minute monitor","RESERVE_MONITOR_TRIAL","RESERVE_MONITOR_EXPIRES"),
+    "native-max-migrate":("native MAX migration","RESERVE_NATIVE_MAX_MIGRATE","RESERVE_NATIVE_MAX_EXPIRES"),
 }
 CREATE_LABEL="Create one expiring private native MAX manager"
 DEFAULT_TAG_QUOTA=10
@@ -145,7 +147,7 @@ def expired_test_tags(rows,now_ms):
             continue
         tag=tags[0]
         if not isinstance(tag,str):continue
-        match=re.fullmatch(r"(integrated|control|minute-test)-([a-f0-9]{12})-[1-9][0-9]{0,19}-[1-9][0-9]{0,8}",tag)
+        match=re.fullmatch(r"(integrated|control|minute-test|native-max-migrate)-([a-f0-9]{12})-[1-9][0-9]{0,19}-[1-9][0-9]{0,8}",tag)
         if not match:continue
         kind,sha=match.groups()
         desc,flag,expiry_key=EXPIRED_TESTS[kind]

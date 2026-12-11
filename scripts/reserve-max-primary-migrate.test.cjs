@@ -48,3 +48,34 @@ test('forbid deletion of independent hook and unknown URLs; reject missing priva
  await assert.rejects(api('DELETE',{url:HOOK}),/migration_guard/);await assert.rejects(api('DELETE',{url:'https://other.invalid/'}),/migration_guard/);
  assert.equal((await createHandler({env:{}})({action:'preflight',primarySecret:'secret'})).statusCode,503);
 });
+
+test('preflight identifies each failing receiver without mutation',async()=>{
+ for(const [stage,which] of [['old_receiver_unconfirmed',OLD],['new_receiver_unconfirmed',NEW],['reserve_receiver_unconfirmed',HOOK]]){
+   const f=fixture();
+   const ops=operations({api:async(method,p)=>{assert.equal(method,'GET');return {subscriptions:[...f.state].map(([url,update_types])=>({url,update_types}))};},verifyIdentity:async()=>true,verifyPrimary:async u=>u!==which,verifyReserve:async()=>which!==HOOK,primarySecret:'primary-test-secret',reserveSecret:'a'.repeat(64)});
+   await assert.rejects(ops.preflight(),new RegExp(stage));
+ }
+});
+test('migration retries a transient read-only receiver failure once before a single mutation',async()=>{
+ const state=new Map([[OLD,types],[HOOK,TYPES]]),writes=[],sleeps=[];let calls=0;
+ const api=async(method,p)=>{
+   if(method==='GET')return {subscriptions:[...state].map(([url,update_types])=>({url,update_types}))};
+   writes.push([method,p.url]);
+   if(method==='DELETE')state.delete(p.url);else state.set(p.url,p.update_types||null);
+ };
+ const ops=operations({api,verifyIdentity:async()=>true,verifyPrimary:async u=>u!==NEW||++calls>1,verifyReserve:async()=>true,primarySecret:'primary-test-secret',reserveSecret:'a'.repeat(64),sleep:async n=>sleeps.push(n)});
+ assert.equal((await ops.migrate(source)).ok,true);
+ assert.deepEqual(sleeps,[1200]);
+ assert.deepEqual(writes,[['DELETE',OLD],['POST',NEW]]);
+});
+test('persistent receiver failure and identity mismatch never mutate subscriptions',async()=>{
+ for(const mismatch of [false,true]){
+   let checks=0;const sleeps=[];
+   const ops=operations({api:async(method)=>{assert.equal(method,'GET');return {subscriptions:[{url:OLD,update_types:types},{url:HOOK,update_types:TYPES}]};},verifyIdentity:async()=>{checks++;return !mismatch;},verifyPrimary:async()=>false,verifyReserve:async()=>true,primarySecret:'primary-test-secret',reserveSecret:'a'.repeat(64),sleep:async n=>sleeps.push(n)});
+   const r=await ops.migrate(source);
+   assert.equal(r.attempted,false);
+   assert.equal(r.stage,mismatch?'identity_mismatch':'old_receiver_unconfirmed');
+   assert.equal(checks,mismatch?1:2);
+   assert.deepEqual(sleeps,mismatch?[]:[1200]);
+ }
+});
