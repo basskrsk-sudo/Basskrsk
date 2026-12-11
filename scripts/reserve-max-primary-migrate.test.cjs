@@ -79,3 +79,29 @@ test('persistent receiver failure and identity mismatch never mutate subscriptio
    assert.deepEqual(sleeps,mismatch?[]:[1200]);
  }
 });
+
+test('reconciliation retries transient new receiver then accepts exact target without writes',async()=>{
+ const state=new Map([[NEW,types],[HOOK,TYPES]]),writes=[],sleeps=[];let calls=0;
+ const ops=operations({api:async(method,p)=>{if(method==='GET')return {subscriptions:[...state].map(([url,update_types])=>({url,update_types}))};writes.push([method,p.url]);},
+ verifyIdentity:async()=>true,verifyPrimary:async u=>u!==NEW||++calls>1,verifyReserve:async()=>true,primarySecret:'primary-test-secret',reserveSecret:'a'.repeat(64),sleep:async n=>sleeps.push(n)});
+ assert.deepEqual(await ops.reconcile(source),{ok:true,target:true,restored:false});
+ assert.deepEqual(sleeps,[1200]);assert.deepEqual(writes,[]);
+});
+test('persistent new receiver failure after ambiguous migration uses guarded rollback',async()=>{
+ const state=new Map([[NEW,types],[HOOK,TYPES]]),writes=[];
+ const ops=operations({api:async(method,p)=>{if(method==='GET')return {subscriptions:[...state].map(([url,update_types])=>({url,update_types}))};writes.push([method,p.url]);if(method==='DELETE')state.delete(p.url);else state.set(p.url,p.update_types||null);},
+ verifyIdentity:async()=>true,verifyPrimary:async u=>u!==NEW,verifyReserve:async()=>true,primarySecret:'primary-test-secret',reserveSecret:'a'.repeat(64),sleep:async()=>{}});
+ assert.deepEqual(await ops.reconcile(source),{ok:false,target:false,restored:true});
+ assert.deepEqual(writes,[['DELETE',NEW],['POST',OLD]]);
+ assert.deepEqual(state.get(OLD),types);assert.deepEqual(state.get(HOOK),TYPES);
+});
+test('reconciliation refuses rollback when old or reserve receiver unavailable or inventory changes',async()=>{
+ for(const failure of ['old','reserve','inventory']){
+   const state=new Map([[NEW,types],[HOOK,TYPES]]);
+   const ops=operations({api:async(method)=>{assert.equal(method,'GET');return {subscriptions:[...state].map(([url,update_types])=>({url,update_types}))};},
+   verifyIdentity:async()=>true,verifyPrimary:async u=>{if(u===NEW){if(failure==='inventory')state.set(NEW,['bot_started','message_callback','message_created']);return false;}return failure!=='old';},
+   verifyReserve:async()=>failure!=='reserve',primarySecret:'primary-test-secret',reserveSecret:'a'.repeat(64),sleep:async()=>{}});
+   await assert.rejects(ops.reconcile(source),new RegExp(failure==='old'?'old_receiver_unconfirmed':failure==='reserve'?'reserve_receiver_unconfirmed':'inventory_changed'));
+   assert.equal(state.has(OLD),false);assert.equal(state.has(HOOK),true);
+ }
+});

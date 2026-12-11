@@ -131,8 +131,29 @@ function operations({api,verifyIdentity,verifyPrimary,verifyReserve,primarySecre
  }
  async function reconcile(expected){
    const o=original(expected);await init();const s=await read();
-   if(exact(s,NEW,o.types)&&await receivers(NEW)&&exact(await read(),NEW,o.types))return {ok:true,target:true,restored:false};
-   if(exact(s,OLD,o.types)&&await receivers(o.primary)&&exact(await read(),OLD,o.types))return {ok:false,target:false,restored:true};
+   if(exact(s,NEW,o.types)){
+     // A temporarily unavailable receiver is different from an invalid
+     // inventory. Give read-only checks a bounded retry before recovery.
+     // Diagnostic exceptions must not bypass the guarded rollback path.
+     let verified=false;
+     for(let i=0;i<2;i++){
+       try{await receivers(NEW);verified=true;break;}
+       catch(e){
+         if(!TRANSIENT.has(failureStage(e)))throw e;
+         if(i===1||deadline-clock()<85000)break;
+         await sleep(1200);
+       }
+     }
+     need(exact(await read(),NEW,o.types),'inventory_changed');
+     if(verified)return {ok:true,target:true,restored:false};
+     // restore verifies the old and reserve receivers again before writes.
+     return {ok:false,target:false,restored:await restore(o)};
+   }
+   if(exact(s,OLD,o.types)){
+     await receivers(o.primary);
+     need(exact(await read(),OLD,o.types),'inventory_changed');
+     return {ok:false,target:false,restored:true};
+   }
    return {ok:false,target:false,restored:await restore(o)};
  }
  return {preflight,migrate,reconcile};
