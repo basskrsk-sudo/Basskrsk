@@ -32,6 +32,7 @@ function qrLoadLibrary() {
 
 async function qrInitSection() {
   try {
+    await window.TAIGA_QR.load();
     if (!QR_POINTS.length || !QR_PRODUCTS.length) {
       const [pointsRes, productsRes] = await Promise.all([
         fetch('/api/points'),
@@ -63,6 +64,8 @@ async function qrInitSection() {
     document.getElementById('qr-sel-size').value = '140';
     qrGenerate();
   } catch (e) {
+    qrGenerated = [];
+    document.getElementById('qr-grid').textContent = 'Не удалось проверить маршрут QR. Обновите страницу.';
     console.error('Не удалось запустить генератор QR:', e);
     document.getElementById('qr-lib-error').style.display = 'block';
   }
@@ -94,7 +97,7 @@ function qrBuildURL(pointId, productId, cityId) {
   if (productId === '__sample__') return QR_SITE_URL + '/api/sample-qr/scan?point=' + encodeURIComponent(pointId);
   // В админке создаются только товарные QR: каждый сразу открывает лёгкую
   // карточку покупки конкретного товара на конкретной точке.
-  return QR_SITE_URL + '/p/' + encodeURIComponent(pointId) + '/' + encodeURIComponent(productId);
+  return window.TAIGA_QR.product(pointId, productId);
 }
 function qrToSafeUrl(rawUrl) {
   try { return new URL(rawUrl).href; }
@@ -112,6 +115,11 @@ function qrApplyBulkQty() {
 }
 
 function qrGenerate() {
+  if (!window.TAIGA_QR?.isLoaded()) {
+    qrGenerated = [];
+    document.getElementById('qr-grid').textContent = 'Маршрут QR не проверен. Обновите страницу.';
+    return;
+  }
   const cityFilter    = document.getElementById('qr-sel-city').value;
   const pointFilter   = document.getElementById('qr-sel-point').value;
   const productFilter = document.getElementById('qr-sel-product').value;
@@ -130,7 +138,8 @@ function qrGenerate() {
   document.getElementById('qr-stats-row').innerHTML =
     `<div class="qr-stat-pill">Точек: <strong>${points.length}</strong></div>` +
     `<div class="qr-stat-pill">Товаров: <strong>${products.length}</strong></div>` +
-    `<div class="qr-stat-pill">QR-кодов: <strong>${qrGenerated.length}</strong></div>`;
+    `<div class="qr-stat-pill">QR-кодов: <strong>${qrGenerated.length}</strong></div>` +
+    `<div class="qr-stat-pill">${window.TAIGA_QR.status()}</div>`;
 
   const grid = document.getElementById('qr-grid');
   if (!qrGenerated.length) {

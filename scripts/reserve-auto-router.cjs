@@ -1,0 +1,140 @@
+'use strict';
+// Candidate only. Not connected to a live trigger or gateway by this change.
+// Separate IAM-private minute event and public read-only QR ingress. Reuses
+// the existing immutable mode/sample controller; no payment credentials.
+const manual=require('./reserve-manual-router.cjs');
+const {getDriver}=require('./reserve-cloud-entry.cjs');
+const {createController,createRepository,heartbeatReady,classifyObservation,MINUTE,MAX_AGE}=require('./reserve-failover-control.cjs');
+const {observe,probe,PROBES}=require('./reserve-health-observer.cjs');
+const {resolveCatalog,validateRemoteCatalog}=require('./build-emergency-payment.cjs');
+const {createPrivateTransport}=require('./reserve-club-max-ingress.cjs');
+const {createWebhook,ROUTE}=require('./reserve-failover-max.cjs');
+const FOLDER='b1ga2ubagm7oghmjb5i1',TYPE='yandex.cloud.events.serverless.triggers.TimerMessage';
+const PAYLOAD='reserve-auto-minute-v1',HB='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
+const SAMPLE_PREFIX='control:reserve:v1:sample:';
+const ALLOWED_ORIGINS=new Set(['https://hvostmarket-qr.deploya.online','https://тайга-корм.рф','https://www.тайга-корм.рф','https://qr.хвостмаркет.рф'].map(s=>new URL(s).origin));
+const need=ok=>{if(!ok)throw Error('reserve_auto_guard');};
+const json=(statusCode,body,headers={})=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store, max-age=0','Referrer-Policy':'no-referrer',...headers},body:JSON.stringify(body)});
+const hold=()=>({statusCode:503,headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','Retry-After':'60'},body:'Маршрут временно не подтверждён. Основной магазин: https://хвостмаркет.рф. Резерв: https://pay.хвостмаркет.рф. Не повторяйте уже начатую оплату.'});
+const int=n=>Number.isSafeInteger(n)&&n>=0;
+function config(env){
+ const c=manual.configuration(env);
+ need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||''));
+ return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID};
+}
+const isHttp=e=>!!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));
+function timerEvent(e,c,now){
+ need(e&&typeof e==='object'&&!Array.isArray(e)&&!isHttp(e)&&!Object.hasOwn(e,'action')&&Array.isArray(e.messages)&&e.messages.length>=1&&e.messages.length<=16);
+ const times=e.messages.map(row=>{
+   const m=row?.event_metadata,d=row?.details,at=typeof m?.created_at==='string'?Date.parse(m.created_at):NaN;
+   need(m?.event_type===TYPE&&m.folder_id===FOLDER&&d?.trigger_id===c.trigger&&d.payload===PAYLOAD&&int(at)&&at<=now+5000&&now-at<=75000);
+   return at;
+ });
+ need(times.every(t=>Math.floor(t/MINUTE)===Math.floor(times[0]/MINUTE)));
+ return Math.min(...times);
+}
+function oldSampleKeys(rows,cutoff){
+ need(Array.isArray(rows)&&rows.length<=20&&int(cutoff));
+ return rows.map(({k})=>{
+   need(typeof k==='string'&&k.startsWith(SAMPLE_PREFIX)&&/^\d{12}$/.test(k.slice(SAMPLE_PREFIX.length))&&Number(k.slice(SAMPLE_PREFIX.length))<cutoff);
+   return k;
+ });
+}
+async function openResource(){
+ const {TypedValues:typed,TypedData}=require('ydb-sdk'),driver=await getDriver();
+ const pool=driver.tableClient,decode=set=>TypedData.createNativeObjects(set);
+ const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
+ function read(r,max){
+   const set=r?.resultSets?.[0];need(Array.isArray(set?.rows)&&set.rows.length<=max&&!set.truncated);
+   const rows=decode(set);need(Array.isArray(rows)&&rows.length===set.rows.length);
+   return rows;
+ }
+ return {repo:createRepository(pool,typed,decode,{live:true}),
+   async maintenance(){
+     const rows=read(await query('DECLARE $h AS Utf8; DECLARE $t AS Utf8; SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key IN ($h,$t);',{'$h':HB,'$t':TRACE}),2);
+     need(new Set(rows.map(r=>r.k)).size===rows.length&&rows.every(r=>[HB,TRACE].includes(r.k)&&typeof r.v==='string'&&r.v.length<=2048));
+     const found=new Map(rows.map(r=>[r.k,JSON.parse(r.v)]));
+     return {heartbeat:found.get(HB),trace:found.get(TRACE)};
+   },
+   // Bounded exact-key deletion only for expired live sample rows. Never mode,
+   // order, payment or maintenance rows. Retain at least 24 hours of samples.
+   async prune(now){
+     const cutoff=Math.max(0,Math.floor(now/MINUTE)-1440);
+     const rows=read(await query('DECLARE $a AS Utf8; DECLARE $b AS Utf8; SELECT event_key AS k FROM reserve_events WHERE event_key >= $a AND event_key < $b ORDER BY event_key LIMIT 20;',{'$a':SAMPLE_PREFIX,'$b':SAMPLE_PREFIX+String(cutoff).padStart(12,'0')}),20);
+     for(const k of oldSampleKeys(rows,cutoff))await query('DECLARE $k AS Utf8; DELETE FROM reserve_events WHERE event_key=$k;',{'$k':k});
+   }};
+}
+async function readObservation(resource,context,at,{observeMain=observe,load=resolveCatalog,clock=Date.now}={}){
+ const [report,catalogFresh,heartbeat]=await Promise.all([
+   observeMain(),
+   Promise.resolve().then(()=>load(context,true)).then(c=>validateRemoteCatalog(c,clock())).then(c=>{const age=clock()-Date.parse(c.createdAt);return Number.isFinite(age)&&age>=-60000&&age<=12*3600000;}).catch(()=>false),
+   Promise.resolve().then(()=>resource.maintenance()).then(m=>heartbeatReady(m.heartbeat,m.trace,clock())).catch(()=>false)
+ ]);
+ need(clock()-at<=MAX_AGE);
+ return classifyObservation(report,{heartbeat,catalogFresh},at);
+}
+function statusOrigin(event){
+ const entries=Object.entries(event.headers||{}).filter(([k])=>k.toLowerCase()==='origin');
+ if(entries.length!==1||!ALLOWED_ORIGINS.has(entries[0][1]))return {};
+ return {'Access-Control-Allow-Origin':entries[0][1],Vary:'Origin'};
+}
+function publicStatus(status,event){
+ const headers=statusOrigin(event);
+ if(!status.telemetryFresh)return json(503,{ok:false},headers);
+ return json(200,{ok:true,target:status.target},headers);
+}
+const mainCheckout=async()=>{const p=await probe(PROBES.find(x=>x[0]==='checkout'));return p.state==='ok';};
+function chosen(checked,target){
+ if(target==='hold')return hold();
+ return manual.redirectTo(checked,target==='reserve'?'force_reserve':'force_main');
+}
+function createHandler({env=process.env,clock=Date.now,open=openResource,inspect=readObservation,verifyMain=mainCheckout,transportFactory=createPrivateTransport}={}){
+ return async(event,context)=>{
+   let c;try{c=config(env);}catch{return json(503,{ok:false,stage:'configuration'});}
+   try{
+     if(isHttp(event)){
+       if(event.path===ROUTE){
+         let resource;
+         const get=async()=>resource||(resource=await open());
+         const controller={status:async()=>createController((await get()).repo,{now:clock}).status(),setMode:async(m,r)=>createController((await get()).repo,{now:clock}).setMode(m,r)};
+         const max=transportFactory({token:c.token,reviewer:c.reviewer});
+         return createWebhook({enabled:true,active:true,manualOnly:false,secret:c.secret,reviewer:c.reviewer,controller,verify:max.verify,deliver:max.deliver,ack:max.ack,now:clock})(event);
+       }
+       const path=event.version==='2.0'?event.rawPath:event.url??event.path??event.rawPath;
+       if(path==='/q/status'){
+         if(event.httpMethod!=='GET'||Object.keys(event.queryStringParameters||{}).length||Object.keys(event.multiValueQueryStringParameters||{}).length||event.rawQueryString)return json(400,{ok:false},statusOrigin(event));
+         try{return publicStatus(await createController((await open()).repo,{now:clock}).status(),event);}
+         catch{return json(503,{ok:false},statusOrigin(event));}
+       }
+       const checked=manual.qrPath(event);
+       if(checked?.statusCode!==302)return checked||json(404,{ok:false});
+       try{
+         const status=await createController((await open()).repo,{now:clock}).status();
+         // A stale reserved mode must not silently route to an unverified provider.
+         if(!status.telemetryFresh&&status.target!=='main')return hold();
+         if(!status.telemetryFresh&&status.target==='main')return await verifyMain()===true?chosen(checked,'main'):hold();
+         return chosen(checked,status.target);
+       }catch{
+         // If routing state itself fails, independently check the main checkout.
+         // Never assume an unavailable state store means reserve is ready.
+         return await verifyMain()===true?chosen(checked,'main'):hold();
+       }
+     }
+     if(Buffer.isBuffer(event)){need(event.length<=32768);event=event.toString('utf8');}
+     if(typeof event==='string'){need(Buffer.byteLength(event)<=32768);event=JSON.parse(event);}
+     need(!isHttp(event));
+     if(event?.action==='reserve-auto-status'&&Object.keys(event).length===1){
+       return json(200,{ok:true,status:await createController((await open()).repo,{now:clock}).status()});
+     }
+     const at=timerEvent(event,c,clock()),resource=await open();
+     const controller=createController(resource.repo,{now:clock});
+     const previous=await resource.repo.getSample();
+     if(previous&&previous.slot>=Math.floor(at/MINUTE))return json(200,{ok:true,duplicate:true});
+     const observation=await inspect(resource,context,at,{clock});
+     const status=await controller.observe(observation);
+     try{if(resource.prune)await resource.prune(clock());}catch{console.log('reserve_auto_sample_prune_failed');}
+     return json(200,{ok:true,status});
+   }catch{return json(503,{ok:false,stage:'auto_router'});}
+ };
+}
+module.exports={handler:createHandler(),createHandler,config,timerEvent,readObservation,oldSampleKeys,publicStatus,chosen,ALLOWED_ORIGINS,PAYLOAD};

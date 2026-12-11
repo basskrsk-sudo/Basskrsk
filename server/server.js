@@ -271,6 +271,12 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
+  // Public, read-only gate for both QR generators. No DB access or payment writes.
+  if (req.method === 'GET' && pathname === '/api/product-qr-route') {
+    res.setHeader('Cache-Control', 'no-store');
+    return sendJson(res, 200, { independent: process.env.HVOSTMARKET_INDEPENDENT_PRODUCT_QR === '1' });
+  }
+
   if (pathname.startsWith('/api/')) {
     const startedAt = performance.now();
     const match = router.match(req.method, pathname);
