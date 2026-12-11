@@ -45,6 +45,8 @@ test('liveness is lightweight, readiness actually checks SQLite and persistent d
   assert.equal(ready.headers['Cache-Control'],'no-store, no-cache, must-revalidate');
   assert.ok(Number.isFinite(ready.data.probe_ms));
   assert.ok(Number.isFinite(ready.data.probe_sqlite_ms));
+  assert.equal(ready.data.sqlite_probe_phase,'worker_exit');
+  assert.ok(Number.isFinite(ready.data.sqlite_probe_phase_ms));
   assert.ok(Number.isFinite(ready.data.probe_storage_ms));
   assert.ok(!JSON.stringify(ready.data).includes(dir),'never leak data path');
   assert.equal((await healthProbe(true)).status,'ok');
@@ -69,6 +71,8 @@ test('public readiness reuses the actual healthy SQLite observation and reports 
     assert.equal(reply.data.sqlite_probe_cached,true);
     assert.equal(reply.data.probe_sqlite_ms,null);
     assert.equal(reply.data.sqlite_probe_at_ms,first.sqlite_probe_at_ms);
+    assert.equal(reply.data.sqlite_probe_phase,first.sqlite_probe_phase);
+    assert.equal(reply.data.sqlite_probe_phase_ms,first.sqlite_probe_phase_ms);
     assert.ok(reply.data.sqlite_probe_age_ms>=0);
   }
   const forced=await healthProbe(true);
@@ -380,6 +384,60 @@ test('bounded probe releases callers at deadline without starting another native
   assert.equal(recovered.value,'new value');
   assert.equal(calls,2);
 });
+test('SQLite readiness has bounded additional startup headroom without changing other probe deadlines',()=>{
+  const {SQLITE_HEALTH_PROBE_TIMEOUT_MS,HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
+  assert.equal(SQLITE_HEALTH_PROBE_TIMEOUT_MS,4000);
+  assert.equal(HEALTH_PROBE_TIMEOUT_MS,2500);
+  assert.ok(SQLITE_HEALTH_PROBE_TIMEOUT_MS<6000,'external observer deadline');
+});
+test('SQLite timeout captures only safe phase and keeps single-flight slot until native read finishes',async()=>{
+  let calls=0,release,mark;
+  const probe=createBoundedProbe(onPhase=>{
+    calls++;mark=onPhase;
+    if(calls===1){onPhase('db_read');onPhase('arbitrary untrusted detail');return new Promise(resolve=>{release=resolve;});}
+    onPhase('worker_exit');return 'ok';
+  },{timeoutMs:25,trackSqlitePhase:true});
+  const first=await probe();
+  assert.equal(first.timedOut,true);
+  assert.equal(first.value,null);
+  assert.equal(first.phase,'db_read');
+  assert.ok(Number.isFinite(first.phaseMs));
+  mark('db_close');mark('worker_exit');
+  assert.strictEqual(await probe(),first);
+  assert.equal(first.phase,'db_read','late completion must not rewrite cached observation');
+  assert.equal(calls,1);
+  release('ok');
+  await new Promise(resolve=>setImmediate(resolve));
+  const recovered=await probe();
+  assert.equal(recovered.timedOut,false);
+  assert.equal(recovered.phase,'worker_exit');
+  assert.equal(recovered.value,'ok');
+  assert.equal(calls,2);
+});
+test('worker progress never releases the bounded read before actual successful worker exit',async()=>{
+  const {EventEmitter}=require('node:events');
+  let instance,opts;
+  class FakeWorker extends EventEmitter{
+    constructor(_filename,options){super();instance=this;opts=options;}
+    unref(){}
+  }
+  const phases=[];
+  let completed=false;
+  const job=readSqliteHealth('/synthetic-path',{WorkerClass:FakeWorker,onPhase:p=>phases.push(p)})
+    .then(value=>{completed=true;return value;});
+  assert.equal(opts.workerData.trackSqlitePhase,true);
+  instance.emit('message',{phase:'db_open'});
+  instance.emit('message',{phase:'db_read'});
+  instance.emit('message',{phase:'db_close'});
+  instance.emit('message',{phase:'worker_exit'});
+  instance.emit('message',{ok:true,value:'ok'});
+  await Promise.resolve();
+  assert.equal(completed,false);
+  instance.emit('exit',0);
+  assert.equal(await job,'ok');
+  assert.deepEqual(phases,['db_open','db_read','db_close','worker_exit']);
+});
+
 test('isolated SQLite health probe reads a real database and rejects a missing one without creating it',async()=>{
   const ready=createBoundedProbe(()=>readSqliteHealth(db.DB_PATH));
   assert.equal((await ready()).value,'ok');

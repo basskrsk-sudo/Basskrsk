@@ -17,7 +17,7 @@ const { eventLoopStallProfiler } = require('./event-loop-stall-profiler');
 const { createHealthHistory } = require('./health-history');
 const { correlateBackupWithHealth, describeBackupStall } = require('./backup-load-correlation');
 const {snapshotSlowSqlite,selectSqliteOperation}=require('./sqlite-runtime-diagnostics');
-const {createBoundedProbe,readSqliteHealth,readCheckoutHealth,HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
+const {createBoundedProbe,readSqliteHealth,readCheckoutHealth,HEALTH_PROBE_TIMEOUT_MS,SQLITE_HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
 const {createCheckoutHealthProbe}=require('./checkout-health');
 const {maintenanceGate}=require('./maintenance-gate');
 const {createIoAlertTracker,createDelayedSampler,IO_CONFIRM_INTERVAL_MS,HEALTH_STARTUP_DELAY_MS}=require('./health-io-alerts');
@@ -83,7 +83,9 @@ let lastTemporaryStorageProbe = null;
 let lastTemporaryStorageProbeAt = 0;
 let lastCapacityProbe=null,lastCapacityProbeAt=0,capacityInFlight=null;
 let highCpuSamples = 0;
-const boundedDatabase=createBoundedProbe(()=>readSqliteHealth(db.DB_PATH));
+const boundedDatabase=createBoundedProbe(onPhase=>readSqliteHealth(db.DB_PATH,{onPhase}),{
+  timeoutMs:SQLITE_HEALTH_PROBE_TIMEOUT_MS,trackSqlitePhase:true
+});
 const boundedPersistentStorage=createBoundedProbe(()=>checkStorageWritable(DATA_DIR));
 const boundedTemporaryStorage=createBoundedProbe(()=>checkStorageWritable(os.tmpdir()));
 const boundedCapacity=createBoundedProbe(()=>storageFreeBytes());
@@ -202,7 +204,8 @@ async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase =
     ]);
     if(sqliteResult){
       lastDatabaseProbe={database:sqliteResult.value==='ok'?'ok':'error',
-        durationMs:sqliteResult.durationMs,timedOut:sqliteResult.timedOut};
+        durationMs:sqliteResult.durationMs,timedOut:sqliteResult.timedOut,
+        phase:sqliteResult.phase,phaseMs:sqliteResult.phaseMs};
       lastDatabaseProbeAt=sqliteResult.at;
     }
     if(diskResult){
@@ -221,6 +224,8 @@ async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase =
       sqlite_probe_cached:sqliteCached,
       sqlite_probe_at_ms:lastDatabaseProbeAt,
       sqlite_probe_timed_out:lastDatabaseProbe.timedOut===true,
+      sqlite_probe_phase:lastDatabaseProbe.phase??null,
+      sqlite_probe_phase_ms:lastDatabaseProbe.phaseMs??null,
       sqlite_probe_age_ms:Math.max(0,Date.now()-lastDatabaseProbeAt),
       // Cached timing is unknown: never represent a stale measurement as 0.
       probe_storage_ms: cached ? null : disk.durationMs,
@@ -436,6 +441,8 @@ async function runSample() {
       sqlite_ms:health?.probe_sqlite_ms??null,
       sqlite_probe_cached:health?.sqlite_probe_cached??true,
       sqlite_probe_timed_out:health?.sqlite_probe_timed_out??null,
+      sqlite_probe_phase:health?.sqlite_probe_phase??null,
+      sqlite_probe_phase_ms:health?.sqlite_probe_phase_ms??null,
       sqlite_probe_age_ms:health?.sqlite_probe_age_ms??null,
       storage_write_ms:health?.probe_storage_ms??null,
       storage_probe_cached:health?.storage_probe_cached??true,
@@ -497,7 +504,7 @@ async function runSample() {
       {type:'database',status:health.checks.database,timedOut:health.sqlite_probe_timed_out,
         probeAt:health.sqlite_probe_at_ms,attempted:!health.sqlite_probe_cached,
         detail:health.sqlite_probe_timed_out?
-          'SQLite: чтение не завершилось за '+HEALTH_PROBE_TIMEOUT_MS+' мс.':
+          'SQLite: диагностическая операция не завершилась за '+SQLITE_HEALTH_PROBE_TIMEOUT_MS+' мс. Этап: '+(health.sqlite_probe_phase||'unknown')+'; время этапа: '+(health.sqlite_probe_phase_ms??'нет данных')+' мс.':
           'SQLite не отвечает на проверку'},
       {type:'storage',status:health.checks.storage,timedOut:health.storage_probe_timed_out,
         probeAt:health.storage_probe_at_ms,attempted:!health.storage_probe_cached,
@@ -598,4 +605,4 @@ module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,
   shouldProbePublicDatabase,PUBLIC_DATABASE_PROBE_INTERVAL_MS,PUBLIC_DATABASE_RETRY_MS,
   shouldProbePersistentStorage,PERSISTENT_PROBE_INTERVAL_MS,PROBE_RETRY_INTERVAL_MS,
   MAX_MEMORY_EVENTS,MAX_EVENT_DETAIL,alertCooldownMs,storageCapacityProbe,STORAGE_CAPACITY_INTERVAL_MS,
-  HEALTH_PROBE_TIMEOUT_MS,backupFreshness,BACKUP_OVERDUE_MS,PUBLIC_STORAGE_PROBE_INTERVAL_MS};
+  HEALTH_PROBE_TIMEOUT_MS,SQLITE_HEALTH_PROBE_TIMEOUT_MS,backupFreshness,BACKUP_OVERDUE_MS,PUBLIC_STORAGE_PROBE_INTERVAL_MS};
