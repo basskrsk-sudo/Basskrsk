@@ -1,6 +1,6 @@
 'use strict';
 // A single incident for related SQLite and persistent-volume failures.
-// The probe timeout remains 2.5 seconds; notification policy is independent.
+// Notification policy is independent of the bounded probe deadlines.
 const IO_CONFIRM_INTERVAL_MS=55000;
 const IO_ALERT_AFTER_MS=5*60*1000;
 const HEALTH_STARTUP_DELAY_MS=120000;
