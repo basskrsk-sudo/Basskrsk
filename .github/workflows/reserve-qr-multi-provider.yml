@@ -27,7 +27,7 @@ jobs:
           node --check public/config.js
           node --check public/admin-qr.js
           node --check server/server.js
-          node --test scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-manual-router.test.cjs scripts/reserve-health-observer.test.cjs scripts/reserve-qr-redirect.test.cjs
+          node --test scripts/reserve-deploya-gateway.test.cjs scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-manual-router.test.cjs scripts/reserve-health-observer.test.cjs scripts/reserve-qr-redirect.test.cjs
       - name: Assemble candidate only (no cloud deployment)
         run: |
           set -euo pipefail
@@ -43,4 +43,13 @@ jobs:
         with:
           name: reserve-auto-router-candidate
           path: ${{ runner.temp }}/reserve-auto-router.zip
+          retention-days: 7
+      - name: Assemble static gateway candidate (not published)
+        run: |
+          cd deploya/qr-gateway
+          zip -q "$RUNNER_TEMP/reserve-deploya-v3.zip" index.html 404.html router.js qr-style.css robots.txt qr-check.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reserve-deploya-v3-candidate
+          path: ${{ runner.temp }}/reserve-deploya-v3.zip
           retention-days: 7

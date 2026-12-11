@@ -57,3 +57,51 @@ test('both QR cabinets share one fixed route, switch only on explicit boolean, n
  a.match(fs.readFileSync('public/taiga-manager.html','utf8'),/QR_SITE_URL \+ '\/purchase-guide\.html\?ref='/);
  a.match(fs.readFileSync('server/server.js','utf8'),/process\.env\.HVOSTMARKET_INDEPENDENT_PRODUCT_QR === '1'/);
 });
+
+
+const {CATALOG_BUCKET}=require('./build-emergency-payment.cjs');
+const env={RESERVE_AUTO_ROUTER:'1',RESERVE_AUTO_TRIGGER_ID:trigger,RESERVE_MANUAL_ROUTER:'1',EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',RESERVE_YDB_ENDPOINT:'grpcs://ydb.serverless.yandexcloud.net:2135',RESERVE_YDB_DATABASE:'/ru-central1/'+'a'.repeat(20)+'/etn61avdo771bma82st2',RESERVE_CATALOG_BUCKET:CATALOG_BUCKET,RESERVE_MANUAL_SECRET:'a'.repeat(64),EMERGENCY_MAX_BOT_TOKEN:'test-token',EMERGENCY_MAX_CHAT_ID:'-701',EMERGENCY_MAX_PRIVATE_USER_ID:'702',EMERGENCY_MAX_PRIVATE_BOT_ID:'703'};
+const qrEvent={httpMethod:'GET',path:'/q/p/P1/item',queryStringParameters:{}};
+function fixture(){
+ let now=t,mode={rev:0,mode:'auto',at:0,actor:'initial'},sample=null,main='healthy',ready=true,prunes=0,probes=0,opens=0;
+ const resource={repo:{getMode:async()=>mode,getSample:async()=>sample,insertSample:async v=>{if(sample&&v.slot<=sample.slot)return false;sample=v;return true;},insertMode:async v=>{if(v.rev!==mode.rev+1)return false;mode=v;return true;}},prune:async()=>{prunes++;}};
+ const handler=createHandler({env,clock:()=>now,open:async()=>{opens++;return resource;},verifyMain:async()=>true,inspect:async(_r,_c,at)=>{probes++;return {at,main,reserveReady:ready};}});
+ return {handler,resource,step:async(m,r=true)=>{main=m;ready=r;now+=MINUTE;return handler(event(now));},setNow:n=>{now=n;},setMode:m=>{mode={rev:mode.rev+1,mode:m,at:now,actor:'owner'};},now:()=>now,probes:()=>probes,prunes:()=>prunes,opens:()=>opens};
+}
+test('candidate end to end: three failures, six recovery samples, duplicate guard, no timer on HTTP',async()=>{
+ const f=fixture(),h=f.handler;
+ await f.step('healthy');a.equal((await h(qrEvent)).headers.Location,MAIN+'/p/P1/item');
+ for(let i=0;i<2;i++){a.equal((await f.step('down')).statusCode,200);a.equal((await h(qrEvent)).headers.Location,MAIN+'/p/P1/item');}
+ a.equal((await f.step('down')).statusCode,200);
+ a.equal((await h(qrEvent)).headers.Location,PAY+'/p/P1/item');
+ const p=f.probes();const dup=await h(event(f.now()));a.equal(JSON.parse(dup.body).duplicate,true);a.equal(f.probes(),p);
+ for(let i=0;i<5;i++){await f.step('healthy');a.equal((await h(qrEvent)).headers.Location,PAY+'/p/P1/item');}
+ await f.step('healthy');a.equal((await h(qrEvent)).headers.Location,MAIN+'/p/P1/item');
+ a.equal(f.prunes(),10);
+ const before=f.opens();a.equal((await h({...qrEvent,httpMethod:'POST',body:JSON.stringify(event(f.now()))})).statusCode,503);a.equal(f.opens(),before);
+});
+test('manual override survives observations; unavailable reserve holds instead of redirecting',async()=>{
+ const f=fixture(),h=f.handler;await f.step('healthy');f.setMode('force_reserve');
+ a.equal((await h(qrEvent)).headers.Location,PAY+'/p/P1/item');
+ await f.step('healthy',false);a.equal((await h(qrEvent)).statusCode,503);
+ f.setNow(f.now()+MAX_AGE+1);a.equal((await h(qrEvent)).statusCode,503);
+ const r=await h({httpMethod:'GET',path:'/q/status',headers:{Origin:'https://hvostmarket-qr.deploya.online'},queryStringParameters:{}});
+ a.equal(r.statusCode,503);a.deepEqual(JSON.parse(r.body),{ok:false,target:'hold'});
+ f.setMode('force_main');a.equal((await h(qrEvent)).headers.Location,MAIN+'/p/P1/item');
+});
+test('state storage failure never guesses that reserve is healthy',async()=>{
+ for(const yes of [true,false]){
+   const h=createHandler({env,clock:()=>t,open:async()=>{throw Error('offline');},verifyMain:async()=>yes});
+   const r=await h(qrEvent);a.equal(r.statusCode,yes?302:503);
+   if(yes)a.equal(r.headers.Location,MAIN+'/p/P1/item');else a.equal(r.headers.Location,undefined);
+ }
+});
+test('standalone status cannot be used for writes or arbitrary query destinations',async()=>{
+ const f=fixture(),h=f.handler;await f.step('healthy');
+ const req={httpMethod:'GET',path:'/q/status',headers:{Origin:'https://hvostmarket-qr.deploya.online'},queryStringParameters:{}};
+ a.deepEqual(JSON.parse((await h(req)).body),{ok:true,target:'main'});
+ const n=f.opens();
+ a.equal((await h({...req,httpMethod:'POST'})).statusCode,400);
+ a.equal((await h({...req,queryStringParameters:{url:'https://evil.example'}})).statusCode,400);
+ a.equal(f.opens(),n);
+});

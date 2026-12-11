@@ -80,12 +80,12 @@ function statusOrigin(event){
 }
 function publicStatus(status,event){
  const headers=statusOrigin(event);
- if(!status.telemetryFresh)return json(503,{ok:false},headers);
+ if(!status.telemetryFresh)return status.target==='hold'?json(503,{ok:false,target:'hold'},headers):json(503,{ok:false},headers);
  return json(200,{ok:true,target:status.target},headers);
 }
 const mainCheckout=async()=>{const p=await probe(PROBES.find(x=>x[0]==='checkout'));return p.state==='ok';};
 function chosen(checked,target){
- if(target==='hold')return hold();
+ if(!['main','reserve'].includes(target))return hold();
  return manual.redirectTo(checked,target==='reserve'?'force_reserve':'force_main');
 }
 function createHandler({env=process.env,clock=Date.now,open=openResource,inspect=readObservation,verifyMain=mainCheckout,transportFactory=createPrivateTransport}={}){

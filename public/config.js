@@ -64,7 +64,8 @@ window.TAIGA_QR = (() => {
     isLoaded() { return active !== null; },
     product(point, item) {
       if (active === null) throw Error('QR route not loaded');
-      return (active ? INDEPENDENT : MAIN) + '/p/' + encodeURIComponent(point) + '/' + encodeURIComponent(item);
+      const encode = value => encodeURIComponent(value).replace(/'/g, '%27');
+      return (active ? INDEPENDENT : MAIN) + '/p/' + encode(point) + '/' + encode(item);
     },
     status() {
       return active === true ? 'Товарные QR: независимый адрес qr.хвостмаркет.рф (резервируемый)' :
