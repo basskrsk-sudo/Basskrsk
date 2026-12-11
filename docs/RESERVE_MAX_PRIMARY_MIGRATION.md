@@ -1,0 +1,7 @@
+# MAX primary migration
+
+Use the new Reserve MAX primary migration workflow on main. Merge only adds the workflow and tests: no migration on merge. Default preflight checks exact existing subscriptions, old and new authenticated receivers and bound identity using an expiring version of existing private staging. Explicit migrate repeats preflight and changes only the primary subscription. No new service, timer, DNS or payment changes.
+
+A short interruption of ordinary MAX event delivery is possible: old registration is removed before new registration to avoid deliberately processing ordinary updates twice. In-flight retries can still happen. The provider does not guarantee replay during this interval. Use a quiet period. The independent reserve hook is never deliberately deleted. On failure, restore old URL and exact event types with verified recovery secret (original secret cannot be read from MAX). Readback is required; no blind retries. On unconfirmed result stop before DNS. Staging version quota may prevent starting.
+
+After success, verify real ordinary bot and reserve command delivery and one ordinary YooKassa webhook before changing old domain DNS. Catalog freshness and timer remain independent gates.
