@@ -319,7 +319,7 @@ function showPendingQrPayment(message) {
     + '</div>'
     + '<button class="cta" id="retryQrPayment" onclick="resumePendingQrPayment()">Проверить и продолжить оплату</button>'
     + (androidQrHandoff()&&window.HvostAndroidPayment.url(saved.orderId)?'<a class="link-btn" href="'+esc(window.HvostAndroidPayment.url(saved.orderId))+'">Открыть страницу проверки и оплаты</a>':'')
-    + '<p class="small muted" style="margin-top:14px">Повторное нажатие не создаст второй платёж.</p></div>');
+    + '<p class="small muted" style="margin-top:14px">Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа. Повторное нажатие не создаст второй платёж.</p></div>');
 }
 // Preflight checks should not hold the checkout hostage during a network switch.
 async function fetchQrPrecheck(url) {
@@ -509,7 +509,7 @@ async function boot() {
   } catch (error) {
     trackGoal('qr_product_load_error', { scenario: 'qr', type: error.name || 'network' });
     state('<div class="state"><div class="em">📶</div><h2>Не удалось открыть товар</h2>'
-      + '<p>Возможно, прервалось соединение. Проверьте интернет — сканировать QR повторно не нужно.</p>'
+      + '<p>Возможно, прервалось соединение. Проверьте интернет — сканировать QR повторно не нужно. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.</p>'
       + '<button class="cta" style="margin-top:18px" onclick="boot()">Повторить загрузку</button></div>');
   }
 }
@@ -702,6 +702,7 @@ function showPhoneStep(useBasket) {
     + advisorField
     + '<div class="note" style="display:block">📍 Точка уже определена по QR-коду товара. Повторно выбирать её не нужно.</div>'
     + '<button class="cta" id="payBtn" onclick="startPayment()">Оплатить ' + fmtPrice(subtotal) + '</button>'
+    + '<p class="small muted" style="margin-top:10px">Если оплата не открывается, проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.</p>'
     + '<div class="err" id="err"></div>'
     + (useBasket?'<button class="link-btn" onclick="openQrCart()">← Назад в корзину</button>':'<button class="link-btn" onclick="renderCard()">← Назад к товару</button>')+'</div>');
   var advisor = document.getElementById('advisor');
@@ -1065,7 +1066,7 @@ async function handlePaymentReturn(orderCode) {
   }
 
   state('<div class="state"><div class="em">⏳</div><h2>Платёж ещё обрабатывается</h2>'
-    + '<p>Подождите немного и проверьте результат ещё раз.</p>'
+    + '<p>Подождите немного и проверьте результат ещё раз. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа. Не создавайте новую покупку.</p>'
     + '<button class="cta" id="retryPaymentStatus" style="margin-top:18px">Проверить оплату</button>'
     + (androidQrHandoff()&&window.HvostAndroidPayment.url(orderCode)?'<a class="link-btn" href="'+esc(window.HvostAndroidPayment.url(orderCode))+'">Продолжить существующий платёж</a>':'')+'</div>');
   document.getElementById('retryPaymentStatus').onclick = function() { handlePaymentReturn(orderCode); };

@@ -19,15 +19,18 @@
     <h1 id="title">Проверяем заказ…</h1>
     <p id="orderNumber" class="small"></p>
     <div id="amount" class="amount" hidden></div>
-    <p id="message">Подождите, пока мы получим статус от сервера.</p>
+    <p id="message">Подождите, пока мы получим статус от сервера. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.</p>
     <div id="paymentCountdown" class="payment-countdown" role="timer" aria-live="off" hidden><span>Осталось времени на оплату</span><strong id="paymentCountdownValue"></strong></div>
-    <a id="payLink" class="btn" hidden rel="noreferrer">Перейти к оплате →</a>
+    <a id="payLink" class="btn" hidden rel="noreferrer">Открыть ЮKassa →</a>
+    <a id="bankTab" class="btn secondary" hidden target="_blank" rel="noopener noreferrer">Открыть оплату в новой вкладке ↗</a>
     <button id="recover" class="btn" hidden>Восстановить этот платёж</button>
     <button id="check" class="btn secondary">Проверить оплату</button>
     <a id="result" class="btn" hidden>Вернуться к заказу →</a>
     <div id="browserHelp" hidden><hr><b>Банк не открывается?</b>
-      <p class="small">Откройте эту ссылку в обычном браузере (Safari на iPhone/iPad, Chrome, Яндекс Браузер или другом). В меню встроенного браузера выберите «Открыть в браузере» либо скопируйте ссылку. Затем выберите СБП или банковскую карту на странице ЮKassa.</p>
-      <button id="copy" class="btn secondary">Скопировать ссылку на заказ</button>
+      <p class="small">Откройте эту ссылку в обычном браузере (Safari на iPhone/iPad, Chrome, Яндекс Браузер или другом). В меню встроенного браузера выберите «Открыть в браузере» либо скопируйте ссылку. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа. Затем выберите СБП или банковскую карту на странице ЮKassa.</p>
+      <button id="copyBank" type="button" class="btn secondary" hidden>Скопировать прямую ссылку ЮKassa</button>
+      <input id="bankCopyValue" readonly aria-label="Прямая ссылка на текущий платёж" hidden>
+      <button id="copy" type="button" class="btn secondary">Скопировать ссылку на заказ</button>
       <input id="copyValue" readonly aria-label="Ссылка на этот заказ" hidden>
     </div>
     <p id="foot" class="small">Не создавайте новую покупку, пока статус этой не определён. Товары можно забрать только после подтверждения оплаты.</p>
@@ -36,6 +39,6 @@
 <script src="/android-payment.js?v=20261124-5"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/payment-countdown.js?v=1"></script>
-<script src="/payment-handoff.js?v=20261126-countdown"></script>
+<script src="/payment-handoff.js?v=20261212-link-vpn"></script>
 </body>
 </html>

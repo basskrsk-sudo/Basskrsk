@@ -45,4 +45,14 @@ function redirectContinuation(order,payment,now=Date.now()){
     reservation_expired:order.status==='pending'&&Number.isFinite(expiry)&&expiry<=now,
     can_recover:!!(active&&!order.yookassa_payment_id),...paymentTiming(order,now)};
 }
-module.exports={redirectPaymentPath,safeProviderUrl,paymentMatchesOrder,redirectContinuation,paymentTiming};
+// Report only server-observed problems for an existing active hosted order.
+function hostedContinuationIssue(order,payment,continuation,failure=null,now=Date.now()){
+  const timing=paymentTiming(order,now);
+  if(!redirectPaymentPath(order)||!Number.isFinite(timing.payment_deadline_ms)||timing.payment_deadline_ms<=now||continuation?.confirmation_url)return null;
+  if(failure==='provider_not_configured'||failure==='provider_unavailable'||failure==='payment_mismatch')return failure;
+  if(!payment)return 'provider_unavailable';
+  if(!paymentMatchesOrder(order,payment))return 'payment_mismatch';
+  if(payment.status!=='pending')return null; // Terminal/other provider states are not a missing pending link.
+  return 'confirmation_missing';
+}
+module.exports={redirectPaymentPath,safeProviderUrl,paymentMatchesOrder,redirectContinuation,paymentTiming,hostedContinuationIssue};

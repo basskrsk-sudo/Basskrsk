@@ -52,7 +52,7 @@
       if(window.HvostMiniAppWork)window.HvostMiniAppWork.render();
     }catch(_){
       text('identity-title','Подтверждение MAX не прошло');
-      text('identity-info','Откройте мини-приложение из бота MAX повторно. Каталог доступен для просмотра.');
+      text('identity-info','Откройте мини-приложение из бота MAX повторно. Каталог доступен для просмотра. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');
       if(window.HvostMiniAppWork)window.HvostMiniAppWork.render();
     }
   }
@@ -158,7 +158,7 @@
       text('updated-at','Данные обновлены: '+new Date().toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})+' (Красноярск)');
     }catch(_){
       text('stock-count','');
-      $('products').innerHTML='<div class="empty">Не удалось получить каталог. Проверьте интернет и нажмите «Обновить остатки».</div>';
+      $('products').innerHTML='<div class="empty">Не удалось получить каталог. Проверьте интернет и нажмите «Обновить остатки». Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.</div>';
       text('updated-at','Данные временно недоступны.');
     }finally{$('refresh').disabled=false}
   }

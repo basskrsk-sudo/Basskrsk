@@ -20,7 +20,8 @@ const { resolveCheckoutGroomer } = require('./auto-groomer');
 const yookassa = require('./yookassa');
 const { matchesQrPaymentRetry } = require('./qr-payment-retry');
 const { storedQrPaymentArgs } = require('./qr-payment-recovery');
-const { redirectPaymentPath, paymentMatchesOrder, redirectContinuation, paymentTiming } = require('./redirect-payment-capability');
+const { redirectPaymentPath, paymentMatchesOrder, redirectContinuation, paymentTiming, hostedContinuationIssue } = require('./redirect-payment-capability');
+const { hostedPaymentDiagnostics } = require('./hosted-payment-diagnostics');
 const { sendTelegram, buildOrderMessage } = require('./telegram');
 const { sendPaidOrderNotifications } = require('./order-notifications');
 const { sendSuperadminSaleProfit } = require('./superadmin-sale-profit');
@@ -867,28 +868,32 @@ function registerPaymentRoutes(router) {
     const fields='id,order_code,display_number,status,is_partner_self_order,reservation_status,reservation_expires_at,yookassa_payment_id,payment_method,payment_return_url,total,fulfillment_type';
     let order=db.prepare('SELECT '+fields+' FROM orders WHERE order_code = ?').get(ctx.params.orderCode);
     if(!order)return sendJson(res,404,{error:'Заказ не найден'});
-    let payment=null;
+    let payment=null,failure=null;
+    if(order.status==='pending'&&order.yookassa_payment_id&&!yookassa.isConfigured())failure='provider_not_configured';
     if(order.status==='pending'&&order.yookassa_payment_id&&yookassa.isConfigured()){
       try{
         payment=await readPolledPaymentStatus(order.yookassa_payment_id);
         // The link/receipt belongs only to the exact provider payment.
-        if(redirectPaymentPath(order)&&!paymentMatchesOrder(order,payment))payment=null;
+        if(redirectPaymentPath(order)&&!paymentMatchesOrder(order,payment)){payment=null;failure='payment_mismatch';}
         if(payment?.status==='succeeded')await finalizePaidOrder(order.id);
         else if(payment?.status==='canceled')releaseFailedOrderAndAlert(order.id,cancellationReason(payment));
         order=db.prepare('SELECT '+fields+' FROM orders WHERE id = ?').get(order.id);
         if(!order)return sendJson(res,404,{error:'Заказ не найден'});
       }catch(e){
-        console.warn('[order-payment-status] Не удалось сверить заказ '+order.order_code+': '+e.message);
+        // Do not issue a bank link after a failed provider/readback check.
+        payment=null;failure='provider_unavailable';
       }
     }
     const continuation=redirectContinuation(order,payment);
     const qrReceipt=!!redirectPaymentPath(order);
+    const issue=qrReceipt?hostedContinuationIssue(order,payment,continuation,failure):null;
+    if(issue)hostedPaymentDiagnostics.record(issue);
     const paidItems=order.status==='paid'?db.prepare('SELECT name,weight,qty FROM order_items WHERE order_id=? ORDER BY id LIMIT ?').all(order.id,qrReceipt?50:1):[];
     sendJson(res,200,{
       paid:order.status==='paid',status:order.status,order_code:order.order_code,
       display_number:order.display_number||null,is_partner_self_order:!!order.is_partner_self_order,
       item:paidItems[0]||null,items:paidItems,
-      ...(qrReceipt?{...continuation,amount:order.total,fulfillment_type:order.fulfillment_type}:{}),
+      ...(qrReceipt?{...continuation,amount:order.total,fulfillment_type:order.fulfillment_type,...(issue?{continuation_error:issue}:{})}:{}),
     });
   });
 

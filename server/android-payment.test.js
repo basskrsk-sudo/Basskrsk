@@ -1,7 +1,8 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {webcrypto}=require('node:crypto');
-const {redirectPaymentPath,redirectContinuation,paymentMatchesOrder,paymentTiming}=require('./redirect-payment-capability');
+const {redirectPaymentPath,redirectContinuation,paymentMatchesOrder,paymentTiming,hostedContinuationIssue}=require('./redirect-payment-capability');
+const {createHostedPaymentDiagnostics,COOLDOWN_MS}=require('./hosted-payment-diagnostics');
 const code='TG-1795194600000-abcdef1234567890';
 const now=Date.parse('2026-11-24T12:00:00Z');
 const order={order_code:code,total:850,status:'pending',reservation_status:'active',
@@ -280,4 +281,88 @@ test('desktop embedded widget and hosted screen share the same server-based time
  assert.match(source('index.html'),/id="payment-status-recheck"/);
  assert.match(source('index.html'),/function closeModal\(\) \{\s*stopCatalogPaymentCountdown\(\)/);
  for(const file of ['index.html','pay.html'])assert.match(source(file),/\/payment-countdown\.js/);
+});
+
+test('valid existing bank link remains usable during a status check and temporary network failure',async()=>{
+ const clock=fakeClock();let release;
+ const gate=new Promise(resolve=>{release=resolve;});
+ const pending={status:'pending',confirmation_url:payment.confirmation.confirmation_url,server_now_ms:now,payment_deadline_ms:now+300000,return_path:'/p/salon/lung?payment_return='+code};
+ const h=harness([{data:pending},{wait:gate,error:'offline'},{data:{status:'paid',paid:true,return_path:pending.return_path}}],false,'iPhone Safari',{clock});
+ await flush();
+ assert.equal(h.els.payLink.hidden,false);assert.equal(h.els.bankTab.href,pending.confirmation_url);
+ h.els.check.onclick();await flush();
+ assert.equal(h.els.payLink.hidden,false);assert.equal(h.els.check.disabled,true);
+ const count=h.requests.length;h.els.payLink.onclick({preventDefault(){assert.fail('valid navigation blocked');}});
+ assert.equal(h.requests.length,count);
+ release();await flush();await flush();
+ assert.equal(h.els.payLink.hidden,false);assert.equal(h.els.copyBank.hidden,false);
+ assert.equal(h.els.check.disabled,false);assert.match(h.els.message.textContent,/ранее полученную ссылку/);
+ await h.els.copyBank.onclick();
+ assert.equal(h.els.bankCopyValue.value,pending.confirmation_url);
+ h.els.check.onclick();await flush();
+ for(const id of ['payLink','bankTab','copyBank','bankCopyValue'])assert.equal(h.els[id].hidden,true);
+ assert.equal(h.els.payLink.href,'');assert.equal(h.els.bankCopyValue.value,'');
+ assert.ok(h.requests.every(r=>r.method==='GET'));
+});
+test('provider read outage preserves only the same active deadline; mismatch revokes all navigation',async()=>{
+ const clock=fakeClock();
+ const pending={status:'pending',confirmation_url:payment.confirmation.confirmation_url,server_now_ms:now,payment_deadline_ms:now+300000};
+ const h=harness([{data:pending},{data:{...pending,confirmation_url:null,continuation_error:'provider_unavailable'}},{data:{...pending,confirmation_url:null,continuation_error:'payment_mismatch'}}],false,'Android Chrome',{clock});
+ await flush();h.els.check.onclick();await flush();
+ assert.equal(h.els.payLink.hidden,false);
+ h.els.check.onclick();await flush();
+ assert.equal(h.els.payLink.hidden,true);assert.equal(h.els.bankTab.hidden,true);assert.equal(h.els.copyBank.hidden,true);
+ let prevented=false;h.els.payLink.onclick({preventDefault(){prevented=true;}});
+ assert.equal(prevented,true);assert.ok(h.requests.every(r=>r.method==='GET'));
+});
+test('expired or missing order clears every bank link and copied value',async()=>{
+ const clock=fakeClock();
+ const pending={status:'pending',confirmation_url:payment.confirmation.confirmation_url,server_now_ms:now,payment_deadline_ms:now+5000};
+ const h=harness([{data:pending},{status:404}],false,'iPhone Safari',{clock});
+ await flush();await h.els.copyBank.onclick();assert.equal(h.els.bankCopyValue.hidden,false);
+ clock.advance(5000);await flush();
+ for(const id of ['payLink','bankTab','copyBank','bankCopyValue'])assert.equal(h.els[id].hidden,true);
+ assert.equal(h.els.bankCopyValue.value,'');assert.equal(h.els.bankTab.href,'');
+ assert.ok(h.requests.every(r=>r.method==='GET'));
+});
+test('server reports only actual active pending link failures, not ordinary cancellation or missing order',()=>{
+ const good=redirectContinuation(order,payment,now);
+ assert.equal(hostedContinuationIssue(order,payment,good,null,now),null);
+ assert.equal(hostedContinuationIssue(order,null,{},'provider_unavailable',now),'provider_unavailable');
+ assert.equal(hostedContinuationIssue(order,null,{},'payment_mismatch',now),'payment_mismatch');
+ assert.equal(hostedContinuationIssue(order,{...payment,confirmation:null},{},null,now),'confirmation_missing');
+ for(const o of [{...order,status:'paid'},{...order,reservation_status:'released'},{...order,yookassa_payment_id:null},{...order,reservation_expires_at:'2026-11-24 11:59:59'},{...order,order_code:'TG-1795194600000'}])
+   assert.equal(hostedContinuationIssue(o,null,{},'provider_unavailable',now),null);
+ assert.equal(hostedContinuationIssue(order,{...payment,status:'canceled'},{},null,now),null);
+});
+test('hosted payment diagnostics are bounded, fixed labels, and single-flight Telegram notifications',async()=>{
+ let time=now;let release;
+ const notices=[],logs=[];
+ const d=createHostedPaymentDiagnostics({now:()=>time,notify:msg=>{notices.push(msg);return new Promise(resolve=>{release=resolve;});},log:msg=>logs.push(msg)});
+ assert.equal(d.record('customer phone or bank URL'),false);
+ d.record('provider_unavailable');
+ for(let i=0;i<1000;i++)d.record('confirmation_missing');
+ await flush();assert.equal(notices.length,1);assert.equal(logs.length,1);
+ time+=COOLDOWN_MS+1;d.record('payment_mismatch');assert.equal(notices.length,1);
+ release({ok:true});await flush();
+ d.record('payment_mismatch');await flush();assert.equal(notices.length,2);
+ release({ok:false});await flush();
+ const s=d.snapshot();assert.equal(s.counts.confirmation_missing,1000);assert.equal(s.alerts_delivered,1);
+ assert.equal(s.alert_attempts,2);assert.equal(Object.keys(s.counts).length,4);
+ assert.doesNotMatch(JSON.stringify(s),/customer phone|bank URL|https:/);
+});
+
+test('VPN guidance is conditional across checkout and recovery surfaces',()=>{
+ for(const file of ['index.html','p.html','pay.html','payment-handoff.js','miniapp.html','miniapp-reliability.js','max-miniapp.js','purchase-guide.html']){
+   assert.match(source(file),/Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть\./,file);
+ }
+ for(const file of ['index.html','p.html','pay.html','miniapp.html','purchase-guide.html']){
+   assert.match(source(file),/Если оплата уже начата, сначала проверьте статус этого же заказа\./,file);
+ }
+ for(const file of ['../scripts/build-emergency-payment.cjs','../deploya/qr-gateway/router.js']){
+   assert.match(fs.readFileSync(path.join(__dirname,file),'utf8'),/Если включён VPN, попробуйте временно отключить его/);
+ }
+ assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
+ assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261212-link-vpn/);
 });

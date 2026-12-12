@@ -16,7 +16,31 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
   assert.match(html,/src="\/telegram-20261127\/miniapp-network-map\.js\?v=1"/);
   assert.doesNotMatch(html,/data-hm-lazy=|miniapp-module-loader\.js/);
   assert.match(html,/src="\/manual-bonus-admin\.js\?v=20261205"/);
-  const old=html.replace('<script src="/manual-bonus-admin.js?v=20261205"></script>\n','').replace('manual-bonus-20261205','mobile-balance-20261127').replaceAll('/telegram-20261127/','/');
+  // Allow only these four exact VPN presentation changes. The remaining
+  // shell must still match the approved November 27 Git blob.
+  let vpnBaseline=html;
+  for(const [after,before] of [
+  [
+    "<script src=\"/miniapp-reliability.js?v=20261212-vpn\"></script>",
+    "<script src=\"/miniapp-reliability.js\"></script>"
+  ],
+  [
+    "<p class=\"hint\" style=\"text-align:center\">При сбое оплаты проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа. Если Telegram без VPN недоступен, продолжите оплату в обычном браузере.</p>",
+    ""
+  ],
+  [
+    "Если создание платежа прервалось, не нажимайте оплату повторно: сначала проверьте статус этого заказа. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если Telegram без VPN недоступен, используйте ссылку на этот заказ в обычном браузере.",
+    "Если создание платежа прервалось, не нажимайте оплату повторно: сначала проверьте статус этого заказа."
+  ],
+  [
+    "Связь прервалась. Проверьте статус заказа перед новой оплатой. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.",
+    "Связь прервалась. Проверьте статус заказа перед новой оплатой."
+  ]
+]){
+    assert.equal(vpnBaseline.split(after).length,2,'Exactly one approved VPN change expected');
+    vpnBaseline=vpnBaseline.replace(after,before);
+  }
+  const old=vpnBaseline.replace('<script src="/manual-bonus-admin.js?v=20261205"></script>\n','').replace('manual-bonus-20261205','mobile-balance-20261127').replaceAll('/telegram-20261127/','/');
   assert.equal(gitBlob(old),'7777c2317edb0244e00f18f0696d6057156ed4bb');
   for(const [name,sha] of Object.entries({
     'miniapp-work.js':'a5aedc2179e7d7b26c06c8d376a41d0d330f1994',
@@ -28,7 +52,8 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   const html=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
   assert.doesNotMatch(html,/telegram-20261127|telegram-20261203/);
   assert.match(html,/miniapp-work\.js\?v=manual-bonus-20261205-perf-20261209-summary/);
-  assert.equal(gitBlob(html.replace('manual-bonus-20261205-perf-20261209-summary','manual-bonus-20261205')),'cf97750b0c4d29675dda196687e29f10f19f5be3');
+  assert.equal(html.split('/max-miniapp.js?v=20261212-vpn').length,2);
+  assert.equal(gitBlob(html.replace('/max-miniapp.js?v=20261212-vpn','/max-miniapp.js?v=2').replace('manual-bonus-20261205-perf-20261209-summary','manual-bonus-20261205')),'cf97750b0c4d29675dda196687e29f10f19f5be3');
   assert.match(html,/data-hm-lazy="key-stock"/);
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
