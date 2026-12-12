@@ -1,6 +1,6 @@
 import datetime as dt
 import unittest
-from reserve_auto_trial import schedule,trial_rule,exact_trial,summarize,COUNT,PAYLOAD,six_slots,paused_reset_allowed,restore_bootstrap
+from reserve_auto_trial import schedule,trial_rule,exact_trial,summarize,COUNT,PAYLOAD,six_slots,paused_reset_allowed,restore_bootstrap,disposable_rule,disposable_matches,DISPOSABLE_PREFIX,DISPOSABLE_PURPOSE
 from reserve_auto_stage_guard import rule as bootstrap_rule
 import copy
 from unittest.mock import patch
@@ -69,3 +69,18 @@ class Tests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             restore_bootstrap(request,get,path,copy.deepcopy(row),FID,CALLER,TAG,cron,ID,wanted)
         self.assertEqual(len(calls),1)
+
+    def test_disposable_rule_fixed_target_and_actual_trigger_evidence(self):
+        start,cron=schedule(dt.datetime(2026,12,12,8,2,tzinfo=dt.timezone.utc))
+        name=DISPOSABLE_PREFIX+"e"*12
+        test_id="f"*32
+        t={"name":name,"folderId":FOLDER,"id":ID,"labels":{"project":"hvostmarket","purpose":DISPOSABLE_PURPOSE},"status":"ACTIVE","rule":disposable_rule(FID,CALLER,TAG,cron,test_id)}
+        self.assertTrue(disposable_matches(t,name,ID,FID,CALLER,TAG,cron,test_id))
+        self.assertFalse(disposable_matches(t,name,ID,FID,CALLER,TAG,cron,"0"*32))
+        t["rule"]["timer"]["invokeFunction"]["functionTag"]="qr-redirect"
+        self.assertFalse(disposable_matches(t,name,ID,FID,CALLER,TAG,cron,test_id))
+        first=int(start.timestamp()//60)
+        rows=[{"slot":first+i,"main":"healthy","reserveReady":True,"durationMs":3000,"readiness":{"form":True,"catalog":True,"maintenance":True},"triggerId":ID} for i in range(COUNT)]
+        self.assertTrue(summarize(rows,start,ID)["complete"])
+        rows[0]["triggerId"]="z"*20
+        with self.assertRaises(SystemExit):summarize(rows,start,ID)

@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 from reserve_auto_prepare import digest,invoke,object_body,verify_candidate,write_report,FUNCTION_NAME,exact_manual
-from reserve_auto_stage_guard import NAME,matches,rule as bootstrap_rule,safe_references,finite_single_cron
+from reserve_auto_stage_guard import NAME,matches,rule as bootstrap_rule,safe_references,finite_single_cron,TAG as BOOTSTRAP_TAG
 from reserve_auto_trial import exact_trial,paused_reset_allowed,timer_readback,restore_bootstrap
 from reserve_integrated_deploy import require,wait
 from reserve_live_activation import TRIGGERS,timers
@@ -30,12 +30,24 @@ FAILED_START=dt.datetime(2026,12,12,2,25,tzinfo=dt.timezone.utc)
 FAILED_CRON="25,26,27,28,29,30 2 12 12 ? 2026"
 ORIGINAL_CRON="0 0 14 12 ? 2026"
 
+def known_mixed_paused(t,caller):
+    # Observed in run 48923761696: schedule/payload changed, tag stayed at
+    # qr-redirect. Permit resetting the same tag on this exact stopped timer.
+    if not isinstance(t,dict) or t.get("status")!="PAUSED":return False
+    try:
+        checks=timer_readback(t,FID,caller,FAILED_TAG,FAILED_CRON,TRIGGER_ID)
+        timer=t["rule"]["timer"]
+        action=timer.get("invokeFunction") or timer.get("invokeFunctionWithRetry")
+        return checks["tag"] is False and all(checks[k] is True for k in ("identity","labels","schedule","ruleShape","actionShape","function","invoker","payload","retry","dlq")) and action.get("functionTag")==BOOTSTRAP_TAG
+    except (KeyError,TypeError,AttributeError):return False
+
 def classify(t,caller):
     if t.get("id")!=TRIGGER_ID:return "unexpected"
     status=t.get("status")
     if status not in ("ACTIVE","PAUSED"):return "unexpected"
     if matches(t,FID,caller,False):return "bootstrap_"+status.lower()
     if exact_trial(t,FID,caller,FAILED_TAG,FAILED_CRON,TRIGGER_ID):return "failed_trial_"+status.lower()
+    if known_mixed_paused(t,caller):return "known_mixed_paused"
     if paused_reset_allowed(t,FID,caller,FAILED_TAG,TRIGGER_ID):return "known_paused_reset"
     return "unexpected"
 
@@ -54,7 +66,7 @@ def safe_readback(t,caller):
         "trialRuleChecks":timer_readback(t,FID,caller,FAILED_TAG,FAILED_CRON,TRIGGER_ID)}
 
 def wait_readback(get,path,predicate):
-    deadline=time.monotonic()+25
+    deadline=time.monotonic()+300
     while True:
         t=get(path)
         if predicate(t):return t
@@ -93,13 +105,22 @@ def recover(request,settings,report_path):
         wait(get,request(path+":pause",{},label="Pause exact known trigger"))
         current=wait_readback(get,path,lambda t:classify(t,caller)==kind.replace("_active","_paused"))
         kind=classify(current,caller)
-    if kind in ("failed_trial_paused","known_paused_reset"):
+    if kind in ("failed_trial_paused","known_paused_reset","known_mixed_paused"):
         require(spec(get,g)==before and get(path)==current,"Trigger changed before restoration")
         now=dt.datetime.now(dt.timezone.utc)
         original=dt.datetime(2026,12,14,tzinfo=dt.timezone.utc)
         cron=ORIGINAL_CRON if now<original else finite_single_cron(now)
         wanted=bootstrap_rule(FID,caller,cron)
-        restore_bootstrap(request,get,path,current,FID,caller,FAILED_TAG,FAILED_CRON,TRIGGER_ID,wanted)
+        if kind=="known_mixed_paused":
+            # The target tag is already qr-redirect. No target update is
+            # attempted, only the original bounded schedule and payload.
+            wait(get,request(path,{"updateMask":"rule","rule":wanted},label="Restore known mixed paused bootstrap",method="PATCH"))
+            current=wait_readback(get,path,lambda t:classify(t,caller) in ("bootstrap_active","bootstrap_paused"))
+            if classify(current,caller)=="bootstrap_active":
+                wait(get,request(path+":pause",{},label="Pause restored bounded bootstrap"))
+                current=wait_readback(get,path,lambda t:classify(t,caller)=="bootstrap_paused")
+        else:
+            restore_bootstrap(request,get,path,current,FID,caller,FAILED_TAG,FAILED_CRON,TRIGGER_ID,wanted)
         current=get(path)
         report.update(restoredReadback=safe_readback(current,caller));write_report(report_path,report)
     require(classify(get(path),caller)=="bootstrap_paused" and safe_references(timers(get),FID,caller),"Paused bootstrap not verified")

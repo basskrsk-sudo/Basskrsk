@@ -27,7 +27,7 @@ function timerEvent(e,c,now){
  need(e&&typeof e==='object'&&!Array.isArray(e)&&!isHttp(e)&&!Object.hasOwn(e,'action')&&Array.isArray(e.messages)&&e.messages.length>=1&&e.messages.length<=16);
  const times=e.messages.map(row=>{
    const m=row?.event_metadata,d=row?.details,at=typeof m?.created_at==='string'?Date.parse(m.created_at):NaN;
-   need(m?.event_type===TYPE&&m.folder_id===FOLDER&&d?.trigger_id===c.trigger&&d.payload===PAYLOAD&&int(at)&&at<=now+5000&&now-at<=75000);
+   need(m?.event_type===TYPE&&m.folder_id===FOLDER&&d?.trigger_id===c.trigger&&d.payload===(c.payload??PAYLOAD)&&int(at)&&at<=now+5000&&now-at<=75000);
    return at;
  });
  need(times.every(t=>Math.floor(t/MINUTE)===Math.floor(times[0]/MINUTE)));
@@ -54,7 +54,7 @@ async function openResource({testId}={}){
      need(typeof testId==='string'&&/^[a-f0-9]{32}$/.test(testId));
      const prefix='test:control:reserve:'+testId+':sample:';
      const rows=read(await query('DECLARE $a AS Utf8; DECLARE $b AS Utf8; SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key >= $a AND event_key < $b ORDER BY event_key LIMIT 7;',{'$a':prefix,'$b':prefix.slice(0,-1)+';'}),6);
-     return rows.map(({k,v})=>{need(typeof v==='string'&&v.length<=2048);const s=JSON.parse(v);need(int(s.slot)&&s.slot===Math.floor(s.at/MINUTE)&&k===prefix+String(s.slot).padStart(12,'0')&&['healthy','down','uncertain'].includes(s.main)&&typeof s.reserveReady==='boolean'&&int(s.durationMs)&&s.durationMs<=60000);const d=s.readiness;need(d&&Object.keys(d).sort().join(',')==='catalog,form,maintenance'&&Object.values(d).every(x=>typeof x==='boolean')&&Object.values(d).every(Boolean)===s.reserveReady);return {slot:s.slot,at:s.at,main:s.main,reserveReady:s.reserveReady,durationMs:s.durationMs,autoTarget:s.autoTarget,readiness:d};});
+     return rows.map(({k,v})=>{need(typeof v==='string'&&v.length<=2048);const s=JSON.parse(v);need(int(s.slot)&&s.slot===Math.floor(s.at/MINUTE)&&k===prefix+String(s.slot).padStart(12,'0')&&['healthy','down','uncertain'].includes(s.main)&&typeof s.reserveReady==='boolean'&&int(s.durationMs)&&s.durationMs<=60000);const d=s.readiness;need(d&&Object.keys(d).sort().join(',')==='catalog,form,maintenance'&&Object.values(d).every(x=>typeof x==='boolean')&&Object.values(d).every(Boolean)===s.reserveReady);return {slot:s.slot,at:s.at,main:s.main,reserveReady:s.reserveReady,durationMs:s.durationMs,autoTarget:s.autoTarget,readiness:d,...(s.triggerId===undefined?{}:{triggerId:(need(typeof s.triggerId==='string'&&/^[a-z0-9]{20}$/.test(s.triggerId)),s.triggerId)})};});
    },
    async maintenance(){
      const rows=read(await query('DECLARE $h AS Utf8; DECLARE $t AS Utf8; SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key IN ($h,$t);',{'$h':HB,'$t':TRACE}),2);
