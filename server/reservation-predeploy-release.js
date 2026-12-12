@@ -11,6 +11,7 @@
 //
 // Paid / unknown / unreachable / unlinked payments remain reserved.
 
+const {reconcileExpiredOnlinePayment}=require('./online-payment-reconcile');
 const MINIMUM_AGE_SECONDS = 60;
 const BATCH_SIZE = 20;
 
@@ -79,12 +80,10 @@ async function reconcileOldReservations({
           summary.paid_or_succeeded++;
           continue; // Existing server webhook/finalization must process it.
         }
-        if (payment?.status !== 'canceled') {
-          if (!['pending','waiting_for_capture'].includes(payment?.status)) {
-            summary.unresolved++;
-            continue;
-          }
-          payment = await gateway.cancelPayment(order.yookassa_payment_id);
+        payment = await reconcileExpiredOnlinePayment(gateway,payment,order.yookassa_payment_id);
+        if (payment.status==='succeeded') {
+          summary.paid_or_succeeded++;
+          continue;
         }
         if (payment?.status !== 'canceled') {
           summary.unresolved++;
