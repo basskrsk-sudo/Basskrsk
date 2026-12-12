@@ -1,6 +1,6 @@
 import datetime as dt
 import unittest
-from reserve_auto_trial import schedule,trial_rule,exact_trial,summarize,COUNT,PAYLOAD
+from reserve_auto_trial import schedule,trial_rule,exact_trial,summarize,COUNT,PAYLOAD,six_slots
 from reserve_auto_stage_guard import NAME,PURPOSE
 from reserve_rollout_preflight import FOLDER
 FID="a"*20; CALLER="b"*20; ID="c"*20; TAG="auto-qr-trial-"+"d"*12
@@ -37,3 +37,9 @@ class Tests(unittest.TestCase):
         self.assertTrue(report["complete"])
         self.assertFalse(report["allReserveReady"])
         self.assertEqual(report["notReadyCounts"],{"form":0,"catalog":1,"maintenance":0})
+
+    def test_exact_calendar_equivalence_only(self):
+        expected="25,26,27,28,29,30 2 12 12 ? 2026"
+        self.assertEqual(six_slots(expected),six_slots("25-30 02 12 DEC ? 2026"))
+        for bad in ("25-31 2 12 12 ? 2026","25-30 2 12 12 ? *","25-30 2 12 12 * 2026","25,25,26,27,28,29 2 12 12 ? 2026","25-30 2 12 12 ? 2027"):
+            self.assertNotEqual(six_slots(expected),six_slots(bad))
