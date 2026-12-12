@@ -6,7 +6,8 @@ from reserve_auto_release import (authorize,every_minute,timer_kind,live_rule,st
 from reserve_auto_stage import STAGE_PURPOSE
 from reserve_auto_prepare import digest,proposal
 from reserve_manual_deploy import OLD,NEW,EXT,ANY,extend,TAG
-from reserve_rollout_preflight import FOLDER
+from reserve_rollout_preflight import FOLDER,QR_ID,QR_HOST
+from reserve_auto_release import NEW_HOST,gateway_binding,same_gateway_binding,change_gateway,verify_attached_activation
 CALLER="b"*20
 def timer(rule,status="PAUSED"):
     return {"id":LIVE_TRIGGER,"name":STAGE_NAME,"folderId":FOLDER,"labels":{"project":"hvostmarket","purpose":STAGE_PURPOSE},"status":status,"rule":rule}
@@ -49,3 +50,59 @@ class Tests(unittest.TestCase):
         self.assertTrue(observation_ready(status,8))
         for key,value in (("mode","auto"),("revision",9),("target","reserve"),("telemetryFresh",False),("reserveReady",False),("mainHealthy",False),("healthy",5),("failures",1)):
             self.assertFalse(observation_ready({**status,key:value},8))
+
+
+    def test_only_exact_optional_qr_domain_binding(self):
+        g={"id":QR_ID,"folderId":FOLDER,"status":"ACTIVE","domain":QR_HOST}
+        d={"domain":NEW_HOST,"domainId":"d"*20,"certificateId":"c"*20,"enabled":True}
+        self.assertIsNone(gateway_binding(g))
+        self.assertEqual(gateway_binding({**g,"attachedDomains":[d]}),(NEW_HOST,"d"*20,"c"*20))
+        for rows in ([{**d,"domain":"evil.example"}],[{**d,"enabled":False}],
+                     [{**d,"certificateId":"bad"}],[d,d],None):
+            with self.assertRaises(SystemExit):
+                gateway_binding({**g,"attachedDomains":rows})
+        with self.assertRaises(SystemExit):
+            gateway_binding({**g,"id":"z"*20})
+        bound={**g,"attachedDomains":[d]}
+        binding=gateway_binding(bound)
+        same_gateway_binding(lambda _:bound,binding)
+        for changed in (g,{**g,"attachedDomains":[{**d,"certificateId":"e"*20}]}):
+            with self.assertRaises(SystemExit):
+                same_gateway_binding(lambda _:changed,binding)
+
+    def test_spec_only_change_preserves_domain_and_certificate(self):
+        d={"domain":NEW_HOST,"domainId":"d"*20,"certificateId":"c"*20,"enabled":True}
+        g={"id":QR_ID,"folderId":FOLDER,"status":"ACTIVE","domain":QR_HOST,"attachedDomains":[d]}
+        before={"paths":{}}
+        after={"paths":{"/q":{}}}
+        calls=[]
+        def request(url,body,label,method):
+            calls.append((body,method))
+            return {}
+        with patch("reserve_auto_release.spec",return_value=before),patch("reserve_auto_release.wait"),patch("reserve_auto_release.await_spec",return_value=after):
+            self.assertEqual(change_gateway(request,lambda _:g,g,before,after),after)
+            self.assertEqual(len(calls),1)
+            self.assertEqual(set(calls[0][0]),{"updateMask","openapiSpec"})
+            self.assertEqual(calls[0][0]["updateMask"],"openapiSpec")
+            self.assertEqual(calls[0][1],"PATCH")
+            calls.clear()
+            changed={**g,"attachedDomains":[{**d,"certificateId":"e"*20}]}
+            with self.assertRaises(SystemExit):
+                change_gateway(request,lambda _:changed,g,before,after)
+            self.assertEqual(calls,[])
+
+    def test_attached_reactivation_requires_exact_cert_and_dns(self):
+        import datetime as dt
+        binding=(NEW_HOST,"d"*20,"c"*20)
+        cert={"id":"c"*20,"folderId":FOLDER,"status":"ISSUED","domains":[NEW_HOST],
+              "notAfter":(dt.datetime.now(dt.timezone.utc)+dt.timedelta(days=30)).isoformat()}
+        dns={"newPointsToGateway":True,"newCname":{"public":{"confirmed":True,"values":[QR_HOST]},"authoritative":[QR_HOST]}}
+        verify_attached_activation(lambda _:self.fail("Unexpected certificate lookup"),None)
+        with patch("reserve_auto_release.dns_inventory",return_value=dns):
+            verify_attached_activation(lambda _:{"certificates":[cert]},binding)
+            for wrong in ({**cert,"id":"e"*20},{**cert,"status":"INVALID"}):
+                with self.assertRaises(SystemExit):
+                    verify_attached_activation(lambda _:{"certificates":[wrong]},binding)
+        with patch("reserve_auto_release.dns_inventory",return_value={**dns,"newPointsToGateway":False}):
+            with self.assertRaises(SystemExit):
+                verify_attached_activation(lambda _:{"certificates":[cert]},binding)
