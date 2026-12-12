@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 from reserve_auto_prepare import tag_capacity,digest
 from reserve_auto_stage_guard import matches,NAME
+from reserve_auto_stage import references,staged_matches,exact_live
 from reserve_auto_recovery import FID,TRIGGER_ID,OLD_SPEC,MANUAL_VERSION,INCIDENT_VERSION
 from reserve_rollout_preflight import FOLDER,FUNCTIONS,GATEWAYS,QR_ID,cloud_list,private_access,spec,version,valid_id
 from reserve_live_activation import MONITORING,versions,owner,timers
@@ -106,8 +107,13 @@ def audit(request,report_path):
     require(owner(rows,TRIAL_TAG)==TRIAL_VERSION and owner(rows,"manual-qr-v4")==MANUAL_VERSION and owner(rows,"qr-redirect")==INCIDENT_VERSION,"Previously verified version pins differ")
     v=version(get,FID,TRIAL_TAG)
     require(v.get("id")==TRIAL_VERSION and str(v.get("resources",{}).get("memory"))=="268435456","Trial memory allocation not verified")
-    refs=[t for t in timers(get) if t.get("name")==NAME or FID in json.dumps(t)]
-    require(len(refs)==1 and refs[0].get("id")==TRIGGER_ID and matches(get("https://serverless-triggers.api.cloud.yandex.net/triggers/v1/triggers/"+TRIGGER_ID),FID,caller),"Unexpected active or foreign QR trigger")
+    _,staged=references(timers(get),caller)
+    require(matches(get("https://serverless-triggers.api.cloud.yandex.net/triggers/v1/triggers/"+TRIGGER_ID),FID,caller),"Unexpected original QR trigger")
+    if staged:
+        require(staged_matches(get("https://serverless-triggers.api.cloud.yandex.net/triggers/v1/triggers/"+staged["id"]),FID,caller,staged["id"]),"Staged QR timer not paused")
+        current=owner(rows,LIVE_TAG)
+        require(current is not None and (current==INCIDENT_VERSION or exact_live(version(get,FID,LIVE_TAG),staged["id"])),"Unexpected staged candidate")
+    report["stagedTimerPaused"]=staged is not None
     require(not any(t.get("id")==TRIAL_TRIGGER for t in timers(get)),"Disposable trial still exists")
     report.update({"tagCapacity":tag_capacity(rows,FID,LIVE_TAG),"bootstrapPaused":True,"disposableRemoved":True,
       "servingPinsVerified":True,"trialMemoryVerified":True})
