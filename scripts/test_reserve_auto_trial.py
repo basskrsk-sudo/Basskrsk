@@ -1,6 +1,9 @@
 import datetime as dt
 import unittest
-from reserve_auto_trial import schedule,trial_rule,exact_trial,summarize,COUNT,PAYLOAD,six_slots
+from reserve_auto_trial import schedule,trial_rule,exact_trial,summarize,COUNT,PAYLOAD,six_slots,paused_reset_allowed,restore_bootstrap
+from reserve_auto_stage_guard import rule as bootstrap_rule
+import copy
+from unittest.mock import patch
 from reserve_auto_stage_guard import NAME,PURPOSE
 from reserve_rollout_preflight import FOLDER
 FID="a"*20; CALLER="b"*20; ID="c"*20; TAG="auto-qr-trial-"+"d"*12
@@ -43,3 +46,26 @@ class Tests(unittest.TestCase):
         self.assertEqual(six_slots(expected),six_slots("25-30 02 12 DEC ? 2026"))
         for bad in ("25-31 2 12 12 ? 2026","25-30 2 12 12 ? *","25-30 2 12 12 * 2026","25,25,26,27,28,29 2 12 12 ? 2026","25-30 2 12 12 ? 2027"):
             self.assertNotEqual(six_slots(expected),six_slots(bad))
+
+    def test_restore_only_confirmed_paused_target(self):
+        _,cron=schedule(dt.datetime(2026,12,12,8,2,tzinfo=dt.timezone.utc))
+        row={"name":NAME,"folderId":FOLDER,"id":ID,"labels":{"project":"hvostmarket","purpose":PURPOSE},"status":"PAUSED","rule":trial_rule(FID,CALLER,TAG,cron)}
+        row["rule"]["timer"]["cronExpression"]="* * * * ? *"
+        self.assertFalse(exact_trial(row,FID,CALLER,TAG,cron,ID))
+        self.assertTrue(paused_reset_allowed(row,FID,CALLER,TAG,ID))
+        wanted=bootstrap_rule(FID,CALLER,"0 0 14 12 ? 2026")
+        path="fixed-test-path"
+        calls=[]
+        def get(url):return copy.deepcopy(row)
+        def request(url,data,label,method=None):
+            calls.append((url,method,data))
+            row["rule"]=copy.deepcopy(data["rule"])
+            return {"done":True}
+        with patch("reserve_auto_trial.wait",lambda get,op:op):
+            restore_bootstrap(request,get,path,copy.deepcopy(row),FID,CALLER,TAG,cron,ID,wanted)
+        self.assertEqual(calls,[(path,"PATCH",{"updateMask":"rule","rule":wanted})])
+        self.assertEqual(row["rule"],wanted)
+        row["rule"]=trial_rule(FID,CALLER,TAG,"* * * * ? *");row["status"]="ACTIVE"
+        with self.assertRaises(SystemExit):
+            restore_bootstrap(request,get,path,copy.deepcopy(row),FID,CALLER,TAG,cron,ID,wanted)
+        self.assertEqual(len(calls),1)
