@@ -1,6 +1,8 @@
+import hashlib
 import json
+from pathlib import Path
 import unittest
-from checkout_live_smoke import check, check_handoff, MARKERS
+from checkout_live_smoke import check, check_handoff, render_expected_handoff, MARKERS
 
 def fixture(*,live=True,health=True,wrong=False,old=False):
     calls=[]
@@ -87,3 +89,26 @@ class TestHandoff(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertNotIn(self.js, json.dumps(report))
         self.assertNotIn(self.html, json.dumps(report))
+
+    def test_real_cache_rewrites_versions_and_checks_rendered_release(self):
+        root = Path(__file__).resolve().parents[1]
+        public = root / "public"
+        source = (public / "pay.html").read_bytes().decode("utf-8")
+        rendered = render_expected_handoff(root)
+        js_bytes = (public / "payment-handoff.js").read_bytes()
+        js = js_bytes.decode("utf-8")
+        asset = "/payment-handoff.js?v=" + hashlib.sha256(js_bytes).hexdigest()[:20]
+        self.assertIn(asset, rendered)
+        self.assertNotEqual(source, rendered)
+        calls = []
+        def get(path, kind):
+            calls.append(path)
+            if path == "/pay.html":
+                return rendered, {"http": 200}
+            if path == asset:
+                return js, {"http": 200}
+            raise AssertionError("Unexpected path")
+        self.assertTrue(check_handoff(rendered, js, get)["complete"])
+        self.assertEqual(calls, ["/pay.html", asset])
+        self.assertFalse(check_handoff(rendered, js,
+            lambda path, kind: (source, {"http": 200}))["complete"])
