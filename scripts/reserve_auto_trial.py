@@ -51,11 +51,15 @@ def summarize(samples,start):
     require(all(isinstance(s,dict) and type(s.get("slot")) is int and first<=s["slot"]<first+COUNT
         and s.get("main") in ("healthy","down","uncertain") and type(s.get("reserveReady")) is bool
         and type(s.get("durationMs")) is int and 0<=s["durationMs"]<=60000 for s in samples),"Invalid trial sample")
+    for s in samples:
+        flags=s.get("readiness")
+        require(isinstance(flags,dict) and set(flags)=={"form","catalog","maintenance"} and all(type(v) is bool for v in flags.values()) and all(flags.values())==s["reserveReady"],"Invalid trial readiness evidence")
     slots=[s["slot"] for s in samples]
     require(slots==sorted(set(slots)),"Duplicate or unordered trial samples")
     duration=[s["durationMs"] for s in samples]
     return {"samples":samples,"expected":COUNT,"complete":slots==list(range(first,first+COUNT)),
             "allReserveReady":len(samples)==COUNT and all(s["reserveReady"] for s in samples),
+            "notReadyCounts":{k:sum(not s["readiness"][k] for s in samples) for k in ("form","catalog","maintenance")},
             "maxObservedHandlerMs":max(duration,default=0),
             "projectedHandlerGiBHours30dAtMean":round((sum(duration)/len(duration))*0.25*43200/3600000,3) if duration else None,
             "projectionExcludesColdStartAndOtherCharges":True}
@@ -63,10 +67,16 @@ def summarize(samples,start):
 def run(request,bundle,settings,report_path):
     require(settings.get("GITHUB_EVENT_NAME") in ("push","workflow_dispatch"),"Unexpected trial event")
     get,fid,g,caller,_,_,env,before,_,old,manual,ts,state,inv=inventory(request,settings)
+    # Persist the real manual readiness components even if a later guard fails.
+    write_report(report_path,{"stage":"read_only_preflight","before":inv,"liveRoutingChanged":False,"dnsChanged":False,"paymentsCreated":0,"permanentMonitorEnabled":False})
     candidates=[t for t in ts if matches(t,fid,caller)]
     require(len(candidates)==1,"Exact paused bootstrap required")
     trigger=candidates[0];ident=trigger["id"];path=TRIGGERS+"/"+ident
-    require(state["reserveReady"],"Reserve not ready; trial would not be representative")
+    # Delivery and health can be diagnosed while reserve is unavailable.
+    # This never permits production activation: all six observations must
+    # still confirm reserve readiness for successful acceptance.
+    if not state["reserveReady"]:
+        print("Reserve preflight unready; isolated diagnostic trial only",flush=True)
     require(verify_candidate(get,fid,PINNED,PINNED_DESC,{**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":ident}).get("id"),"Existing private candidate unavailable")
     sha=settings.get("GITHUB_SHA","")
     require(bool(re.fullmatch(r"[a-f0-9]{40}",sha)),"Unexpected workflow SHA")

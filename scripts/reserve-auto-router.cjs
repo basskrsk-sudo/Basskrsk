@@ -54,7 +54,7 @@ async function openResource({testId}={}){
      need(typeof testId==='string'&&/^[a-f0-9]{32}$/.test(testId));
      const prefix='test:control:reserve:'+testId+':sample:';
      const rows=read(await query('DECLARE $a AS Utf8; DECLARE $b AS Utf8; SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key >= $a AND event_key < $b ORDER BY event_key LIMIT 7;',{'$a':prefix,'$b':prefix.slice(0,-1)+';'}),6);
-     return rows.map(({k,v})=>{need(typeof v==='string'&&v.length<=2048);const s=JSON.parse(v);need(int(s.slot)&&s.slot===Math.floor(s.at/MINUTE)&&k===prefix+String(s.slot).padStart(12,'0')&&['healthy','down','uncertain'].includes(s.main)&&typeof s.reserveReady==='boolean'&&int(s.durationMs)&&s.durationMs<=60000);return {slot:s.slot,at:s.at,main:s.main,reserveReady:s.reserveReady,durationMs:s.durationMs,autoTarget:s.autoTarget};});
+     return rows.map(({k,v})=>{need(typeof v==='string'&&v.length<=2048);const s=JSON.parse(v);need(int(s.slot)&&s.slot===Math.floor(s.at/MINUTE)&&k===prefix+String(s.slot).padStart(12,'0')&&['healthy','down','uncertain'].includes(s.main)&&typeof s.reserveReady==='boolean'&&int(s.durationMs)&&s.durationMs<=60000);const d=s.readiness;need(d&&Object.keys(d).sort().join(',')==='catalog,form,maintenance'&&Object.values(d).every(x=>typeof x==='boolean')&&Object.values(d).every(Boolean)===s.reserveReady);return {slot:s.slot,at:s.at,main:s.main,reserveReady:s.reserveReady,durationMs:s.durationMs,autoTarget:s.autoTarget,readiness:d};});
    },
    async maintenance(){
      const rows=read(await query('DECLARE $h AS Utf8; DECLARE $t AS Utf8; SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key IN ($h,$t);',{'$h':HB,'$t':TRACE}),2);
@@ -71,14 +71,16 @@ async function openResource({testId}={}){
      for(const k of oldSampleKeys(rows,cutoff))await query('DECLARE $k AS Utf8; DELETE FROM reserve_events WHERE event_key=$k;',{'$k':k});
    }};
 }
-async function readObservation(resource,context,at,{observeMain=observe,load=resolveCatalog,clock=Date.now}={}){
+async function readObservation(resource,context,at,{observeMain=observe,load=resolveCatalog,clock=Date.now,includeDiagnostics=false}={}){
  const [report,catalogFresh,heartbeat]=await Promise.all([
    observeMain(),
    Promise.resolve().then(()=>load(context,true)).then(c=>validateRemoteCatalog(c,clock())).then(c=>{const age=clock()-Date.parse(c.createdAt);return Number.isFinite(age)&&age>=-60000&&age<=12*3600000;}).catch(()=>false),
    Promise.resolve().then(()=>resource.maintenance()).then(m=>heartbeatReady(m.heartbeat,m.trace,clock())).catch(()=>false)
  ]);
  need(clock()-at<=MAX_AGE);
- return classifyObservation(report,{heartbeat,catalogFresh},at);
+ const observation=classifyObservation(report,{heartbeat,catalogFresh},at);
+ if(!includeDiagnostics)return observation;
+ return {...observation,readiness:{form:!!(report?.first?.reserve?.state==='ok'&&(!report.second||report.second.reserve?.state==='ok')),catalog:catalogFresh===true,maintenance:heartbeat===true}};
 }
 function statusOrigin(event){
  const entries=Object.entries(event.headers||{}).filter(([k])=>k.toLowerCase()==='origin');
