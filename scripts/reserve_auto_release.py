@@ -2,7 +2,7 @@
 
 Push/inspect only reads. No new resources, tags, IAM, DNS, orders, payments,
 MAX subscriptions or mode changes. Operator must review actual billing and
-Amvera telemetry before authorizing recurring minute calls. Existing mode
+Amvera telemetry before authorizing recurring five-minute calls. Existing mode
 remains forced, and only the independent QR routes can be promoted.
 """
 import copy
@@ -14,7 +14,7 @@ from urllib.request import Request,build_opener
 from urllib.error import HTTPError
 
 from reserve_auto_stage import (LIVE_TAG,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,
-    DESC_PREFIX,exact_live,check_pins,staged_matches,staged_rule)
+    DESC_PREFIX,exact_live,check_pins,staged_matches,staged_rule,publish_request)
 from reserve_auto_stage_guard import NAME as BOOTSTRAP_NAME,matches as bootstrap_matches,single_date,finite_single_cron
 from reserve_auto_recovery import FID,TRIGGER_ID,OLD_SPEC
 from reserve_auto_prepare import digest,proposal,invoke,object_body,write_report,dns_inventory,NEW_HOST,DEPLOYA_ORIGIN,NoRedirect,exact_manual
@@ -30,8 +30,10 @@ LIVE_TRIGGER="a1sbs4736n0qe38a1q7o"
 LIVE_VERSION="d4ei3u97ja9qseafm671"
 SOURCE="f9c8d6127ffb63d711ce93475d3cac0995e10d1e"
 AFTER_SPEC="e62d4cc37e87d89249ddcb4f07e9157a501d3f6edff54ad74f5167319290c1f1"
-CRON="* * * * ? *"
-CONFIRM="REVIEWED_COSTS_AND_AMVERA"
+CRON="0/5 * * * ? *"
+ECONOMY_PAYLOAD="reserve-auto-five-minute-v2"
+ECONOMY_DESC="Prepared automatic QR economy v2 "
+CONFIRM="REVIEWED_50_PERCENT_BUDGET_AND_AMVERA"
 STATUS="/q/status"
 
 def authorize(settings):
@@ -53,10 +55,22 @@ def every_minute(value):
     v=m.split(",")
     return len(v)==60 and all(re.fullmatch(r"[0-5]?[0-9]",x) for x in v) and {int(x) for x in v}==set(range(60))
 
+def every_five_minutes(value):
+    if not isinstance(value,str):return False
+    p=value.split()
+    if len(p)==5:p.append("*")
+    if len(p)!=6:return False
+    m,h,d,mo,w,y=p
+    if (h,mo,y)!=("*","*","*") or (d,w) not in (("*","?"),("?","*"),("*","*")):return False
+    if m in ("0/5","*/5","0-59/5","0-55/5"):return True
+    v=m.split(",")
+    return len(v)==12 and all(re.fullmatch(r"[0-5]?[0-9]",x) for x in v) and {int(x) for x in v}==set(range(0,60,5))
+
+
 def live_rule(caller):
     # The exact same function, version alias, service account and trigger.
     r=staged_rule(FID,caller,"0 0 14 12 ? 2026")
-    r["timer"].update(cronExpression=CRON,payload=LIVE_PAYLOAD)
+    r["timer"].update(cronExpression=CRON,payload=ECONOMY_PAYLOAD)
     return r
 
 def timer_kind(t,caller):
@@ -65,13 +79,14 @@ def timer_kind(t,caller):
     try:
         if t.get("id")!=LIVE_TRIGGER or t.get("status") not in ("ACTIVE","PAUSED"):return "unknown"
         rule=t["rule"]["timer"];cron=rule["cronExpression"];payload=rule["payload"]
-        finite=single_date(cron);minute=every_minute(cron)
-        if not (finite or minute) or payload not in (STAGE_PAYLOAD,LIVE_PAYLOAD):return "unknown"
+        finite=single_date(cron);minute=every_minute(cron);five=every_five_minutes(cron)
+        if not (finite or minute or five) or payload not in (STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD):return "unknown"
         x=copy.deepcopy(t)
         x["rule"]["timer"].update(cronExpression="0 0 14 12 ? 2026",payload=STAGE_PAYLOAD)
         if not staged_matches(x,FID,caller,LIVE_TRIGGER,paused=False):return "unknown"
         if finite and payload==STAGE_PAYLOAD:return "staged"
-        if minute and payload==LIVE_PAYLOAD:return "live"
+        if five and payload==ECONOMY_PAYLOAD:return "live"
+        if minute and payload==LIVE_PAYLOAD:return "legacy"
         return "mixed"
     except (Exception,SystemExit):return "unknown"
 
@@ -119,14 +134,39 @@ def same_gateway_binding(get,expected):
             "QR domain/certificate binding changed")
 
 
+def economy_env(env,sha):
+    require(isinstance(sha,str) and re.fullmatch(r"[a-f0-9]{40}",sha),"Invalid economy source SHA")
+    return {**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER,
+            "RESERVE_AUTO_CADENCE_MINUTES":"5","RESERVE_AUTO_SOURCE_SHA":sha}
+
+
+def economy_source(v,env=None):
+    if not isinstance(v,dict) or not isinstance(v.get("environment"),dict):return None
+    e=v["environment"];sha=e.get("RESERVE_AUTO_SOURCE_SHA")
+    if not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{40}",sha) or e.get("RESERVE_AUTO_CADENCE_MINUTES")!="5" or v.get("description")!=ECONOMY_DESC+sha:return None
+    normalized={**v,"description":DESC_PREFIX+sha}
+    if not exact_live(normalized,LIVE_TRIGGER,None if env is None else economy_env(env,sha)):return None
+    return sha
+
+
+def legacy_version(v,env=None):
+    expected=None if env is None else {**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER}
+    return v.get("id")==LIVE_VERSION and v.get("description")==DESC_PREFIX+SOURCE and exact_live(v,LIVE_TRIGGER,expected) and "RESERVE_AUTO_CADENCE_MINUTES" not in v.get("environment",{})
+
+
+def candidate(get):
+    v=version(get,FID,LIVE_TAG)
+    require(legacy_version(v) or economy_source(v),"Prepared live version differs")
+    require(owner(versions(get,FID),LIVE_TAG)==v["id"],"Live alias changed")
+    return v
+
+
 def inventory(get):
     g=get(GATEWAYS+"/"+QR_ID)
     gateway_binding(g)
     before,after,caller,route=gateway_pair(spec(get,g))
     check_pins(get)
-    v=version(get,FID,LIVE_TAG)
-    require(v["id"]==LIVE_VERSION and v.get("description")==DESC_PREFIX+SOURCE and exact_live(v,LIVE_TRIGGER),"Prepared live version differs")
-    require(owner(versions(get,FID),LIVE_TAG)==LIVE_VERSION,"Live alias changed")
+    candidate(get)
     for other in cloud_list(get,GATEWAYS,"apiGateways"):
         if other["id"]!=QR_ID:require(FID not in json.dumps(spec(get,other)),"Other gateway references QR function")
     refs=[r for r in timers(get) if r.get("name") in (BOOTSTRAP_NAME,STAGE_NAME) or FID in json.dumps(r)]
@@ -136,17 +176,81 @@ def inventory(get):
     require(timer_kind(t,caller)!="unknown","Unexpected prepared trigger rule")
     return g,before,after,caller,route,t
 
-def read_status(request):
-    s=object_body(invoke(request,FID,LIVE_TAG,{"action":"reserve-auto-status"})).get("status")
+def read_status(request,tag=LIVE_TAG):
+    s=object_body(invoke(request,FID,tag,{"action":"reserve-auto-status"})).get("status")
     require(isinstance(s,dict) and s.get("mode") in ("force_main","force_reserve","auto") and type(s.get("revision")) is int and s["revision"]>=0 and s.get("target") in ("main","reserve","hold") and s.get("main") in ("healthy","down","uncertain","unknown"),"Invalid live status")
     require(all(type(s.get(k)) is bool for k in ("reserveReady","mainHealthy","telemetryFresh")) and type(s.get("healthy")) is int and 0<=s["healthy"]<=6 and type(s.get("failures")) is int and 0<=s["failures"]<=3,"Invalid observation counters")
-    return {k:s[k] for k in ("mode","revision","target","main","mainHealthy","reserveReady","telemetryFresh","healthy","failures")}
+    result={k:s[k] for k in ("mode","revision","target","main","mainHealthy","reserveReady","telemetryFresh","healthy","failures")}
+    cadence=s.get("cadenceMinutes",1)
+    require(type(cadence) is int and cadence in (1,5),"Invalid monitor cadence")
+    result["cadenceMinutes"]=cadence
+    if cadence==5:
+        at=s.get("sampleAt");duration=s.get("observationMs")
+        require(at is None or type(at) is int and at>=0 and at//60000%5==0,"Invalid observation time")
+        require(duration is None or type(duration) is int and 0<=duration<=60000,"Invalid observation duration")
+        result.update(sampleAt=at,observationMs=duration)
+    return result
 
 def main_mode(status,revision):
     return status.get("mode")=="force_main" and status.get("revision")==revision and status.get("target")=="main"
 
 def observation_ready(s,revision):
     return main_mode(s,revision) and s["telemetryFresh"] and s["mainHealthy"] and s["reserveReady"] and s["healthy"]==6 and s["failures"]==0
+
+def record_activation(samples,status):
+    # Count distinct scheduled observations, not manual evidence or status calls.
+    at=status.get("sampleAt");duration=status.get("observationMs")
+    if status.get("cadenceMinutes")!=5 or not status.get("telemetryFresh") or not status.get("mainHealthy") or not status.get("reserveReady") or type(at) is not int or type(duration) is not int:
+        samples.clear()
+        return
+    slot=at//60000
+    if slot in samples:return
+    if samples and slot!=max(samples)+5:samples.clear()
+    samples[slot]=duration
+    while len(samples)>6:del samples[min(samples)]
+
+
+def stage_economy(request,get,settings,bundle,env,binding,revision,save):
+    # The old incident/manual tags, existing trigger and IAM stay intact.
+    sha=settings.get("GITHUB_SHA","")
+    wanted=economy_env(env,sha)
+    def guard(expected_id):
+        g,_,_,caller,route,t=inventory(get)
+        require(gateway_binding(g)==binding and route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Economy staging requires exact paused private candidate")
+        require(candidate(get)["id"]==expected_id,"Private alias changed concurrently")
+        require(main_mode(read_status(request),revision),"Owner mode changed during staging")
+    current=candidate(get)
+    if economy_source(current,env):
+        guard(current["id"])
+        require(read_status(request).get("cadenceMinutes")==5,"Economy candidate runtime not confirmed")
+        return current
+    require(legacy_version(current,env),"Unknown legacy private version")
+    guard(LIVE_VERSION)
+    latest=version(get,FID,"$latest")
+    if latest["id"]==LIVE_VERSION:
+        require(bundle is not None,"Economy bundle not assembled")
+        payload=publish_request(bundle,wanted,sha)
+        payload["description"]=ECONOMY_DESC+sha
+        guard(LIVE_VERSION)
+        published=wait(get,request(FUNCTIONS+"/versions",payload,label="Publish one unreferenced economy candidate"))
+        latest=version(get,FID,"$latest")
+        require(valid_id(published.get("id")) and latest["id"]==published["id"],"Economy publication readback differs")
+    require(economy_source(latest,env)==sha,"Unreferenced economy version not exactly verified")
+    checked=read_status(request,"$latest")
+    require(checked["cadenceMinutes"]==5 and main_mode(checked,revision) and not checked["telemetryFresh"],"Private economy runtime not confirmed")
+    unsigned=invoke(request,FID,"$latest",{"httpMethod":"POST","path":HOOK,"headers":{},"body":"{}","queryStringParameters":{}})
+    require(unsigned.get("statusCode")==401,"Unsigned MAX request not rejected")
+    save("economy_private_version_verified",candidateVersion=latest["id"],candidateCadenceMinutes=5)
+    guard(LIVE_VERSION)
+    require(version(get,FID,"$latest")["id"]==latest["id"],"Unreferenced version changed before alias update")
+    wait(get,request(FUNCTIONS+"/versions/"+latest["id"]+":setTag",{"tag":LIVE_TAG},label="Move only the unused prepared QR alias"))
+    current=candidate(get)
+    require(current["id"]==latest["id"] and economy_source(current,env)==sha,"Economy alias readback differs")
+    guard(current["id"])
+    require(read_status(request).get("cadenceMinutes")==5,"Economy alias runtime not confirmed")
+    save("economy_private_candidate_ready",candidateVersion=current["id"],candidateCadenceMinutes=5,permanentMonitorEnabled=False)
+    return current
+
 
 def wait_timer(get,caller,predicate,seconds=300):
     deadline=time.monotonic()+seconds
@@ -236,7 +340,7 @@ def dns_report(get):
     except (Exception,SystemExit):pass
     return result
 
-def release(request,settings,report_path):
+def release(request,settings,report_path,bundle=None):
     action=authorize(settings)
     get=lambda url:request(url,label="Read-only QR release inspection")
     report={"readOnly":action=="inspect","operation":action,"billingVerifiedByApi":False,
@@ -245,16 +349,20 @@ def release(request,settings,report_path):
         report.update(stage=stage,**fields);write_report(report_path,report)
     g,before,after,caller,route,t=inventory(get)
     binding=gateway_binding(g)
+    v=candidate(get)
     status=read_status(request)
-    save("preflight",gateway=route,customQrDomainAttached=binding is not None,timerKind=timer_kind(t,caller),timerStatus=t["status"],
-      permanentMonitorEnabled=timer_kind(t,caller)=="live" and t["status"]=="ACTIVE",status=status)
+    cadence=5 if economy_source(v) else 1
+    require(status["cadenceMinutes"]==cadence,"Prepared version and runtime cadence differ")
+    save("preflight",gateway=route,customQrDomainAttached=binding is not None,candidateCadenceMinutes=cadence,
+      timerKind=timer_kind(t,caller),timerStatus=t["status"],
+      permanentMonitorEnabled=timer_kind(t,caller) in ("live","legacy","mixed") and t["status"]=="ACTIVE",status=status)
     if action=="inspect":
         save("inspection_complete",**dns_report(get))
         return report
     # The existing private version is checked against the exact approved
     # manual settings, without recording credentials in the report.
     env=environment(get,settings);exact_manual(get,FID,env)
-    require(exact_live(version(get,FID,LIVE_TAG),LIVE_TRIGGER,{**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER}),"Live configuration changed")
+    require(legacy_version(v,env) or economy_source(v,env),"Live configuration changed")
     if action=="rollback":
         # Manual router supports both explicit modes but not automatic
         # decisions. Never silently convert auto or override the owner.
@@ -271,11 +379,17 @@ def release(request,settings,report_path):
         save("rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
         return report
     require(route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Use inspect/rollback for an existing activation")
+    from reserve_auto_budget import economy_projection,DURATIONS
+    forecast=economy_projection(DURATIONS)
+    save("budget_preflight",economyForecast=forecast)
+    require(forecast["withinTarget"],"Economy forecast exceeds 50% compute target")
     verify_attached_activation(get,binding)
     manual=safe_status(object_body(invoke(request,FID,MANUAL_TAG,{"action":"reserve-manual-status"})))
     revision=manual["revision"]
     require(manual["mode"]=="force_main" and manual["mainHealthy"] and manual["reserveReady"] and main_mode(status,revision),"Healthy forced main and reserve required")
     require(not status["telemetryFresh"],"Wait for old observations to expire before a new activation")
+    v=stage_economy(request,get,settings,bundle,env,binding,revision,save)
+    require(economy_source(v,env) and read_status(request)["cadenceMinutes"]==5,"Minute monitor must never be activated")
     path=TRIGGERS+"/"+LIVE_TRIGGER
     attempted=False
     try:
@@ -286,14 +400,15 @@ def release(request,settings,report_path):
         attempted=True
         t=patch_timer(request,get,caller,live_rule(caller),"live")
         if t["status"]=="PAUSED":
-            wait(get,request(path+":resume",{},label="Resume exact authorized minute monitor"))
+            wait(get,request(path+":resume",{},label="Resume exact authorized five-minute monitor"))
             t=wait_timer(get,caller,lambda t:timer_kind(t,caller)=="live" and t["status"]=="ACTIVE")
         require(timer_kind(t,caller)=="live" and t["status"]=="ACTIVE","Recurring monitor not confirmed")
         save("monitor_active_forced_main",permanentMonitorEnabled=True,timerKind="live",timerStatus="ACTIVE")
         # No additional health requests to Amvera: inspect stored results.
-        # Six contiguous healthy minutes prove the actual live handler
-        # receives timer events. A fresh ready reserve is also required.
-        deadline=time.monotonic()+780
+        # Six contiguous five-minute observations prove the actual schedule.
+        # Estimate observed runtime plus a margin before route promotion.
+        deadline=time.monotonic()+2220
+        samples={}
         while True:
             status=read_status(request)
             require(main_mode(status,revision),"Owner changed mode during activation")
@@ -301,10 +416,16 @@ def release(request,settings,report_path):
             require(digest(spec(get,g))==OLD_SPEC,"Gateway changed during activation")
             current=get(path)
             require(timer_kind(current,caller)=="live" and current["status"]=="ACTIVE","Monitor changed during activation")
-            save("observe_live_while_forced_main",status=status)
-            if observation_ready(status,revision):break
-            require(time.monotonic()<deadline,"Six consecutive healthy minute observations not confirmed")
-            time.sleep(20)
+            require(status["cadenceMinutes"]==5,"Unexpected running cadence")
+            record_activation(samples,status)
+            save("observe_live_while_forced_main",status=status,distinctReadySamples=len(samples))
+            if observation_ready(status,revision) and len(samples)==6:
+                measured=economy_projection(list(samples.values()))
+                save("economy_observed_budget",observedForecast=measured,distinctReadySamples=6)
+                require(measured["withinTarget"],"Observed economy forecast exceeds 50% compute target")
+                break
+            require(time.monotonic()<deadline,"Six consecutive healthy five-minute observations not confirmed")
+            time.sleep(55)
         # No force_auto write. Promote only the known independent QR paths;
         # original incident and payment routes remain unchanged.
         require(observation_ready(read_status(request),revision),"Readiness changed before gateway cutover")

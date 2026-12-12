@@ -92,3 +92,34 @@ test('reserve readiness requires exact real heartbeat, trace, catalog freshness 
  assert.equal(classifyObservation(report,{heartbeat:false,catalogFresh:true},base).reserveReady,false);
  assert.equal(classifyObservation(report,{heartbeat:true,catalogFresh:false},base).reserveReady,false);
 });
+
+test('five-minute cadence cannot inherit minute streaks; missing cycle resets; stale reserve holds',async()=>{
+ const {ECONOMY_STEP,ECONOMY_MAX_AGE}=require('./reserve-failover-control.cjs');
+ const f=model(),c=createController(f.repo,{now:()=>f.now,cadenceMinutes:ECONOMY_STEP});
+ await f.controller.observe({at:f.now,main:'down',reserveReady:true});
+ f.now+=5*MINUTE;
+ assert.equal((await c.observe({at:f.now,main:'down',reserveReady:true,durationMs:1200})).failures,1);
+ f.now+=10*MINUTE;
+ assert.equal((await c.observe({at:f.now,main:'down',reserveReady:true})).failures,1);
+ for(let i=0;i<2;i++){f.now+=5*MINUTE;await c.observe({at:f.now,main:'down',reserveReady:true});}
+ assert.equal((await c.status()).target,'reserve');
+ f.now+=5*MINUTE;assert.equal((await c.status()).target,'reserve');
+ f.now+=ECONOMY_MAX_AGE-5*MINUTE+1;assert.equal((await c.status()).target,'hold');
+ f.now=Math.ceil(f.now/(5*MINUTE))*5*MINUTE;
+ for(let i=0;i<6;i++){await c.observe({at:f.now,main:'healthy',reserveReady:true});assert.equal((await c.status()).target,i===5?'main':'reserve');if(i!==5)f.now+=5*MINUTE;}
+});
+test('economy owner confirmation performs immediate check without creating fake scheduled sample',async()=>{
+ const f=model();let checks=0,ready=true;
+ const c=createController(f.repo,{now:()=>f.now,cadenceMinutes:5,verifyManual:async()=>{checks++;return {main:'down',reserveReady:ready};}});
+ assert.equal((await c.status()).telemetryFresh,false);
+ assert.equal((await c.setMode('force_reserve',0)).status.target,'reserve');
+ assert.equal(checks,1);assert.equal(await f.repo.getSample(),null);
+ assert.equal((await c.setMode('force_main',0)).reason,'stale');assert.equal(checks,1);
+ assert.equal((await c.setMode('auto',1)).reason,'unverified');
+ f.now+=5*MINUTE;assert.equal((await c.status()).target,'reserve');
+ await c.observe({at:f.now,main:'down',reserveReady:false});assert.equal((await c.status()).target,'hold');
+ ready=false;assert.equal((await c.setMode('force_reserve',1)).reason,'unverified');
+ ready=true;f.now+=1;assert.equal((await c.setMode('force_reserve',1)).status.target,'reserve');
+ assert.equal((await f.repo.getSample()).failures,0);
+ assert.equal((await c.setMode('auto',2)).changed,true);
+});

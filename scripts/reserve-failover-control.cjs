@@ -4,6 +4,10 @@
 // health can never overwrite an operator's explicit mode.
 const {route:qrRoute}=require('./reserve-qr-redirect.cjs');
 const MINUTE=60000,MAX_AGE=150000,RECOVERY=6,FAILURES=3;
+const ECONOMY_STEP=5,ECONOMY_MAX_AGE=375000;
+const validCadence=n=>n===1||n===ECONOMY_STEP;
+const sampleCadence=s=>s?.cadenceMinutes??1;
+const maxAge=n=>n===ECONOMY_STEP?ECONOMY_MAX_AGE:MAX_AGE;
 const MODES=new Set(['auto','force_reserve','force_main']);
 const HEALTH=new Set(['healthy','down','uncertain']);
 const requireOK=ok=>{if(!ok)throw Error('reserve_control_invalid');};
@@ -13,39 +17,54 @@ const padded=n=>{requireOK(int(n)&&n<1e12);return String(n).padStart(12,'0');};
 const initial=()=>({rev:0,mode:'auto',at:0,actor:'initial'});
 function validateMode(m){
  requireOK(m&&int(m.rev)&&m.rev<1e12&&MODES.has(m.mode)&&int(m.at)&&['initial','owner'].includes(m.actor));
+ if(m.evidence!==undefined){
+   const e=m.evidence;
+   requireOK(m.actor==='owner'&&m.mode!=='auto'&&e&&int(e.at)&&e.at<=m.at&&m.at-e.at<=MAX_AGE&&HEALTH.has(e.main)&&typeof e.reserveReady==='boolean');
+ }
  return m;
 }
 function validateSample(s){
  requireOK(s&&int(s.at)&&int(s.slot)&&s.slot===minute(s.at)&&HEALTH.has(s.main)&&typeof s.reserveReady==='boolean'&&['main','reserve'].includes(s.autoTarget)&&int(s.failures)&&s.failures<=FAILURES&&int(s.healthy)&&s.healthy<=RECOVERY);
+ requireOK(validCadence(sampleCadence(s))&&(sampleCadence(s)===1||s.slot%ECONOMY_STEP===0));
+ if(s.durationMs!==undefined)requireOK(int(s.durationMs)&&s.durationMs<=60000);
  return s;
 }
-function observation(previous,{at,main,reserveReady}){
- requireOK(int(at)&&HEALTH.has(main)&&typeof reserveReady==='boolean');
+function observation(previous,{at,main,reserveReady,durationMs},cadenceMinutes=1){
+ requireOK(int(at)&&HEALTH.has(main)&&typeof reserveReady==='boolean'&&validCadence(cadenceMinutes));
  if(previous)validateSample(previous);
  const slot=minute(at);
+ requireOK(cadenceMinutes===1||slot%cadenceMinutes===0);
  if(previous&&slot<=previous.slot)return null;
- const contiguous=previous&&slot===previous.slot+1;
+ const compatible=previous&&sampleCadence(previous)===cadenceMinutes;
+ const contiguous=compatible&&slot===previous.slot+cadenceMinutes;
  const failures=main==='down'&&reserveReady?Math.min(FAILURES,(contiguous?previous.failures:0)+1):0;
  const healthy=main==='healthy'?Math.min(RECOVERY,(contiguous?previous.healthy:0)+1):0;
- let autoTarget=previous?.autoTarget||'main';
+ let autoTarget=compatible?previous.autoTarget:'main';
  if(failures>=FAILURES)autoTarget='reserve';
  if(healthy>=RECOVERY)autoTarget='main';
- return validateSample({at,slot,main,reserveReady,autoTarget,failures,healthy});
+ return validateSample({at,slot,main,reserveReady,autoTarget,failures,healthy,...(cadenceMinutes===1?{}:{cadenceMinutes,...(durationMs===undefined?{}:{durationMs})})});
 }
-function fresh(sample,now){return !!sample&&int(now)&&sample.at<=now+5000&&now-sample.at<=MAX_AGE;}
-function decision(mode,sample,now){
- validateMode(mode);
+function fresh(sample,now,cadenceMinutes=1){return !!sample&&sampleCadence(sample)===cadenceMinutes&&int(now)&&sample.at<=now+5000&&now-sample.at<=maxAge(cadenceMinutes);}
+function decision(mode,sample,now,cadenceMinutes=1){
+ validateMode(mode);requireOK(validCadence(cadenceMinutes));
  if(sample)validateSample(sample);
- const current=fresh(sample,now),healthy=current&&sample.main==='healthy',reserveReady=current&&sample.reserveReady;
- const selected=mode.mode==='force_reserve'?'reserve':mode.mode==='force_main'?'main':sample?.autoTarget||'main';
+ const current=fresh(sample,now,cadenceMinutes);
+ // A confirmed operator command performs an immediate health check.
+ // A newer scheduled observation supersedes its evidence.
+ const e=mode.evidence;
+ const manualCurrent=cadenceMinutes===ECONOMY_STEP&&mode.mode!=='auto'&&!!e&&e.at<=now+5000&&now-e.at<=maxAge(cadenceMinutes)&&(!current||e.at>=sample.at);
+ const evidence=manualCurrent?e:current?sample:null;
+ const healthy=evidence?.main==='healthy',reserveReady=evidence?.reserveReady===true;
+ const selected=mode.mode==='force_reserve'?'reserve':mode.mode==='force_main'?'main':sampleCadence(sample)===cadenceMinutes?(sample?.autoTarget||'main'):'main';
  // Stale telemetry must not be interpreted as a proven outage or healthy reserve.
  // Default to the existing main ingress if no confirmed failover exists.
  const target=selected==='reserve'?(reserveReady?'reserve':'hold'):'main';
- return {mode:mode.mode,revision:mode.rev,target,main:current?sample.main:'unknown',reserveReady:!!reserveReady,mainHealthy:!!healthy,telemetryFresh:!!current,failures:current?sample.failures:0,healthy:current?sample.healthy:0};
+ return {mode:mode.mode,revision:mode.rev,target,main:evidence?.main||'unknown',reserveReady,mainHealthy:healthy,telemetryFresh:!!evidence,failures:current?sample.failures:0,healthy:current?sample.healthy:0,
+   ...(cadenceMinutes===ECONOMY_STEP?{cadenceMinutes,sampleAt:current?sample.at:null,observationMs:current?(sample.durationMs??null):null}:{})};
 }
-function allowedMode(next,sample,now){
+function allowedMode(next,sample,now,cadenceMinutes=1){
  if(next==='auto')return true;
- if(!fresh(sample,now))return false;
+ if(!fresh(sample,now,cadenceMinutes))return false;
  if(next==='force_reserve')return sample.reserveReady===true;
  if(next==='force_main')return sample.main==='healthy';
  return false;
@@ -109,13 +128,14 @@ function createRepository(pool,typed,decode,{testId,live=false}={}){
  }
  return {getMode:async()=>await latest('mode')||initial(),getSample:()=>latest('sample'),insertMode:v=>insert('mode',v),insertSample:v=>insert('sample',v),cleanup};
 }
-function createController(repository,{now=Date.now}={}){
- async function status(){const [mode,sample]=await Promise.all([repository.getMode(),repository.getSample()]);return decision(mode,sample,now());}
+function createController(repository,{now=Date.now,cadenceMinutes=1,verifyManual}={}){
+ requireOK(validCadence(cadenceMinutes)&&(verifyManual===undefined||cadenceMinutes===ECONOMY_STEP&&typeof verifyManual==='function'));
+ async function status(){const [mode,sample]=await Promise.all([repository.getMode(),repository.getSample()]);return decision(mode,sample,now(),cadenceMinutes);}
  return {
    status,
    async observe(input){
      requireOK(input&&int(input.at)&&input.at<=now()+5000&&now()-input.at<=MAX_AGE);
-     const sample=observation(await repository.getSample(),input);
+     const sample=observation(await repository.getSample(),input,cadenceMinutes);
      if(sample)await repository.insertSample(sample);
      return status();
    },
@@ -123,11 +143,22 @@ function createController(repository,{now=Date.now}={}){
      requireOK(MODES.has(next)&&int(expectedRevision));
      const [current,sample]=await Promise.all([repository.getMode(),repository.getSample()]);
      if(current.rev!==expectedRevision)return {changed:false,reason:'stale',status:await status()};
-     if(!allowedMode(next,sample,now()))return {changed:false,reason:'unverified',status:await status()};
-     if(current.mode===next)return {changed:false,reason:'already',status:await status()};
-     // Unique revision INSERT is the compare-and-set. Two competing commands
-     // cannot both commit the same revision. Old confirmations cannot undo a new one.
-     const saved=await repository.insertMode({rev:current.rev+1,mode:next,at:now(),actor:'owner'});
+     let evidence;
+     if(verifyManual&&next!=='auto'){
+       // Only an authenticated and explicitly confirmed owner action reaches this.
+       const at=now();
+       let checked;try{checked=await verifyManual(next);}catch{}
+       if(!checked||!HEALTH.has(checked.main)||typeof checked.reserveReady!=='boolean'||now()-at>MAX_AGE||
+          !(next==='force_reserve'?checked.reserveReady:checked.main==='healthy'))return {changed:false,reason:'unverified',status:await status()};
+       evidence={at,main:checked.main,reserveReady:checked.reserveReady};
+       if((await repository.getMode()).rev!==expectedRevision)return {changed:false,reason:'stale',status:await status()};
+     }else{
+       if(!allowedMode(next,sample,now(),cadenceMinutes)||(verifyManual&&next==='auto'&&!fresh(sample,now(),cadenceMinutes)))return {changed:false,reason:'unverified',status:await status()};
+       if(current.mode===next)return {changed:false,reason:'already',status:await status()};
+     }
+     // Unique revision INSERT is the compare-and-set. An explicit fresh check
+     // may renew an already forced mode without changing the automatic streak.
+     const saved=await repository.insertMode({rev:current.rev+1,mode:next,at:now(),actor:'owner',...(evidence?{evidence}:{})});
      return {changed:saved,reason:saved?'saved':'stale',status:await status()};
    }
  };
@@ -140,4 +171,4 @@ function classifyObservation(report,{heartbeat,catalogFresh},now){
  const reserveReady=!!(report?.first?.reserve?.state==='ok'&&(!report.second||report.second.reserve?.state==='ok')&&heartbeat===true&&catalogFresh===true);
  return {at:now,main,reserveReady};
 }
-module.exports={MINUTE,MAX_AGE,observation,decision,allowedMode,routePlan,createRepository,createController,heartbeatReady,classifyObservation,initial};
+module.exports={MINUTE,MAX_AGE,ECONOMY_STEP,ECONOMY_MAX_AGE,observation,decision,allowedMode,routePlan,createRepository,createController,heartbeatReady,classifyObservation,initial};
