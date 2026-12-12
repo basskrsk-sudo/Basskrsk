@@ -3,10 +3,14 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'Inspect or stage the single permanent QR candidate; never activate'
+        description: 'Inspect, explicitly activate the prepared monitor, or roll back'
         type: choice
         default: inspect
-        options: [inspect, stage]
+        options: [inspect, activate, rollback]
+      confirmation:
+        description: 'For activate only: enter REVIEWED_COSTS_AND_AMVERA after reviewing actual billing and hosting metrics'
+        type: string
+        required: false
   push:
     branches: [main]
     paths:
@@ -14,6 +18,7 @@ on:
       - 'scripts/reserve_auto_prepare.py'
       - 'scripts/reserve_auto_stage_guard.py'
       - 'scripts/reserve_auto_stage.py'
+      - 'scripts/reserve_auto_release.py'
   pull_request:
     paths:
       - '.github/workflows/reserve-auto-prepare.yml'
@@ -22,6 +27,8 @@ on:
       - 'scripts/test_reserve_auto_prepare.py'
       - 'scripts/reserve_auto_stage.py'
       - 'scripts/test_reserve_auto_stage.py'
+      - 'scripts/reserve_auto_release.py'
+      - 'scripts/test_reserve_auto_release.py'
       - 'scripts/reserve-auto-router*.cjs'
 permissions: {}
 concurrency:
@@ -43,6 +50,7 @@ jobs:
       - run: |
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_prepare.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_stage.py'
+          python3 -m unittest discover -s scripts -p 'test_reserve_auto_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_budget.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
           node --test scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs
@@ -51,7 +59,7 @@ jobs:
     needs: validate
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -62,25 +70,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Assemble candidate
-        if: github.event_name == 'push' || inputs.action == 'stage'
-        run: |
-          set -euo pipefail
-          command -v dig || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends dnsutils; }
-          umask 077
-          mkdir -p "$RUNNER_TEMP/auto-preparation"
-          cp scripts/reserve-auto-router.cjs "$RUNNER_TEMP/auto-preparation/index.js"
-          cp scripts/{build-emergency-payment,reserve-cloud-entry,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox,reserve-failover-control,reserve-failover-max,reserve-qr-redirect,reserve-health-observer,reserve-club-max-ingress,reserve-manual-router}.cjs "$RUNNER_TEMP/auto-preparation/"
-          cd "$RUNNER_TEMP/auto-preparation"
-          npm init -y >/dev/null
-          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
-          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
-          zip -q "$RUNNER_TEMP/auto-preparation.zip" index.js *.cjs package.json package-lock.json
-      - name: Inspect or stage private live version with bounded paused timer
+      - name: Prepare read-only DNS lookup
+        if: github.event_name == 'push' || inputs.action == 'inspect'
+        run: command -v dig || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends dnsutils; }
+      - name: Inspect or operate the exact prepared QR version
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
-          AUTO_QR_ACTION: ${{ inputs.action || 'stage' }}
+          AUTO_QR_ACTION: ${{ inputs.action || 'inspect' }}
+          AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
         run: |
           python3 - <<'PY'
           # auto-prepare-v1
@@ -134,9 +132,9 @@ jobs:
           print("Verified OIDC identity and cloud authentication")
           import sys
           sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
-          from reserve_auto_stage import stage
+          from reserve_auto_release import release
           tmp=Path(os.environ["RUNNER_TEMP"])
-          stage(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),tmp/"auto-preparation.zip",os.environ,tmp/"auto-prepare-report.json")
+          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json")
           # auto-prepare-end
           PY
       - uses: actions/upload-artifact@v4
