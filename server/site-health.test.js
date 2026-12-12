@@ -130,6 +130,9 @@ test('only active admin can inspect process metrics and in-memory event history'
   assert.equal(r.data.events.some(x=>String(x.detail).includes(dir)),false);
   assert.ok((await metrics()).timestamp);
   assert.ok(r.data.api_performance);
+  assert.equal(r.data.checkout_diagnostics.cache_ms,15000);
+  assert.ok(Number.isInteger(r.data.checkout_diagnostics.worker_starts));
+  assert.ok(Number.isInteger(r.data.checkout_diagnostics.requests));
   assert.ok(Array.isArray(r.data.slow_operations));
   assert.ok(Array.isArray(r.data.recent_slow_sync_operations));
   assert.ok(Array.isArray(r.data.recent_slow_sqlite_operations));

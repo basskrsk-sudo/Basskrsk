@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
-const {inspectCheckout,publicCheckoutResult,createCheckoutHealthProbe}=require('./checkout-health');
+const {inspectCheckout,publicCheckoutResult,createCheckoutHealthProbe,CHECKOUT_CACHE_MS}=require('./checkout-health');
 const {createBoundedProbe,readCheckoutHealth}=require('./health-probe-runner');
 
 // No partners or owners table: the diagnostic must not read identities.
@@ -74,7 +74,7 @@ test('requests share one probe, have a short cache, and check payment configurat
   assert.deepEqual(await a,{status:'ok',code:'ok'});
   assert.deepEqual(await b,{status:'ok',code:'ok'});
   await probe();assert.equal(calls,1);
-  t+=5001;
+  t+=CHECKOUT_CACHE_MS+1;
   await probe();assert.equal(calls,2);
   configured=false;
   assert.deepEqual(await probe(),{status:'degraded',code:'payment_not_configured'});
@@ -88,12 +88,45 @@ test('a stuck checkout diagnostic times out and never starts another worker unti
     isPaymentConfigured:()=>true,now:()=>t,timeoutMs:20,
   });
   assert.deepEqual(await probe(),{status:'degraded',code:'timeout'});
-  t+=5001;
+  t+=CHECKOUT_CACHE_MS+1;
   assert.deepEqual(await probe(),{status:'degraded',code:'timeout'});
   assert.equal(calls,1);
+  assert.equal(probe.snapshot().worker_starts,1);
+  assert.equal(probe.snapshot().timeout_results,2);
   release({status:'ok',code:'ok'});
   await new Promise(r=>setImmediate(r));
-  t+=5001;
+  t+=CHECKOUT_CACHE_MS+1;
   assert.deepEqual(await probe(),{status:'ok',code:'ok'});
   assert.equal(calls,2);
+});
+
+test('QR fallback burst: 6000 requests per minute share at most four actual diagnostic starts',async()=>{
+  let t=1000,starts=0,healthy=true,configured=true;
+  const check=createCheckoutHealthProbe({
+    run:()=>{starts++;return healthy?{status:'ok',code:'ok'}:{status:'degraded',code:'db_read_error'};},
+    isPaymentConfigured:()=>configured,now:()=>t
+  });
+  assert.equal(CHECKOUT_CACHE_MS,15000);
+  for(let second=0;second<60;second++){
+    t=1000+second*1000;
+    const replies=await Promise.all(Array.from({length:100},()=>check()));
+    assert.ok(replies.every(x=>x.status==='ok'&&x.code==='ok'));
+  }
+  assert.equal(starts,4);
+  const counters=check.snapshot();
+  assert.equal(counters.requests,6000);
+  assert.equal(counters.worker_starts,4);
+  assert.equal(counters.cache_hits+counters.shared_requests,5996);
+  assert.equal(counters.cache_ms,15000);
+  // A new one-minute observation is not served from the preceding minute.
+  healthy=false;t=61000;
+  assert.deepEqual(await check(),{status:'degraded',code:'db_read_error'});
+  assert.equal(starts,5);
+  configured=false;
+  assert.deepEqual(await check(),{status:'degraded',code:'payment_not_configured'});
+  assert.equal(starts,5);
+  configured=true;healthy=true;
+  assert.deepEqual(await check(),{status:'ok',code:'ok'});
+  assert.equal(starts,6);
+  assert.equal(check.snapshot().unconfigured_requests,1);
 });
