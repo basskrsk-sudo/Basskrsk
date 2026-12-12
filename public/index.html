@@ -2602,7 +2602,8 @@
           <span>Даю согласие на <a href="privacy-policy.html" target="_blank" style="color:var(--amber);">обработку персональных данных</a> в соответствии с 152-ФЗ *</span>
         </label>
       </div>
-      <button class="submit-btn" onclick="goToPayment()">Перейти к оплате →</button>
+      <div id="checkout-step-error" role="alert" hidden style="background:#FFF0ED;color:#9B2335;border:1px solid #E6B7AE;border-radius:10px;padding:.7rem .85rem;margin-bottom:.75rem;font-size:.84rem;line-height:1.45;"></div>
+      <button class="submit-btn" id="checkout-next-btn" type="button" onclick="goToPayment()">Перейти к оплате →</button>
     </div>
 
     <!-- ШАГ 2: итог перед оплатой -->
@@ -2993,18 +2994,34 @@ function createCheckoutReadSlot(ttlMs) {
     }
   };
 }
-async function readCheckoutJson(url) {
-  const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) throw new Error('Checkout preview unavailable');
-  return res.json();
+async function readCheckoutJson(url, { allowErrorResponse = false, controller = new AbortController() } = {}) {
+  // Bound read-only previews even if the response body stalls. No automatic
+  // retry, and never apply this timeout to creation of an actual payment.
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
+    if (!res.ok && !allowErrorResponse) throw new Error('Checkout preview unavailable');
+    return await res.json();
+  } finally { clearTimeout(timer); }
 }
 const loyaltyReadSlot = createCheckoutReadSlot(30000);
 const referralReadSlot = createCheckoutReadSlot(30000);
 const selfOrderReadSlot = createCheckoutReadSlot(5000);
+let catalogGroomerState = null;
+let checkoutFormEpoch = 0;
+let checkoutStepRun = null;
 function clearCheckoutReadSlots() {
   loyaltyReadSlot.clear();
   referralReadSlot.clear();
   selfOrderReadSlot.clear();
+  catalogGroomerState?.controller?.abort();
+  catalogGroomerState = null;
+  checkoutFormEpoch++;
+  checkoutStepRun = null;
+  const btn = document.getElementById('checkout-next-btn');
+  if (btn) { btn.disabled = false; btn.textContent = 'Перейти к оплате →'; }
+  const alert = document.getElementById('checkout-step-error');
+  if (alert) { alert.hidden = true; alert.textContent = ''; }
 }
 function checkoutPhoneDigits() {
   return (document.getElementById('oPhone')?.value || '').replace(/\D/g, '');
@@ -3082,8 +3099,10 @@ async function validateFirstPurchasePromo(showEmptyError = false) {
     (firstPurchasePromoOffer()?.percent(undefined, code) || 20);
   if (firstPurchasePromoValid && key === lastCheckedFirstPurchasePromoKey) return true;
   try {
-    const res = await fetch('/api/first-purchase-promo/validate?code=' + encodeURIComponent(code) + '&phone=' + encodeURIComponent(phone) + '&point_id=' + encodeURIComponent(pickupPointId));
-    const data = await res.json();
+    const data = await readCheckoutJson('/api/first-purchase-promo/validate?code=' + encodeURIComponent(code) + '&phone=' + encodeURIComponent(phone) + '&point_id=' + encodeURIComponent(pickupPointId), { allowErrorResponse: true });
+    if (codeInput.value.trim().toUpperCase() !== code ||
+        phoneInput.value.replace(/\D/g, '').slice(-10) !== digits.slice(-10) ||
+        (document.getElementById('oPickupSelect')?.value || '') !== pickupPointId) return false;
     lastCheckedFirstPurchasePromoKey = key;
     firstPurchasePromoValid = !!data.valid;
     firstPurchasePromoPercent = data.valid ? data.discount_percent : 0;
@@ -5756,6 +5775,7 @@ function onPickupSelectChange() {
   setFieldError('oPickupSelect', '');
   setFieldError('oPickupOther', '');
   syncPickupHiddenField();
+  setCheckoutStepError('');
   onFirstPurchasePromoContextChange();
   checkPointGroomers(sel.value);
   checkSelfOrderWarning();
@@ -5764,62 +5784,97 @@ function onPickupSelectChange() {
 // Клиент обязательно указывает, кто посоветовал товар, либо явно выбирает
 // «Выбрал всё сам». Персональная ссылка вида
 // ?ref=POINT_ID&partner=PARTNER_ID безопасно подставляет конкретного человека.
-async function checkPointGroomers(pointId) {
+async function checkPointGroomers(pointId, force = false) {
   const wrap = document.getElementById('oGroomerWrap');
   const groomerSel = document.getElementById('oGroomerSelect');
   const linkHint = document.getElementById('oGroomerLinkHint');
+  const pointSelect = document.getElementById('oPickupSelect');
+  pointId = String(pointId || '');
+  if (pointSelect.value !== pointId) return false;
 
-  const reset = () => {
+  function reset() {
     wrap.style.display = 'none';
     groomerSel.innerHTML = '<option value="">— Выберите —</option>';
+    groomerSel.disabled = false;
     linkHint.style.display = 'none';
     linkHint.textContent = '';
-  };
-
-  if (!pointId || pointId === 'other') { reset(); return; }
-
-  try {
-    const res = await fetch('/api/points/' + encodeURIComponent(pointId) + '/partners');
-    if (!res.ok) throw new Error('Не удалось загрузить список');
-    const data = await res.json();
-    if (document.getElementById('oPickupSelect').value !== pointId) return;
-    const partners = data.partners || [];
-    if (!partners.length) { reset(); return; }
-
-    reset();
-    partners.forEach(function(partner) {
-      const option = document.createElement('option');
-      option.value = String(partner.id);
-      option.textContent = partner.full_name;
-      groomerSel.appendChild(option);
-    });
-    const selfOption = document.createElement('option');
-    selfOption.value = 'self';
-    selfOption.textContent = 'Выбрал всё сам';
-    groomerSel.appendChild(selfOption);
-    wrap.style.display = 'block';
-
-    const linkedPartnerId = String(window._groomerPartnerIdFromLink || '');
-    const linkedPartner = partners.find(function(partner) {
-      return String(partner.id) === linkedPartnerId;
-    });
-    const automaticPartner = partners.find(function(partner) {
-      return String(partner.id) === String(data.default_partner_id || '');
-    });
-    if (linkedPartner) {
-      groomerSel.value = String(linkedPartner.id);
-      linkHint.textContent = '✓ Советник определён по персональной ссылке: ' + linkedPartner.full_name;
-      linkHint.style.display = 'block';
-    } else if (automaticPartner) {
-      groomerSel.value = String(automaticPartner.id);
-      linkHint.textContent = '✓ По умолчанию выбран ' + automaticPartner.full_name +
-        (data.default_source === 'auto_single' ? ' — единственный грумер точки.' : ' — грумер-владелец салона.') +
-        ' При необходимости можно выбрать другого.';
-      linkHint.style.display = 'block';
-    }
-  } catch (e) {
-    if (document.getElementById('oPickupSelect').value === pointId) reset();
+    setFieldError('oGroomerSelect', '');
   }
+
+  if (!pointId || pointId === 'other') {
+    catalogGroomerState?.controller?.abort();
+    catalogGroomerState = null;
+    reset();
+    return true;
+  }
+  if (catalogGroomerState?.pointId === pointId) {
+    if (catalogGroomerState.pending) return catalogGroomerState.promise;
+    if (catalogGroomerState.ready && !force) return true;
+  }
+  catalogGroomerState?.controller?.abort();
+  const state = { pointId, pending: true, ready: false, controller: new AbortController() };
+  catalogGroomerState = state;
+  const current = () => catalogGroomerState === state && pointSelect.value === pointId;
+  // Remove the previous salon's options synchronously, before any network
+  // response. A late response cannot reinstate old choices (including A→B→A).
+  reset();
+  wrap.style.display = 'block';
+  groomerSel.disabled = true;
+  linkHint.textContent = 'Загружаем грумеров выбранной точки…';
+  linkHint.style.display = 'block';
+
+  state.promise = (async () => {
+    try {
+      const data = await readCheckoutJson('/api/points/' + encodeURIComponent(pointId) + '/partners', { controller: state.controller });
+      if (!current()) return false;
+      if (!Array.isArray(data?.partners) || !Object.hasOwn(data, 'default_partner_id') ||
+          !Object.hasOwn(data, 'default_source') ||
+          data.partners.some(p => !p || !/^\d+$/.test(String(p.id)) || typeof p.full_name !== 'string')) {
+        throw new Error('Invalid advisor response');
+      }
+      const partners = data.partners;
+      reset();
+      state.ready = true;
+      if (!partners.length) return true;
+      for (const partner of partners) {
+        const option = document.createElement('option');
+        option.value = String(partner.id);
+        option.textContent = partner.full_name;
+        groomerSel.appendChild(option);
+      }
+      const selfOption = document.createElement('option');
+      selfOption.value = 'self';
+      selfOption.textContent = 'Выбрал всё сам';
+      groomerSel.appendChild(selfOption);
+      wrap.style.display = 'block';
+
+      const linkedPartnerId = String(window._groomerPartnerIdFromLink || '');
+      const linkedPartner = partners.find(p => String(p.id) === linkedPartnerId);
+      const automaticPartner = partners.find(p => String(p.id) === String(data.default_partner_id || ''));
+      if (linkedPartner) {
+        groomerSel.value = String(linkedPartner.id);
+        linkHint.textContent = '✓ Советник определён по персональной ссылке: ' + linkedPartner.full_name;
+        linkHint.style.display = 'block';
+      } else if (automaticPartner) {
+        groomerSel.value = String(automaticPartner.id);
+        linkHint.textContent = '✓ По умолчанию выбран ' + automaticPartner.full_name +
+          (data.default_source === 'auto_single' ? ' — единственный грумер точки.' : ' — грумер-владелец салона.') +
+          ' При необходимости можно выбрать другого.';
+        linkHint.style.display = 'block';
+      }
+      return true;
+    } catch (e) {
+      if (!current()) return false;
+      reset();
+      state.ready = false;
+      wrap.style.display = 'block';
+      groomerSel.disabled = true;
+      linkHint.textContent = 'Не удалось загрузить грумеров этой точки. Нажмите «Перейти к оплате», чтобы повторить проверку.';
+      linkHint.style.display = 'block';
+      return false;
+    } finally { state.pending = false; }
+  })();
+  return state.promise;
 }
 
 // Возвращает id выбранного грумера. Для варианта «Выбрал всё сам» возвращает
@@ -5886,14 +5941,18 @@ function validateEmail(e) {
 }
 function setFieldError(id, msg) {
   const el = document.getElementById(id);
+  if (!el) return;
   el.style.borderColor = msg ? '#C0392B' : 'var(--border)';
-  let hint = el.parentNode.querySelector('.field-error');
+  el.setAttribute('aria-invalid', msg ? 'true' : 'false');
+  let hint = document.getElementById(id + '-field-error');
   if (msg) {
     if (!hint) {
       hint = document.createElement('div');
+      hint.id = id + '-field-error';
       hint.className = 'field-error';
       hint.style.cssText = 'color:#C0392B;font-size:.78rem;margin-top:.3rem;';
-      el.parentNode.appendChild(hint);
+      // Consent lives inside a flex label; keep its message below the row.
+      (id === 'oConsentPD' ? el.parentNode.parentNode : el.parentNode).appendChild(hint);
     }
     hint.textContent = msg;
   } else if (hint) {
@@ -5901,11 +5960,41 @@ function setFieldError(id, msg) {
   }
 }
 function clearFieldErrors() {
-  ['oPhone','oPickupSelect','oPickupOther','oGroomerSelect','oConsentPD','oDeliveryAddress'].forEach(id => setFieldError(id, ''));
+  ['oPhone','oEmail','oPickupSelect','oPickupOther','oGroomerSelect','oConsentPD','oDeliveryAddress'].forEach(id => setFieldError(id, ''));
+}
+function setCheckoutStepError(msg) {
+  const el = document.getElementById('checkout-step-error');
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = !msg;
+}
+function checkoutInputKey() {
+  return JSON.stringify([checkoutFormEpoch, fulfillmentType,
+    ...['oPhone','oEmail','oPickupSelect','oPickupOther','oGroomerSelect','oDeliveryAddress','oFirstPurchasePromo'].map(id => document.getElementById(id)?.value || ''),
+    document.getElementById('oConsentPD').checked,
+    cart.map(i => [i.variantId,i.qty])]);
+}
+async function goToPayment() {
+  if (checkoutStepRun) return;
+  const run = {};
+  checkoutStepRun = run;
+  const btn = document.getElementById('checkout-next-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Проверяем заказ…'; }
+  try {
+    await goToPaymentImpl(run);
+  } catch (e) {
+    if (checkoutStepRun === run) setCheckoutStepError('Не удалось проверить заказ. Проверьте интернет и нажмите кнопку ещё раз.');
+  } finally {
+    if (checkoutStepRun === run) {
+      checkoutStepRun = null;
+      if (btn) { btn.disabled = false; btn.textContent = 'Перейти к оплате →'; }
+    }
+  }
 }
 
-async function goToPayment() {
+async function goToPaymentImpl(run) {
   clearFieldErrors();
+  setCheckoutStepError('');
   const name       = document.getElementById('oName').value.trim() || 'Клиент';
   const phone      = document.getElementById('oPhone').value.trim();
   const email      = document.getElementById('oEmail').value.trim();
@@ -5913,25 +6002,45 @@ async function goToPayment() {
   const pickupOther = document.getElementById('oPickupOther').value.trim();
   const isDelivery = fulfillmentType === 'home_delivery';
   const deliveryAddress = document.getElementById('oDeliveryAddress').value.trim();
-  let ok = true;
-  if (!phone) { setFieldError('oPhone', 'Введите телефон'); ok = false; }
-  else if (!validatePhone(phone)) { setFieldError('oPhone', 'Формат: +7 (900) 000-00-00'); ok = false; }
-  if (email && !validateEmail(email)) { setFieldError('oEmail', 'Проверьте правильность email'); ok = false; }
+  const errors = [];
+  const invalid = (id, message) => { setFieldError(id, message); errors.push(message); };
+  if (!phone) invalid('oPhone', 'Введите телефон');
+  else if (!validatePhone(phone)) invalid('oPhone', 'Формат телефона: +7 (900) 000-00-00');
+  if (email && !validateEmail(email)) invalid('oEmail', 'Проверьте правильность email');
   if (isDelivery) {
-    if (!deliveryAddress) { setFieldError('oDeliveryAddress', 'Укажите адрес доставки'); ok = false; }
+    if (!deliveryAddress) invalid('oDeliveryAddress', 'Укажите адрес доставки');
   } else {
-    if (!pickupSel) { setFieldError('oPickupSelect', 'Выберите точку самовывоза'); ok = false; }
-    else if (pickupSel === 'other' && !pickupOther) { setFieldError('oPickupOther', 'Укажите название или адрес точки'); ok = false; }
+    if (!pickupSel) invalid('oPickupSelect', 'Выберите точку самовывоза');
+    else if (pickupSel === 'other' && !pickupOther) invalid('oPickupOther', 'Укажите название или адрес точки');
+  }
+  if (!document.getElementById('oConsentPD').checked) invalid('oConsentPD', 'Поставьте галочку согласия на обработку персональных данных');
+  if (errors.length) { setCheckoutStepError(errors.join('. ') + '.'); return; }
+  if (!isDelivery && pickupSel !== 'other') {
+    const state = catalogGroomerState;
+    if (!state || state.pointId !== pickupSel || !state.ready) {
+      const ready = await checkPointGroomers(pickupSel);
+      if (checkoutStepRun !== run || document.getElementById('oPickupSelect').value !== pickupSel) return;
+      setCheckoutStepError(ready ? 'Список грумеров обновлён. Проверьте выбор и нажмите «Перейти к оплате» ещё раз.' : 'Не удалось проверить список грумеров. Повторите попытку или обратитесь к сотруднику.');
+      return;
+    }
     if (document.getElementById('oGroomerWrap').style.display !== 'none' && !document.getElementById('oGroomerSelect').value) {
-      setFieldError('oGroomerSelect', 'Выберите грумера или пункт «Выбрал всё сам»');
-      ok = false;
+      const msg = 'Выберите грумера или пункт «Выбрал всё сам»';
+      setFieldError('oGroomerSelect', msg);
+      setCheckoutStepError(msg + '.');
+      return;
     }
   }
-  if (!document.getElementById('oConsentPD').checked) { setFieldError('oConsentPD', 'Необходимо согласие на обработку персональных данных'); ok = false; }
-  if (!ok) return;
-
+  const inputKey = checkoutInputKey();
+  const stillCurrent = () => checkoutStepRun === run && checkoutInputKey() === inputKey;
+  const changed = () => {
+    if (checkoutStepRun === run) setCheckoutStepError('Данные заказа изменились. Проверьте их и нажмите «Перейти к оплате» ещё раз.');
+  };
   const promoInput = document.getElementById('oFirstPurchasePromo');
-  if (promoInput && promoInput.value.trim() && !(await validateFirstPurchasePromo())) return;
+  if (promoInput && promoInput.value.trim() && !(await validateFirstPurchasePromo())) {
+    if (checkoutStepRun === run) setCheckoutStepError('Не удалось применить промокод. Проверьте его или очистите поле.');
+    return;
+  }
+  if (!stillCurrent()) { changed(); return; }
 
   // Сохраняем корректный номер уже при переходе к оплате: даже если клиент
   // отложит платёж, в следующий раз вводить телефон заново не придётся.
@@ -5944,7 +6053,9 @@ async function goToPayment() {
   });
   syncPickupHiddenField();
   await checkLoyaltyByPhone(); // на случай если onblur не сработал (автозаполнение и т.п.)
+  if (!stillCurrent()) { changed(); return; }
   await checkSelfOrderWarning(); // сервер всё равно перепроверит, но итог на экране должен быть точным
+  if (!stillCurrent()) { changed(); return; }
   const subtotal = getCartSubtotal();
   const promoDiscount = getFirstPurchasePromoDiscount(subtotal);
   const afterDiscount = subtotal - promoDiscount;
@@ -6327,6 +6438,24 @@ async function launchYooKassaPaymentImpl() {
     }
 
     if (!res.ok) {
+      // These explicit 400 validation errors occur before order/payment
+      // creation. Return to the form; never retry the payment automatically.
+      if (res.status === 400 && ['PARTNER_POINT_MISMATCH','ADVISOR_SELECTION_REQUIRED','ADVISOR_SELECTION_ERROR','POINT_UNAVAILABLE'].includes(data?.code)) {
+        clearPendingSuccess(orderId);
+        backToStep1();
+        payBtn.disabled = false;
+        payBtn.innerHTML = originalBtnHtml;
+        if (data.code === 'POINT_UNAVAILABLE') {
+          setFieldError('oPickupSelect', 'Точка недоступна');
+          setCheckoutStepError('Выбранная точка недоступна. Обновите страницу и выберите действующую точку.');
+        } else {
+          setCheckoutStepError('Список грумеров изменился. Обновляем его…');
+          const selectedPoint = document.getElementById('oPickupSelect').value;
+          const ready = await checkPointGroomers(selectedPoint, true);
+          if (document.getElementById('oPickupSelect').value === selectedPoint) setCheckoutStepError(ready ? 'Проверьте грумера и повторно подтвердите заказ.' : 'Не удалось обновить грумеров. Повторите проверку.');
+        }
+        return;
+      }
       if (data && data.code === 'ORDER_TOTAL_CHANGED' && data.pricing && Array.isArray(data.pricing.items)) {
         const currentByVariant = new Map(cart.map((item) => [item.variantId, item]));
         cart = data.pricing.items.map((item) => {
