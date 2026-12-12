@@ -81,6 +81,44 @@ function attachAdvisors(point,preview){
   if(point.defaultPartner&&!point.partners.some(p=>p.id===point.defaultPartner))fail("Invalid default advisor");
   point.defaultSource=preview.default_source||null;
 }
+// CLI collection only. Reuse existing compact public APIs; do not collect
+// stock for every point, sales/review aggregates or full QR product previews.
+// Keep the advisor reads sequential so a larger network does not create a
+// concurrent request burst against SQLite. No fallback to heavy endpoints.
+async function collectSnapshot({fetchImpl=fetch,now=Date.now}={}){
+  const origin="https://хвостмаркет.рф";
+  const get=async path=>{
+    const r=await fetchImpl(origin+path,{
+      method:"GET",signal:AbortSignal.timeout(10000),redirect:"error",cache:"no-store",
+      headers:{Accept:"application/json"}
+    });
+    if(!r.ok)fail("Site HTTP "+r.status);
+    if(!r.body||Number(r.headers.get("content-length")||0)>CATALOG_MAX_BYTES)fail("Catalog response too large or missing");
+    let size=0;const chunks=[];
+    for await(const chunk of r.body){
+      size+=chunk.byteLength;
+      if(size>CATALOG_MAX_BYTES)fail("Catalog response too large");
+      chunks.push(Buffer.from(chunk));
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  };
+  const [p,v]=await Promise.all([
+    get("/api/points?view=storefront"),get("/api/products/directory")
+  ]);
+  const out=makeSnapshot(p.points,v.products,new Date(now()).toISOString());
+  for(const point of out.points){
+    const choices=await get("/api/points/"+encodeURIComponent(point.id)+"/partners");
+    if(!choices||typeof choices!=="object"||Array.isArray(choices)||
+      !Object.hasOwn(choices,"default_partner_id")||!Object.hasOwn(choices,"default_source"))fail("Invalid advisor snapshot");
+    // This is the same public choice/default implementation as QR preview.
+    attachAdvisors(point,{...choices,point:{id:point.id}});
+  }
+  out.createdAt=new Date(now()).toISOString();
+  validateRemoteCatalog(out,now());
+  if(Buffer.byteLength(JSON.stringify(out,null,2))+1>CATALOG_MAX_BYTES)fail("Snapshot too large");
+  return out;
+}
+
 function resolveAdvisor(point,selection){
   if(selection==="self")return {id:null,source:"self"};
   if(selection&&selection!=="auto"){
@@ -519,13 +557,7 @@ async function cli(){
   }
   let out;
   if(process.argv[2]==="--snapshot"){
-    const get=async path=>{const r=await fetch("https://хвостмаркет.рф"+path,{signal:AbortSignal.timeout(10000),redirect:"error"});if(!r.ok)fail("Site HTTP "+r.status);return r.json();};
-    const [p,v]=await Promise.all([get("/api/points"),get("/api/products")]);
-    out=makeSnapshot(p.points,v.products,new Date().toISOString());
-    const variant=out.variants[0];
-    for(const point of out.points){const preview=await get("/api/qr-preview/"+encodeURIComponent(point.id)+"/"+encodeURIComponent(variant.slug));attachAdvisors(point,preview);}
-    out.createdAt=new Date().toISOString();
-    validateRemoteCatalog(out);
+    out=await collectSnapshot();
   }else if(process.argv[2]==="--validate-snapshot"){
     const raw=fs.readFileSync(process.argv[3]);
     if(raw.length>CATALOG_MAX_BYTES)fail("Snapshot too large");
@@ -536,5 +568,5 @@ async function cli(){
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,createHandler,currentCatalog,catalogVersion,validateRemoteCatalog,resolveCatalog,CATALOG_BUCKET,confirmationUrl,paymentCredentials,provider,makeSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,verifyPrivateMaxIdentity,MAX_RESERVE_API,notificationOrder};
+module.exports={handler,createHandler,currentCatalog,catalogVersion,validateRemoteCatalog,resolveCatalog,CATALOG_BUCKET,confirmationUrl,paymentCredentials,provider,makeSnapshot,collectSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,verifyPrivateMaxIdentity,MAX_RESERVE_API,notificationOrder};
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});
