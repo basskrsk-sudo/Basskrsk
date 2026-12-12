@@ -3010,6 +3010,7 @@ const selfOrderReadSlot = createCheckoutReadSlot(5000);
 let catalogGroomerState = null;
 let checkoutFormEpoch = 0;
 let checkoutStepRun = null;
+let catalogConfirmedCheckout = null;
 function clearCheckoutReadSlots() {
   loyaltyReadSlot.clear();
   referralReadSlot.clear();
@@ -3018,6 +3019,7 @@ function clearCheckoutReadSlots() {
   catalogGroomerState = null;
   checkoutFormEpoch++;
   checkoutStepRun = null;
+  catalogConfirmedCheckout = null;
   const btn = document.getElementById('checkout-next-btn');
   if (btn) { btn.disabled = false; btn.textContent = 'Перейти к оплате →'; }
   const alert = document.getElementById('checkout-step-error');
@@ -5972,7 +5974,35 @@ function checkoutInputKey() {
   return JSON.stringify([checkoutFormEpoch, fulfillmentType,
     ...['oPhone','oEmail','oPickupSelect','oPickupOther','oGroomerSelect','oDeliveryAddress','oFirstPurchasePromo'].map(id => document.getElementById(id)?.value || ''),
     document.getElementById('oConsentPD').checked,
-    cart.map(i => [i.variantId,i.qty])]);
+    cart.map(i => [i.variantId,i.qty,i.price])]);
+}
+// The confirmation is in-memory only. Do not write personal data or a
+// second payment intent to storage. The server still validates all prices,
+// stock, promo eligibility and attribution.
+function catalogPaymentContextKey() {
+  return JSON.stringify([checkoutInputKey(), getCurrentCity(),
+    ...['oName','oLname','oPickup','oComment','oReferralCode'].map(id => document.getElementById(id)?.value || ''),
+    firstPurchasePromoValid, firstPurchasePromoPercent, referralCodeValid,
+    isCurrentOrderSelfOrder, useBones, bonesToUse]);
+}
+function catalogConfirmationCurrent(confirmation) {
+  return !!confirmation && catalogConfirmedCheckout === confirmation &&
+    document.getElementById('checkoutModal').classList.contains('open') &&
+    document.getElementById('modal-step-2').style.display !== 'none' &&
+    document.getElementById('oConsentPD').checked &&
+    catalogPaymentContextKey() === confirmation.key;
+}
+function requireCatalogConfirmation(confirmation) {
+  if (catalogConfirmationCurrent(confirmation)) return true;
+  // A late continuation from a closed or superseded confirmation must not
+  // navigate or alter the next customer's checkout.
+  if (catalogConfirmedCheckout === confirmation &&
+      document.getElementById('checkoutModal').classList.contains('open') &&
+      document.getElementById('modal-step-2').style.display !== 'none') {
+    backToStep1();
+    setCheckoutStepError('Данные заказа изменились. Проверьте точку, грумера и сумму, затем подтвердите заказ снова.');
+  }
+  return false;
 }
 async function goToPayment() {
   if (checkoutStepRun) return;
@@ -6066,6 +6096,9 @@ async function goToPaymentImpl(run) {
   const total = afterDiscount - sbpDiscount + deliveryFee - bonesToUse;
   const pickupText = isDelivery ? ('🚚 Доставка на дом — ' + deliveryAddress) : document.getElementById('oPickup').value;
   const cashbackBones = getLoyaltyCashbackAmount(total);
+  const advisorSelect = document.getElementById('oGroomerSelect');
+  const advisorText = !isDelivery && document.getElementById('oGroomerWrap').style.display !== 'none'
+    ? advisorSelect.selectedOptions?.[0]?.textContent || '' : '';
 
   document.getElementById('order-summary-modal').innerHTML = `
     <div style="margin-bottom:.75rem;font-weight:600;color:var(--deep);">Состав заказа</div>
@@ -6099,12 +6132,19 @@ async function goToPaymentImpl(run) {
     </div>
     <div style="margin-top:.75rem;font-size:.83rem;color:var(--muted);">
       📞 ${phone}<br>
-      📍 ${pickupText}<br>
+      📍 ${escapeHtml(pickupText)}<br>
+      ${advisorText ? '🐾 Советник: ' + escapeHtml(advisorText) + '<br>' : ''}
       💳 Оплата через ЮKassa<br>
       ${isDelivery ? '🚚 Привезём по адресу, свяжемся для согласования времени' : '✅ Забрать сразу со стойки'}
     </div>`;
 
+  const payBtn = document.getElementById('pay-btn');
+  // Hosted resume can replace the original amount span. Rebuild the static
+  // button content at each newly confirmed checkout.
+  payBtn.innerHTML = '<span>Оплатить</span><span id="pay-amount" style="opacity:.85;font-weight:400;font-size:.9rem;"></span>';
+  payBtn.disabled = false;
   document.getElementById('pay-amount').textContent = `— ${total} ₽`;
+  catalogConfirmedCheckout = { key: catalogPaymentContextKey(), total };
   document.getElementById('modal-step-1').style.display = 'none';
   document.getElementById('modal-step-2').style.display = 'block';
   document.getElementById('step-dot-2').style.background = 'var(--deep)';
@@ -6118,6 +6158,7 @@ async function goToPaymentImpl(run) {
 
 function backToStep1() {
   stopCatalogPaymentCountdown();
+  catalogConfirmedCheckout = null;
   document.getElementById('modal-step-1').style.display = 'block';
   document.getElementById('modal-step-2').style.display = 'none';
   document.getElementById('step-dot-2').style.background = 'var(--border)';
@@ -6310,6 +6351,8 @@ async function launchYooKassaPayment(){
   try{await launchYooKassaPaymentImpl();}finally{checkoutLaunchRunning=false;}
 }
 async function launchYooKassaPaymentImpl() {
+  const confirmation = catalogConfirmedCheckout;
+  if (!requireCatalogConfirmation(confirmation)) return;
   const androidHosted=window.HvostAndroidPayment?.hosted()===true; // Shared Android/iOS redirect checkout.
   const name    = document.getElementById('oName').value.trim() || 'Клиент';
   const lname   = document.getElementById('oLname').value.trim();
@@ -6317,10 +6360,14 @@ async function launchYooKassaPaymentImpl() {
   const email   = document.getElementById('oEmail').value.trim();
   rememberPhone(phone);
   await checkSelfOrderWarning(true); // Fresh read before payment; server validates again.
+  if (!requireCatalogConfirmation(confirmation)) return;
   const promoInput = document.getElementById('oFirstPurchasePromo');
   const percentBeforeValidation = firstPurchasePromoPercent;
-  if (promoInput && promoInput.value.trim() && !(await validateFirstPurchasePromo())) {
+  const promoOk = !promoInput || !promoInput.value.trim() || await validateFirstPurchasePromo();
+  if (!requireCatalogConfirmation(confirmation)) return;
+  if (!promoOk) {
     backToStep1();
+    setCheckoutStepError('Не удалось проверить промокод. Проверьте его и подтвердите заказ снова.');
     return;
   }
   // A checkout left open across midnight must not charge a new amount without
@@ -6355,7 +6402,18 @@ async function launchYooKassaPaymentImpl() {
   const adjustedGoodsTotal = goodsTotal - bonesAgainstGoods;
   const adjustedDeliveryFee = deliveryFee - bonesAgainstDelivery;
   const total = adjustedGoodsTotal + adjustedDeliveryFee;
+  if (!requireCatalogConfirmation(confirmation)) return;
+  if (total !== confirmation.total) {
+    backToStep1();
+    setCheckoutStepError('Сумма заказа изменилась. Проверьте итог и подтвердите заказ снова.');
+    return;
+  }
 
+  // Load the provider widget before allocating the order key or altering
+  // the button. A customer may close/reopen the form during this await.
+  const widgetReady = !androidHosted && await prepareYooKassaWidget();
+  if (!requireCatalogConfirmation(confirmation)) return;
+  const confirmationMode = widgetReady ? 'embedded' : 'redirect';
   const orderId  = androidHosted?window.HvostAndroidPayment.newCode('TG'):'TG-' + Date.now();
   const successPointId = isDelivery ? '' : document.getElementById('oPickupSelect').value;
   savePendingSuccess(orderId, {
@@ -6375,11 +6433,6 @@ async function launchYooKassaPaymentImpl() {
   payBtn.innerHTML = '<span>Готовим оплату…</span>';
 
   try {
-    // Проверяем внешний JS ДО создания заказа и резерва. Если встроенный
-    // виджет недоступен, просим сервер создать redirect-платёж.
-    const widgetReady = !androidHosted && await prepareYooKassaWidget();
-    const confirmationMode = widgetReady ? 'embedded' : 'redirect';
-
     // Заголовок авторизации нужен, только если реально тратим косточки —
     // сервер проверяет, что это тот же клиент, кто вошёл в личный кабинет,
     // и не позволит списать чужой баланс.
@@ -6900,12 +6953,11 @@ function resetCheckoutForm() {
   if (emailWrap) emailWrap.style.display = 'none';
   const pickupOther = document.getElementById('oPickupOther');
   if (pickupOther) pickupOther.value = '';
-  if (window._qrPointId) {
-    applyPickupFromRef(window._qrPointId); // тот же QR — та же точка для следующего заказа
-  } else if (currentCatalogPointFilter) {
-    // Точка выбрана вручную через фильтр каталога (не через QR) — подставляем
-    // её же в чекаут, чтобы не заставлять выбирать дважды.
-    applyPickupFromRef(currentCatalogPointFilter);
+  // The actual catalog point owns the cart. A customer who explicitly
+  // switched salons must not be sent back to the original QR point.
+  const selectedPoint = currentCatalogPointFilter || window._qrPointId;
+  if (selectedPoint) {
+    applyPickupFromRef(selectedPoint);
   } else {
     const pickupSelect = document.getElementById('oPickupSelect');
     if (pickupSelect) pickupSelect.value = '';
