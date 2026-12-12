@@ -19,6 +19,7 @@ const { correlateBackupWithHealth, describeBackupStall } = require('./backup-loa
 const {snapshotSlowSqlite,selectSqliteOperation}=require('./sqlite-runtime-diagnostics');
 const {createBoundedProbe,readSqliteHealth,readCheckoutHealth,HEALTH_PROBE_TIMEOUT_MS,SQLITE_HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
 const {createCheckoutHealthProbe}=require('./checkout-health');
+const {hostedPaymentDiagnostics}=require('./hosted-payment-diagnostics');
 const {maintenanceGate}=require('./maintenance-gate');
 const {createIoAlertTracker,createDelayedSampler,IO_CONFIRM_INTERVAL_MS,HEALTH_STARTUP_DELAY_MS}=require('./health-io-alerts');
 const checkoutHealthProbe=createCheckoutHealthProbe({
@@ -284,6 +285,7 @@ async function metrics() {
     backup:backup?{...backup,freshness:backupFreshness(backup)}:null,
     api_performance:snapshotApiPerformance(),
     checkout_diagnostics:checkoutHealthProbe.snapshot(),
+    hosted_payment_diagnostics:hostedPaymentDiagnostics.snapshot(),
     cpu_throttle:lastSample ? lastSample.cpu_throttle : null,
     slow_operations:snapshotOperations(),
     recent_slow_sync_operations:snapshotSlowSyncOperations(),

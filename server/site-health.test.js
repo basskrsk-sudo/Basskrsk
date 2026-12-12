@@ -131,6 +131,8 @@ test('only active admin can inspect process metrics and in-memory event history'
   assert.ok((await metrics()).timestamp);
   assert.ok(r.data.api_performance);
   assert.equal(r.data.checkout_diagnostics.cache_ms,15000);
+  assert.equal(r.data.hosted_payment_diagnostics.retention,'process');
+  assert.equal(r.data.hosted_payment_diagnostics.alert_cooldown_ms,900000);
   assert.ok(Number.isInteger(r.data.checkout_diagnostics.worker_starts));
   assert.ok(Number.isInteger(r.data.checkout_diagnostics.requests));
   assert.ok(Array.isArray(r.data.slow_operations));

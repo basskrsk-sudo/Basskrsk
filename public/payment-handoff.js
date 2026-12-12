@@ -5,6 +5,7 @@
   var code=new URLSearchParams(location.search).get('order');
   var valid=window.HvostAndroidPayment.codeValid(code);
   var busy=false,finished=false,lastCheck=0,left=false,missing=false,queuedCheck=false;
+  var activeBankLink=null,verifiedDeadline=null;
   var countdown=window.HvostPaymentCountdown&&window.HvostPaymentCountdown.create();
   // Only explicit validation failures known to occur before creating a payment.
   var editCodes=['ORDER_TOTAL_CHANGED','FIRST_PURCHASE_PROMO_INVALID','STOCK_UNAVAILABLE','STOCK_CONFIRMATION_REQUIRED','VARIANT_NOT_FOUND','VARIANT_INACTIVE','POINT_UNAVAILABLE','ADVISOR_SELECTION_ERROR','ADVISOR_SELECTION_REQUIRED','PARTNER_POINT_MISMATCH','INVALID_QUANTITY','INVALID_CATALOG_PRICE','AMBIGUOUS_VARIANT','EMPTY_CART','TOO_MANY_LINES','CUSTOM_ITEM_NOT_ALLOWED','INVALID_ORDER_TOTAL','SELF_ORDER_BONES_FORBIDDEN'];
@@ -40,12 +41,42 @@
     try{var res=await fetch(url,{method:method||'GET',cache:'no-store',credentials:'same-origin',signal:ac.signal,referrerPolicy:'no-referrer'});
       return {status:res.status,data:await res.json()};}finally{clearTimeout(timer);}
   }
+  // A URL is used only from the server-verified existing payment. Keep it
+  // in this page's memory, not local/session storage or analytics.
+  function bankLinkUsable(){
+    return !!activeBankLink&&!finished&&(!countdown||countdown.remaining()!==0);
+  }
+  function canRetainBankLink(){
+    return bankLinkUsable()&&!!countdown&&Number.isFinite(verifiedDeadline)&&countdown.remaining()>0;
+  }
+  function clearBankLink(){
+    activeBankLink=null;verifiedDeadline=null;
+    for(var id of ['payLink','bankTab']){
+      el(id).href='';show(id,false);
+    }
+    show('copyBank',false);show('bankCopyValue',false);el('bankCopyValue').value='';
+  }
+  function setBankLink(link,data){
+    activeBankLink=link;
+    verifiedDeadline=Number.isFinite(data.payment_deadline_ms)?data.payment_deadline_ms:null;
+    el('payLink').href=link;el('bankTab').href=link;
+    show('payLink',true);show('bankTab',true);show('copyBank',true);
+  }
+  function temporaryStatusFailure(){
+    // Same exact payment, last verified active deadline, no second POST.
+    // The provider decides whether this existing payment can still be paid.
+    // No continuation after expiry, explicit 404, mismatch or terminal status.
+    if(!canRetainBankLink())return false;
+    el('title').textContent='Не удалось обновить статус';
+    el('message').textContent='Можно открыть ранее полученную ссылку на этот же платёж до истечения времени. Если деньги уже списаны, не платите повторно — проверьте статус. Если ЮKassa не открывается, используйте новую вкладку или скопируйте прямую ссылку.';
+    return true;
+  }
   function stopCountdown(){
     if(countdown)countdown.stop();
     show('paymentCountdown',false);
   }
   function showExpired(){
-    show('payLink',false);show('recover',false);
+    clearBankLink();show('recover',false);
     el('title').textContent='Время резерва истекло';
     el('message').textContent='Время оплаты истекло. Проверяем окончательный статус платежа. Если деньги уже списаны, не платите повторно. Нажмите «Проверить оплату». Новый заказ можно оформить после подтверждённой отмены.';
   }
@@ -64,13 +95,20 @@
   }
   function error(message){
     stopCountdown();
-    show('payLink',false);show('recover',false);show('result',false);
+    clearBankLink();show('recover',false);show('result',false);
     el('title').textContent='Не удалось подтвердить статус';
     el('message').textContent=message;
     show('check',valid);show('browserHelp',valid);
   }
   function render(data){
+    // A provider read failed, but the server still confirms this same
+    // pending reservation and unchanged deadline. Keep the existing link
+    // only until its original deadline, never extend the timer on failure.
+    if(data.status==='pending'&&data.paid!==true&&data.reservation_expired!==true&&
+       data.continuation_error==='provider_unavailable'&&data.payment_deadline_ms===verifiedDeadline&&
+       Number.isFinite(data.server_now_ms)&&data.server_now_ms<verifiedDeadline&&temporaryStatusFailure())return;
     stopCountdown();
+    clearBankLink();
     missing=false;el('recover').textContent='Восстановить этот платёж';
     var path=safePath(data.return_path),link=providerLink(data.confirmation_url);
     show('amount',Number.isSafeInteger(data.amount)&&data.amount>0);
@@ -89,7 +127,8 @@
     el('title').textContent=link?'Заказ готов к оплате':'Проверяем платёж';
     el('message').textContent=link?'На защищённой странице ЮKassa выберите СБП и свой банк или оплату картой. После оплаты вернитесь сюда.':
       'Подтверждения пока нет. Если вы уже оплатили в банке, не платите повторно — проверьте этот заказ.';
-    if(link){el('payLink').href=link;show('payLink',true);}
+    if(link&&data.status==='pending'&&data.reservation_expired!==true){setBankLink(link,data);}
+    else if(data.status==='pending'&&data.continuation_error){el('message').textContent='Пока не удалось получить ссылку ЮKassa. Нажмите «Проверить оплату». Новый заказ не создавайте.';}
     show('recover',data.can_recover===true&&!link&&data.reservation_expired!==true);
     if(data.reservation_expired===true)showExpired();
     startCountdown(data);
@@ -99,7 +138,11 @@
     if(busy){if(queueIfBusy)queuedCheck=true;return;}
     if(!force&&Date.now()-lastCheck<2000)return;
     busy=true;lastCheck=Date.now();el('check').disabled=true;el('recover').disabled=true;
-    show('payLink',false);show('recover',false);
+    el('check').textContent='Проверяем статус…';
+    // Do not flicker or remove the valid bank link on focus/pageshow/online.
+    // A pending check does not revoke a previously verified payment.
+    if(!canRetainBankLink())clearBankLink();
+    show('recover',false);
     try{
       var result=await request('/api/order-payment-status/'+encodeURIComponent(code));
       if(result.status===404){
@@ -110,11 +153,14 @@
         if(original){el('recover').textContent='Повторить запрос этого заказа';show('recover',true);}
         return;
       }
-      if(result.status!==200)throw Error('status');
+      if(result.status!==200){
+        if(([408,429].includes(result.status)||result.status>=500)&&temporaryStatusFailure())return;
+        error('Не удалось получить статус. Повторите проверку этого заказа.');return;
+      }
       render(result.data||{});
-    }catch(_){error('Проверьте интернет и повторите проверку этого заказа.');}
+    }catch(_){if(!temporaryStatusFailure())error('Проверьте интернет и повторите проверку этого заказа.');}
     finally{
-      busy=false;el('check').disabled=false;el('recover').disabled=false;
+      busy=false;el('check').disabled=false;el('recover').disabled=false;el('check').textContent='Проверить оплату';
       if(queuedCheck){queuedCheck=false;if(!finished)await check(true);}
     }
   }
@@ -153,7 +199,7 @@
               el('title').textContent='Проверьте заказ';
               el('message').textContent=data.error||'Изменились условия заказа.';
               el('result').href=p;el('result').textContent='Вернуться к покупке →';
-              show('result',true);show('recover',false);show('check',false);show('payLink',false);show('foot',false);show('browserHelp',false);return;
+              show('result',true);show('recover',false);show('check',false);clearBankLink();show('foot',false);show('browserHelp',false);return;
             }
             if(probe.status===200){render(probe.data||{});skipFollowup=true;}
           }
@@ -168,10 +214,21 @@
     }
   }
   el('check').onclick=function(){check(true);};el('recover').onclick=recover;
-  el('payLink').onclick=function(event){
+  function followBankLink(event){
     if(countdown)countdown.refresh();
-    if(el('payLink').hidden){if(event)event.preventDefault();return;}
+    if(!bankLinkUsable()){if(event)event.preventDefault();return;}
+    // Native anchor navigation keeps the browser's real user gesture.
+    // No async fetch, window.open or POST in the click handler.
     left=true;
+  }
+  el('payLink').onclick=followBankLink;
+  el('bankTab').onclick=followBankLink;
+  el('copyBank').onclick=async function(){
+    if(countdown)countdown.refresh();
+    if(!bankLinkUsable())return;
+    var link=activeBankLink;
+    try{await navigator.clipboard.writeText(link);}
+    catch(_){if(bankLinkUsable()&&activeBankLink===link){el('bankCopyValue').value=link;show('bankCopyValue',true);el('bankCopyValue').focus();el('bankCopyValue').select();}}
   };
   el('copy').onclick=async function(){
     var url=new URL(window.HvostAndroidPayment.url(code),location.origin).href;
