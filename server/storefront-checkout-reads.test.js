@@ -167,3 +167,58 @@ test('empty advisor list is accepted only from a valid response; close invalidat
   assert.equal(nodes.oGroomerWrap.style.display,'none');
   await ctx.goToPayment();assert.equal(ctx.reachedSummary,true);
 });
+
+function paymentConfirmationForm(){
+  const nodes=Object.fromEntries(['oPhone','oEmail','oName','oLname','oPickupSelect','oPickupOther','oPickup','oGroomerSelect','oDeliveryAddress','oFirstPurchasePromo','oComment','oReferralCode','oConsentPD','checkoutModal','modal-step-2','checkout-step-error'].map(id=>[id,{value:'',checked:false,style:{},hidden:false,textContent:''}]));
+  nodes.oPhone.value='79130000001';nodes.oPickupSelect.value='salon-a';nodes.oGroomerSelect.value='11';nodes.oConsentPD.checked=true;
+  let open=true,backs=0;
+  nodes.checkoutModal.classList={contains:()=>open};
+  const ctx=vm.createContext({
+    document:{getElementById:id=>nodes[id]},cart:[{variantId:1,qty:1,price:250}],fulfillmentType:'pickup',
+    getCurrentCity:()=> 'krsk',checkoutFormEpoch:1,
+    firstPurchasePromoValid:false,firstPurchasePromoPercent:0,referralCodeValid:false,
+    isCurrentOrderSelfOrder:false,useBones:false,bonesToUse:0,
+    backToStep1(){backs++;nodes['modal-step-2'].style.display='none';vm.runInContext('catalogConfirmedCheckout=null',ctx);}
+  });
+  vm.runInContext("let catalogConfirmedCheckout=null;\n"+
+    slice('function setCheckoutStepError(', 'async function goToPayment()')+
+    "\nglobalThis.confirmCheckout=()=>catalogConfirmedCheckout={key:catalogPaymentContextKey(),total:250};",ctx);
+  return {nodes,ctx,close:()=>{open=false;},backs:()=>backs};
+}
+test('confirmed checkout cannot submit different salon, groomer, price, or withdrawn consent',()=>{
+  for(const change of [
+    ({nodes})=>{nodes.oPickupSelect.value='salon-b';},
+    ({nodes})=>{nodes.oGroomerSelect.value='23';},
+    ({ctx})=>{ctx.cart[0].price=360;},
+    ({nodes})=>{nodes.oConsentPD.checked=false;},
+    ({ctx})=>{ctx.bonesToUse=15;},
+  ]){
+    const f=paymentConfirmationForm(),confirmed=f.ctx.confirmCheckout();
+    assert.equal(f.ctx.requireCatalogConfirmation(confirmed),true);
+    change(f);
+    assert.equal(f.ctx.requireCatalogConfirmation(confirmed),false);
+    assert.equal(f.backs(),1);
+    assert.match(f.nodes['checkout-step-error'].textContent,/Данные заказа изменились/);
+  }
+});
+test('late payment preparation cannot change a newly confirmed or closed form',()=>{
+  const f=paymentConfirmationForm(),old=f.ctx.confirmCheckout();
+  f.nodes.oPickupSelect.value='salon-b';const fresh=f.ctx.confirmCheckout();
+  assert.equal(f.ctx.requireCatalogConfirmation(old),false);
+  assert.equal(f.backs(),0);
+  assert.equal(f.ctx.requireCatalogConfirmation(fresh),true);
+  f.close();
+  assert.equal(f.ctx.requireCatalogConfirmation(fresh),false);
+  assert.equal(f.backs(),0);
+});
+test('cart salon has priority over original QR and provider preparation precedes order creation',()=>{
+  const body=slice('function resetCheckoutForm()', '// Публичные формы отправляют');
+  assert.match(body,/currentCatalogPointFilter \|\| window\._qrPointId/);
+  const launch=slice('async function launchYooKassaPaymentImpl()', '    let res,data;');
+  const widget=launch.indexOf('await prepareYooKassaWidget()');
+  const guard=launch.indexOf('if (!requireCatalogConfirmation(confirmation)) return;',widget);
+  const order=launch.indexOf('const orderId');
+  assert.ok(widget>=0&&guard>widget&&order>guard);
+  assert.match(launch,/total !== confirmation.total/);
+  assert.match(html,/Советник: ' \+ escapeHtml\(advisorText\)/);
+});
