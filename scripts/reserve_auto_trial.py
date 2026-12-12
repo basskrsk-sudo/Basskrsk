@@ -22,7 +22,7 @@ COUNT=6
 
 def schedule(now):
     require(now.tzinfo is not None,"UTC clock required")
-    start=now.astimezone(dt.timezone.utc).replace(second=0,microsecond=0)+dt.timedelta(minutes=4)
+    start=now.astimezone(dt.timezone.utc).replace(second=0,microsecond=0)+dt.timedelta(minutes=7)
     if start.minute>54:start=(start+dt.timedelta(hours=1)).replace(minute=0)
     require(2026<=start.year<=2099,"Invalid trial calendar year")
     minutes=",".join(str(start.minute+i) for i in range(COUNT))
@@ -31,12 +31,37 @@ def schedule(now):
 def trial_rule(fid,caller,tag,cron):
     return {"timer":{"cronExpression":cron,"payload":PAYLOAD,"invokeFunction":{"functionId":fid,"functionTag":tag,"serviceAccountId":caller}}}
 
+def six_slots(cron):
+    # Only an exact six-minute contiguous list or equivalent closed range.
+    # No wildcard, step, recurring year, or ambiguous day-of-week.
+    if not isinstance(cron,str):return None
+    parts=cron.split()
+    if len(parts)!=6 or parts[4]!="?":return None
+    minute,hour,day,month,_,year=parts
+    if not all(re.fullmatch(r"\d{1,2}",p) for p in (hour,day)) or not re.fullmatch(r"\d{4}",year):return None
+    months={m:i+1 for i,m in enumerate(("JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"))}
+    if re.fullmatch(r"\d{1,2}",month):month=int(month)
+    else:month=months.get(month.upper())
+    if not month:return None
+    if re.fullmatch(r"\d{1,2}-\d{1,2}",minute):
+        a,b=map(int,minute.split("-"))
+        if b-a!=5:return None
+        minutes=list(range(a,b+1))
+    else:
+        vals=minute.split(",")
+        if len(vals)!=COUNT or not all(re.fullmatch(r"\d{1,2}",p) for p in vals):return None
+        minutes=sorted(map(int,vals))
+    if minutes!=list(range(minutes[0],minutes[0]+COUNT)) or not 0<=minutes[0]<=54:return None
+    if not 2026<=int(year)<=2099:return None
+    try:return tuple(dt.datetime(int(year),month,int(day),int(hour),m,tzinfo=dt.timezone.utc) for m in minutes)
+    except ValueError:return None
+
 def exact_trial(t,fid,caller,tag,cron,ident):
     # Compare exact finite schedule and all action/retry/DLQ security fields.
     import copy
     if t.get("id")!=ident or t.get("name")!=NAME or t.get("labels")!={"project":"hvostmarket","purpose":PURPOSE}:return False
     try:
-        if t["rule"]["timer"]["cronExpression"]!=cron:return False
+        if six_slots(cron) is None or six_slots(t["rule"]["timer"]["cronExpression"])!=six_slots(cron):return False
         normalized=copy.deepcopy(t)
         normalized["name"]=TIMER
         normalized["labels"]={"project":"hvostmarket","purpose":"reserve-payment-maintenance"}
@@ -111,8 +136,10 @@ def run(request,bundle,settings,report_path):
     try:
         require(dt.datetime.now(dt.timezone.utc)<start-dt.timedelta(seconds=45),"Publication missed start window; leave bootstrap unchanged")
         changed=True
+        report_stage("retarget_requested",candidateVersion=candidate["id"])
         wait(get,request(path,{"updateMask":"rule","rule":wanted},label="Set exact six-slot trial",method="PATCH"))
         current=get(path)
+        report_stage("retarget_readback",trialRuleMatches=exact_trial(current,fid,caller,tag,cron,ident),bootstrapMatches=matches(current,fid,caller,False),triggerStatus=current.get("status") if current.get("status") in ("PAUSED","ACTIVE","CREATING") else "unknown")
         require(exact_trial(current,fid,caller,tag,cron,ident) and current.get("status") in ("PAUSED","ACTIVE"),"Trial rule readback failed")
         if current["status"]=="PAUSED":
             wait(get,request(path+":resume",{},label="Resume finite isolated trial"))
@@ -129,9 +156,15 @@ def run(request,bundle,settings,report_path):
             if result["complete"]:break
         result=summarize(action("trial-status").get("samples"),start)
         report_stage("observed",trial=result)
+    except (Exception,SystemExit) as exc:
+        msg=str(exc)
+        reason=msg if isinstance(exc,SystemExit) and re.fullmatch(r"[A-Za-z0-9;: .,_-]{1,160}",msg) else type(exc).__name__
+        report_stage("trial_error_before_restore",trialError=reason)
+        raise
     finally:
         if changed:
             current=get(path)
+            report_stage("restore_readback",trialRuleMatches=exact_trial(current,fid,caller,tag,cron,ident),bootstrapMatches=matches(current,fid,caller,False),triggerStatus=current.get("status") if current.get("status") in ("PAUSED","ACTIVE","CREATING") else "unknown")
             if exact_trial(current,fid,caller,tag,cron,ident):
                 if current.get("status")=="ACTIVE":
                     wait(get,request(path+":pause",{},label="Pause exact finite trial"))
