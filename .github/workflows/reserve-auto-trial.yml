@@ -18,6 +18,7 @@ on:
       - 'scripts/reserve_auto_recovery.py'
       - 'scripts/reserve_auto_workflow.py'
       - 'scripts/reserve_auto_budget.py'
+      - 'scripts/build-emergency-payment.cjs'
   pull_request:
     paths:
       - '.github/workflows/reserve-auto-trial.yml'
@@ -30,6 +31,8 @@ on:
       - 'scripts/reserve_auto_budget.py'
       - 'scripts/test_reserve_auto_budget.py'
       - 'scripts/reserve-auto-router.cjs'
+      - 'scripts/build-emergency-payment.cjs'
+      - 'scripts/reserve-catalog-sync.test.cjs'
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -53,6 +56,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_trial.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_recovery.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_catalog_sync.py'
+          node --test scripts/reserve-catalog-sync.test.cjs
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
           node --test scripts/reserve-auto-router.test.cjs scripts/reserve-auto-trial.test.cjs scripts/reserve-failover-control.test.cjs
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_budget.py'
@@ -69,11 +73,31 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Identify catalog-specific push
+        id: catalog_scope
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # Only fetch a single verified previous commit; never call Amvera here.
+          if [[ ! "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ || "$BEFORE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            # The checkout below uses depth 2. If the base is unavailable,
+            # fail closed and leave catalog refresh to its normal schedule.
+            if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null && git diff --name-only "$BEFORE_SHA" HEAD | grep -Ex 'scripts/(build-emergency-payment\.cjs|reserve_auto_recovery\.py|reserve_catalog_sync\.py)' >/dev/null; then
+              echo 'changed=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'changed=false' >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - name: Refresh and verify live reserve catalog independently
-        if: github.event_name != 'workflow_dispatch' || inputs.action != 'audit'
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.action != 'audit') || (github.event_name == 'push' && steps.catalog_scope.outputs.changed == 'true')
         env:
           AUTO_QR_ACTION: catalog
         run: python3 scripts/reserve_auto_workflow.py

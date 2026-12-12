@@ -85,37 +85,76 @@ function attachAdvisors(point,preview){
 // stock for every point, sales/review aggregates or full QR product previews.
 // Keep the advisor reads sequential so a larger network does not create a
 // concurrent request burst against SQLite. No fallback to heavy endpoints.
+// Fixed diagnostic labels; never include URL paths with point IDs, response
+// bodies, headers, product names, partner names or arbitrary exception text.
+class SnapshotCollectionError extends Error{
+  constructor(stage,reason,message){
+    super(message);this.stage=stage;this.reason=reason;
+  }
+}
+function snapshotError(stage,reason,message){
+  return new SnapshotCollectionError(stage,reason,message);
+}
+function transportReason(error){
+  if(error?.name==="TimeoutError"||error?.name==="AbortError")return "timeout";
+  return "transport";
+}
+function snapshotDiagnostic(error){
+  const stages=["points","products","advisors","catalog","validation"];
+  const reasons=/^(?:http_[1-5][0-9]{2}|timeout|transport|response_size|json|invalid_shape|invalid_values|unexpected)$/;
+  return error instanceof SnapshotCollectionError&&stages.includes(error.stage)&&reasons.test(error.reason)?
+    "Catalog diagnostic: "+error.stage+" "+error.reason:"Catalog diagnostic: catalog unexpected";
+}
 async function collectSnapshot({fetchImpl=fetch,now=Date.now}={}){
   const origin="https://хвостмаркет.рф";
-  const get=async path=>{
-    const r=await fetchImpl(origin+path,{
-      method:"GET",signal:AbortSignal.timeout(10000),redirect:"error",cache:"no-store",
-      headers:{Accept:"application/json"}
-    });
-    if(!r.ok)fail("Site HTTP "+r.status);
-    if(!r.body||Number(r.headers.get("content-length")||0)>CATALOG_MAX_BYTES)fail("Catalog response too large or missing");
-    let size=0;const chunks=[];
-    for await(const chunk of r.body){
-      size+=chunk.byteLength;
-      if(size>CATALOG_MAX_BYTES)fail("Catalog response too large");
-      chunks.push(Buffer.from(chunk));
+  const get=async(stage,path)=>{
+    let r;
+    try{
+      r=await fetchImpl(origin+path,{
+        method:"GET",signal:AbortSignal.timeout(10000),redirect:"error",cache:"no-store",
+        headers:{Accept:"application/json"}
+      });
+    }catch(error){throw snapshotError(stage,transportReason(error),"Catalog transport failed");}
+    if(!r.ok){
+      const code=Number.isInteger(r.status)&&r.status>=100&&r.status<=599?r.status:null;
+      throw snapshotError(stage,code===null?"unexpected":"http_"+code,code===null?"Site HTTP error":"Site HTTP "+code);
     }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if(!r.body||Number(r.headers.get("content-length")||0)>CATALOG_MAX_BYTES)throw snapshotError(stage,"response_size","Catalog response too large or missing");
+    let size=0;const chunks=[];
+    try{
+      for await(const chunk of r.body){
+        size+=chunk.byteLength;
+        if(size>CATALOG_MAX_BYTES)throw snapshotError(stage,"response_size","Catalog response too large");
+        chunks.push(Buffer.from(chunk));
+      }
+    }catch(error){
+      if(error instanceof SnapshotCollectionError)throw error;
+      throw snapshotError(stage,transportReason(error),"Catalog transport failed");
+    }
+    try{return JSON.parse(Buffer.concat(chunks).toString("utf8"));}
+    catch{throw snapshotError(stage,"json","Invalid catalog JSON");}
   };
+  // Only these two small requests can overlap; advisor requests are serial.
   const [p,v]=await Promise.all([
-    get("/api/points?view=storefront"),get("/api/products/directory")
+    get("points","/api/points?view=storefront"),get("products","/api/products/directory")
   ]);
-  const out=makeSnapshot(p.points,v.products,new Date(now()).toISOString());
+  if(!Array.isArray(p?.points))throw snapshotError("points","invalid_shape","Invalid catalog response");
+  if(!Array.isArray(v?.products))throw snapshotError("products","invalid_shape","Invalid catalog response");
+  let out;
+  try{out=makeSnapshot(p.points,v.products,new Date(now()).toISOString());}
+  catch{throw snapshotError("catalog","invalid_values","Invalid catalog values");}
   for(const point of out.points){
-    const choices=await get("/api/points/"+encodeURIComponent(point.id)+"/partners");
+    const choices=await get("advisors","/api/points/"+encodeURIComponent(point.id)+"/partners");
     if(!choices||typeof choices!=="object"||Array.isArray(choices)||
-      !Object.hasOwn(choices,"default_partner_id")||!Object.hasOwn(choices,"default_source"))fail("Invalid advisor snapshot");
+      !Object.hasOwn(choices,"default_partner_id")||!Object.hasOwn(choices,"default_source"))throw snapshotError("advisors","invalid_shape","Invalid advisor snapshot");
     // This is the same public choice/default implementation as QR preview.
-    attachAdvisors(point,{...choices,point:{id:point.id}});
+    try{attachAdvisors(point,{...choices,point:{id:point.id}});}
+    catch{throw snapshotError("advisors","invalid_values","Invalid advisor snapshot");}
   }
   out.createdAt=new Date(now()).toISOString();
-  validateRemoteCatalog(out,now());
-  if(Buffer.byteLength(JSON.stringify(out,null,2))+1>CATALOG_MAX_BYTES)fail("Snapshot too large");
+  try{validateRemoteCatalog(out,now());}
+  catch{throw snapshotError("validation","invalid_values","Invalid catalog snapshot");}
+  if(Buffer.byteLength(JSON.stringify(out,null,2))+1>CATALOG_MAX_BYTES)throw snapshotError("validation","response_size","Snapshot too large");
   return out;
 }
 
@@ -568,5 +607,5 @@ async function cli(){
   else fail("Use --self-test, --snapshot, --gateway FUNCTION_ID SERVICE_ACCOUNT_ID or --export START_ISO END_ISO");
   process.stdout.write(JSON.stringify(out,null,2)+"\n");
 }
-module.exports={handler,createHandler,currentCatalog,catalogVersion,validateRemoteCatalog,resolveCatalog,CATALOG_BUCKET,confirmationUrl,paymentCredentials,provider,makeSnapshot,collectSnapshot,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,verifyPrivateMaxIdentity,MAX_RESERVE_API,notificationOrder};
-if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1;});
+module.exports={handler,createHandler,currentCatalog,catalogVersion,validateRemoteCatalog,resolveCatalog,CATALOG_BUCKET,confirmationUrl,paymentCredentials,provider,makeSnapshot,collectSnapshot,snapshotDiagnostic,priceCart,paymentPayload,isMatchingPayment,coreTests,gateway,notificationText,sendReserveNotification,sendReserveTelegramNotification,sendReserveMaxNotification,maxNotificationConfig,maxChatMatches,verifyPrivateMaxIdentity,MAX_RESERVE_API,notificationOrder};
+if(require.main===module)cli().catch(e=>{console.error(process.argv[2]==="--snapshot"?snapshotDiagnostic(e):process.argv[2]==="--validate-snapshot"?"Catalog diagnostic: validation invalid_values":e.message);process.exitCode=1;});

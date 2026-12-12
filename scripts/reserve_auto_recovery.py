@@ -5,6 +5,7 @@ state or tag deletion. A mismatched trigger is reported, not overwritten.
 """
 import datetime as dt
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -16,7 +17,7 @@ from reserve_integrated_deploy import require,wait
 from reserve_live_activation import TRIGGERS,timers
 from reserve_manual_deploy import environment,integration,extend,TAG as MANUAL_TAG,same_spec
 from reserve_rollout_preflight import FUNCTIONS,GATEWAYS,FOLDER,QR_ID,QR_HOST,cloud_list,by_name,private_access,spec,domains,version
-from reserve_catalog_sync import publish_catalog
+from reserve_catalog_sync import publish_catalog,transport as catalog_transport,META,OBJECT,LIMIT,bucket_privacy_issue,stamp
 
 FID="d4evql0kgdemm0qgkbde"
 TRIGGER_ID="a1s87hoq3lp1v68im5it"
@@ -139,7 +140,49 @@ def recover(request,settings,report_path):
     report["stage"]="recovery_finished";write_report(report_path,report)
     return report
 
-def refresh_catalog(iam,workspace,tmp,runner=subprocess.run,publisher=publish_catalog):
+DIAGNOSTIC=re.compile(rb"Catalog diagnostic: (points|products|advisors|catalog|validation) (http_[1-5][0-9]{2}|timeout|transport|response_size|json|invalid_shape|invalid_values|unexpected)")
+
+def safe_catalog_failure(error,stderr,step):
+    if isinstance(error,subprocess.TimeoutExpired):
+        return {"stage":step,"reason":"process_timeout"}
+    if isinstance(error,OSError):
+        return {"stage":step,"reason":"process_unavailable"}
+    if stderr is not None:
+        match=DIAGNOSTIC.fullmatch(stderr.strip()) if len(stderr)<=256 else None
+        if match:
+            return {"stage":match.group(1).decode("ascii"),"reason":match.group(2).decode("ascii")}
+    return {"stage":step,"reason":"unclassified"}
+
+def saved_catalog(iam,script,workspace,directory,runner=subprocess.run,request=catalog_transport,now=None):
+    """Read/validate only the existing private object; never log its contents.
+    No primary-site calls, changes, or substitution for a fresh snapshot.
+    """
+    now=now or dt.datetime.now(dt.timezone.utc)
+    try:
+        code,_,meta=request("GET",META,iam)
+        if code!=200 or bucket_privacy_issue(json.loads(meta)):
+            return {"verified":False,"reason":"privacy_unconfirmed"}
+        code,_,raw=request("GET",OBJECT,iam)
+        if code!=200 or not raw or len(raw)>LIMIT:
+            return {"verified":False,"reason":"object_unavailable"}
+        created=stamp(raw)
+        age=(now-created).total_seconds()
+        if not -60<=age<=14*86400:
+            return {"verified":False,"reason":"expired_or_future"}
+        # Reuse the same strict price, identity and advisor validator as the
+        # publisher; file is temporary, not a workflow artifact.
+        path=Path(directory)/"previous.json"
+        path.write_bytes(raw)
+        runner(["node",str(script),"--validate-snapshot",str(path)],cwd=workspace,
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=30)
+        value=json.loads(raw)
+        return {"verified":True,"ageMinutes":max(0,int(age//60)),
+                "withinAutoCatalogLimit":age<=12*3600,
+                "points":len(value["points"]),"variants":len(value["variants"])}
+    except (Exception,SystemExit):
+        return {"verified":False,"reason":"unavailable_or_invalid"}
+
+def refresh_catalog(iam,workspace,tmp,runner=subprocess.run,publisher=publish_catalog,previous=saved_catalog):
     workspace=Path(workspace);tmp=Path(tmp)
     script=workspace/"scripts/build-emergency-payment.cjs"
     require(script.is_file(),"Catalog snapshot script unavailable")
@@ -147,10 +190,19 @@ def refresh_catalog(iam,workspace,tmp,runner=subprocess.run,publisher=publish_ca
     # Use the existing conditional PUT, privacy, ETag and readback checks.
     with tempfile.TemporaryDirectory(prefix="reserve-refresh-",dir=tmp) as d:
         path=Path(d)/"catalog.json"
-        try:
-            with path.open("wb") as out:
-                runner(["node",str(script),"--snapshot"],cwd=workspace,stdout=out,stderr=subprocess.DEVNULL,check=True,timeout=60)
-            runner(["node",str(script),"--validate-snapshot",str(path)],cwd=workspace,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=30)
-        except (OSError,subprocess.SubprocessError):
-            raise SystemExit("Live catalog collection or validation failed; existing catalog unchanged") from None
+        step="collection"
+        with tempfile.TemporaryFile() as err:
+            try:
+                with path.open("wb") as out:
+                    runner(["node",str(script),"--snapshot"],cwd=workspace,stdout=out,stderr=err,check=True,timeout=60)
+                step="validation"
+                err.seek(0);err.truncate()
+                runner(["node",str(script),"--validate-snapshot",str(path)],cwd=workspace,stdout=subprocess.DEVNULL,stderr=err,check=True,timeout=30)
+            except (OSError,subprocess.SubprocessError) as error:
+                err.seek(0)
+                diagnostic=safe_catalog_failure(error,err.read(257),step)
+                print("Reserve catalog collection: "+json.dumps(diagnostic,sort_keys=True),flush=True)
+                retained=previous(iam,script,workspace,d,runner=runner)
+                print("Retained catalog readback: "+json.dumps(retained,sort_keys=True),flush=True)
+                raise SystemExit("Live catalog collection or validation failed; existing catalog unchanged") from None
         publisher(iam,FOLDER,path)
