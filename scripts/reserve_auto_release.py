@@ -22,7 +22,7 @@ from reserve_integrated_deploy import require,wait
 from reserve_live_activation import TRIGGERS,timers,versions,owner
 from reserve_manual_deploy import (OLD,NEW,EXT,HOOK,MAIN,TAG as MANUAL_TAG,
     integration,environment,safe_status,smoke,same_spec,await_spec)
-from reserve_rollout_preflight import FOLDER,FUNCTIONS,GATEWAYS,QR_ID,QR_HOST,cloud_list,spec,domains,version
+from reserve_rollout_preflight import FOLDER,FUNCTIONS,GATEWAYS,QR_ID,QR_HOST,cloud_list,spec,version,idna,valid_id
 from reserve_domain_readiness import CERT,certificates,bounded_rows
 from urllib.parse import urlencode
 
@@ -94,9 +94,34 @@ def gateway_pair(actual):
     require(kind=="manual" or same_spec(actual,after),"Automatic gateway has unexpected changes")
     return old,after,caller,kind
 
+def gateway_binding(g):
+    """Only the known gateway and its optional dedicated product QR domain.
+
+    Never filter out disabled/unknown attachments. The exact binding and
+    certificate must survive every spec-only change; no domain write here.
+    """
+    require(g.get("id")==QR_ID and g.get("folderId")==FOLDER and
+            g.get("status")=="ACTIVE" and g.get("domain")==QR_HOST,
+            "Unexpected QR gateway identity")
+    rows=g.get("attachedDomains",[])
+    require(isinstance(rows,list) and len(rows)<=1,"Unexpected QR domain inventory")
+    if not rows:return None
+    d=rows[0]
+    require(isinstance(d,dict) and isinstance(d.get("domain"),str) and
+            idna(d["domain"].removesuffix("."))==NEW_HOST and
+            d.get("enabled") is True and valid_id(d.get("domainId")) and
+            valid_id(d.get("certificateId")),"Unexpected QR domain binding")
+    return (NEW_HOST,d["domainId"],d["certificateId"])
+
+
+def same_gateway_binding(get,expected):
+    require(gateway_binding(get(GATEWAYS+"/"+QR_ID))==expected,
+            "QR domain/certificate binding changed")
+
+
 def inventory(get):
     g=get(GATEWAYS+"/"+QR_ID)
-    require(g.get("id")==QR_ID and g.get("folderId")==FOLDER and g.get("status")=="ACTIVE" and g.get("domain")==QR_HOST and not domains(g) and not g.get("attachedDomains"),"Unexpected gateway or attached domain")
+    gateway_binding(g)
     before,after,caller,route=gateway_pair(spec(get,g))
     check_pins(get)
     v=version(get,FID,LIVE_TAG)
@@ -157,21 +182,23 @@ def restore_timer(request,get,caller):
 
 def change_gateway(request,get,g,expected,wanted):
     require(same_spec(spec(get,g),expected),"Gateway changed concurrently")
-    require(not domains(get(GATEWAYS+"/"+QR_ID)),"Gateway domains changed")
+    binding=gateway_binding(g)
+    same_gateway_binding(get,binding)
     wait(get,request(GATEWAYS+"/"+QR_ID,{"updateMask":"openapiSpec","openapiSpec":json.dumps(wanted,ensure_ascii=False)},label="Update only verified independent QR routes",method="PATCH"))
     current=await_spec(get,g,wanted,attempts=12)
-    require(not domains(get(GATEWAYS+"/"+QR_ID)),"Gateway domain changed")
+    same_gateway_binding(get,binding)
     return current
 
-def status_http(origin):
-    req=Request("https://"+QR_HOST+STATUS,headers={"Origin":origin,"Accept":"application/json","Cache-Control":"no-cache"},method="GET")
+def status_http(origin,host=QR_HOST):
+    require(host in (QR_HOST,NEW_HOST),"Unexpected public status host")
+    req=Request("https://"+host+STATUS,headers={"Origin":origin,"Accept":"application/json","Cache-Control":"no-cache"},method="GET")
     with build_opener(NoRedirect()).open(req,timeout=12) as r:
         raw=r.read(4097)
         require(len(raw)<=4096 and r.status==200,"Public status unavailable")
         body=json.loads(raw)
         return body,dict((k.lower(),v) for k,v in r.headers.items())
 
-def public_smoke():
+def public_smoke(binding=None):
     for origin in (DEPLOYA_ORIGIN,"https://"+NEW_HOST,"https://evil.example"):
         body,h=status_http(origin)
         require(body=={"ok":True,"target":"main"} and "no-store" in h.get("cache-control",""),"Public status invalid or cacheable")
@@ -179,6 +206,27 @@ def public_smoke():
             require("access-control-allow-origin" not in h,"Public status CORS too broad")
         else:require(h.get("access-control-allow-origin")==origin,"Required status CORS missing")
     smoke("main")
+    if binding:
+        body,h=status_http("https://"+NEW_HOST,NEW_HOST)
+        require(body=={"ok":True,"target":"main"} and "no-store" in h.get("cache-control","") and
+                h.get("access-control-allow-origin")=="https://"+NEW_HOST,
+                "Custom QR HTTPS/status probe failed")
+
+
+def verify_attached_activation(get,binding):
+    # First activation can still happen on the unattached technical domain.
+    # After a rollback, reactivation with an existing QR domain is allowed
+    # only if its exact certificate and DNS are independently confirmed.
+    if not binding:return
+    rows=bounded_rows(get(CERT+"?"+urlencode({"folderId":FOLDER,"pageSize":"100","view":"BASIC"})),"certificates",100)
+    matches=[c for c in rows if c.get("id")==binding[2]]
+    require(len(matches)==1 and certificates(matches,NEW_HOST,dt.datetime.now(dt.timezone.utc))["usable"],
+            "Attached QR certificate not verified")
+    dns=dns_inventory()
+    require(dns["newPointsToGateway"] and dns["newCname"]["public"]["confirmed"] and
+            dns["newCname"]["public"]["values"]==dns["newCname"]["authoritative"],
+            "Attached QR DNS not verified")
+
 
 def dns_report(get):
     result={"dns":dns_inventory(),"certificate":{"available":False}}
@@ -196,8 +244,9 @@ def release(request,settings,report_path):
     def save(stage,**fields):
         report.update(stage=stage,**fields);write_report(report_path,report)
     g,before,after,caller,route,t=inventory(get)
+    binding=gateway_binding(g)
     status=read_status(request)
-    save("preflight",gateway=route,timerKind=timer_kind(t,caller),timerStatus=t["status"],
+    save("preflight",gateway=route,customQrDomainAttached=binding is not None,timerKind=timer_kind(t,caller),timerStatus=t["status"],
       permanentMonitorEnabled=timer_kind(t,caller)=="live" and t["status"]=="ACTIVE",status=status)
     if action=="inspect":
         save("inspection_complete",**dns_report(get))
@@ -216,10 +265,13 @@ def release(request,settings,report_path):
             require(manual["mainHealthy"] if status["mode"]=="force_main" else manual["reserveReady"],"Requested rollback target is not ready")
             require((read_status(request)["mode"],read_status(request)["revision"])==(status["mode"],status["revision"]),"Owner mode changed before rollback")
             require(digest(change_gateway(request,get,g,after,before))==OLD_SPEC,"Exact previous gateway not confirmed")
+        same_gateway_binding(get,binding)
         restore_timer(request,get,caller)
+        same_gateway_binding(get,binding)
         save("rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
         return report
     require(route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Use inspect/rollback for an existing activation")
+    verify_attached_activation(get,binding)
     manual=safe_status(object_body(invoke(request,FID,MANUAL_TAG,{"action":"reserve-manual-status"})))
     revision=manual["revision"]
     require(manual["mode"]=="force_main" and manual["mainHealthy"] and manual["reserveReady"] and main_mode(status,revision),"Healthy forced main and reserve required")
@@ -227,6 +279,7 @@ def release(request,settings,report_path):
     path=TRIGGERS+"/"+LIVE_TRIGGER
     attempted=False
     try:
+        same_gateway_binding(get,binding)
         require(digest(spec(get,g))==OLD_SPEC and staged_matches(get(path),FID,caller,LIVE_TRIGGER),"Preflight configuration changed")
         require(main_mode(read_status(request),revision),"Owner mode changed before activation")
         save("starting_authorized_monitor",originalGatewaySha256=OLD_SPEC)
@@ -244,6 +297,7 @@ def release(request,settings,report_path):
         while True:
             status=read_status(request)
             require(main_mode(status,revision),"Owner changed mode during activation")
+            same_gateway_binding(get,binding)
             require(digest(spec(get,g))==OLD_SPEC,"Gateway changed during activation")
             current=get(path)
             require(timer_kind(current,caller)=="live" and current["status"]=="ACTIVE","Monitor changed during activation")
@@ -258,10 +312,10 @@ def release(request,settings,report_path):
         actual=change_gateway(request,get,g,before,after)
         _,_,_,kind=gateway_pair(actual)
         require(kind=="automatic","Gateway cannot be safely rolled back later")
-        public_smoke()
+        public_smoke(binding)
         require(observation_ready(read_status(request),revision),"Readiness changed during public smoke")
         final=inventory(get)
-        require(final[4]=="automatic" and timer_kind(final[5],caller)=="live" and final[5]["status"]=="ACTIVE","Final monitor and gateway readback differ")
+        require(gateway_binding(final[0])==binding and final[4]=="automatic" and timer_kind(final[5],caller)=="live" and final[5]["status"]=="ACTIVE","Final monitor and gateway readback differ")
         save("promoted_force_main",gateway="automatic",permanentMonitorEnabled=True,publicStatusVerified=True,
           automaticModeEnabled=False,realPurchaseVerified=False)
         return report
@@ -272,10 +326,12 @@ def release(request,settings,report_path):
             # If it did change, leave the current mode untouched and require
             # an explicit rollback. Do not send customers to an unready main.
             require(main_mode(read_status(request),revision),"Owner mode changed; explicit rollback required")
+            same_gateway_binding(get,binding)
             actual=spec(get,g)
             if same_spec(actual,after):
                 require(digest(change_gateway(request,get,g,after,before))==OLD_SPEC,"Previous gateway restoration not confirmed")
             else:require(digest(actual)==OLD_SPEC,"Unknown gateway state; explicit inspection required")
             restore_timer(request,get,caller)
+            same_gateway_binding(get,binding)
             save("activation_failed_rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
         raise
