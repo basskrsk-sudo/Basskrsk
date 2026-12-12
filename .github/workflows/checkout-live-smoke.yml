@@ -1,6 +1,12 @@
 name: Live checkout read-only smoke
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Read-only diagnostic mode
+        type: choice
+        options: [storefront, handoff]
+        default: storefront
   pull_request:
     branches: [main]
     paths:
@@ -26,5 +32,8 @@ jobs:
       - name: Verify bounded read-only checker
         run: python3 -m unittest discover -s scripts -p 'test_checkout_live_smoke.py'
       - name: Check public storefront once
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/checkout-live-smoke-20261212')
+        if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'storefront') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/checkout-live-smoke-20261212')
         run: python3 scripts/checkout_live_smoke.py
+      - name: Verify public payment handoff assets once
+        if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'handoff') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/payment-handoff-release-20261212')
+        run: python3 scripts/checkout_live_smoke.py --handoff

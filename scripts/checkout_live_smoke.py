@@ -1,12 +1,16 @@
 """One bounded public checkout smoke; never creates a purchase or payment.
 
-Five sequential GETs maximum, no retries, redirects, cookies, credentials,
+Five sequential GETs maximum for storefront mode; two for static handoff mode.
+No retries, redirects, cookies, credentials,
 or raw response content in logs. The HTML markers establish the presence of
 the UI fixes, not the backend release SHA. The synthetic health check does
 not verify the payment provider. No load or failure-injection test on Amvera.
 """
+import argparse
 import json
+from pathlib import Path
 import re
+import subprocess
 import time
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
@@ -23,6 +27,8 @@ TARGET = "мой zooland"
 EXPECTED = "антонова татьяна александровна"
 WRONG = "барсукова юлия"
 MAX_BYTES = 2_000_000
+HANDOFF_ASSET = re.compile(r'/payment-handoff\.js\?v=[A-Za-z0-9._-]{1,64}')
+HANDOFF_REFERENCE = re.compile(r"""<script\b[^>]*\s+src=["\'](/payment-handoff\.js\?v=[A-Za-z0-9._-]{1,64})["\']""", re.I)
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -30,7 +36,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def read(path, content_type):
     # Paths are fixed or a URL-encoded validated ID from the directory.
-    if path not in ("/", "/api/live", "/api/checkout-health", "/api/points?view=storefront") and not re.fullmatch(r"/api/points/[-A-Za-z0-9._~%]+/partners", path):
+    if path not in ("/", "/api/live", "/api/checkout-health", "/api/points?view=storefront", "/pay.html") and not HANDOFF_ASSET.fullmatch(path) and not re.fullmatch(r"/api/points/[-A-Za-z0-9._~%]+/partners", path):
         raise ValueError("unexpected path")
     started = time.monotonic()
     report = {"http": None}
@@ -39,7 +45,8 @@ def read(path, content_type):
             "Cache-Control": "no-cache", "User-Agent": "HvostMarket-read-only-release-check/1.0"}, method="GET")
         with build_opener(NoRedirect()).open(req, timeout=8) as response:
             report["http"] = response.status
-            if response.headers.get_content_type() != content_type:
+            accepted = ("application/javascript", "text/javascript") if content_type == "application/javascript" else (content_type,)
+            if response.headers.get_content_type() not in accepted:
                 return None, {**report, "reason": "content_type"}
             raw = response.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
@@ -103,9 +110,74 @@ def check(get=read):
         and result.get("http") == 200 and valid and correct and not wrong)
     return report
 
+def normalized_text(text):
+    return text.replace("\r\n", "\n")
+
+
+def render_expected_handoff(repo_root):
+    """Render the expected public page using the actual server cache code.
+
+    Static cache rewrites script versions to content hashes. Comparing served
+    HTML to the literal source would incorrectly flag every valid release.
+    This subprocess reads only local repository files and never starts HTTP.
+    """
+    script = """
+const path = require('node:path');
+const root = path.resolve(process.argv[1]);
+const {createStaticCache} = require(path.join(root, 'server/static-cache.js'));
+const pub = path.join(root, 'public');
+createStaticCache(pub).responseAsync(path.join(pub, 'pay.html'),
+  {url:'/pay.html', method:'GET', headers:{}}, 'text/html; charset=utf-8')
+  .then(result => {
+    if (result.status !== 200 || !Buffer.isBuffer(result.body)) process.exitCode = 1;
+    else process.stdout.write(result.body);
+  }).catch(() => { process.exitCode = 1; });
+"""
+    result = subprocess.run(["node", "-e", script, str(repo_root)],
+                            capture_output=True, check=True, timeout=10)
+    if len(result.stdout) > MAX_BYTES:
+        raise ValueError("unexpected rendered page size")
+    return result.stdout.decode("utf-8")
+
+
+def check_handoff(expected_html, expected_js, get=read):
+    """At most two static GETs; no order code, database probe, or payment."""
+    report = {"readOnly": True, "paymentsCreated": 0, "maxRequests": 2,
+              "backendRevisionVerified": False, "actualPaymentVerified": False,
+              "complete": False}
+    expected = HANDOFF_REFERENCE.findall(expected_html)
+    if len(expected) != 1:
+        report["reason"] = "invalid_repository_asset_reference"
+        return report
+    html, result = get("/pay.html", "text/html")
+    same_html = isinstance(html, str) and normalized_text(html) == normalized_text(expected_html)
+    report["paymentPage"] = {**result, "matchesRepository": same_html}
+    if result.get("http") != 200 or not isinstance(html, str):
+        return report
+    matches = HANDOFF_REFERENCE.findall(html)
+    if matches != expected:
+        report["reason"] = "asset_reference_differs"
+        return report
+    js, result = get(expected[0], "application/javascript")
+    same_js = isinstance(js, str) and normalized_text(js) == normalized_text(expected_js)
+    report["paymentScript"] = {**result, "matchesRepository": same_js}
+    report["complete"] = same_html and same_js and result.get("http") == 200
+    return report
+
+
 if __name__ == "__main__":
-    report = check()
-    print("Live checkout smoke: " + json.dumps(report, sort_keys=True), flush=True)
+    parser = argparse.ArgumentParser(description="Bounded read-only checkout checks")
+    parser.add_argument("--handoff", action="store_true")
+    args = parser.parse_args()
+    if args.handoff:
+        root = Path(__file__).resolve().parents[1]
+        public = root / "public"
+        report = check_handoff(render_expected_handoff(root),
+                               (public / "payment-handoff.js").read_bytes().decode("utf-8"))
+        print("Live payment handoff: " + json.dumps(report, sort_keys=True), flush=True)
+    else:
+        report = check()
+        print("Live checkout smoke: " + json.dumps(report, sort_keys=True), flush=True)
     # A missing marker or unavailable response is inconclusive, never an
     # assertion that a live checkout succeeded or money was collected.
     raise SystemExit(0 if report["complete"] else 1)
