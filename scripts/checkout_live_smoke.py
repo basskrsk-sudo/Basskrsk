@@ -27,6 +27,7 @@ EXPECTED = "антонова татьяна александровна"
 WRONG = "барсукова юлия"
 MAX_BYTES = 2_000_000
 HANDOFF_ASSET = re.compile(r'/payment-handoff\.js\?v=[A-Za-z0-9._-]{1,64}')
+HANDOFF_REFERENCE = re.compile(r"""<script\b[^>]*\s+src=["\'](/payment-handoff\.js\?v=[A-Za-z0-9._-]{1,64})["\']""", re.I)
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -117,7 +118,7 @@ def check_handoff(expected_html, expected_js, get=read):
     report = {"readOnly": True, "paymentsCreated": 0, "maxRequests": 2,
               "backendRevisionVerified": False, "actualPaymentVerified": False,
               "complete": False}
-    expected = HANDOFF_ASSET.findall(expected_html)
+    expected = HANDOFF_REFERENCE.findall(expected_html)
     if len(expected) != 1:
         report["reason"] = "invalid_repository_asset_reference"
         return report
@@ -126,7 +127,7 @@ def check_handoff(expected_html, expected_js, get=read):
     report["paymentPage"] = {**result, "matchesRepository": same_html}
     if result.get("http") != 200 or not isinstance(html, str):
         return report
-    matches = HANDOFF_ASSET.findall(html)
+    matches = HANDOFF_REFERENCE.findall(html)
     if matches != expected:
         report["reason"] = "asset_reference_differs"
         return report
