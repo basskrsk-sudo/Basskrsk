@@ -60,7 +60,7 @@ cloud=lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,labe
 if action=="catalog":
     refresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp)
 elif action=="audit":
-    audit(cloud,tmp/"auto-budget-report.json")
+    audit(cloud,tmp/"auto-budget-report.json",include_metrics=os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch")
 else:
     recover(cloud,os.environ,tmp/"auto-recovery-report.json")
     run(cloud,tmp/"auto-preparation.zip",os.environ,tmp/"auto-trial-report.json")

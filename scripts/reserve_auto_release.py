@@ -1,0 +1,281 @@
+"""Explicit guarded activation of the already deployed private QR version.
+
+Push/inspect only reads. No new resources, tags, IAM, DNS, orders, payments,
+MAX subscriptions or mode changes. Operator must review actual billing and
+Amvera telemetry before authorizing recurring minute calls. Existing mode
+remains forced, and only the independent QR routes can be promoted.
+"""
+import copy
+import datetime as dt
+import json
+import re
+import time
+from urllib.request import Request,build_opener
+from urllib.error import HTTPError
+
+from reserve_auto_stage import (LIVE_TAG,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,
+    DESC_PREFIX,exact_live,check_pins,staged_matches,staged_rule)
+from reserve_auto_stage_guard import NAME as BOOTSTRAP_NAME,matches as bootstrap_matches,single_date,finite_single_cron
+from reserve_auto_recovery import FID,TRIGGER_ID,OLD_SPEC
+from reserve_auto_prepare import digest,proposal,invoke,object_body,write_report,dns_inventory,NEW_HOST,DEPLOYA_ORIGIN,NoRedirect,exact_manual
+from reserve_integrated_deploy import require,wait
+from reserve_live_activation import TRIGGERS,timers,versions,owner
+from reserve_manual_deploy import (OLD,NEW,EXT,HOOK,MAIN,TAG as MANUAL_TAG,
+    integration,environment,safe_status,smoke,same_spec,await_spec)
+from reserve_rollout_preflight import FOLDER,FUNCTIONS,GATEWAYS,QR_ID,QR_HOST,cloud_list,spec,domains,version
+from reserve_domain_readiness import CERT,certificates,bounded_rows
+from urllib.parse import urlencode
+
+LIVE_TRIGGER="a1sbs4736n0qe38a1q7o"
+LIVE_VERSION="d4ei3u97ja9qseafm671"
+SOURCE="f9c8d6127ffb63d711ce93475d3cac0995e10d1e"
+AFTER_SPEC="e62d4cc37e87d89249ddcb4f07e9157a501d3f6edff54ad74f5167319290c1f1"
+CRON="* * * * ? *"
+CONFIRM="REVIEWED_COSTS_AND_AMVERA"
+STATUS="/q/status"
+
+def authorize(settings):
+    action=settings.get("AUTO_QR_ACTION","inspect")
+    event=settings.get("GITHUB_EVENT_NAME")
+    require(action in ("inspect","activate","rollback") and event in ("push","workflow_dispatch"),"Unexpected release operation")
+    require(action=="inspect" or event=="workflow_dispatch","Live changes require explicit manual workflow")
+    require(action!="activate" or settings.get("AUTO_QR_CONFIRM")==CONFIRM,"Review actual billing and Amvera metrics before activation")
+    return action
+
+def every_minute(value):
+    if not isinstance(value,str):return False
+    p=value.split()
+    if len(p)==5:p.append("*")
+    if len(p)!=6:return False
+    m,h,d,mo,w,y=p
+    if (h,mo,y)!=("*","*","*") or (d,w) not in (("*","?"),("?","*"),("*","*")):return False
+    if m in ("*","0/1","*/1","0-59/1","0-59"):return True
+    v=m.split(",")
+    return len(v)==60 and all(re.fullmatch(r"[0-5]?[0-9]",x) for x in v) and {int(x) for x in v}==set(range(60))
+
+def live_rule(caller):
+    # The exact same function, version alias, service account and trigger.
+    r=staged_rule(FID,caller,"0 0 14 12 ? 2026")
+    r["timer"].update(cronExpression=CRON,payload=LIVE_PAYLOAD)
+    return r
+
+def timer_kind(t,caller):
+    # Recognize a partial update ONLY for stopping/restoring this exact
+    # resource. Mixed states are never valid for promotion or activation.
+    try:
+        if t.get("id")!=LIVE_TRIGGER or t.get("status") not in ("ACTIVE","PAUSED"):return "unknown"
+        rule=t["rule"]["timer"];cron=rule["cronExpression"];payload=rule["payload"]
+        finite=single_date(cron);minute=every_minute(cron)
+        if not (finite or minute) or payload not in (STAGE_PAYLOAD,LIVE_PAYLOAD):return "unknown"
+        x=copy.deepcopy(t)
+        x["rule"]["timer"].update(cronExpression="0 0 14 12 ? 2026",payload=STAGE_PAYLOAD)
+        if not staged_matches(x,FID,caller,LIVE_TRIGGER,paused=False):return "unknown"
+        if finite and payload==STAGE_PAYLOAD:return "staged"
+        if minute and payload==LIVE_PAYLOAD:return "live"
+        return "mixed"
+    except (Exception,SystemExit):return "unknown"
+
+def gateway_pair(actual):
+    # Reconstruct the exact pre-release spec from either known configuration.
+    # A provider normalization that would prevent a later verified rollback
+    # is NOT accepted as a successful cutover.
+    if digest(actual)==OLD_SPEC:
+        old=copy.deepcopy(actual);kind="manual"
+    else:
+        require(set(actual.get("paths",{}))==OLD|NEW|{STATUS},"Unknown QR gateway specification")
+        old=copy.deepcopy(actual);old["paths"].pop(STATUS)
+        for p in NEW:
+            for op in old["paths"][p].values():op[EXT]["tag"]=MANUAL_TAG
+        require(digest(old)==OLD_SPEC,"Exact old specification cannot be reconstructed")
+        kind="automatic"
+    caller=integration(old,FID)
+    after=proposal(old,FID,LIVE_TAG)
+    require(digest(after)==AFTER_SPEC,"Proposed automatic gateway changed")
+    require(kind=="manual" or same_spec(actual,after),"Automatic gateway has unexpected changes")
+    return old,after,caller,kind
+
+def inventory(get):
+    g=get(GATEWAYS+"/"+QR_ID)
+    require(g.get("id")==QR_ID and g.get("folderId")==FOLDER and g.get("status")=="ACTIVE" and g.get("domain")==QR_HOST and not domains(g) and not g.get("attachedDomains"),"Unexpected gateway or attached domain")
+    before,after,caller,route=gateway_pair(spec(get,g))
+    check_pins(get)
+    v=version(get,FID,LIVE_TAG)
+    require(v["id"]==LIVE_VERSION and v.get("description")==DESC_PREFIX+SOURCE and exact_live(v,LIVE_TRIGGER),"Prepared live version differs")
+    require(owner(versions(get,FID),LIVE_TAG)==LIVE_VERSION,"Live alias changed")
+    for other in cloud_list(get,GATEWAYS,"apiGateways"):
+        if other["id"]!=QR_ID:require(FID not in json.dumps(spec(get,other)),"Other gateway references QR function")
+    refs=[r for r in timers(get) if r.get("name") in (BOOTSTRAP_NAME,STAGE_NAME) or FID in json.dumps(r)]
+    require(len(refs)==2 and {r.get("id") for r in refs}=={TRIGGER_ID,LIVE_TRIGGER},"Unexpected QR trigger inventory")
+    require(bootstrap_matches(get(TRIGGERS+"/"+TRIGGER_ID),FID,caller),"Original bootstrap not paused")
+    t=get(TRIGGERS+"/"+LIVE_TRIGGER)
+    require(timer_kind(t,caller)!="unknown","Unexpected prepared trigger rule")
+    return g,before,after,caller,route,t
+
+def read_status(request):
+    s=object_body(invoke(request,FID,LIVE_TAG,{"action":"reserve-auto-status"})).get("status")
+    require(isinstance(s,dict) and s.get("mode") in ("force_main","force_reserve","auto") and type(s.get("revision")) is int and s["revision"]>=0 and s.get("target") in ("main","reserve","hold") and s.get("main") in ("healthy","down","uncertain","unknown"),"Invalid live status")
+    require(all(type(s.get(k)) is bool for k in ("reserveReady","mainHealthy","telemetryFresh")) and type(s.get("healthy")) is int and 0<=s["healthy"]<=6 and type(s.get("failures")) is int and 0<=s["failures"]<=3,"Invalid observation counters")
+    return {k:s[k] for k in ("mode","revision","target","main","mainHealthy","reserveReady","telemetryFresh","healthy","failures")}
+
+def main_mode(status,revision):
+    return status.get("mode")=="force_main" and status.get("revision")==revision and status.get("target")=="main"
+
+def observation_ready(s,revision):
+    return main_mode(s,revision) and s["telemetryFresh"] and s["mainHealthy"] and s["reserveReady"] and s["healthy"]==6 and s["failures"]==0
+
+def wait_timer(get,caller,predicate,seconds=300):
+    deadline=time.monotonic()+seconds
+    while True:
+        t=get(TRIGGERS+"/"+LIVE_TRIGGER)
+        if timer_kind(t,caller)!="unknown" and predicate(t):return t
+        require(time.monotonic()<deadline,"Exact timer readback not confirmed")
+        time.sleep(3)
+
+def patch_timer(request,get,caller,wanted,kind):
+    path=TRIGGERS+"/"+LIVE_TRIGGER
+    current=get(path)
+    require(timer_kind(current,caller)!="unknown" and current["status"]=="PAUSED","Timer must be exact and stopped before rule update")
+    # Keep the existing function target. Only schedule and payload differ.
+    wait(get,request(path,{"updateMask":"rule","rule":wanted},label="Update exact QR timer schedule and payload",method="PATCH"))
+    return wait_timer(get,caller,lambda t:timer_kind(t,caller)==kind)
+
+def restore_timer(request,get,caller):
+    path=TRIGGERS+"/"+LIVE_TRIGGER
+    t=get(path);kind=timer_kind(t,caller)
+    require(kind!="unknown","Unknown timer state; inspect manually")
+    if t["status"]=="ACTIVE":
+        wait(get,request(path+":pause",{},label="Pause exact QR timer"))
+        t=wait_timer(get,caller,lambda t:t["status"]=="PAUSED")
+    if timer_kind(t,caller)!="staged":
+        wanted=staged_rule(FID,caller,finite_single_cron(dt.datetime.now(dt.timezone.utc)))
+        t=patch_timer(request,get,caller,wanted,"staged")
+        # Provider may activate an updated paused trigger.
+        if t["status"]=="ACTIVE":
+            wait(get,request(path+":pause",{},label="Pause restored bounded timer"))
+            t=wait_timer(get,caller,lambda t:timer_kind(t,caller)=="staged" and t["status"]=="PAUSED")
+    require(staged_matches(get(path),FID,caller,LIVE_TRIGGER),"Bounded stopped timer not confirmed")
+
+def change_gateway(request,get,g,expected,wanted):
+    require(same_spec(spec(get,g),expected),"Gateway changed concurrently")
+    require(not domains(get(GATEWAYS+"/"+QR_ID)),"Gateway domains changed")
+    wait(get,request(GATEWAYS+"/"+QR_ID,{"updateMask":"openapiSpec","openapiSpec":json.dumps(wanted,ensure_ascii=False)},label="Update only verified independent QR routes",method="PATCH"))
+    current=await_spec(get,g,wanted,attempts=12)
+    require(not domains(get(GATEWAYS+"/"+QR_ID)),"Gateway domain changed")
+    return current
+
+def status_http(origin):
+    req=Request("https://"+QR_HOST+STATUS,headers={"Origin":origin,"Accept":"application/json","Cache-Control":"no-cache"},method="GET")
+    with build_opener(NoRedirect()).open(req,timeout=12) as r:
+        raw=r.read(4097)
+        require(len(raw)<=4096 and r.status==200,"Public status unavailable")
+        body=json.loads(raw)
+        return body,dict((k.lower(),v) for k,v in r.headers.items())
+
+def public_smoke():
+    for origin in (DEPLOYA_ORIGIN,"https://"+NEW_HOST,"https://evil.example"):
+        body,h=status_http(origin)
+        require(body=={"ok":True,"target":"main"} and "no-store" in h.get("cache-control",""),"Public status invalid or cacheable")
+        if origin=="https://evil.example":
+            require("access-control-allow-origin" not in h,"Public status CORS too broad")
+        else:require(h.get("access-control-allow-origin")==origin,"Required status CORS missing")
+    smoke("main")
+
+def dns_report(get):
+    result={"dns":dns_inventory(),"certificate":{"available":False}}
+    try:
+        rows=bounded_rows(get(CERT+"?"+urlencode({"folderId":FOLDER,"pageSize":"100","view":"BASIC"})),"certificates",100)
+        result["certificate"]={"available":True,**certificates(rows,NEW_HOST,dt.datetime.now(dt.timezone.utc))}
+    except (Exception,SystemExit):pass
+    return result
+
+def release(request,settings,report_path):
+    action=authorize(settings)
+    get=lambda url:request(url,label="Read-only QR release inspection")
+    report={"readOnly":action=="inspect","operation":action,"billingVerifiedByApi":False,
+      "operatorConfirmedReview":action=="activate","dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
+    def save(stage,**fields):
+        report.update(stage=stage,**fields);write_report(report_path,report)
+    g,before,after,caller,route,t=inventory(get)
+    status=read_status(request)
+    save("preflight",gateway=route,timerKind=timer_kind(t,caller),timerStatus=t["status"],
+      permanentMonitorEnabled=timer_kind(t,caller)=="live" and t["status"]=="ACTIVE",status=status)
+    if action=="inspect":
+        save("inspection_complete",**dns_report(get))
+        return report
+    # The existing private version is checked against the exact approved
+    # manual settings, without recording credentials in the report.
+    env=environment(get,settings);exact_manual(get,FID,env)
+    require(exact_live(version(get,FID,LIVE_TAG),LIVE_TRIGGER,{**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER}),"Live configuration changed")
+    if action=="rollback":
+        # Manual router supports both explicit modes but not automatic
+        # decisions. Never silently convert auto or override the owner.
+        require(status["mode"] in ("force_main","force_reserve"),"Set an explicit main/reserve mode before rollback")
+        if route=="automatic":
+            manual=safe_status(object_body(invoke(request,FID,MANUAL_TAG,{"action":"reserve-manual-status"})))
+            require((manual["mode"],manual["revision"])==(status["mode"],status["revision"]),"Owner mode changed")
+            require(manual["mainHealthy"] if status["mode"]=="force_main" else manual["reserveReady"],"Requested rollback target is not ready")
+            require((read_status(request)["mode"],read_status(request)["revision"])==(status["mode"],status["revision"]),"Owner mode changed before rollback")
+            require(digest(change_gateway(request,get,g,after,before))==OLD_SPEC,"Exact previous gateway not confirmed")
+        restore_timer(request,get,caller)
+        save("rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
+        return report
+    require(route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Use inspect/rollback for an existing activation")
+    manual=safe_status(object_body(invoke(request,FID,MANUAL_TAG,{"action":"reserve-manual-status"})))
+    revision=manual["revision"]
+    require(manual["mode"]=="force_main" and manual["mainHealthy"] and manual["reserveReady"] and main_mode(status,revision),"Healthy forced main and reserve required")
+    require(not status["telemetryFresh"],"Wait for old observations to expire before a new activation")
+    path=TRIGGERS+"/"+LIVE_TRIGGER
+    attempted=False
+    try:
+        require(digest(spec(get,g))==OLD_SPEC and staged_matches(get(path),FID,caller,LIVE_TRIGGER),"Preflight configuration changed")
+        require(main_mode(read_status(request),revision),"Owner mode changed before activation")
+        save("starting_authorized_monitor",originalGatewaySha256=OLD_SPEC)
+        attempted=True
+        t=patch_timer(request,get,caller,live_rule(caller),"live")
+        if t["status"]=="PAUSED":
+            wait(get,request(path+":resume",{},label="Resume exact authorized minute monitor"))
+            t=wait_timer(get,caller,lambda t:timer_kind(t,caller)=="live" and t["status"]=="ACTIVE")
+        require(timer_kind(t,caller)=="live" and t["status"]=="ACTIVE","Recurring monitor not confirmed")
+        save("monitor_active_forced_main",permanentMonitorEnabled=True,timerKind="live",timerStatus="ACTIVE")
+        # No additional health requests to Amvera: inspect stored results.
+        # Six contiguous healthy minutes prove the actual live handler
+        # receives timer events. A fresh ready reserve is also required.
+        deadline=time.monotonic()+780
+        while True:
+            status=read_status(request)
+            require(main_mode(status,revision),"Owner changed mode during activation")
+            require(digest(spec(get,g))==OLD_SPEC,"Gateway changed during activation")
+            current=get(path)
+            require(timer_kind(current,caller)=="live" and current["status"]=="ACTIVE","Monitor changed during activation")
+            save("observe_live_while_forced_main",status=status)
+            if observation_ready(status,revision):break
+            require(time.monotonic()<deadline,"Six consecutive healthy minute observations not confirmed")
+            time.sleep(20)
+        # No force_auto write. Promote only the known independent QR paths;
+        # original incident and payment routes remain unchanged.
+        require(observation_ready(read_status(request),revision),"Readiness changed before gateway cutover")
+        save("promoting_independent_routes")
+        actual=change_gateway(request,get,g,before,after)
+        _,_,_,kind=gateway_pair(actual)
+        require(kind=="automatic","Gateway cannot be safely rolled back later")
+        public_smoke()
+        require(observation_ready(read_status(request),revision),"Readiness changed during public smoke")
+        final=inventory(get)
+        require(final[4]=="automatic" and timer_kind(final[5],caller)=="live" and final[5]["status"]=="ACTIVE","Final monitor and gateway readback differ")
+        save("promoted_force_main",gateway="automatic",permanentMonitorEnabled=True,publicStatusVerified=True,
+          automaticModeEnabled=False,realPurchaseVerified=False)
+        return report
+    except (Exception,SystemExit):
+        if attempted:
+            save("activation_failed_rollback_attempt")
+            # Automatic rollback only if the owner has not changed mode.
+            # If it did change, leave the current mode untouched and require
+            # an explicit rollback. Do not send customers to an unready main.
+            require(main_mode(read_status(request),revision),"Owner mode changed; explicit rollback required")
+            actual=spec(get,g)
+            if same_spec(actual,after):
+                require(digest(change_gateway(request,get,g,after,before))==OLD_SPEC,"Previous gateway restoration not confirmed")
+            else:require(digest(actual)==OLD_SPEC,"Unknown gateway state; explicit inspection required")
+            restore_timer(request,get,caller)
+            save("activation_failed_rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
+        raise
