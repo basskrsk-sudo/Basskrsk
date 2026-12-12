@@ -57,19 +57,32 @@ function publicCheckoutResult(value){
     return failed(value.code);
   return failed('db_read_error');
 }
-const CHECKOUT_CACHE_MS=5000;
+// Bound diagnostic work during a QR gateway outage: callers may fall back to
+// this endpoint concurrently. This caches only the synthetic health verdict,
+// never prices, stock, checkout data or actual payment decisions. 15s is
+// shorter than a minute sample; do not extend it to the failover interval.
+const CHECKOUT_CACHE_MS=15000;
 function createCheckoutHealthProbe({run,isPaymentConfigured,now=Date.now,
   timeoutMs=2500,cacheMs=CHECKOUT_CACHE_MS}){
   const {createBoundedProbe}=require('./health-probe-runner');
-  const bounded=createBoundedProbe(run,{timeoutMs});
+  const counts={requests:0,cache_hits:0,shared_requests:0,worker_starts:0,unconfigured_requests:0,timeout_results:0};
+  const bounded=createBoundedProbe((...args)=>{counts.worker_starts++;return run(...args);},{timeoutMs});
   let cached=null,at=0,inFlight=null;
-  return async()=>{
-    if(!isPaymentConfigured())return failed('payment_not_configured');
+  const check=async()=>{
+    counts.requests++;
+    if(!isPaymentConfigured()){
+      counts.unconfigured_requests++;
+      // A cached healthy verdict must not mask a configuration failure or
+      // survive a configuration failure followed by restoration.
+      cached=null;
+      return failed('payment_not_configured');
+    }
     const t=now();
-    if(cached&&t>=at&&t-at<cacheMs)return {...cached};
-    if(inFlight)return inFlight;
+    if(cached&&t>=at&&t-at<cacheMs){counts.cache_hits++;return {...cached};}
+    if(inFlight){counts.shared_requests++;return inFlight;}
     inFlight=(async()=>{
       const result=await bounded();
+      if(result.timedOut)counts.timeout_results++;
       cached=result.timedOut?failed('timeout'):
         result.failed?failed('db_read_error'):publicCheckoutResult(result.value);
       at=now();
@@ -77,5 +90,12 @@ function createCheckoutHealthProbe({run,isPaymentConfigured,now=Date.now,
     })().finally(()=>{inFlight=null;});
     return inFlight;
   };
+  // Admin-only, process-local counters, no SQLite, files, timers or labels
+  // supplied by callers. Count actual starts inside the bounded runner,
+  // not repeated waits on a stuck native operation.
+  check.snapshot=()=>({...counts,cache_ms:cacheMs,
+    cached_age_ms:cached?Math.max(0,now()-at):null,
+    last_code:cached?.code??null});
+  return check;
 }
 module.exports={inspectCheckout,publicCheckoutResult,createCheckoutHealthProbe,CHECKOUT_CACHE_MS};

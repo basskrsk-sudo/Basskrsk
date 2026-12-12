@@ -283,6 +283,7 @@ async function metrics() {
     health_history:healthHistory.snapshot(),
     backup:backup?{...backup,freshness:backupFreshness(backup)}:null,
     api_performance:snapshotApiPerformance(),
+    checkout_diagnostics:checkoutHealthProbe.snapshot(),
     cpu_throttle:lastSample ? lastSample.cpu_throttle : null,
     slow_operations:snapshotOperations(),
     recent_slow_sync_operations:snapshotSlowSyncOperations(),
