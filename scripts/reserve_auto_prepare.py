@@ -44,7 +44,7 @@ def release(settings):
     return "auto-qr-v1-"+sha[:12],"Automatic QR candidate "+sha[:12]
 
 def proposal(before,fid,tag):
-    require(bool(re.fullmatch(r"auto-qr-v1-[a-f0-9]{12}",tag)),"Invalid candidate tag")
+    require(tag=="auto-qr-live-v1" or bool(re.fullmatch(r"auto-qr-v1-[a-f0-9]{12}",tag)),"Invalid candidate tag")
     require(same_spec(before,extend(before,fid,MANUAL_TAG)),"Existing manual gateway spec differs")
     out=copy.deepcopy(before)
     for p in NEW:
