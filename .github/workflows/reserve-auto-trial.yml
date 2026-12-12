@@ -3,10 +3,10 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'Refresh catalog only, or recover and run finite isolated trial'
+        description: 'Refresh catalog, read cloud usage evidence, or explicitly run a finite trial'
         type: choice
         default: catalog
-        options: [catalog, trial]
+        options: [catalog, audit, trial]
   schedule:
     - cron: '43 */4 * * *'
   push:
@@ -17,6 +17,7 @@ on:
       - 'scripts/reserve-auto-trial.cjs'
       - 'scripts/reserve_auto_recovery.py'
       - 'scripts/reserve_auto_workflow.py'
+      - 'scripts/reserve_auto_budget.py'
   pull_request:
     paths:
       - '.github/workflows/reserve-auto-trial.yml'
@@ -26,6 +27,8 @@ on:
       - 'scripts/reserve_auto_recovery.py'
       - 'scripts/test_reserve_auto_recovery.py'
       - 'scripts/reserve_auto_workflow.py'
+      - 'scripts/reserve_auto_budget.py'
+      - 'scripts/test_reserve_auto_budget.py'
       - 'scripts/reserve-auto-router.cjs'
 permissions: {}
 concurrency:
@@ -52,7 +55,8 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_catalog_sync.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
           node --test scripts/reserve-auto-router.test.cjs scripts/reserve-auto-trial.test.cjs scripts/reserve-failover-control.test.cjs
-          python3 -m py_compile scripts/reserve_auto_workflow.py
+          python3 -m unittest discover -s scripts -p 'test_reserve_auto_budget.py'
+          python3 -m py_compile scripts/reserve_auto_workflow.py scripts/reserve_auto_budget.py
   trial:
     needs: validate
     if: ${{ always() && github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && vars.RESERVE_CATALOG_SYNC_ENABLED != '0') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.validate.result == 'success')) }}
@@ -69,11 +73,17 @@ jobs:
         with:
           node-version: '22'
       - name: Refresh and verify live reserve catalog independently
+        if: github.event_name != 'workflow_dispatch' || inputs.action != 'audit'
         env:
           AUTO_QR_ACTION: catalog
         run: python3 scripts/reserve_auto_workflow.py
+      - name: Read cloud budget and exact trial resource evidence (no Amvera calls)
+        if: ${{ always() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'audit')) }}
+        env:
+          AUTO_QR_ACTION: audit
+        run: python3 scripts/reserve_auto_workflow.py
       - name: Assemble isolated trial
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'trial')
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'trial'
         run: |
           set -euo pipefail
           command -v dig || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends dnsutils; }
@@ -88,18 +98,19 @@ jobs:
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           zip -q "$RUNNER_TEMP/auto-preparation.zip" index.js *.cjs package.json package-lock.json
       - name: Recover paused bootstrap and run finite isolated trial
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'trial')
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'trial'
         env:
           AUTO_QR_ACTION: trial
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
         run: python3 scripts/reserve_auto_workflow.py
       - uses: actions/upload-artifact@v4
-        if: always() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'trial'))
+        if: always() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.action == 'trial' || inputs.action == 'audit')))
         with:
           name: auto-qr-trial-report
           path: |
             ${{ runner.temp }}/auto-trial-report.json
             ${{ runner.temp }}/auto-recovery-report.json
+            ${{ runner.temp }}/auto-budget-report.json
           retention-days: 7
           if-no-files-found: warn
