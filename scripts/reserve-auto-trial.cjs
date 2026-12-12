@@ -32,12 +32,14 @@ function createTrialHandler({env=process.env,clock=Date.now,open=openResource,in
      const resource=await open({testId:c.testId});
      const previous=await resource.repo.getSample();
      if(previous&&previous.slot>=Math.floor(at/MINUTE))return json(200,{ok:true,duplicate:true});
-     const observed=await inspect(resource,context,at,{clock});
+     const observed=await inspect(resource,context,at,{clock,includeDiagnostics:true});
+     const readiness=observed.readiness;
+     need(readiness&&Object.keys(readiness).sort().join(',')==='catalog,form,maintenance'&&Object.values(readiness).every(x=>typeof x==='boolean')&&Object.values(readiness).every(Boolean)===observed.reserveReady);
      const sample=observation(previous,observed);
      need(sample&&sample.slot===Math.floor(at/MINUTE));
      const durationMs=clock()-now;
      need(Number.isSafeInteger(durationMs)&&durationMs>=0&&durationMs<=60000);
-     await resource.repo.insertSample({...sample,durationMs});
+     await resource.repo.insertSample({...sample,durationMs,readiness});
      return json(200,{ok:true});
    }catch{return json(503,{ok:false,stage:'isolated_trial'});}
  };

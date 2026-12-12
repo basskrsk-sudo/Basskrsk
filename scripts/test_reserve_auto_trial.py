@@ -25,8 +25,15 @@ class Tests(unittest.TestCase):
     def test_real_samples_not_simulated_or_gaps(self):
         start,_=schedule(dt.datetime(2026,12,12,8,2,tzinfo=dt.timezone.utc))
         first=int(start.timestamp()//60)
-        rows=[{"slot":first+i,"main":"healthy","reserveReady":True,"durationMs":3000} for i in range(COUNT)]
+        rows=[{"slot":first+i,"main":"healthy","reserveReady":True,"durationMs":3000,"readiness":{"form":True,"catalog":True,"maintenance":True}} for i in range(COUNT)]
         self.assertFalse(summarize(rows[:-1],start)["complete"])
         self.assertTrue(summarize(rows,start)["complete"])
         self.assertEqual(summarize(rows,start)["projectedHandlerGiBHours30dAtMean"],9)
         with self.assertRaises(SystemExit):summarize(rows+[rows[0]],start)
+        rows[0]["readiness"]["catalog"]=False
+        with self.assertRaises(SystemExit):summarize(rows,start)
+        rows[0]["reserveReady"]=False
+        report=summarize(rows,start)
+        self.assertTrue(report["complete"])
+        self.assertFalse(report["allReserveReady"])
+        self.assertEqual(report["notReadyCounts"],{"form":0,"catalog":1,"maintenance":0})
