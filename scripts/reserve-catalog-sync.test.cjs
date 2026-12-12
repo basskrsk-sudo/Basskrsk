@@ -120,3 +120,31 @@ test('failed compact catalog or advisor response stops collection instead of hea
  };
  await assert.rejects(collectSnapshot({fetchImpl:choicesMissing}),/Invalid advisor snapshot/);
 });
+
+test('snapshot diagnostic contains only fixed stage and error category, never raw details',async()=>{
+ const {snapshotDiagnostic}=require('./build-emergency-payment.cjs');
+ const points={points:[{id:'private-point',name:'Private name'}]};
+ const products={products:[{id:1,slug:'item',name:'Treat',variants:[{id:11,weight:'50g',price:250}]}]};
+ async function check(stage,failure,expected){
+   const calls=[];
+   const fetchImpl=async url=>{
+     const p=new URL(url).pathname;
+     const actual=p==='/api/points'?'points':p==='/api/products/directory'?'products':'advisors';
+     calls.push(actual);
+     if(actual===stage)return failure();
+     return Response.json(actual==='points'?points:actual==='products'?products:{partners:[],default_partner_id:null,default_source:null});
+   };
+   await assert.rejects(collectSnapshot({fetchImpl}),error=>{
+     assert.equal(snapshotDiagnostic(error),expected);
+     assert.doesNotMatch(snapshotDiagnostic(error),/private|secret|Private/);
+     return true;
+   });
+   assert.ok(calls.length<=3);
+ }
+ await check('points',()=>new Response('secret',{status:503}),'Catalog diagnostic: points http_503');
+ await check('products',()=>new Response('secret'),'Catalog diagnostic: products json');
+ await check('advisors',()=>{throw new DOMException('secret','TimeoutError');},'Catalog diagnostic: advisors timeout');
+ await check('advisors',()=>Response.json({partners:[]}),'Catalog diagnostic: advisors invalid_shape');
+ await check('advisors',()=>Response.json({partners:[{id:'bad',full_name:'secret'}],default_partner_id:null,default_source:null}),'Catalog diagnostic: advisors invalid_values');
+ assert.equal(snapshotDiagnostic(new Error('secret')),'Catalog diagnostic: catalog unexpected');
+});
