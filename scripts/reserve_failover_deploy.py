@@ -26,6 +26,7 @@ def check_report(envelope):
 
 
 def deploy(request,bundle,settings):
+    require(settings.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and settings.get("RESERVE_CONTROL_CONFIRM")=="RUN_ISOLATED_CONTROL_TRIAL","Isolated cloud acceptance requires explicit approval; push is local tests only")
     get=lambda url:request(url,label="Read-only staging inspection")
     rows=target(get)
     tag="control-"+unique_tag(settings).removeprefix("integrated-")
