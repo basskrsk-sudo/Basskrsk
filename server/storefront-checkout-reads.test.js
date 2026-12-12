@@ -13,6 +13,7 @@ function browser(){
   const ctx=vm.createContext({
     document:{getElementById:id=>nodes[id]},
     Date:{now:()=>now},
+    AbortController,setTimeout,clearTimeout,
     renderBonesBlock(){},
     fetch:(url,opts)=>new Promise((resolve,reject)=>calls.push({url,opts,reply:(data,ok=true)=>resolve({ok,json:async()=>data}),reject})),
   });
@@ -92,4 +93,77 @@ test('all storefront inline scripts compile and payment retains fresh self-order
   assert.match(slice('async function launchYooKassaPaymentImpl()', 'const percentBeforeValidation'),/await checkSelfOrderWarning\(true\)/);
   assert.match(html,/function resetCheckoutForm\(\) \{\s*clearCheckoutReadSlots\(\)/);
   assert.match(html,/function closeModal\(\) \{\s*stopCatalogPaymentCountdown\(\);\s*clearCheckoutReadSlots\(\)/);
+});
+
+function catalogForm(){
+  const nodes=Object.fromEntries(['oPhone','oEmail','oName','oPickupSelect','oPickupOther','oPickup','oGroomerSelect','oGroomerWrap','oGroomerLinkHint','oConsentPD','oDeliveryAddress','oFirstPurchasePromo','checkout-step-error','checkout-next-btn'].map(id=>[id,{value:'',textContent:'',style:{},hidden:false,checked:false,disabled:false,options:[],appendChild(v){this.options.push(v);},set innerHTML(v){this.options=[];this.value='';},setAttribute(){}}]));
+  nodes.oPhone.value='79130000001';nodes.oPickupSelect.value='salon-a';
+  const calls=[],fieldErrors=[];
+  const ctx=vm.createContext({
+    document:{getElementById:id=>nodes[id],createElement:()=>({})},
+    Date,AbortController,setTimeout,clearTimeout,
+    window:{},cart:[{variantId:1,qty:1}],fulfillmentType:'pickup',
+    setFieldError:(id,msg)=>fieldErrors.push([id,msg]),
+    clearFieldErrors(){},
+    validatePhone:p=>p.length>=10,validateEmail:()=>true,
+    fetch:(url,opts)=>new Promise((resolve,reject)=>{
+      calls.push({url,opts,reply:data=>resolve({ok:true,json:async()=>data}),fail:()=>reject(Error('offline'))});
+    })
+  });
+  vm.runInContext(
+    slice('function createCheckoutReadSlot(', 'let loyaltyPercent')+
+    slice('async function checkPointGroomers(', '// Возвращает id выбранного грумера.')+
+    slice('function setCheckoutStepError(', '  // Сохраняем корректный номер')+
+    "\n globalThis.reachedSummary=true; }",
+    ctx);
+  return {nodes,ctx,calls,fieldErrors,flush:()=>new Promise(resolve=>setImmediate(resolve))};
+}
+const advisors=(id,name)=>({partners:[{id,full_name:name}],default_partner_id:id,default_source:'auto_single'});
+test('catalog checkout removes old groomer instantly, ignores A-B-A stale results, shares pending request',async()=>{
+  const {ctx,nodes,calls,flush}=catalogForm();
+  const a=ctx.checkPointGroomers('salon-a'),same=ctx.checkPointGroomers('salon-a');
+  await flush();assert.equal(calls.length,1);
+  nodes.oPickupSelect.value='salon-b';const b=ctx.checkPointGroomers('salon-b');await flush();
+  assert.equal(nodes.oGroomerSelect.value,'');assert.equal(nodes.oGroomerSelect.disabled,true);
+  assert.equal(calls[0].opts.signal.aborted,true);
+  nodes.oPickupSelect.value='salon-a';const fresh=ctx.checkPointGroomers('salon-a');await flush();
+  assert.equal(calls.length,3);
+  calls[2].reply(advisors(33,'Fresh A'));assert.equal(await fresh,true);
+  assert.equal(nodes.oGroomerSelect.value,'33');
+  calls[0].reply(advisors(11,'Old A'));calls[1].reply(advisors(22,'Old B'));
+  await Promise.all([a,same,b]);assert.equal(nodes.oGroomerSelect.value,'33');
+  await ctx.checkPointGroomers('salon-a');assert.equal(calls.length,3);
+});
+test('checkout button explains missing consent without network calls and retries failed advisor list only explicitly',async()=>{
+  const {ctx,nodes,calls,flush}=catalogForm();
+  await ctx.goToPayment();
+  assert.match(nodes['checkout-step-error'].textContent,/галочку согласия/);
+  assert.equal(nodes['checkout-step-error'].hidden,false);
+  assert.equal(nodes['checkout-next-btn'].disabled,false);
+  assert.equal(calls.length,0);
+  nodes.oConsentPD.checked=true;
+  const initial=ctx.checkPointGroomers('salon-a');await flush();
+  calls[0].fail();assert.equal(await initial,false);
+  assert.equal(nodes.oGroomerWrap.style.display,'block');
+  assert.match(nodes.oGroomerLinkHint.textContent,/Не удалось/);
+  const retry=ctx.goToPayment();await flush();
+  assert.equal(nodes['checkout-next-btn'].disabled,true);
+  await ctx.goToPayment();assert.equal(calls.length,2);
+  calls[1].reply(advisors(5,'Current'));await retry;
+  assert.equal(nodes['checkout-next-btn'].disabled,false);
+  assert.match(nodes['checkout-step-error'].textContent,/Список грумеров обновлён/);
+  assert.equal(nodes.oGroomerSelect.value,'5');
+  assert.notEqual(ctx.reachedSummary,true);
+  await ctx.goToPayment();assert.equal(ctx.reachedSummary,true);
+});
+test('empty advisor list is accepted only from a valid response; close invalidates pending state',async()=>{
+  const {ctx,nodes,calls,flush}=catalogForm();
+  nodes.oConsentPD.checked=true;
+  const old=ctx.checkPointGroomers('salon-a');await flush();
+  ctx.clearCheckoutReadSlots();assert.equal(calls[0].opts.signal.aborted,true);
+  const next=ctx.checkPointGroomers('salon-a');await flush();
+  calls[1].reply({partners:[],default_partner_id:null,default_source:null});assert.equal(await next,true);
+  calls[0].reply(advisors(12,'Stale'));assert.equal(await old,false);
+  assert.equal(nodes.oGroomerWrap.style.display,'none');
+  await ctx.goToPayment();assert.equal(ctx.reachedSummary,true);
 });
