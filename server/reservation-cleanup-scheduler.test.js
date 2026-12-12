@@ -151,3 +151,44 @@ test('deadline helper retains safe expiry and backoff behavior',()=>{
   assert.equal(isReservationExpiryOverdue(null,NOW),false);
   assert.equal(isReservationExpiryOverdue('2026-11-19 14:05:00',NOW),false);
 });
+
+const {reconcileExpiredOnlinePayment,createPaymentRecheckBackoff,cancellationReason,
+  FIRST_RECHECK_MS,MAX_RECHECK_MS}=require('./online-payment-reconcile');
+test('online pending payment is never canceled by the capture-cancel API',async()=>{
+  const calls=[];
+  const gateway={async cancelPayment(id){calls.push(id);return {id,status:'canceled'};}};
+  for(const status of ['pending','succeeded','canceled','unknown']){
+    const payment={id:'p1',status};
+    assert.equal(await reconcileExpiredOnlinePayment(gateway,payment,'p1'),payment);
+  }
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(await reconcileExpiredOnlinePayment(gateway,{id:'p1',status:'waiting_for_capture'},'p1'),{id:'p1',status:'canceled'});
+  assert.deepEqual(calls,['p1']);
+  await assert.rejects(reconcileExpiredOnlinePayment(gateway,{id:'other',status:'waiting_for_capture'},'p1'),/Несовпадение/);
+  assert.deepEqual(calls,['p1']);
+  await assert.rejects(reconcileExpiredOnlinePayment({cancelPayment:async()=>({id:'other',status:'canceled'})},{id:'p1',status:'waiting_for_capture'},'p1'),/Несовпадение/);
+});
+test('background pending checks back off without suppressing a new payment or a new order',()=>{
+  let now=1000;
+  const b=createPaymentRecheckBackoff({now:()=>now,maxEntries:2});
+  assert.equal(b.due(1,'p1'),true);
+  assert.equal(b.defer(1,'p1'),FIRST_RECHECK_MS);
+  assert.equal(b.due(1,'p1'),false);
+  assert.equal(b.due(1,'p2'),true);
+  assert.equal(b.due(2,'p1'),true);
+  let previous=FIRST_RECHECK_MS;
+  for(const delay of [120000,240000,MAX_RECHECK_MS,MAX_RECHECK_MS]){
+    now+=previous-1;assert.equal(b.due(1,'p1'),false);
+    now++;assert.equal(b.due(1,'p1'),true);
+    assert.equal(b.defer(1,'p1'),delay);previous=delay;
+  }
+  b.defer(2,'p2');b.defer(3,'p3');
+  assert.equal(b.due(1,'p1'),true,'bounded memory evicts oldest entry safely');
+  b.clear(3);assert.equal(b.due(3,'p3'),true);
+  now=0;assert.equal(b.due(2,'p2'),true,'clock rollback cannot hide an order');
+});
+test('verified cancellation details only expose allowlisted public reason codes',()=>{
+  assert.equal(cancellationReason({status:'canceled',cancellation_details:{reason:'expired_on_confirmation'}}),'ЮKassa подтвердила отмену платежа (expired_on_confirmation)');
+  for(const payment of [{status:'pending',cancellation_details:{reason:'expired_on_confirmation'}},{status:'canceled',cancellation_details:{reason:'secret customer data'}},null])
+    assert.equal(cancellationReason(payment),'ЮKassa подтвердила отмену платежа');
+});

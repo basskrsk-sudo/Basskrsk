@@ -139,9 +139,9 @@ async function getPayment(paymentId) {
   return data;
 }
 
-// Отменяет ещё не завершённый платёж перед освобождением 15-минутного
-// резерва. Пока ЮKassa не подтвердила status='canceled', товар не возвращаем
-// в доступный остаток — иначе поздний успех мог бы привести к перепродаже.
+// Для интернет-платежей cancel вызывается только из waiting_for_capture.
+// pending ожидает подтверждения/истечения у провайдера; до подтверждённого
+// canceled товар не возвращаем в остаток, чтобы не допустить перепродажу.
 async function cancelPayment(paymentId) {
   const res = await fetchWithTimeout(`${API_BASE}/payments/${paymentId}/cancel`, {
     method: 'POST',

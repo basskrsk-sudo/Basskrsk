@@ -29,13 +29,13 @@ function mockGateway(statuses,{configured=true,failGet=[],failCancel=[]}={}) {
     async getPayment(id){
       events.push('get:'+id);
       if(failGet.includes(id))throw Object.assign(new Error('network offline'),{code:'NETWORK'});
-      return {status:statuses[id]};
+      return {id,status:statuses[id]};
     },
     async cancelPayment(id){
       events.push('cancel:'+id);
       if(failCancel.includes(id))throw new Error('cancel offline');
       statuses[id]='canceled';
-      return {status:'canceled'};
+      return {id,status:'canceled'};
     },
   };
 }
@@ -62,6 +62,7 @@ test('execute releases cancelled and cancelable payments only, keeps paid, ambig
     {yookassa_payment_id:null},
     {yookassa_payment_id:'pay-offline'},
     {yookassa_payment_id:'pay-cancel-fail'},
+    {yookassa_payment_id:'pay-capturable'},
   ]);
   const gateway=mockGateway({
     'pay-canceled':'canceled',
@@ -69,7 +70,8 @@ test('execute releases cancelled and cancelable payments only, keeps paid, ambig
     'pay-succeeded':'succeeded',
     'pay-unknown':'some-new-state',
     'pay-offline':'pending',
-    'pay-cancel-fail':'pending',
+    'pay-cancel-fail':'waiting_for_capture',
+    'pay-capturable':'waiting_for_capture',
   },{failGet:['pay-offline'],failCancel:['pay-cancel-fail']});
   const used=[];
   const logs=[];
@@ -82,16 +84,17 @@ test('execute releases cancelled and cancelable payments only, keeps paid, ambig
     },
     onProgress:x=>logs.push(x),
   });
-  assert.equal(result.inspected,7);
+  assert.equal(result.inspected,8);
   assert.equal(result.released,2);
-  assert.deepEqual(used,[1,2]);
+  assert.deepEqual(used,[1,8]);
+  assert.equal(database.rows[1].reservation_status,'active');
   assert.equal(result.paid_or_succeeded,1);
   assert.equal(result.awaiting_payment_identifier,1);
-  assert.equal(result.unresolved,1);
+  assert.equal(result.unresolved,2);
   assert.equal(result.errors,2);
   assert.equal(logs.length,2);
   assert.deepEqual(gateway.events.filter(x=>x.startsWith('cancel:')),[
-    'cancel:pay-pending','cancel:pay-cancel-fail'
+    'cancel:pay-cancel-fail','cancel:pay-capturable'
   ]);
   assert.equal(database.rows[2].reservation_status,'active');
   assert.equal(database.rows[4].reservation_status,'active');
