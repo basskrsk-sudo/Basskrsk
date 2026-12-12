@@ -351,3 +351,18 @@ test('hosted payment diagnostics are bounded, fixed labels, and single-flight Te
  assert.equal(s.alert_attempts,2);assert.equal(Object.keys(s.counts).length,4);
  assert.doesNotMatch(JSON.stringify(s),/customer phone|bank URL|https:/);
 });
+
+test('VPN guidance is conditional across checkout and recovery surfaces',()=>{
+ for(const file of ['index.html','p.html','pay.html','payment-handoff.js','miniapp.html','miniapp-reliability.js','max-miniapp.js','purchase-guide.html']){
+   assert.match(source(file),/Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть\./,file);
+ }
+ for(const file of ['index.html','p.html','pay.html','miniapp.html','purchase-guide.html']){
+   assert.match(source(file),/Если оплата уже начата, сначала проверьте статус этого же заказа\./,file);
+ }
+ for(const file of ['../scripts/build-emergency-payment.cjs','../deploya/qr-gateway/router.js']){
+   assert.match(fs.readFileSync(path.join(__dirname,file),'utf8'),/Если включён VPN, попробуйте временно отключить его/);
+ }
+ assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
+ assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261212-link-vpn/);
+});

@@ -65,17 +65,17 @@
    const route=resolve(win.location.href),status=win.document.getElementById('status'),button=win.document.getElementById('continue');
    const mainLink=win.document.getElementById('main-link'),payLink=win.document.getElementById('reserve-link');
    function navigate(url){
-     button.href=url;button.hidden=false;status.textContent='Открываем магазин… Если переход не произошёл, нажмите кнопку ниже.';
+     button.href=url;button.hidden=false;status.textContent='Открываем магазин… Если переход не произошёл, нажмите кнопку ниже. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.';
      win.location.replace(url);
    }
    if(route.kind==='invalid'){status.textContent='Не удалось прочитать QR-код. Отсканируйте его ещё раз. Не повторяйте уже начатую оплату.';return;}
    if(route.kind==='main'){navigate(route.url);return;}
    const target=await select(win.fetch.bind(win));
    if(target==='main'||target==='reserve'){navigate((target==='main'?MAIN:PAY)+route.path);return;}
-   status.textContent='Не удалось подтвердить готовность оплаты. Если вы ещё не начинали платёж, можно открыть магазин вручную. Не повторяйте уже начатую оплату.';
+   status.textContent='Не удалось подтвердить готовность оплаты. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если вы ещё не начинали платёж, можно открыть магазин вручную. Не повторяйте уже начатую оплату.';
    mainLink.href=MAIN+route.path;mainLink.hidden=false;
    payLink.href=PAY+route.path;payLink.hidden=false;
  }
  if(typeof module!=='undefined'&&module.exports)module.exports={resolve,select,run,MAIN,PAY,GATEWAY};
- else run(root).catch(()=>{root.document.getElementById('status').textContent='Переход не подтверждён. Не повторяйте уже начатый платёж.';});
+ else run(root).catch(()=>{root.document.getElementById('status').textContent='Переход не подтверждён. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа. Не повторяйте уже начатый платёж.';});
 })(typeof window!=='undefined'?window:globalThis);

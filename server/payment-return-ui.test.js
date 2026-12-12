@@ -183,7 +183,7 @@ test('payment status polls use narrow order projections and re-read after provid
   const end=text.indexOf("  // Explicit user action after a lost provider response",start);
   assert.ok(start>=0&&end>start);
   const {DatabaseSync}=require('node:sqlite');
-  const {redirectPaymentPath,paymentMatchesOrder,redirectContinuation,paymentTiming}=require('./redirect-payment-capability');
+  const {redirectPaymentPath,paymentMatchesOrder,redirectContinuation,paymentTiming,hostedContinuationIssue}=require('./redirect-payment-capability');
   const database=new DatabaseSync(':memory:');
   try{
     const code='TG-1796800000000-0000000000000001';
@@ -191,7 +191,7 @@ test('payment status polls use narrow order projections and re-read after provid
       "CREATE TABLE order_items(id INTEGER PRIMARY KEY,order_id INTEGER,name TEXT,weight TEXT,qty INTEGER);");
     database.prepare('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(1,code,'HM-42','pending',0,'active','2999-01-01 00:00:00','p-1','yookassa','https://shop.invalid/p/salon/lung?payment_return='+code,250,'pickup','private-phone','private-name','private-address','private-comment');
     database.exec("INSERT INTO order_items VALUES(1,1,'Lung','50 g',1)");
-    const sql=[],handlers=new Map();
+    const sql=[],handlers=new Map(),hostedIssues=[];
     let release,finalizations=0;
     const provider=()=>new Promise(resolve=>{release=resolve;});
     const context=vm.createContext({
@@ -199,7 +199,8 @@ test('payment status polls use narrow order projections and re-read after provid
       db:{prepare(q){sql.push(q);return database.prepare(q);}},
       yookassa:{isConfigured:()=>true},
       readPolledPaymentStatus:provider,
-      redirectPaymentPath,paymentMatchesOrder,redirectContinuation,paymentTiming,
+      redirectPaymentPath,paymentMatchesOrder,redirectContinuation,paymentTiming,hostedContinuationIssue,
+      hostedPaymentDiagnostics:{record:code=>hostedIssues.push(code)},
       sendJson:(res,status,body)=>{res.status=status;res.body=body;},
       console,
       finalizePaidOrder:()=>{finalizations++;},
@@ -228,6 +229,14 @@ test('payment status polls use narrow order projections and re-read after provid
     assert.equal(sql.length,2);
     assert.ok(sql.every(q=>!/\bSELECT\s+\*|customer_phone|customer_name|delivery_address|comment/i.test(q)));
     assert.equal(finalizations,0);
+    assert.deepEqual(hostedIssues,[]);
+    const mismatch={setHeader(){}};
+    const mismatchRequest=handlers.get('/api/order-payment-status/:orderCode')({},mismatch,{params:{orderCode:code}});
+    release({id:'other',status:'pending',metadata:{order_code:code},amount:{currency:'RUB',value:'250.00'}});
+    await mismatchRequest;
+    assert.equal(mismatch.body.confirmation_url,null);
+    assert.equal(mismatch.body.continuation_error,'payment_mismatch');
+    assert.deepEqual(hostedIssues,['payment_mismatch']);
     database.exec("UPDATE orders SET status='paid',reservation_status='consumed' WHERE id=1");
     sql.length=0;
     await handlers.get('/api/order-payment-status/:orderCode')({},qr,{params:{orderCode:code}});

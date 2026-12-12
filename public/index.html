@@ -2604,6 +2604,7 @@
       </div>
       <div id="checkout-step-error" role="alert" hidden style="background:#FFF0ED;color:#9B2335;border:1px solid #E6B7AE;border-radius:10px;padding:.7rem .85rem;margin-bottom:.75rem;font-size:.84rem;line-height:1.45;"></div>
       <button class="submit-btn" id="checkout-next-btn" type="button" onclick="goToPayment()">Перейти к оплате →</button>
+      <p class="small" style="font-size:.78rem;color:var(--muted);line-height:1.45;margin-top:.65rem;">При проблемах с оформлением проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.</p>
     </div>
 
     <!-- ШАГ 2: итог перед оплатой -->
@@ -2625,7 +2626,7 @@
       <div id="payment-reservation-note" style="display:none;background:#FDF3DC;border-radius:var(--radius);padding:.75rem .9rem;margin-top:.8rem;font-size:.82rem;color:var(--deep);line-height:1.5;"></div>
       <div style="background:var(--cream);border-radius:var(--radius);padding:.8rem 1rem;margin-top:1rem;font-size:.82rem;color:var(--muted);display:flex;gap:.6rem;align-items:flex-start;">
         <span style="font-size:1.05rem;flex-shrink:0;">🙋</span>
-        <span>Не получается оплатить? Обратитесь к сотруднику площадки или свяжитесь с ХвостМаркетом.</span>
+        <span>Не получается оплатить? Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа. Обратитесь к сотруднику площадки или свяжитесь с ХвостМаркетом.</span>
       </div>
       <button onclick="backToStep1()" style="width:100%;margin-top:.75rem;background:none;border:none;color:var(--muted);font-size:.85rem;cursor:pointer;font-family:'Manrope',sans-serif;">← Изменить данные</button>
     </div>
@@ -5871,7 +5872,7 @@ async function checkPointGroomers(pointId, force = false) {
       state.ready = false;
       wrap.style.display = 'block';
       groomerSel.disabled = true;
-      linkHint.textContent = 'Не удалось загрузить грумеров этой точки. Нажмите «Перейти к оплате», чтобы повторить проверку.';
+      linkHint.textContent = 'Не удалось загрузить грумеров этой точки. Нажмите «Перейти к оплате», чтобы повторить проверку. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.';
       linkHint.style.display = 'block';
       return false;
     } finally { state.pending = false; }
@@ -6013,7 +6014,7 @@ async function goToPayment() {
   try {
     await goToPaymentImpl(run);
   } catch (e) {
-    if (checkoutStepRun === run) setCheckoutStepError('Не удалось проверить заказ. Проверьте интернет и нажмите кнопку ещё раз.');
+    if (checkoutStepRun === run) setCheckoutStepError('Не удалось проверить заказ. Проверьте интернет и нажмите кнопку ещё раз. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');
   } finally {
     if (checkoutStepRun === run) {
       checkoutStepRun = null;
@@ -6050,7 +6051,7 @@ async function goToPaymentImpl(run) {
     if (!state || state.pointId !== pickupSel || !state.ready) {
       const ready = await checkPointGroomers(pickupSel);
       if (checkoutStepRun !== run || document.getElementById('oPickupSelect').value !== pickupSel) return;
-      setCheckoutStepError(ready ? 'Список грумеров обновлён. Проверьте выбор и нажмите «Перейти к оплате» ещё раз.' : 'Не удалось проверить список грумеров. Повторите попытку или обратитесь к сотруднику.');
+      setCheckoutStepError(ready ? 'Список грумеров обновлён. Проверьте выбор и нажмите «Перейти к оплате» ещё раз.' : 'Не удалось проверить список грумеров. Повторите попытку или обратитесь к сотруднику. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');
       return;
     }
     if (document.getElementById('oGroomerWrap').style.display !== 'none' && !document.getElementById('oGroomerSelect').value) {
@@ -6505,7 +6506,7 @@ async function launchYooKassaPaymentImpl() {
           setCheckoutStepError('Список грумеров изменился. Обновляем его…');
           const selectedPoint = document.getElementById('oPickupSelect').value;
           const ready = await checkPointGroomers(selectedPoint, true);
-          if (document.getElementById('oPickupSelect').value === selectedPoint) setCheckoutStepError(ready ? 'Проверьте грумера и повторно подтвердите заказ.' : 'Не удалось обновить грумеров. Повторите проверку.');
+          if (document.getElementById('oPickupSelect').value === selectedPoint) setCheckoutStepError(ready ? 'Проверьте грумера и повторно подтвердите заказ.' : 'Не удалось обновить грумеров. Повторите проверку. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');
         }
         return;
       }
@@ -6721,7 +6722,7 @@ async function launchYooKassaPaymentImpl() {
     payBtn.style.display = 'flex';
     payBtn.disabled = false; payBtn.innerHTML = originalBtnHtml;
     trackGoal('payment_create_error', { scenario: 'catalog', source: checkoutOrigin, order_id: orderId });
-    showToast('Не удалось открыть оплату. Проверьте интернет и попробуйте ещё раз.');
+    showToast('Не удалось открыть оплату. Проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.');
   }
 }
 
@@ -6812,7 +6813,7 @@ async function handleRedirectPaymentReturn() {
   }
 
   document.getElementById('payment-result-title').textContent = 'Платёж ещё обрабатывается';
-  document.getElementById('payment-result-message').textContent = 'Подтверждение пока не получено. Проверьте статус ещё раз; повторно оплачивать заказ не нужно.';
+  document.getElementById('payment-result-message').textContent = 'Подтверждение пока не получено. Проверьте статус ещё раз; повторно оплачивать заказ не нужно. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.';
   retryButton.style.display = 'inline-flex';
   } finally {
     window._paymentReturnCheckRunning = false;

@@ -68,7 +68,7 @@
     // No continuation after expiry, explicit 404, mismatch or terminal status.
     if(!canRetainBankLink())return false;
     el('title').textContent='Не удалось обновить статус';
-    el('message').textContent='Можно открыть ранее полученную ссылку на этот же платёж до истечения времени. Если деньги уже списаны, не платите повторно — проверьте статус. Если ЮKassa не открывается, используйте новую вкладку или скопируйте прямую ссылку.';
+    el('message').textContent='Можно открыть ранее полученную ссылку на этот же платёж до истечения времени. Если деньги уже списаны, не платите повторно — проверьте статус. Если ЮKassa не открывается, используйте новую вкладку или скопируйте прямую ссылку. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.';
     return true;
   }
   function stopCountdown(){
@@ -128,7 +128,7 @@
     el('message').textContent=link?'На защищённой странице ЮKassa выберите СБП и свой банк или оплату картой. После оплаты вернитесь сюда.':
       'Подтверждения пока нет. Если вы уже оплатили в банке, не платите повторно — проверьте этот заказ.';
     if(link&&data.status==='pending'&&data.reservation_expired!==true){setBankLink(link,data);}
-    else if(data.status==='pending'&&data.continuation_error){el('message').textContent='Пока не удалось получить ссылку ЮKassa. Нажмите «Проверить оплату». Новый заказ не создавайте.';}
+    else if(data.status==='pending'&&data.continuation_error){el('message').textContent='Пока не удалось получить ссылку ЮKassa. Нажмите «Проверить оплату». Новый заказ не создавайте. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.';}
     show('recover',data.can_recover===true&&!link&&data.reservation_expired!==true);
     if(data.reservation_expired===true)showExpired();
     startCountdown(data);
@@ -155,10 +155,10 @@
       }
       if(result.status!==200){
         if(([408,429].includes(result.status)||result.status>=500)&&temporaryStatusFailure())return;
-        error('Не удалось получить статус. Повторите проверку этого заказа.');return;
+        error('Не удалось получить статус. Повторите проверку этого заказа. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');return;
       }
       render(result.data||{});
-    }catch(_){if(!temporaryStatusFailure())error('Проверьте интернет и повторите проверку этого заказа.');}
+    }catch(_){if(!temporaryStatusFailure())error('Проверьте интернет и повторите проверку этого заказа. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');}
     finally{
       busy=false;el('check').disabled=false;el('recover').disabled=false;el('check').textContent='Проверить оплату';
       if(queuedCheck){queuedCheck=false;if(!finished)await check(true);}

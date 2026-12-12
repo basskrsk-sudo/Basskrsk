@@ -92,7 +92,7 @@
     if (node) {
       node.hidden = false;
       var label = document.getElementById('hmMiniAppConnectivityMessage');
-      if (label) label.textContent = message;
+      if (label) label.textContent = message + ' Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если платёж уже начат, проверяйте только этот же заказ.';
     }
   }
   function clear() {
