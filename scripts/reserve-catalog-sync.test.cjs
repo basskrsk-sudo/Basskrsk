@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {handler,createHandler,validateRemoteCatalog,catalogVersion,CATALOG_BUCKET}=require('./build-emergency-payment.cjs');
+const {handler,createHandler,validateRemoteCatalog,catalogVersion,CATALOG_BUCKET,collectSnapshot}=require('./build-emergency-payment.cjs');
 const origin='https://example.com';
 function snapshot(overrides={}){
  return {createdAt:new Date().toISOString(),points:[{id:'sir-barsik',name:'Salon',address:'',partners:[{id:'7',name:'Groomer'}],defaultPartner:'7',defaultSource:'auto_single'}],variants:[{id:'10',productId:'1',slug:'legkoe-melkoe',name:'Treat 50g',price:25000}],...overrides};
@@ -67,4 +67,56 @@ test('remote QR selection, unchanged heartbeat, fresh POST price guard, and fail
    for(const k of Object.keys(process.env))if(!(k in saved))delete process.env[k];
    Object.assign(process.env,saved);
  }
+});
+
+test('catalog sync uses only compact endpoints and preserves prices and default groomer selection',async()=>{
+ const calls=[];let activeAdvisors=0,maxAdvisors=0;
+ const points=Array.from({length:10},(_,i)=>({id:'shop-'+i,name:'Shop '+i,addr:'Address '+i}));
+ const products=[{id:1,slug:'treat',name:'Treat',variants:[{id:11,weight:'50g',price:250},{id:12,weight:'100g',price:400}]}];
+ const fetchImpl=async(url,opt)=>{
+   const u=new URL(url),route=u.pathname+u.search;
+   assert.equal(u.origin,new URL('https://хвостмаркет.рф').origin);
+   assert.equal(opt.method,'GET');assert.equal(opt.redirect,'error');
+   calls.push(route);
+   if(route==='/api/points?view=storefront')return Response.json({points});
+   if(route==='/api/products/directory')return Response.json({products});
+   const m=/^\/api\/points\/shop-(\d+)\/partners$/.exec(route);
+   assert.ok(m,'Unexpected heavy or external endpoint: '+route);
+   activeAdvisors++;maxAdvisors=Math.max(maxAdvisors,activeAdvisors);
+   await new Promise(resolve=>setImmediate(resolve));activeAdvisors--;
+   if(m[1]==='0')return Response.json({partners:[{id:7,full_name:'Groomer'}],default_partner_id:7,default_source:'auto_single'});
+   if(m[1]==='1')return Response.json({partners:[{id:8,full_name:'First'},{id:9,full_name:'Second'}],default_partner_id:9,default_source:'auto_owner_link'});
+   return Response.json({partners:[],default_partner_id:null,default_source:null});
+ };
+ const now=Date.now();
+ const result=await collectSnapshot({fetchImpl,now:()=>now});
+ assert.equal(calls.length,12);
+ assert.equal(maxAdvisors,1);
+ assert.equal(result.createdAt,new Date(now).toISOString());
+ assert.equal(result.points.length,10);
+ assert.deepEqual(result.variants,[{id:'11',productId:'1',slug:'treat',name:'Treat 50g',price:25000},{id:'12',productId:'1',slug:'treat',name:'Treat 100g',price:40000}]);
+ assert.deepEqual(result.points[0],{id:'shop-0',name:'Shop 0',address:'Address 0',partners:[{id:'7',name:'Groomer'}],defaultPartner:'7',defaultSource:'auto_single'});
+ assert.equal(result.points[1].defaultPartner,'9');
+ assert.equal(result.points[1].defaultSource,'auto_owner_link');
+ assert.deepEqual(result.points[2].partners,[]);
+ assert.equal(result.points[2].defaultPartner,null);
+});
+test('failed compact catalog or advisor response stops collection instead of heavy fallback',async()=>{
+ const calls=[];
+ const fetchImpl=async url=>{
+   const u=new URL(url),route=u.pathname+u.search;calls.push(route);
+   if(route==='/api/points?view=storefront')return Response.json({points:[{id:'shop',name:'Shop'}]});
+   if(route==='/api/products/directory')return new Response('',{status:503});
+   throw Error('Must not try heavy endpoint');
+ };
+ await assert.rejects(collectSnapshot({fetchImpl}),/Site HTTP 503/);
+ assert.equal(calls.length,2);
+ const choicesMissing=async url=>{
+   const route=new URL(url).pathname;
+   if(route==='/api/points')return Response.json({points:[{id:'shop',name:'Shop'}]});
+   if(route==='/api/products/directory')return Response.json({products:[{id:1,slug:'item',name:'Treat',variants:[{id:11,weight:'50g',price:250}]}]});
+   if(route==='/api/points/shop/partners')return Response.json({partners:[]});
+   throw Error('Must not try heavy endpoint');
+ };
+ await assert.rejects(collectSnapshot({fetchImpl:choicesMissing}),/Invalid advisor snapshot/);
 });
