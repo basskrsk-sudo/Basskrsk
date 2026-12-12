@@ -1,6 +1,11 @@
 name: Reserve failover control candidate
 on:
   workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Optional isolated cloud trial only: RUN_ISOLATED_CONTROL_TRIAL. Normally use local CI.'
+        type: string
+        required: false
   push:
     branches: [main]
     paths:
@@ -16,9 +21,6 @@ on:
       - 'scripts/build-emergency-payment.cjs'
       - 'scripts/reserve-cloud-entry.cjs'
 permissions: {}
-concurrency:
-  group: reserve-checkout-bootstrap
-  cancel-in-progress: false
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -38,7 +40,10 @@ jobs:
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-failover-control.yml").read_text(); compile(textwrap.dedent(s.split("          # integrated-candidate-v1\n",1)[1].split("          # integrated-candidate-end",1)[0]),"candidate.py","exec")'
   candidate:
     needs: validate
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirmation == 'RUN_ISOLATED_CONTROL_TRIAL'
+    concurrency:
+      group: reserve-checkout-bootstrap
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -67,6 +72,7 @@ jobs:
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
+          RESERVE_CONTROL_CONFIRM: ${{ inputs.confirmation }}
         run: |
           python3 - <<'PY'
           # integrated-candidate-v1
@@ -76,7 +82,7 @@ jobs:
           folder="b1ga2ubagm7oghmjb5i1"
           account="aje0incu0mskuknm4jf0"
           audience="https://github.com/basskrsk-sudo"
-          if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-failover-control.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch","schedule"):
+          if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-failover-control.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("RESERVE_CONTROL_CONFIRM")!="RUN_ISOLATED_CONTROL_TRIAL":
               raise SystemExit("Unexpected catalog provision caller")
           def valid_id(value):
               return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))

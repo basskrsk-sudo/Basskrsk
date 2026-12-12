@@ -2,7 +2,7 @@ import copy
 import unittest
 from unittest.mock import patch
 from reserve_auto_release import (authorize,every_minute,every_five_minutes,timer_kind,live_rule,staged_rule,
-    observation_ready,gateway_pair,LIVE_TRIGGER,FID,LIVE_VERSION,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,CONFIRM,record_activation)
+    observation_ready,gateway_pair,LIVE_TRIGGER,FID,LIVE_VERSION,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,CONFIRM,record_activation,consistent_status,ECONOMY_VERSION,ECONOMY_SOURCE,stage_economy)
 from reserve_auto_stage import STAGE_PURPOSE
 from reserve_auto_prepare import digest,proposal
 from reserve_manual_deploy import OLD,NEW,EXT,ANY,extend,TAG
@@ -54,9 +54,9 @@ class Tests(unittest.TestCase):
             wrong=copy.deepcopy(after);wrong["paths"]["/q"]["get"][EXT]["tag"]="$latest"
             with self.assertRaises(SystemExit):gateway_pair(wrong)
     def test_readiness_requires_owner_revision_and_six_contiguous_healthy(self):
-        status={"mode":"force_main","revision":8,"target":"main","telemetryFresh":True,"mainHealthy":True,"reserveReady":True,"healthy":6,"failures":0}
+        status={"mode":"force_main","revision":8,"target":"main","telemetryFresh":True,"mainHealthy":True,"reserveReady":True,"healthy":6,"failures":0,"cadenceMinutes":5}
         self.assertTrue(observation_ready(status,8))
-        for key,value in (("mode","auto"),("revision",9),("target","reserve"),("telemetryFresh",False),("reserveReady",False),("mainHealthy",False),("healthy",5),("failures",1)):
+        for key,value in (("mode","auto"),("revision",9),("target","reserve"),("telemetryFresh",False),("reserveReady",False),("mainHealthy",False),("healthy",5),("failures",1),("cadenceMinutes",1)):
             self.assertFalse(observation_ready({**status,key:value},8))
 
 
@@ -133,3 +133,41 @@ class Tests(unittest.TestCase):
     def test_new_confirmation_rejects_old_minute_approval(self):
         with self.assertRaises(SystemExit):
             authorize({"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"activate","AUTO_QR_CONFIRM":"REVIEWED_COSTS_AND_AMVERA"})
+
+
+    def test_exact_economy_runtime_stability_and_bounded_old_response_retry(self):
+        old={"mode":"force_main","revision":8,"target":"main","cadenceMinutes":1}
+        new={**old,"cadenceMinutes":5}
+        with patch("reserve_auto_release.candidate",return_value={"id":ECONOMY_VERSION}),patch("reserve_auto_release.time.sleep") as sleep,patch("reserve_auto_release.read_status",side_effect=[new,old,new,new]) as read:
+            self.assertEqual(consistent_status(None,None,ECONOMY_VERSION,8,2),new)
+            self.assertEqual(read.call_count,4)
+            self.assertEqual(sleep.call_count,3)
+        with patch("reserve_auto_release.candidate",return_value={"id":ECONOMY_VERSION}),patch("reserve_auto_release.time.sleep"),patch("reserve_auto_release.read_status",return_value=old) as read:
+            with self.assertRaises(SystemExit):consistent_status(None,None,ECONOMY_VERSION,8)
+            self.assertEqual(read.call_count,5)
+        with patch("reserve_auto_release.candidate",return_value={"id":ECONOMY_VERSION}),patch("reserve_auto_release.time.sleep"),patch("reserve_auto_release.read_status",side_effect=[old,{**new,"revision":9}]) as read:
+            with self.assertRaises(SystemExit):consistent_status(None,None,ECONOMY_VERSION,8)
+            self.assertEqual(read.call_count,2)
+        with patch("reserve_auto_release.candidate",return_value={"id":LIVE_VERSION}),patch("reserve_auto_release.read_status") as read:
+            with self.assertRaises(SystemExit):consistent_status(None,None,ECONOMY_VERSION,8)
+            read.assert_not_called()
+
+    def test_activation_rejects_samples_from_before_current_attempt(self):
+        samples={}
+        s={"cadenceMinutes":5,"telemetryFresh":True,"mainHealthy":True,"reserveReady":True,"sampleAt":300000,"observationMs":1500}
+        record_activation(samples,s,300001)
+        self.assertEqual(samples,{})
+        record_activation(samples,{**s,"sampleAt":600000},300001)
+        self.assertEqual(samples,{10:1500})
+
+    def test_retry_reuses_verified_private_candidate_without_cloud_mutations(self):
+        v={"id":ECONOMY_VERSION}
+        request=lambda *args,**kwargs:self.fail("Unexpected direct cloud write or new version")
+        g={"id":QR_ID,"folderId":FOLDER,"status":"ACTIVE","domain":QR_HOST}
+        t=timer(staged_rule(FID,CALLER,"0 0 14 12 ? 2026"))
+        with patch("reserve_auto_release.inventory",return_value=(g,{}, {},CALLER,"manual",t)),patch("reserve_auto_release.candidate",return_value=v),patch("reserve_auto_release.economy_source",return_value=ECONOMY_SOURCE),patch("reserve_auto_release.consistent_status",return_value={"telemetryFresh":False}),patch("reserve_auto_release.invoke",return_value={"statusCode":401}) as invoke:
+            self.assertEqual(stage_economy(request,None,{},None,8,lambda *a,**k:None),v)
+            invoke.assert_called_once()
+        with patch("reserve_auto_release.inventory",return_value=(g,{}, {},CALLER,"manual",t)),patch("reserve_auto_release.candidate",return_value={"id":LIVE_VERSION}),patch("reserve_auto_release.economy_source",return_value=None),patch("reserve_auto_release.invoke") as invoke:
+            with self.assertRaises(SystemExit):stage_economy(request,None,{},None,8,lambda *a,**k:None)
+            invoke.assert_not_called()
