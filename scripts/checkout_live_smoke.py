@@ -10,6 +10,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import time
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
@@ -113,6 +114,32 @@ def normalized_text(text):
     return text.replace("\r\n", "\n")
 
 
+def render_expected_handoff(repo_root):
+    """Render the expected public page using the actual server cache code.
+
+    Static cache rewrites script versions to content hashes. Comparing served
+    HTML to the literal source would incorrectly flag every valid release.
+    This subprocess reads only local repository files and never starts HTTP.
+    """
+    script = """
+const path = require('node:path');
+const root = path.resolve(process.argv[1]);
+const {createStaticCache} = require(path.join(root, 'server/static-cache.js'));
+const pub = path.join(root, 'public');
+createStaticCache(pub).responseAsync(path.join(pub, 'pay.html'),
+  {url:'/pay.html', method:'GET', headers:{}}, 'text/html; charset=utf-8')
+  .then(result => {
+    if (result.status !== 200 || !Buffer.isBuffer(result.body)) process.exitCode = 1;
+    else process.stdout.write(result.body);
+  }).catch(() => { process.exitCode = 1; });
+"""
+    result = subprocess.run(["node", "-e", script, str(repo_root)],
+                            capture_output=True, check=True, timeout=10)
+    if len(result.stdout) > MAX_BYTES:
+        raise ValueError("unexpected rendered page size")
+    return result.stdout.decode("utf-8")
+
+
 def check_handoff(expected_html, expected_js, get=read):
     """At most two static GETs; no order code, database probe, or payment."""
     report = {"readOnly": True, "paymentsCreated": 0, "maxRequests": 2,
@@ -143,9 +170,10 @@ if __name__ == "__main__":
     parser.add_argument("--handoff", action="store_true")
     args = parser.parse_args()
     if args.handoff:
-        public = Path(__file__).resolve().parents[1] / "public"
-        report = check_handoff((public / "pay.html").read_text(encoding="utf-8"),
-                               (public / "payment-handoff.js").read_text(encoding="utf-8"))
+        root = Path(__file__).resolve().parents[1]
+        public = root / "public"
+        report = check_handoff(render_expected_handoff(root),
+                               (public / "payment-handoff.js").read_bytes().decode("utf-8"))
         print("Live payment handoff: " + json.dumps(report, sort_keys=True), flush=True)
     else:
         report = check()
