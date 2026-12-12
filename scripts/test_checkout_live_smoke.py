@@ -1,6 +1,6 @@
 import json
 import unittest
-from checkout_live_smoke import check, MARKERS
+from checkout_live_smoke import check, check_handoff, MARKERS
 
 def fixture(*,live=True,health=True,wrong=False,old=False):
     calls=[]
@@ -42,3 +42,48 @@ class TestSmoke(unittest.TestCase):
             get,calls=fixture(**kw)
             self.assertFalse(check(get)["complete"])
             self.assertEqual(len(calls),5)
+
+class TestHandoff(unittest.TestCase):
+    html = '<script src="/payment-handoff.js?v=release-1"></script>'
+    js = 'const sample = true;'
+
+    def run_fixture(self, html, js, html_status=200, js_status=200):
+        calls = []
+        def get(path, kind):
+            calls.append((path, kind))
+            if path == "/pay.html":
+                return html, {"http": html_status}
+            if path == "/payment-handoff.js?v=release-1":
+                return js, {"http": js_status}
+            raise AssertionError("Unexpected path")
+        return check_handoff(self.html, self.js, get), calls
+
+    def test_exact_static_release_only(self):
+        report, calls = self.run_fixture(self.html, self.js)
+        self.assertTrue(report["complete"])
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(report["backendRevisionVerified"])
+        self.assertFalse(report["actualPaymentVerified"])
+        self.assertEqual(report["paymentsCreated"], 0)
+
+    def test_old_html_and_changed_or_missing_js(self):
+        for html, js in [(self.html.replace("release-1", "old"), self.js),
+                         (self.html + " extra", self.js),
+                         (self.html, "old javascript"), (self.html, None)]:
+            report, calls = self.run_fixture(html, js)
+            self.assertFalse(report["complete"])
+            self.assertLessEqual(len(calls), 2)
+
+    def test_failure_does_not_follow_untrusted_asset_or_retry(self):
+        for html, status in [(None, 503), (self.html.replace("/payment", "//evil.example/payment"), 200),
+                             (self.html + self.html, 200)]:
+            report, calls = self.run_fixture(html, self.js, html_status=status)
+            self.assertFalse(report["complete"])
+            self.assertEqual(len(calls), 1)
+
+    def test_response_body_not_logged_and_status_required(self):
+        report, calls = self.run_fixture(self.html, self.js, js_status=503)
+        self.assertFalse(report["complete"])
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn(self.js, json.dumps(report))
+        self.assertNotIn(self.html, json.dumps(report))
