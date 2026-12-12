@@ -1,0 +1,111 @@
+"""One bounded public checkout smoke; never creates a purchase or payment.
+
+Five sequential GETs maximum, no retries, redirects, cookies, credentials,
+or raw response content in logs. The HTML markers establish the presence of
+the UI fixes, not the backend release SHA. The synthetic health check does
+not verify the payment provider. No load or failure-injection test on Amvera.
+"""
+import json
+import re
+import time
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+
+ORIGIN = "https://xn--80adktilqfjfx.xn--p1ai"
+MARKERS = {
+    "validationMessage": 'id="checkout-step-error"',
+    "groomerRaceGuard": "catalogGroomerState",
+    "confirmedContextGuard": "function requireCatalogConfirmation(",
+    "selectedCatalogPointPriority": "currentCatalogPointFilter || window._qrPointId",
+}
+TARGET = "мой zooland"
+EXPECTED = "антонова татьяна александровна"
+WRONG = "барсукова юлия"
+MAX_BYTES = 2_000_000
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def read(path, content_type):
+    # Paths are fixed or a URL-encoded validated ID from the directory.
+    if path not in ("/", "/api/live", "/api/checkout-health", "/api/points?view=storefront") and not re.fullmatch(r"/api/points/[-A-Za-z0-9._~%]+/partners", path):
+        raise ValueError("unexpected path")
+    started = time.monotonic()
+    report = {"http": None}
+    try:
+        req = Request(ORIGIN + path, headers={"Accept": content_type,
+            "Cache-Control": "no-cache", "User-Agent": "HvostMarket-read-only-release-check/1.0"}, method="GET")
+        with build_opener(NoRedirect()).open(req, timeout=8) as response:
+            report["http"] = response.status
+            if response.headers.get_content_type() != content_type:
+                return None, {**report, "reason": "content_type"}
+            raw = response.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            return None, {**report, "reason": "response_size"}
+        return raw.decode("utf-8"), {**report, "elapsedMs": round((time.monotonic() - started)*1000)}
+    except HTTPError as exc:
+        # A 503 is a real response, not proof of the cause or site-wide outage.
+        return None, {"http": exc.code, "reason": "http_error"}
+    except (TimeoutError, URLError, OSError, ValueError):
+        return None, {**report, "reason": "transport_or_decode"}
+
+def as_object(raw):
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+def normalize(value):
+    return " ".join(str(value or "").casefold().split())
+
+def check(get=read):
+    report = {"readOnly": True, "paymentsCreated": 0, "maxRequests": 5,
+        "backendRevisionVerified": False, "actualPaymentVerified": False}
+    html, result = get("/", "text/html")
+    report["storefront"] = result
+    report["ui"] = {key: bool(html and marker in html) for key, marker in MARKERS.items()}
+    raw, result = get("/api/live", "application/json")
+    live = as_object(raw)
+    report["live"] = {**result, "ok": live.get("status") == "ok" and result.get("http") == 200}
+    # If the server cannot answer a trivial liveness request, avoid the
+    # database-backed checks. Do not retry or apply pressure to an outage.
+    if not report["live"]["ok"]:
+        report["complete"] = False
+        return report
+    raw, result = get("/api/checkout-health", "application/json")
+    health = as_object(raw)
+    report["checkout"] = {**result, "ok": health.get("status") == "ok" and health.get("code") == "ok" and result.get("http") == 200}
+    if not report["checkout"]["ok"]:
+        report["complete"] = False
+        return report
+    raw, result = get("/api/points?view=storefront", "application/json")
+    points = as_object(raw).get("points")
+    matches = [p for p in points if isinstance(p, dict) and normalize(p.get("name")) == TARGET] if isinstance(points, list) else []
+    report["directory"] = {**result, "targetMatches": len(matches)}
+    if len(matches) != 1 or not isinstance(matches[0].get("id"), str) or not re.fullmatch(r"[-A-Za-z0-9._~]{1,128}", matches[0]["id"]):
+        report["complete"] = False
+        return report
+    raw, result = get("/api/points/" + quote(matches[0]["id"], safe="") + "/partners", "application/json")
+    advisors = as_object(raw)
+    rows = advisors.get("partners")
+    valid = isinstance(rows, list) and all(isinstance(p, dict) and isinstance(p.get("full_name"), str) and type(p.get("id")) is int for p in rows)
+    default = [p for p in rows if p["id"] == advisors.get("default_partner_id")] if valid else []
+    correct = len(default) == 1 and normalize(default[0]["full_name"]) == EXPECTED
+    wrong = any(normalize(p["full_name"]).startswith(WRONG) for p in rows) if valid else False
+    report["advisorSelection"] = {**result, "valid": valid,
+        "count": len(rows) if valid else None,
+        "expectedDefault": correct, "unexpectedOtherSalonAdvisor": wrong,
+        "automaticSingle": advisors.get("default_source") == "auto_single"}
+    report["complete"] = (report["storefront"].get("http") == 200 and all(report["ui"].values())
+        and result.get("http") == 200 and valid and correct and not wrong)
+    return report
+
+if __name__ == "__main__":
+    report = check()
+    print("Live checkout smoke: " + json.dumps(report, sort_keys=True), flush=True)
+    # A missing marker or unavailable response is inconclusive, never an
+    # assertion that a live checkout succeeded or money was collected.
+    raise SystemExit(0 if report["complete"] else 1)

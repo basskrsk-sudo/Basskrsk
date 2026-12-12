@@ -1,0 +1,30 @@
+name: Live checkout read-only smoke
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/checkout-live-smoke.yml'
+      - 'scripts/checkout_live_smoke.py'
+      - 'scripts/test_checkout_live_smoke.py'
+permissions:
+  contents: read
+concurrency:
+  group: checkout-live-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    # One initial live check from the owner's diagnostic branch; future PRs
+    # run only fixture tests. No schedule or push trigger.
+    if: github.repository == 'basskrsk-sudo/Basskrsk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify bounded read-only checker
+        run: python3 -m unittest discover -s scripts -p 'test_checkout_live_smoke.py'
+      - name: Check public storefront once
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/checkout-live-smoke-20261212')
+        run: python3 scripts/checkout_live_smoke.py
