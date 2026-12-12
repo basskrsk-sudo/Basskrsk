@@ -38,3 +38,18 @@ class Tests(unittest.TestCase):
             self.assertEqual(calls,["--snapshot","--validate-snapshot","publish"])
             def fail(*a,**kw):raise subprocess.CalledProcessError(1,a[0])
             with self.assertRaises(SystemExit):refresh_catalog("test",base,base,runner=fail,publisher=lambda *a:self.fail("must not publish"))
+
+    def test_only_known_paused_target_can_reset_unexpected_rule(self):
+        t=fixture(trial_rule(FID,CALLER,FAILED_TAG,FAILED_CRON))
+        t["rule"]["timer"]["cronExpression"]="25-30 2 12 12 ? *"
+        self.assertEqual(classify(t,CALLER),"known_paused_reset")
+        self.assertTrue(safe_readback(t,CALLER)["pausedResetAllowed"])
+        self.assertFalse(safe_readback(t,CALLER)["trialRuleChecks"]["schedule"])
+        self.assertEqual(classify({**t,"status":"ACTIVE"},CALLER),"unexpected")
+        for field,value in (("id","c"*20),("folderId","d"*20),("labels",{}),("name","other")):
+            self.assertEqual(classify({**t,field:value},CALLER),"unexpected")
+        for field,value in (("functionTag","$latest"),("functionId","e"*20),("serviceAccountId","e"*20),("deadLetterQueue",{"queueId":"other"})):
+            bad=copy.deepcopy(t);bad["rule"]["timer"]["invokeFunction"][field]=value
+            self.assertEqual(classify(bad,CALLER),"unexpected")
+        bad=copy.deepcopy(t);bad["rule"]["timer"]["payload"]="reserve-auto-minute-bootstrap-v1"
+        self.assertEqual(classify(bad,CALLER),"unexpected")

@@ -10,9 +10,9 @@ import re
 import secrets
 import time
 from reserve_auto_prepare import inventory,invoke,object_body,verify_candidate,tag_capacity,write_report
-from reserve_auto_stage_guard import NAME,PURPOSE,matches,rule as bootstrap_rule
+from reserve_auto_stage_guard import NAME,PURPOSE,matches,rule as bootstrap_rule,single_date,TAG as BOOTSTRAP_TAG,PAYLOAD as BOOTSTRAP_PAYLOAD
 from reserve_live_activation import TRIGGERS,versions,owner,timer_diagnostics,TIMER,CRON
-from reserve_rollout_preflight import FUNCTIONS,QR_ID,GATEWAYS,private_access,spec,version,domains
+from reserve_rollout_preflight import FUNCTIONS,QR_ID,GATEWAYS,FOLDER,private_access,spec,version,domains,valid_id
 from reserve_integrated_deploy import wait,require,RUNTIME
 
 PINNED="auto-qr-v1-874ea71e1304"
@@ -56,19 +56,105 @@ def six_slots(cron):
     try:return tuple(dt.datetime(int(year),month,int(day),int(hour),m,tzinfo=dt.timezone.utc) for m in minutes)
     except ValueError:return None
 
-def exact_trial(t,fid,caller,tag,cron,ident):
-    # Compare exact finite schedule and all action/retry/DLQ security fields.
+def timer_readback(t,fid,caller,tag,cron,ident):
+    """Fixed diagnostic fields only; no arbitrary cloud values or secrets."""
     import copy
-    if t.get("id")!=ident or t.get("name")!=NAME or t.get("labels")!={"project":"hvostmarket","purpose":PURPOSE}:return False
+    out={"identity":False,"labels":False,"schedule":False,"ruleShape":False,
+         "actionShape":False,"function":False,"tag":False,"invoker":False,
+         "payload":False,"retry":False,"dlq":False}
+    if not isinstance(t,dict):return out
+    out["identity"]=t.get("id")==ident and valid_id(ident) and t.get("name")==NAME and t.get("folderId")==FOLDER
+    out["labels"]=t.get("labels")=={"project":"hvostmarket","purpose":PURPOSE}
     try:
-        if six_slots(cron) is None or six_slots(t["rule"]["timer"]["cronExpression"])!=six_slots(cron):return False
+        actual=t["rule"]["timer"]["cronExpression"]
+        out["schedule"]=six_slots(cron) is not None and six_slots(actual)==six_slots(cron)
+        # Cron syntax and retry fields are nonsensitive, but allow only
+        # documented characters and bounded lengths before logging.
+        if isinstance(actual,str) and re.fullmatch(r"[0-9A-Za-z*?,/ #\-]{1,100}",actual):out["actualCron"]=actual
         normalized=copy.deepcopy(t)
         normalized["name"]=TIMER
         normalized["labels"]={"project":"hvostmarket","purpose":"reserve-payment-maintenance"}
         normalized["rule"]["timer"]["cronExpression"]=CRON
-        expected=trial_rule(fid,caller,tag,CRON)
-        return all(v for k,v in timer_diagnostics(normalized,expected).items() if k!="active")
-    except (KeyError,TypeError,AttributeError):return False
+        wanted=trial_rule(fid,caller,tag,CRON)
+        checks=timer_diagnostics(normalized,wanted)
+        for key in ("ruleShape","actionShape","function","tag","invoker","payload","retry","dlq"):
+            out[key]=checks[key]
+        action=t["rule"]["timer"].get("invokeFunction") or t["rule"]["timer"].get("invokeFunctionWithRetry")
+        retry=action.get("retrySettings") if isinstance(action,dict) else None
+        if isinstance(retry,dict):
+            n=retry.get("retryAttempts")
+            if type(n) is int and 0<=n<=5 or isinstance(n,str) and re.fullmatch(r"[0-5]",n):out["retryAttempts"]=int(n)
+            interval=retry.get("interval")
+            if isinstance(interval,str) and re.fullmatch(r"\d{1,2}(?:\.\d{1,9})?s",interval):out["retryInterval"]=interval
+    except (KeyError,TypeError,AttributeError,ValueError):pass
+    return out
+
+def paused_reset_allowed(t,fid,caller,tag,ident):
+    """A narrowly scoped repair guard, NEVER a permission to activate.
+
+    The known stopped test trigger may be reset to the original bounded
+    bootstrap even if the old cron has unexpected normalization. Require the
+    exact resource, label set, sole invocation and known tag/payload pair,
+    with no external action/DLQ. Unknown ACTIVE or unrelated resources are
+    never written. Caller separately verifies versions and gateway pins.
+    """
+    if not isinstance(t,dict) or not all(valid_id(x) for x in (ident,fid,caller)):return False
+    if t.get("status")!="PAUSED" or t.get("id")!=ident or t.get("folderId")!=FOLDER or t.get("name")!=NAME or t.get("labels")!={"project":"hvostmarket","purpose":PURPOSE}:return False
+    rule=t.get("rule")
+    if not isinstance(rule,dict) or set(rule)!={"timer"}:return False
+    timer=rule["timer"]
+    if not isinstance(timer,dict) or set(timer)-{"cronExpression","payload","invokeFunction","invokeFunctionWithRetry"}:return False
+    cron=timer.get("cronExpression")
+    if not isinstance(cron,str) or not re.fullmatch(r"[0-9A-Za-z*?,/ #\-]{1,100}",cron):return False
+    names=[k for k in ("invokeFunction","invokeFunctionWithRetry") if k in timer]
+    if len(names)!=1:return False
+    action=timer[names[0]]
+    if not isinstance(action,dict) or set(action)-{"functionId","functionTag","serviceAccountId","retrySettings","deadLetterQueue"}:return False
+    if action.get("functionId")!=fid or action.get("serviceAccountId")!=caller:return False
+    if (action.get("functionTag"),timer.get("payload")) not in ((tag,PAYLOAD),(BOOTSTRAP_TAG,BOOTSTRAP_PAYLOAD)):return False
+    if action.get("deadLetterQueue") not in (None,{},{"queueId":"","serviceAccountId":""}):return False
+    # Retry differences are only tolerated for RESET of an already-paused
+    # resource; the new rule explicitly uses invokeFunction (once).
+    retry=action.get("retrySettings")
+    if retry not in (None,{}):
+        if not isinstance(retry,dict) or set(retry)-{"retryAttempts","interval"}:return False
+        n=retry.get("retryAttempts",0)
+        if not (type(n) is int and 0<=n<=5 or isinstance(n,str) and re.fullmatch(r"[0-5]",n)):return False
+        interval=retry.get("interval","0s")
+        if not isinstance(interval,str) or not re.fullmatch(r"\d{1,2}(?:\.\d{1,9})?s",interval) or float(interval[:-1])>60:return False
+    return True
+
+def wait_trigger(get,path,predicate):
+    deadline=time.monotonic()+35
+    while True:
+        t=get(path)
+        if predicate(t):return t
+        require(time.monotonic()<deadline,"Expected trigger readback not confirmed")
+        time.sleep(2)
+
+def restore_bootstrap(request,get,path,current,fid,caller,tag,cron,ident,old_rule):
+    # A verified active trial is stopped first. For an unexpected readback,
+    # only a known already-PAUSED trigger may be repaired.
+    if current.get("status")=="ACTIVE" and exact_trial(current,fid,caller,tag,cron,ident):
+        wait(get,request(path+":pause",{},label="Pause exact finite trial"))
+        current=wait_trigger(get,path,lambda t:t.get("status")=="PAUSED" and exact_trial(t,fid,caller,tag,cron,ident))
+    if matches(current,fid,caller):return current
+    if current.get("status")=="ACTIVE" and matches(current,fid,caller,False):
+        wait(get,request(path+":pause",{},label="Pause exact original bootstrap"))
+        return wait_trigger(get,path,lambda t:matches(t,fid,caller))
+    require(paused_reset_allowed(current,fid,caller,tag,ident),"Original paused bootstrap not confirmed; manual inspection required")
+    require(get(path)==current,"Trigger changed before safe reset")
+    wait(get,request(path,{"updateMask":"rule","rule":old_rule},label="Restore exact finite read-only bootstrap",method="PATCH"))
+    current=wait_trigger(get,path,lambda t:matches(t,fid,caller,False) and t.get("status") in ("PAUSED","ACTIVE"))
+    if current["status"]=="ACTIVE":
+        wait(get,request(path+":pause",{},label="Pause restored finite bootstrap"))
+        current=wait_trigger(get,path,lambda t:matches(t,fid,caller))
+    require(matches(current,fid,caller),"Restored bootstrap not confirmed paused")
+    return current
+
+def exact_trial(t,fid,caller,tag,cron,ident):
+    report=timer_readback(t,fid,caller,tag,cron,ident)
+    return all(report[k] is True for k in ("identity","labels","schedule","ruleShape","actionShape","function","tag","invoker","payload","retry","dlq"))
 
 def summarize(samples,start):
     first=int(start.timestamp()//60)
@@ -139,7 +225,7 @@ def run(request,bundle,settings,report_path):
         report_stage("retarget_requested",candidateVersion=candidate["id"])
         wait(get,request(path,{"updateMask":"rule","rule":wanted},label="Set exact six-slot trial",method="PATCH"))
         current=get(path)
-        report_stage("retarget_readback",trialRuleMatches=exact_trial(current,fid,caller,tag,cron,ident),bootstrapMatches=matches(current,fid,caller,False),triggerStatus=current.get("status") if current.get("status") in ("PAUSED","ACTIVE","CREATING") else "unknown")
+        report_stage("retarget_readback",trialRuleMatches=exact_trial(current,fid,caller,tag,cron,ident),bootstrapMatches=matches(current,fid,caller,False),triggerStatus=current.get("status") if current.get("status") in ("PAUSED","ACTIVE","CREATING") else "unknown",ruleChecks=timer_readback(current,fid,caller,tag,cron,ident))
         require(exact_trial(current,fid,caller,tag,cron,ident) and current.get("status") in ("PAUSED","ACTIVE"),"Trial rule readback failed")
         if current["status"]=="PAUSED":
             wait(get,request(path+":resume",{},label="Resume finite isolated trial"))
@@ -164,18 +250,9 @@ def run(request,bundle,settings,report_path):
     finally:
         if changed:
             current=get(path)
-            report_stage("restore_readback",trialRuleMatches=exact_trial(current,fid,caller,tag,cron,ident),bootstrapMatches=matches(current,fid,caller,False),triggerStatus=current.get("status") if current.get("status") in ("PAUSED","ACTIVE","CREATING") else "unknown")
-            if exact_trial(current,fid,caller,tag,cron,ident):
-                if current.get("status")=="ACTIVE":
-                    wait(get,request(path+":pause",{},label="Pause exact finite trial"))
-                current=get(path)
-                require(exact_trial(current,fid,caller,tag,cron,ident) and current.get("status")=="PAUSED","Trial pause not confirmed; finite calendar still limits calls")
-                wait(get,request(path,{"updateMask":"rule","rule":old_rule},label="Restore original paused bootstrap",method="PATCH"))
-                current=get(path)
-                # Some providers may activate on update: only the old finite,
-                # read-only bootstrap is targeted; pause it if necessary.
-                if matches(current,fid,caller,False) and current.get("status")=="ACTIVE":
-                    wait(get,request(path+":pause",{},label="Restore bootstrap paused state"))
+            report_stage("restore_readback",trialRuleMatches=exact_trial(current,fid,caller,tag,cron,ident),bootstrapMatches=matches(current,fid,caller,False),triggerStatus=current.get("status") if current.get("status") in ("PAUSED","ACTIVE","CREATING") else "unknown",ruleChecks=timer_readback(current,fid,caller,tag,cron,ident),pausedResetAllowed=paused_reset_allowed(current,fid,caller,tag,ident))
+            require(spec(get,g)==before and private_access(get,fid),"Live gateway or access changed before restore")
+            restore_bootstrap(request,get,path,current,fid,caller,tag,cron,ident,old_rule)
             require(matches(get(path),fid,caller),"Original paused bootstrap not confirmed; manual inspection required")
             report_stage("bootstrap_restored",bootstrapPaused=True)
     require(spec(get,g)==before and not domains(get(GATEWAYS+"/"+QR_ID)) and private_access(get,fid),"Live gateway or access changed")

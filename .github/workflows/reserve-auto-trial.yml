@@ -16,6 +16,7 @@ on:
       - 'scripts/reserve_auto_trial.py'
       - 'scripts/reserve-auto-trial.cjs'
       - 'scripts/reserve_auto_recovery.py'
+      - 'scripts/reserve_auto_workflow.py'
   pull_request:
     paths:
       - '.github/workflows/reserve-auto-trial.yml'
@@ -24,6 +25,7 @@ on:
       - 'scripts/test_reserve_auto_trial.py'
       - 'scripts/reserve_auto_recovery.py'
       - 'scripts/test_reserve_auto_recovery.py'
+      - 'scripts/reserve_auto_workflow.py'
       - 'scripts/reserve-auto-router.cjs'
 permissions: {}
 concurrency:
@@ -50,7 +52,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_catalog_sync.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
           node --test scripts/reserve-auto-router.test.cjs scripts/reserve-auto-trial.test.cjs scripts/reserve-failover-control.test.cjs
-          python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-auto-trial.yml").read_text(); compile(textwrap.dedent(s.split("          # auto-trial-v1\n",1)[1].split("          # auto-trial-end",1)[0]),"prepare.py","exec")'
+          python3 -m py_compile scripts/reserve_auto_workflow.py
   trial:
     needs: validate
     if: ${{ always() && github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && vars.RESERVE_CATALOG_SYNC_ENABLED != '0') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.validate.result == 'success')) }}
@@ -66,6 +68,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Refresh and verify live reserve catalog independently
+        env:
+          AUTO_QR_ACTION: catalog
+        run: python3 scripts/reserve_auto_workflow.py
       - name: Assemble isolated trial
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'trial')
         run: |
@@ -81,78 +87,13 @@ jobs:
           npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           zip -q "$RUNNER_TEMP/auto-preparation.zip" index.js *.cjs package.json package-lock.json
-      - name: Refresh catalog or recover and run finite isolated trial
+      - name: Recover paused bootstrap and run finite isolated trial
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'trial')
         env:
-          AUTO_QR_ACTION: ${{ github.event_name == 'schedule' && 'catalog' || inputs.action || 'trial' }}
-          RESERVE_MAX_BOT_TOKEN: ${{ (github.event_name == 'push' || inputs.action == 'trial') && secrets.RESERVE_MAX_BOT_TOKEN || '' }}
-          RESERVE_CLUB_BINDING: ${{ (github.event_name == 'push' || inputs.action == 'trial') && secrets.RESERVE_CLUB_BINDING || '' }}
-        run: |
-          python3 - <<'PY'
-          # auto-trial-v1
-          import os,re,json,base64,time,urllib.request,urllib.error,urllib.parse
-          from pathlib import Path
-
-          folder="b1ga2ubagm7oghmjb5i1"
-          account="aje0incu0mskuknm4jf0"
-          audience="https://github.com/basskrsk-sudo"
-          if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-auto-trial.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch","schedule"):
-              raise SystemExit("Unexpected QR preparation caller")
-          action=os.environ.get("AUTO_QR_ACTION")
-          if action not in ("catalog","trial") or (os.environ["GITHUB_EVENT_NAME"]=="schedule" and action!="catalog"):
-              raise SystemExit("Unexpected QR operation")
-          def valid_id(value):
-              return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
-          class NoRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self,*args,**kwargs):
-                  return None
-          opener=urllib.request.build_opener(NoRedirect)
-          def request(url,token=None,data=None,form=False,label="API",method=None):
-              headers={"Accept":"application/json"}
-              if token:
-                  headers["Authorization"]="Bearer "+token
-              body=None
-              if data is not None:
-                  headers["Content-Type"]="application/x-www-form-urlencoded" if form else "application/json"
-                  body=(urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
-              try:
-                  with opener.open(urllib.request.Request(url,data=body,headers=headers,method=method),timeout=75) as r:
-                      raw=r.read(8_000_001)
-                  if len(raw)>8_000_000:
-                      raise ValueError("Oversized response")
-                  result=json.loads(raw)
-                  if not isinstance(result,dict):
-                      raise ValueError("Unexpected response")
-                  return result
-              except urllib.error.HTTPError as e:
-                  raise SystemExit(f"{label}: HTTP {e.code}") from None
-              except Exception as e:
-                  raise SystemExit(f"{label}: {type(e).__name__}") from None
-
-          url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-          url+=("&" if "?" in url else "?")+urllib.parse.urlencode({"audience":audience})
-          jwt=request(url,os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],label="GitHub OIDC")["value"]
-          print("::add-mask::"+jwt,flush=True)
-          part=jwt.split(".")[1]
-          claims=json.loads(base64.urlsafe_b64decode(part+"="*(-len(part)%4)))
-          expected={"iss":"https://token.actions.githubusercontent.com","sub":"repo:basskrsk-sudo@331745451/Basskrsk@1378691703:ref:refs/heads/main","aud":audience,"ref":"refs/heads/main","repository":"basskrsk-sudo/Basskrsk","repository_id":"1378691703","repository_owner_id":"331745451"}
-          if any(claims.get(k)!=v for k,v in expected.items()):
-              raise SystemExit("Unexpected OIDC identity")
-          iam=request("https://auth.yandex.cloud/oauth/token",data={"grant_type":"urn:ietf:params:oauth:grant-type:token-exchange","requested_token_type":"urn:ietf:params:oauth:token-type:access_token","audience":account,"subject_token":jwt,"subject_token_type":"urn:ietf:params:oauth:token-type:id_token"},form=True,label="Yandex OIDC exchange")["access_token"]
-          print("::add-mask::"+iam,flush=True)
-          print("Verified OIDC identity and cloud authentication")
-          import sys
-          sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
-          from reserve_auto_trial import run
-          from reserve_auto_recovery import recover,refresh_catalog
-          tmp=Path(os.environ["RUNNER_TEMP"])
-          cloud=lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method)
-          if action=="trial":
-              recover(cloud,os.environ,tmp/"auto-recovery-report.json")
-          refresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp)
-          if action=="trial":
-              run(cloud,tmp/"auto-preparation.zip",os.environ,tmp/"auto-trial-report.json")
-          # auto-trial-end
-          PY
+          AUTO_QR_ACTION: trial
+          RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
+          RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
+        run: python3 scripts/reserve_auto_workflow.py
       - uses: actions/upload-artifact@v4
         if: always() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'trial'))
         with:

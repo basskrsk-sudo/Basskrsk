@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from reserve_auto_prepare import digest,invoke,object_body,verify_candidate,write_report,FUNCTION_NAME,exact_manual
 from reserve_auto_stage_guard import NAME,matches,rule as bootstrap_rule,safe_references,finite_single_cron
-from reserve_auto_trial import exact_trial
+from reserve_auto_trial import exact_trial,paused_reset_allowed,timer_readback,restore_bootstrap
 from reserve_integrated_deploy import require,wait
 from reserve_live_activation import TRIGGERS,timers
 from reserve_manual_deploy import environment,integration,extend,TAG as MANUAL_TAG,same_spec
@@ -36,6 +36,7 @@ def classify(t,caller):
     if status not in ("ACTIVE","PAUSED"):return "unexpected"
     if matches(t,FID,caller,False):return "bootstrap_"+status.lower()
     if exact_trial(t,FID,caller,FAILED_TAG,FAILED_CRON,TRIGGER_ID):return "failed_trial_"+status.lower()
+    if paused_reset_allowed(t,FID,caller,FAILED_TAG,TRIGGER_ID):return "known_paused_reset"
     return "unexpected"
 
 def safe_readback(t,caller):
@@ -48,7 +49,9 @@ def safe_readback(t,caller):
         "expectedId":t.get("id")==TRIGGER_ID,"expectedFolder":t.get("folderId")==FOLDER,
         "expectedName":t.get("name")==NAME,"expectedFunction":action.get("functionId")==FID,
         "expectedInvoker":action.get("serviceAccountId")==caller,"knownTag":action.get("functionTag") in (FAILED_TAG,"qr-redirect"),
-        "knownPayload":timer.get("payload") in ("reserve-auto-minute-v1","reserve-auto-minute-bootstrap-v1")}
+        "knownPayload":timer.get("payload") in ("reserve-auto-minute-v1","reserve-auto-minute-bootstrap-v1"),
+        "pausedResetAllowed":paused_reset_allowed(t,FID,caller,FAILED_TAG,TRIGGER_ID),
+        "trialRuleChecks":timer_readback(t,FID,caller,FAILED_TAG,FAILED_CRON,TRIGGER_ID)}
 
 def wait_readback(get,path,predicate):
     deadline=time.monotonic()+25
@@ -90,17 +93,15 @@ def recover(request,settings,report_path):
         wait(get,request(path+":pause",{},label="Pause exact known trigger"))
         current=wait_readback(get,path,lambda t:classify(t,caller)==kind.replace("_active","_paused"))
         kind=classify(current,caller)
-    if kind=="failed_trial_paused":
-        require(spec(get,g)==before and classify(get(path),caller)==kind,"Trigger changed before restoration")
+    if kind in ("failed_trial_paused","known_paused_reset"):
+        require(spec(get,g)==before and get(path)==current,"Trigger changed before restoration")
         now=dt.datetime.now(dt.timezone.utc)
         original=dt.datetime(2026,12,14,tzinfo=dt.timezone.utc)
         cron=ORIGINAL_CRON if now<original else finite_single_cron(now)
         wanted=bootstrap_rule(FID,caller,cron)
-        wait(get,request(path,{"updateMask":"rule","rule":wanted},label="Restore exact finite read-only bootstrap",method="PATCH"))
-        current=wait_readback(get,path,lambda t:classify(t,caller) in ("bootstrap_active","bootstrap_paused"))
-        if classify(current,caller)=="bootstrap_active":
-            wait(get,request(path+":pause",{},label="Pause restored finite bootstrap"))
-            current=wait_readback(get,path,lambda t:classify(t,caller)=="bootstrap_paused")
+        restore_bootstrap(request,get,path,current,FID,caller,FAILED_TAG,FAILED_CRON,TRIGGER_ID,wanted)
+        current=get(path)
+        report.update(restoredReadback=safe_readback(current,caller));write_report(report_path,report)
     require(classify(get(path),caller)=="bootstrap_paused" and safe_references(timers(get),FID,caller),"Paused bootstrap not verified")
     require(spec(get,g)==before and private_access(get,FID),"Live gateway or access changed")
     report.update(stage="bootstrap_restored",bootstrapPaused=True);write_report(report_path,report)
