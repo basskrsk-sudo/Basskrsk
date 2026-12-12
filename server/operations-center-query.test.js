@@ -24,7 +24,9 @@ test('silent point query honors 7-day window and ignores unpaid orders and inact
   order('ops-old','paid','-15 days',1);
   order('ops-old','failed','-2 hours',2);
   order('ops-recent','paid','-2 days',3);
-  order('ops-pending','pending','-1 day',4);
+  // Keep the 24-hour payment fixture away from the rolling cutoff: the
+  // dashboard and its reference COUNT run in separate SQLite statements.
+  order('ops-pending','pending','-23 hours',4);
   order('ops-inactive','paid','-20 days',5);
   const rows=db.prepare(SILENT_POINTS_SQL).all();
   assert.deepEqual(rows.map(row=>row.id).sort(),['ops-never','ops-old','ops-pending']);
@@ -92,7 +94,7 @@ test('batch stock alerts preserve former 30-day rule and do not multiply repeate
   purchaseWithItem('ops-old',v,'-15 days','paid',10);
   purchaseWithItem('ops-old',v,'-14 days','paid',11);
   purchaseWithItem('ops-recent',v,'-2 days','paid',12);
-  purchaseWithItem('ops-pending',v,'-1 days','failed',13);
+  purchaseWithItem('ops-pending',v,'-23 hours','failed',13);
   purchaseWithItem('ops-inactive',v,'-1 days','paid',14);
   purchaseWithItem('ops-old',old,'-40 days','paid',15);
   const oldSQL=[
@@ -149,6 +151,9 @@ test('operational previews return five rows while preserving full counts',()=>{
     "AND created_at>=datetime('now','-1 day')) "+
     "OR (status='failed' AND created_at>=datetime('now','-1 day'))"
   ).get().n;
+  // All 15 in-window fixtures stay inside the 24-hour window even if
+  // the test crosses a wall-clock second. Preserve the full count check.
+  assert.equal(paymentCount,15);
   assert.equal(payments.count,paymentCount);
   assert.equal(payments.details.length,5);
 
