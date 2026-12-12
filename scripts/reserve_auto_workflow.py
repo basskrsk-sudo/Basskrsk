@@ -8,7 +8,7 @@ audience="https://github.com/basskrsk-sudo"
 if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-auto-trial.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch","schedule"):
     raise SystemExit("Unexpected QR preparation caller")
 action=os.environ.get("AUTO_QR_ACTION")
-if action not in ("catalog","trial") or (os.environ["GITHUB_EVENT_NAME"]=="schedule" and action!="catalog"):
+if action not in ("catalog","trial","audit") or (os.environ["GITHUB_EVENT_NAME"]=="schedule" and action!="catalog") or (action=="trial" and os.environ["GITHUB_EVENT_NAME"]!="workflow_dispatch"):
     raise SystemExit("Unexpected QR operation")
 def valid_id(value):
     return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
@@ -54,10 +54,13 @@ import sys
 sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
 from reserve_auto_trial import run
 from reserve_auto_recovery import recover,refresh_catalog
+from reserve_auto_budget import audit
 tmp=Path(os.environ["RUNNER_TEMP"])
 cloud=lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method)
 if action=="catalog":
     refresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp)
+elif action=="audit":
+    audit(cloud,tmp/"auto-budget-report.json")
 else:
     recover(cloud,os.environ,tmp/"auto-recovery-report.json")
     run(cloud,tmp/"auto-preparation.zip",os.environ,tmp/"auto-trial-report.json")
