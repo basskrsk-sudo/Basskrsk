@@ -35,7 +35,9 @@ on:
       - 'scripts/reserve-catalog-sync.test.cjs'
 permissions: {}
 concurrency:
-  group: reserve-checkout-bootstrap
+  # PR validation does not authenticate to the cloud. Keep it separate from
+  # the shared single-writer group for all real cloud operations.
+  group: ${{ github.event_name == 'pull_request' && format('reserve-auto-trial-pr-{0}', github.event.pull_request.number) || 'reserve-checkout-bootstrap' }}
   cancel-in-progress: false
 jobs:
   validate:
