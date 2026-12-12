@@ -11,7 +11,7 @@ import secrets
 import time
 from reserve_auto_prepare import inventory,invoke,object_body,verify_candidate,tag_capacity,write_report
 from reserve_auto_stage_guard import NAME,PURPOSE,matches,rule as bootstrap_rule,single_date,TAG as BOOTSTRAP_TAG,PAYLOAD as BOOTSTRAP_PAYLOAD
-from reserve_live_activation import TRIGGERS,versions,owner,timer_diagnostics,TIMER,CRON
+from reserve_live_activation import TRIGGERS,versions,owner,timer_diagnostics,TIMER,CRON,timers
 from reserve_rollout_preflight import FUNCTIONS,QR_ID,GATEWAYS,FOLDER,private_access,spec,version,domains,valid_id
 from reserve_integrated_deploy import wait,require,RUNTIME
 
@@ -19,6 +19,8 @@ PINNED="auto-qr-v1-874ea71e1304"
 PINNED_DESC="Automatic QR candidate 874ea71e1304"
 PAYLOAD="reserve-auto-minute-v1"
 COUNT=6
+DISPOSABLE_PURPOSE='reserve-qr-finite-trial'
+DISPOSABLE_PREFIX='hvostmarket-auto-qr-trial-'
 
 def schedule(now):
     require(now.tzinfo is not None,"UTC clock required")
@@ -156,7 +158,7 @@ def exact_trial(t,fid,caller,tag,cron,ident):
     report=timer_readback(t,fid,caller,tag,cron,ident)
     return all(report[k] is True for k in ("identity","labels","schedule","ruleShape","actionShape","function","tag","invoker","payload","retry","dlq"))
 
-def summarize(samples,start):
+def summarize(samples,start,trigger_id=None):
     first=int(start.timestamp()//60)
     require(isinstance(samples,list) and len(samples)<=COUNT,"Invalid trial samples")
     require(all(isinstance(s,dict) and type(s.get("slot")) is int and first<=s["slot"]<first+COUNT
@@ -165,6 +167,8 @@ def summarize(samples,start):
     for s in samples:
         flags=s.get("readiness")
         require(isinstance(flags,dict) and set(flags)=={"form","catalog","maintenance"} and all(type(v) is bool for v in flags.values()) and all(flags.values())==s["reserveReady"],"Invalid trial readiness evidence")
+    if trigger_id is not None:
+        require(valid_id(trigger_id) and all(s.get('triggerId')==trigger_id for s in samples),'Trial event identity does not match created timer')
     slots=[s["slot"] for s in samples]
     require(slots==sorted(set(slots)),"Duplicate or unordered trial samples")
     duration=[s["durationMs"] for s in samples]
@@ -175,35 +179,49 @@ def summarize(samples,start):
             "projectedHandlerGiBHours30dAtMean":round((sum(duration)/len(duration))*0.25*43200/3600000,3) if duration else None,
             "projectionExcludesColdStartAndOtherCharges":True}
 
+def disposable_rule(fid,caller,tag,cron,test_id):
+    require(bool(re.fullmatch(r"[a-f0-9]{32}",test_id)) and six_slots(cron) is not None,"Invalid finite trial rule")
+    rule=trial_rule(fid,caller,tag,cron)
+    rule["timer"]["payload"]="reserve-auto-minute-trial-v2:"+test_id
+    return rule
+
+def disposable_matches(row,name,ident,fid,caller,tag,cron,test_id):
+    import copy
+    if not isinstance(row,dict) or not valid_id(ident) or row.get("id")!=ident or row.get("name")!=name or row.get("folderId")!=FOLDER or row.get("labels")!={"project":"hvostmarket","purpose":DISPOSABLE_PURPOSE}:return False
+    try:
+        if row["rule"]["timer"]["payload"]!=disposable_rule(fid,caller,tag,cron,test_id)["timer"]["payload"]:return False
+        normalized=copy.deepcopy(row)
+        normalized["name"]=NAME
+        normalized["labels"]={"project":"hvostmarket","purpose":PURPOSE}
+        normalized["rule"]["timer"]["payload"]=PAYLOAD
+        return exact_trial(normalized,fid,caller,tag,cron,ident)
+    except (KeyError,TypeError,AttributeError,SystemExit):return False
+
 def run(request,bundle,settings,report_path):
     require(settings.get("GITHUB_EVENT_NAME") in ("push","workflow_dispatch"),"Unexpected trial event")
     get,fid,g,caller,_,_,env,before,_,old,manual,ts,state,inv=inventory(request,settings)
-    # Persist the real manual readiness components even if a later guard fails.
     write_report(report_path,{"stage":"read_only_preflight","before":inv,"liveRoutingChanged":False,"dnsChanged":False,"paymentsCreated":0,"permanentMonitorEnabled":False})
     candidates=[t for t in ts if matches(t,fid,caller)]
     require(len(candidates)==1,"Exact paused bootstrap required")
-    trigger=candidates[0];ident=trigger["id"];path=TRIGGERS+"/"+ident
-    # Delivery and health can be diagnosed while reserve is unavailable.
-    # This never permits production activation: all six observations must
-    # still confirm reserve readiness for successful acceptance.
-    if not state["reserveReady"]:
-        print("Reserve preflight unready; isolated diagnostic trial only",flush=True)
-    require(verify_candidate(get,fid,PINNED,PINNED_DESC,{**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":ident}).get("id"),"Existing private candidate unavailable")
+    bootstrap=candidates[0];bootstrap_path=TRIGGERS+"/"+bootstrap["id"]
+    require(verify_candidate(get,fid,PINNED,PINNED_DESC,{**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":bootstrap["id"]}).get("id"),"Existing private candidate unavailable")
     sha=settings.get("GITHUB_SHA","")
     require(bool(re.fullmatch(r"[a-f0-9]{40}",sha)),"Unexpected workflow SHA")
     tag="auto-qr-trial-"+sha[:12];description="Finite isolated QR trial "+sha[:12]
+    name=DISPOSABLE_PREFIX+sha[:12]
     rows=versions(get,fid)
     require(owner(rows,tag) is None and tag_capacity(rows,fid,tag)["freeForCandidate"],"Trial tag already exists or quota exhausted; no tags removed")
+    require(not any(t.get("name")==name for t in ts),"Disposable timer already exists; inspect before retry")
     require(bundle.is_file() and 0<bundle.stat().st_size<=3500000,"Trial bundle missing or oversized")
     test_id=secrets.token_hex(16)
     start,cron=schedule(dt.datetime.now(dt.timezone.utc))
     end=start+dt.timedelta(minutes=COUNT)
-    report={"stage":"preflight","trialTag":tag,"triggerId":ident,"testId":test_id,
+    report={"stage":"preflight","trialTag":tag,"trialName":name,"testId":test_id,"bootstrapId":bootstrap["id"],
         "startUtc":start.isoformat(),"endUtc":end.isoformat(),"cron":cron,"liveRoutingChanged":False,"dnsChanged":False,
         "paymentsCreated":0,"permanentMonitorEnabled":False,"before":inv}
     write_report(report_path,report)
     trial_env={k:env[k] for k in ("RESERVE_YDB_ENDPOINT","RESERVE_YDB_DATABASE","RESERVE_CATALOG_BUCKET")}
-    trial_env.update({"RESERVE_AUTO_TRIGGER_ID":ident,"RESERVE_AUTO_TRIAL_ID":test_id,"RESERVE_AUTO_TRIAL_START":str(int(start.timestamp()*1000))})
+    trial_env.update({"RESERVE_AUTO_TRIAL_DISPOSABLE":"1","RESERVE_AUTO_TRIAL_ID":test_id,"RESERVE_AUTO_TRIAL_START":str(int(start.timestamp()*1000))})
     published=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler",
         "description":description,"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,
         "content":base64.b64encode(bundle.read_bytes()).decode(),"environment":trial_env,"logOptions":{"disabled":True},"tag":[tag]},label="Publish private isolated finite trial"))
@@ -213,58 +231,64 @@ def run(request,bundle,settings,report_path):
         return object_body(invoke(request,fid,tag,{"action":name,"testId":test_id}))
     require(action("trial-status").get("samples")==[],"New test namespace not empty")
     require(invoke(request,fid,tag,{"httpMethod":"GET","path":"/q"}).get("statusCode")==503,"Trial HTTP guard failed")
-    require(spec(get,g)==before and matches(get(path),fid,caller),"Gateway or paused bootstrap changed")
-    old_rule=bootstrap_rule(fid,caller,trigger["rule"]["timer"]["cronExpression"])
-    wanted=trial_rule(fid,caller,tag,cron)
-    changed=False
+    require(spec(get,g)==before and matches(get(bootstrap_path),fid,caller),"Gateway or paused bootstrap changed")
+    wanted=disposable_rule(fid,caller,tag,cron,test_id)
+    ident=None;path=None
     def report_stage(stage,**fields):
         report.update(stage=stage,**fields);write_report(report_path,report)
+    def exact(t):
+        return disposable_matches(t,name,ident,fid,caller,tag,cron,test_id)
     try:
         require(dt.datetime.now(dt.timezone.utc)<start-dt.timedelta(seconds=45),"Publication missed start window; leave bootstrap unchanged")
-        changed=True
-        report_stage("retarget_requested",candidateVersion=candidate["id"])
-        wait(get,request(path,{"updateMask":"rule","rule":wanted},label="Set exact six-slot trial",method="PATCH"))
-        current=get(path)
-        report_stage("retarget_readback",trialRuleMatches=exact_trial(current,fid,caller,tag,cron,ident),bootstrapMatches=matches(current,fid,caller,False),triggerStatus=current.get("status") if current.get("status") in ("PAUSED","ACTIVE","CREATING") else "unknown",ruleChecks=timer_readback(current,fid,caller,tag,cron,ident))
-        require(exact_trial(current,fid,caller,tag,cron,ident) and current.get("status") in ("PAUSED","ACTIVE"),"Trial rule readback failed")
-        if current["status"]=="PAUSED":
-            wait(get,request(path+":resume",{},label="Resume finite isolated trial"))
-        current=get(path)
-        require(exact_trial(current,fid,caller,tag,cron,ident) and current.get("status")=="ACTIVE","Trial activation not confirmed")
-        report_stage("finite_trial_active",candidateVersion=candidate["id"])
+        require(not any(t.get("name")==name for t in timers(get)),"Disposable timer already exists")
+        report_stage("create_disposable",candidateVersion=candidate["id"])
+        created=wait(get,request(TRIGGERS,{"folderId":FOLDER,"name":name,
+          "description":"Six calendar minutes, isolated private QR acceptance, no live state",
+          "labels":{"project":"hvostmarket","purpose":DISPOSABLE_PURPOSE},"rule":wanted},label="Create one finite trial with pinned version"))
+        require(valid_id(created.get("id")),"Disposable trigger identity not returned; inspect trial name")
+        ident=created["id"];path=TRIGGERS+"/"+ident
+        report_stage("disposable_created",triggerId=ident)
+        current=wait_trigger(get,path,lambda t:exact(t) and t.get("status")=="ACTIVE")
+        require(matches(get(bootstrap_path),fid,caller),"Original bootstrap changed")
+        report_stage("finite_trial_active")
         deadline=end+dt.timedelta(seconds=90)
         while dt.datetime.now(dt.timezone.utc)<deadline:
             time.sleep(min(20,max(1,(deadline-dt.datetime.now(dt.timezone.utc)).total_seconds())))
             current=get(path)
-            require(exact_trial(current,fid,caller,tag,cron,ident) and current.get("status")=="ACTIVE","Trial timer changed unexpectedly")
-            result=summarize(action("trial-status").get("samples"),start)
+            require(exact(current) and current.get("status")=="ACTIVE","Trial timer changed unexpectedly")
+            result=summarize(action("trial-status").get("samples"),start,ident)
             report_stage("collecting",trial=result)
             if result["complete"]:break
-        result=summarize(action("trial-status").get("samples"),start)
+        result=summarize(action("trial-status").get("samples"),start,ident)
         report_stage("observed",trial=result)
     except (Exception,SystemExit) as exc:
         msg=str(exc)
         reason=msg if isinstance(exc,SystemExit) and re.fullmatch(r"[A-Za-z0-9;: .,_-]{1,160}",msg) else type(exc).__name__
-        report_stage("trial_error_before_restore",trialError=reason)
+        report_stage("trial_error",trialError=reason)
         raise
     finally:
-        if changed:
+        if ident is not None:
             current=get(path)
-            report_stage("restore_readback",trialRuleMatches=exact_trial(current,fid,caller,tag,cron,ident),bootstrapMatches=matches(current,fid,caller,False),triggerStatus=current.get("status") if current.get("status") in ("PAUSED","ACTIVE","CREATING") else "unknown",ruleChecks=timer_readback(current,fid,caller,tag,cron,ident),pausedResetAllowed=paused_reset_allowed(current,fid,caller,tag,ident))
-            require(spec(get,g)==before and private_access(get,fid),"Live gateway or access changed before restore")
-            restore_bootstrap(request,get,path,current,fid,caller,tag,cron,ident,old_rule)
-            require(matches(get(path),fid,caller),"Original paused bootstrap not confirmed; manual inspection required")
-            report_stage("bootstrap_restored",bootstrapPaused=True)
+            require(exact(current),"Disposable trigger differs; finite schedule and handler window limit execution")
+            if current.get("status")=="ACTIVE":
+                wait(get,request(path+":pause",{},label="Pause exact finite disposable trial"))
+            current=wait_trigger(get,path,lambda t:exact(t) and t.get("status")=="PAUSED")
+            report_stage("disposable_paused",bootstrapPaused=matches(get(bootstrap_path),fid,caller))
+            # The handler also rejects delayed calls after the window.
+            cleanup_at=end+dt.timedelta(minutes=3)
+            while dt.datetime.now(dt.timezone.utc)<cleanup_at:
+                time.sleep(min(20,max(1,(cleanup_at-dt.datetime.now(dt.timezone.utc)).total_seconds())))
+            require(exact(get(path)) and get(path).get("status")=="PAUSED","Disposable trigger changed before cleanup")
+            require(action("trial-cleanup").get("cleaned") is True,"Isolated cleanup not confirmed")
+            current=get(path)
+            require(exact(current) and current.get("status")=="PAUSED","Disposable trigger changed before removal")
+            wait(get,request(path,label="Delete exact paused disposable trial",method="DELETE"))
+            require(not any(t.get("id")==ident or t.get("name")==name for t in timers(get)),"Disposable trigger removal not confirmed")
+            report_stage("disposable_removed",testRowsCleaned=True)
     require(spec(get,g)==before and not domains(get(GATEWAYS+"/"+QR_ID)) and private_access(get,fid),"Live gateway or access changed")
     require(version(get,fid,"manual-qr-v4")["id"]==manual["id"] and version(get,fid,"qr-redirect")["id"]==old["id"],"Serving tag changed")
-    # Leave only bounded isolated rows until the entire delivery and execution
-    # window ends, then clean only the exact random test namespace.
-    cleanup_at=end+dt.timedelta(minutes=3)
-    while dt.datetime.now(dt.timezone.utc)<cleanup_at:
-        time.sleep(min(20,max(1,(cleanup_at-dt.datetime.now(dt.timezone.utc)).total_seconds())))
-    require(matches(get(path),fid,caller),"Bootstrap changed before cleanup")
-    require(action("trial-cleanup").get("cleaned") is True,"Isolated cleanup not confirmed")
-    report_stage("trial_finished",testRowsCleaned=True)
+    require(matches(get(bootstrap_path),fid,caller),"Original bootstrap changed")
+    report_stage("trial_finished",bootstrapPaused=True)
     require(report.get("trial",{}).get("complete"),"Real consecutive minute deliveries not confirmed")
     require(report["trial"]["allReserveReady"],"Reserve readiness was not confirmed throughout the trial")
     print("Finite isolated trial verified; production automation, DNS, billing and real purchase acceptance remain separate",flush=True)

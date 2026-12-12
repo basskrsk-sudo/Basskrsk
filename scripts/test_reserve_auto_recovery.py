@@ -53,3 +53,11 @@ class Tests(unittest.TestCase):
             self.assertEqual(classify(bad,CALLER),"unexpected")
         bad=copy.deepcopy(t);bad["rule"]["timer"]["payload"]="reserve-auto-minute-bootstrap-v1"
         self.assertEqual(classify(bad,CALLER),"unexpected")
+
+    def test_exact_mixed_paused_unchanged_target_only(self):
+        t=fixture(trial_rule(FID,CALLER,FAILED_TAG,FAILED_CRON))
+        t["rule"]["timer"]["invokeFunction"]["functionTag"]="qr-redirect"
+        self.assertEqual(classify(t,CALLER),"known_mixed_paused")
+        self.assertEqual(classify({**t,"status":"ACTIVE"},CALLER),"unexpected")
+        t["rule"]["timer"]["cronExpression"]="* * * * ? *"
+        self.assertEqual(classify(t,CALLER),"unexpected")
