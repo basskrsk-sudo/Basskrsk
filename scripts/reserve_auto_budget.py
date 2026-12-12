@@ -29,21 +29,36 @@ METRICS={"finished":("functions_finished","sum"),
          "errors":("functions_errors","sum"),
          "throttles":("functions_throttles","sum")}
 
-def estimate(durations,memory_mib=256,days=30):
+def estimate(durations,memory_mib=256,days=30,interval_minutes=1):
     require(isinstance(durations,(tuple,list)) and 1<=len(durations)<=60 and all(type(x) is int and 0<=x<=60000 for x in durations),"Invalid handler timing")
     require(memory_mib in (128,256,512) and type(days) is int and 28<=days<=31,"Invalid projection")
-    calls=days*1440
+    require(interval_minutes in (1,5),"Unsupported monitoring interval")
+    calls=days*1440//interval_minutes
     mean=sum(durations)/len(durations)
     rounded=sum(math.ceil(x/100)*100 for x in durations)/len(durations)
     raw=calls*memory_mib/1024*mean/3600000
     rounded_gib=calls*memory_mib/1024*rounded/3600000
-    return {"days":days,"calls":calls,"allocatedMemoryMiB":memory_mib,"handlerMeanMs":round(mean,2),
+    return {"days":days,"intervalMinutes":interval_minutes,"calls":calls,"allocatedMemoryMiB":memory_mib,"handlerMeanMs":round(mean,2),
       "handlerGiBHours":round(raw,3),"roundedHandlerGiBHours":round(rounded_gib,3),
       "freeTierGiBHours":10,"freeTierCalls":1000000,
       "remainingIfOnlyThisHandlerGiBHours":round(max(0,10-rounded_gib),3),
       "costIfNoFreeComputeLeftRub":round(6.48*rounded_gib,2),
       "callsCostIfNoFreeCallsLeftRub":round(18.97*calls/1000000,2),
       "notAnActualBill":True,"excludesOtherFunctionsColdStartRetriesAndServices":True}
+
+def economy_projection(durations):
+    # Observed handler time is not billing. Allow two additional seconds
+    # per invocation for unmeasured writes/cleanup and variability.
+    base=estimate(durations,days=31,interval_minutes=5)
+    padded=[d+2000 for d in durations]
+    if any(d>60000 for d in padded):
+        return {"base":base,"allowanceMsPerCall":2000,"conservative":None,
+                "targetGiBHours":5,"withinTarget":False,"notAnActualBill":True}
+    cautious=estimate(padded,days=31,interval_minutes=5)
+    return {"base":base,"allowanceMsPerCall":2000,"conservative":cautious,
+            "targetGiBHours":5,"withinTarget":cautious["roundedHandlerGiBHours"]<=5,
+            "notAnActualBill":True}
+
 
 def metric_summary(response,metric,operation):
     require(operation in ("sum","max"),"Unexpected aggregation")
@@ -93,7 +108,8 @@ def audit(request,report_path,include_metrics=True):
     get=lambda url:request(url,label="Read-only cloud inspection")
     report={"readOnly":True,"amveraRequests":0,"permanentMonitorEnabled":False,
       "billingVerified":False,"activationAuthorized":False,"trialMetricsIncludeStatusAndCleanupCalls":True,
-      "handlerProjection":estimate(DURATIONS),"handlerProjection31Days":estimate(DURATIONS,days=31)}
+      "handlerProjection":estimate(DURATIONS),"handlerProjection31Days":estimate(DURATIONS,days=31),
+      "economyFiveMinuteProjection":economy_projection(DURATIONS)}
     def save():
         report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
         print("Reserve cloud budget: "+json.dumps(report,sort_keys=True),flush=True)
@@ -108,7 +124,7 @@ def audit(request,report_path,include_metrics=True):
     report.update({"tagCapacity":tag_capacity(rows,FID,LIVE_TAG),"bootstrapPaused":True,"disposableRemoved":True,
       "servingPinsVerified":True,"trialMemoryVerified":True,"gateway":route,"timerKind":kind,"timerStatus":t["status"],
       "stagedTimerPaused":kind=="staged" and t["status"]=="PAUSED",
-      "permanentMonitorEnabled":kind=="live" and t["status"]=="ACTIVE"})
+      "permanentMonitorEnabled":kind in ("live","legacy","mixed") and t["status"]=="ACTIVE"})
     save()
     report["trialVersionMetrics"]=read_metrics(request) if include_metrics else {"available":False,"reason":"manual_audit_only"}
     save()

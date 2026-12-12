@@ -8,7 +8,7 @@ on:
         default: inspect
         options: [inspect, activate, rollback]
       confirmation:
-        description: 'For activate only: enter REVIEWED_COSTS_AND_AMVERA after reviewing actual billing and hosting metrics'
+        description: 'For activate only: enter REVIEWED_50_PERCENT_BUDGET_AND_AMVERA after reviewing actual billing and hosting metrics'
         type: string
         required: false
   push:
@@ -59,7 +59,7 @@ jobs:
     needs: validate
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 65
     permissions:
       contents: read
       id-token: write
@@ -71,8 +71,21 @@ jobs:
         with:
           node-version: '22'
       - name: Prepare read-only DNS lookup
-        if: github.event_name == 'push' || inputs.action == 'inspect'
+        if: github.event_name == 'push' || inputs.action == 'inspect' || inputs.action == 'activate'
         run: command -v dig || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends dnsutils; }
+      - name: Assemble five-minute economy candidate only for approved activation
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'activate' && inputs.confirmation == 'REVIEWED_50_PERCENT_BUDGET_AND_AMVERA'
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/auto-economy"
+          cp scripts/reserve-auto-router.cjs "$RUNNER_TEMP/auto-economy/index.js"
+          cp scripts/{build-emergency-payment,reserve-cloud-entry,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox,reserve-failover-control,reserve-failover-max,reserve-qr-redirect,reserve-health-observer,reserve-club-max-ingress,reserve-manual-router}.cjs "$RUNNER_TEMP/auto-economy/"
+          cd "$RUNNER_TEMP/auto-economy"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/auto-economy.zip" index.js *.cjs package.json package-lock.json
       - name: Inspect or operate the exact prepared QR version
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
@@ -134,7 +147,7 @@ jobs:
           sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
           from reserve_auto_release import release
           tmp=Path(os.environ["RUNNER_TEMP"])
-          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json")
+          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json",tmp/"auto-economy.zip")
           # auto-prepare-end
           PY
       - uses: actions/upload-artifact@v4

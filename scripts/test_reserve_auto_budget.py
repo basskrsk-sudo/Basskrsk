@@ -1,5 +1,5 @@
 import unittest
-from reserve_auto_budget import estimate,metric_summary,read_metrics,FID,TRIAL_VERSION,DURATIONS
+from reserve_auto_budget import estimate,economy_projection,metric_summary,read_metrics,FID,TRIAL_VERSION,DURATIONS
 
 def row(metric,values):
     return {"type":"DGAUGE","labels":{"name":metric,"service":"serverless-functions","resource_id":FID,"version_id":TRIAL_VERSION},
@@ -35,3 +35,13 @@ class TestReserveBudget(unittest.TestCase):
         r=read_metrics(request)
         self.assertEqual(len(calls),6)
         self.assertTrue(all(x=={"available":False,"reason":"http_403"} for x in r.values()))
+
+    def test_economy_forecast_31_days_includes_allowance_and_rejects_slow_cycles(self):
+        p=economy_projection(DURATIONS)
+        self.assertEqual(p["base"]["calls"],8928)
+        self.assertAlmostEqual(p["base"]["roundedHandlerGiBHours"],1.943,places=3)
+        self.assertTrue(p["withinTarget"])
+        self.assertGreater(p["conservative"]["roundedHandlerGiBHours"],p["base"]["roundedHandlerGiBHours"])
+        self.assertLess(p["conservative"]["roundedHandlerGiBHours"],5)
+        self.assertFalse(economy_projection([7000]*6)["withinTarget"])
+        self.assertFalse(economy_projection([60000])["withinTarget"])

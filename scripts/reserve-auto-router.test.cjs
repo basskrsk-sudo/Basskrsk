@@ -1,17 +1,21 @@
 'use strict';
 const test=require('node:test'),a=require('node:assert/strict');
-const {createHandler,timerEvent,oldSampleKeys,publicStatus,chosen,PAYLOAD}=require('./reserve-auto-router.cjs');
+const {createHandler,timerEvent,oldSampleKeys,publicStatus,chosen,PAYLOAD,ECONOMY_PAYLOAD}=require('./reserve-auto-router.cjs');
 const {qrPath,MAIN,PAY}=require('./reserve-manual-router.cjs');
-const {MINUTE,MAX_AGE}=require('./reserve-failover-control.cjs');
+const {MINUTE,MAX_AGE,ECONOMY_STEP,ECONOMY_MAX_AGE}=require('./reserve-failover-control.cjs');
 const fs=require('node:fs'),vm=require('node:vm');
 const t=1800000000000,trigger='abcdefghijklmnopqrst';
-const event=(at=t,id=trigger)=>({messages:[{event_metadata:{event_type:'yandex.cloud.events.serverless.triggers.TimerMessage',folder_id:'b1ga2ubagm7oghmjb5i1',created_at:new Date(at).toISOString()},details:{trigger_id:id,payload:PAYLOAD}}]});
+const event=(at=t,id=trigger,payload=ECONOMY_PAYLOAD)=>({messages:[{event_metadata:{event_type:'yandex.cloud.events.serverless.triggers.TimerMessage',folder_id:'b1ga2ubagm7oghmjb5i1',created_at:new Date(at).toISOString()},details:{trigger_id:id,payload}}]});
 test('timer validates exact IAM trigger, freshness, payload and rejects HTTP envelope',()=>{
- a.equal(timerEvent(event(),{trigger},t),t);
- a.throws(()=>timerEvent(event(t,'zzzzzzzzzzzzzzzzzzzz'),{trigger},t));
- a.throws(()=>timerEvent(event(t-76000),{trigger},t));
- a.throws(()=>timerEvent({...event(),httpMethod:'POST'},{trigger},t));
- const e=event();e.messages[0].details.payload='other';a.throws(()=>timerEvent(e,{trigger},t));
+ a.equal(timerEvent(event(t,trigger,PAYLOAD),{trigger},t),t);
+ const c={trigger,payload:ECONOMY_PAYLOAD,cadenceMinutes:5};
+ a.equal(timerEvent(event(),c,t),t);
+ a.throws(()=>timerEvent(event(t+MINUTE),c,t+MINUTE));
+ a.throws(()=>timerEvent(event(t,trigger,PAYLOAD),c,t));
+ a.throws(()=>timerEvent(event(t,'zzzzzzzzzzzzzzzzzzzz'),c,t));
+ a.throws(()=>timerEvent(event(t-76000),c,t));
+ a.throws(()=>timerEvent({...event(),httpMethod:'POST'},c,t));
+ const e=event();e.messages[0].details.payload='other';a.throws(()=>timerEvent(e,c,t));
 });
 test('retention cannot delete any non-sample or recent key',()=>{
  const p='control:reserve:v1:sample:';
@@ -60,13 +64,13 @@ test('both QR cabinets share one fixed route, switch only on explicit boolean, n
 
 
 const {CATALOG_BUCKET}=require('./build-emergency-payment.cjs');
-const env={RESERVE_AUTO_ROUTER:'1',RESERVE_AUTO_TRIGGER_ID:trigger,RESERVE_MANUAL_ROUTER:'1',EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',RESERVE_YDB_ENDPOINT:'grpcs://ydb.serverless.yandexcloud.net:2135',RESERVE_YDB_DATABASE:'/ru-central1/'+'a'.repeat(20)+'/etn61avdo771bma82st2',RESERVE_CATALOG_BUCKET:CATALOG_BUCKET,RESERVE_MANUAL_SECRET:'a'.repeat(64),EMERGENCY_MAX_BOT_TOKEN:'test-token',EMERGENCY_MAX_CHAT_ID:'-701',EMERGENCY_MAX_PRIVATE_USER_ID:'702',EMERGENCY_MAX_PRIVATE_BOT_ID:'703'};
+const env={RESERVE_AUTO_ROUTER:'1',RESERVE_AUTO_TRIGGER_ID:trigger,RESERVE_AUTO_CADENCE_MINUTES:'5',RESERVE_AUTO_SOURCE_SHA:'b'.repeat(40),RESERVE_MANUAL_ROUTER:'1',EMERGENCY_ENABLED:'0',EMERGENCY_EXPECT_TEST:'1',RESERVE_YDB_ENDPOINT:'grpcs://ydb.serverless.yandexcloud.net:2135',RESERVE_YDB_DATABASE:'/ru-central1/'+'a'.repeat(20)+'/etn61avdo771bma82st2',RESERVE_CATALOG_BUCKET:CATALOG_BUCKET,RESERVE_MANUAL_SECRET:'a'.repeat(64),EMERGENCY_MAX_BOT_TOKEN:'test-token',EMERGENCY_MAX_CHAT_ID:'-701',EMERGENCY_MAX_PRIVATE_USER_ID:'702',EMERGENCY_MAX_PRIVATE_BOT_ID:'703'};
 const qrEvent={httpMethod:'GET',path:'/q/p/P1/item',queryStringParameters:{}};
 function fixture(){
  let now=t,mode={rev:0,mode:'auto',at:0,actor:'initial'},sample=null,main='healthy',ready=true,prunes=0,probes=0,opens=0;
  const resource={repo:{getMode:async()=>mode,getSample:async()=>sample,insertSample:async v=>{if(sample&&v.slot<=sample.slot)return false;sample=v;return true;},insertMode:async v=>{if(v.rev!==mode.rev+1)return false;mode=v;return true;}},prune:async()=>{prunes++;}};
  const handler=createHandler({env,clock:()=>now,open:async()=>{opens++;return resource;},verifyMain:async()=>true,inspect:async(_r,_c,at)=>{probes++;return {at,main,reserveReady:ready};}});
- return {handler,resource,step:async(m,r=true)=>{main=m;ready=r;now+=MINUTE;return handler(event(now));},setNow:n=>{now=n;},setMode:m=>{mode={rev:mode.rev+1,mode:m,at:now,actor:'owner'};},now:()=>now,probes:()=>probes,prunes:()=>prunes,opens:()=>opens};
+ return {handler,resource,step:async(m,r=true)=>{main=m;ready=r;now+=ECONOMY_STEP*MINUTE;return handler(event(now));},setNow:n=>{now=n;},setMode:m=>{mode={rev:mode.rev+1,mode:m,at:now,actor:'owner'};},now:()=>now,probes:()=>probes,prunes:()=>prunes,opens:()=>opens};
 }
 test('candidate end to end: three failures, six recovery samples, duplicate guard, no timer on HTTP',async()=>{
  const f=fixture(),h=f.handler;
@@ -84,7 +88,7 @@ test('manual override survives observations; unavailable reserve holds instead o
  const f=fixture(),h=f.handler;await f.step('healthy');f.setMode('force_reserve');
  a.equal((await h(qrEvent)).headers.Location,PAY+'/p/P1/item');
  await f.step('healthy',false);a.equal((await h(qrEvent)).statusCode,503);
- f.setNow(f.now()+MAX_AGE+1);a.equal((await h(qrEvent)).statusCode,503);
+ f.setNow(f.now()+ECONOMY_MAX_AGE+1);a.equal((await h(qrEvent)).statusCode,503);
  const r=await h({httpMethod:'GET',path:'/q/status',headers:{Origin:'https://hvostmarket-qr.deploya.online'},queryStringParameters:{}});
  a.equal(r.statusCode,503);a.deepEqual(JSON.parse(r.body),{ok:false,target:'hold'});
  f.setMode('force_main');a.equal((await h(qrEvent)).headers.Location,MAIN+'/p/P1/item');
@@ -104,4 +108,11 @@ test('standalone status cannot be used for writes or arbitrary query destination
  a.equal((await h({...req,httpMethod:'POST'})).statusCode,400);
  a.equal((await h({...req,queryStringParameters:{url:'https://evil.example'}})).statusCode,400);
  a.equal(f.opens(),n);
+});
+
+test('live handler rejects old minute payload and off-grid cycles before opening storage',async()=>{
+ const h=createHandler({env,clock:()=>t,open:async()=>a.fail('unexpected storage')});
+ a.equal((await h(event(t,trigger,PAYLOAD))).statusCode,503);
+ const h2=createHandler({env,clock:()=>t+MINUTE,open:async()=>a.fail('unexpected storage')});
+ a.equal((await h2(event(t+MINUTE))).statusCode,503);
 });

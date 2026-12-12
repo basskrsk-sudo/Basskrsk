@@ -1,8 +1,8 @@
 import copy
 import unittest
 from unittest.mock import patch
-from reserve_auto_release import (authorize,every_minute,timer_kind,live_rule,staged_rule,
-    observation_ready,gateway_pair,LIVE_TRIGGER,FID,LIVE_VERSION,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,CONFIRM)
+from reserve_auto_release import (authorize,every_minute,every_five_minutes,timer_kind,live_rule,staged_rule,
+    observation_ready,gateway_pair,LIVE_TRIGGER,FID,LIVE_VERSION,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,CONFIRM,record_activation)
 from reserve_auto_stage import STAGE_PURPOSE
 from reserve_auto_prepare import digest,proposal
 from reserve_manual_deploy import OLD,NEW,EXT,ANY,extend,TAG
@@ -23,6 +23,14 @@ class Tests(unittest.TestCase):
         old=staged_rule(FID,CALLER,"0 0 14 12 ? 2026")
         self.assertEqual(timer_kind(timer(old),CALLER),"staged")
         r=live_rule(CALLER);self.assertEqual(timer_kind(timer(r,"ACTIVE"),CALLER),"live")
+        self.assertEqual(r["timer"]["cronExpression"],"0/5 * * * ? *")
+        self.assertEqual(r["timer"]["payload"],ECONOMY_PAYLOAD)
+        legacy=copy.deepcopy(r);legacy["timer"].update(cronExpression="* * * * ? *",payload=LIVE_PAYLOAD)
+        self.assertEqual(timer_kind(timer(legacy,"ACTIVE"),CALLER),"legacy")
+        for c in ("0/5 * * * ? *","*/5 * ? * * *","0,5,10,15,20,25,30,35,40,45,50,55 * * * ? *"):
+            self.assertTrue(every_five_minutes(c))
+        for c in ("* * * * ? *","0/2 * * * ? *","1/5 * * * ? *","0/5 * * * ? 2026"):
+            self.assertFalse(every_five_minutes(c))
         self.assertEqual(r["timer"]["invokeFunction"],old["timer"]["invokeFunction"])
         partial=copy.deepcopy(r);partial["timer"]["payload"]=STAGE_PAYLOAD
         self.assertEqual(timer_kind(timer(partial,"ACTIVE"),CALLER),"mixed")
@@ -106,3 +114,22 @@ class Tests(unittest.TestCase):
         with patch("reserve_auto_release.dns_inventory",return_value={**dns,"newPointsToGateway":False}):
             with self.assertRaises(SystemExit):
                 verify_attached_activation(lambda _:{"certificates":[cert]},binding)
+
+    def test_record_activation_ignores_duplicate_and_resets_missing_or_unready_cycle(self):
+        samples={}
+        state={"cadenceMinutes":5,"telemetryFresh":True,"mainHealthy":True,"reserveReady":True,"sampleAt":300000,"observationMs":1500}
+        record_activation(samples,state);record_activation(samples,state)
+        self.assertEqual(samples,{5:1500})
+        record_activation(samples,{**state,"sampleAt":900000})
+        self.assertEqual(samples,{15:1500})
+        record_activation(samples,{**state,"reserveReady":False})
+        self.assertEqual(samples,{})
+        for i in range(6):
+            record_activation(samples,{**state,"sampleAt":300000*(i+1)})
+        self.assertEqual(len(samples),6)
+        record_activation(samples,{**state,"sampleAt":None})
+        self.assertEqual(samples,{})
+
+    def test_new_confirmation_rejects_old_minute_approval(self):
+        with self.assertRaises(SystemExit):
+            authorize({"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"activate","AUTO_QR_CONFIRM":"REVIEWED_COSTS_AND_AMVERA"})
