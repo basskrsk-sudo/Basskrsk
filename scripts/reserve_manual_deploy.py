@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 from reserve_rollout_preflight import FOLDER,FUNCTIONS,GATEWAYS,QR_ID,QR_HOST,BUCKET,YDB,YDB_ID,cloud_list,by_name,private_access,version,spec,domains,valid_id,public_state,http
 from reserve_integrated_deploy import RUNTIME,max_environment,wait,require
 from reserve_live_activation import versions,owner,timers
+from reserve_auto_stage_guard import safe_references
 
 PREVIOUS_TAG="manual-qr-v2"
 TAG="manual-qr-v4"
@@ -428,7 +429,7 @@ def deploy(request,bundle,settings):
     inspect_primary()
     for other in cloud_list(get,GATEWAYS,"apiGateways"):
         if other["id"]!=QR_ID:require(fid not in json.dumps(spec(get,other)),"Other gateway references QR router")
-    require(not any(fid in json.dumps(t) for t in timers(get)),"A trigger references QR router")
+    require(safe_references(timers(get),fid,integration(before,fid)),"Unexpected or active trigger references QR router")
     old=version(get,fid,"qr-redirect")
     require(old.get("environment")=={"RESERVE_QR_REDIRECT_ENABLED":"1"},"Original QR runtime differs")
     def verified_release(tag,description):
