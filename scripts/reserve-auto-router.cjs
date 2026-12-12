@@ -40,7 +40,7 @@ function oldSampleKeys(rows,cutoff){
    return k;
  });
 }
-async function openResource(){
+async function openResource({testId}={}){
  const {TypedValues:typed,TypedData}=require('ydb-sdk'),driver=await getDriver();
  const pool=driver.tableClient,decode=set=>TypedData.createNativeObjects(set);
  const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
@@ -49,7 +49,13 @@ async function openResource(){
    const rows=decode(set);need(Array.isArray(rows)&&rows.length===set.rows.length);
    return rows;
  }
- return {repo:createRepository(pool,typed,decode,{live:true}),
+ return {repo:createRepository(pool,typed,decode,testId===undefined?{live:true}:{testId}),
+   async trialSamples(){
+     need(typeof testId==='string'&&/^[a-f0-9]{32}$/.test(testId));
+     const prefix='test:control:reserve:'+testId+':sample:';
+     const rows=read(await query('DECLARE $a AS Utf8; DECLARE $b AS Utf8; SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key >= $a AND event_key < $b ORDER BY event_key LIMIT 7;',{'$a':prefix,'$b':prefix.slice(0,-1)+';'}),6);
+     return rows.map(({k,v})=>{need(typeof v==='string'&&v.length<=2048);const s=JSON.parse(v);need(int(s.slot)&&s.slot===Math.floor(s.at/MINUTE)&&k===prefix+String(s.slot).padStart(12,'0')&&['healthy','down','uncertain'].includes(s.main)&&typeof s.reserveReady==='boolean'&&int(s.durationMs)&&s.durationMs<=60000);return {slot:s.slot,at:s.at,main:s.main,reserveReady:s.reserveReady,durationMs:s.durationMs,autoTarget:s.autoTarget};});
+   },
    async maintenance(){
      const rows=read(await query('DECLARE $h AS Utf8; DECLARE $t AS Utf8; SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key IN ($h,$t);',{'$h':HB,'$t':TRACE}),2);
      need(new Set(rows.map(r=>r.k)).size===rows.length&&rows.every(r=>[HB,TRACE].includes(r.k)&&typeof r.v==='string'&&r.v.length<=2048));
@@ -59,6 +65,7 @@ async function openResource(){
    // Bounded exact-key deletion only for expired live sample rows. Never mode,
    // order, payment or maintenance rows. Retain at least 24 hours of samples.
    async prune(now){
+     need(testId===undefined);
      const cutoff=Math.max(0,Math.floor(now/MINUTE)-1440);
      const rows=read(await query('DECLARE $a AS Utf8; DECLARE $b AS Utf8; SELECT event_key AS k FROM reserve_events WHERE event_key >= $a AND event_key < $b ORDER BY event_key LIMIT 20;',{'$a':SAMPLE_PREFIX,'$b':SAMPLE_PREFIX+String(cutoff).padStart(12,'0')}),20);
      for(const k of oldSampleKeys(rows,cutoff))await query('DECLARE $k AS Utf8; DELETE FROM reserve_events WHERE event_key=$k;',{'$k':k});
@@ -137,4 +144,4 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
    }catch{return json(503,{ok:false,stage:'auto_router'});}
  };
 }
-module.exports={handler:createHandler(),createHandler,config,timerEvent,readObservation,oldSampleKeys,publicStatus,chosen,ALLOWED_ORIGINS,PAYLOAD};
+module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,ALLOWED_ORIGINS,PAYLOAD};

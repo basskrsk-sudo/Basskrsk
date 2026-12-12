@@ -1,0 +1,32 @@
+import datetime as dt
+import unittest
+from reserve_auto_trial import schedule,trial_rule,exact_trial,summarize,COUNT,PAYLOAD
+from reserve_auto_stage_guard import NAME,PURPOSE
+from reserve_rollout_preflight import FOLDER
+FID="a"*20; CALLER="b"*20; ID="c"*20; TAG="auto-qr-trial-"+"d"*12
+
+class Tests(unittest.TestCase):
+    def test_calendar_bounded_and_contiguous(self):
+        for now in (dt.datetime(2026,12,12,8,2,tzinfo=dt.timezone.utc),dt.datetime(2026,12,31,23,52,tzinfo=dt.timezone.utc)):
+            start,cron=schedule(now)
+            self.assertGreaterEqual((start-now).total_seconds(),180)
+            self.assertNotIn("*",cron)
+            self.assertEqual(len(cron.split()[0].split(",")),COUNT)
+            self.assertLessEqual(start.minute,54)
+            self.assertEqual(cron.split()[-1],str(start.year))
+    def test_timer_readback(self):
+        _,cron=schedule(dt.datetime(2026,12,12,8,2,tzinfo=dt.timezone.utc))
+        t={"name":NAME,"folderId":FOLDER,"id":ID,"labels":{"project":"hvostmarket","purpose":PURPOSE},"status":"ACTIVE","rule":trial_rule(FID,CALLER,TAG,cron)}
+        self.assertTrue(exact_trial(t,FID,CALLER,TAG,cron,ID))
+        self.assertFalse(exact_trial(t,FID,CALLER,TAG,"* * * * ? *",ID))
+        self.assertFalse(exact_trial(t,FID,CALLER,TAG,cron,"e"*20))
+        t["rule"]["timer"]["invokeFunction"]["functionTag"]="$latest"
+        self.assertFalse(exact_trial(t,FID,CALLER,TAG,cron,ID))
+    def test_real_samples_not_simulated_or_gaps(self):
+        start,_=schedule(dt.datetime(2026,12,12,8,2,tzinfo=dt.timezone.utc))
+        first=int(start.timestamp()//60)
+        rows=[{"slot":first+i,"main":"healthy","reserveReady":True,"durationMs":3000} for i in range(COUNT)]
+        self.assertFalse(summarize(rows[:-1],start)["complete"])
+        self.assertTrue(summarize(rows,start)["complete"])
+        self.assertEqual(summarize(rows,start)["projectedHandlerGiBHours30dAtMean"],9)
+        with self.assertRaises(SystemExit):summarize(rows+[rows[0]],start)
