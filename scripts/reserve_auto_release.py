@@ -38,6 +38,11 @@ ECONOMY_DESC="Prepared automatic QR economy v2 "
 TEN_CRON="0/10 * * * ? *"
 TEN_PAYLOAD="reserve-auto-ten-minute-v3"
 TEN_DESC="Prepared automatic QR economy v3 "
+TEN_V3_VERSION="d4eldau85384q6q870of"
+TEN_V3_SOURCE="e2f46b3338c623183d6ca875c70afe276c9ab664"
+SERIAL_PROFILE="serial-v4"
+SERIAL_PAYLOAD="reserve-auto-ten-minute-v4"
+SERIAL_DESC="Prepared automatic QR economy v4 "
 RECENT_DURATIONS=(1855,10359,2361,9992,9145,1555,10082)
 PRIOR_DURATIONS=(9214,11370,9470,9944,1771,2872)
 CONFIRM="REVIEWED_50_PERCENT_BUDGET_AND_AMVERA"
@@ -86,11 +91,12 @@ def every_ten_minutes(value):
     return len(v)==6 and all(re.fullmatch(r"[0-5]?[0-9]",x) for x in v) and {int(x) for x in v}==set(range(0,60,10))
 
 
-def live_rule(caller,cadence=5):
+def live_rule(caller,cadence=5,profile=None):
+    require(profile is None or cadence==10 and profile==SERIAL_PROFILE,"Invalid monitor profile")
     # The exact same function, version alias, service account and trigger.
     r=staged_rule(FID,caller,"0 0 14 12 ? 2026")
     require(cadence in (5,10),"Unsupported live schedule")
-    r["timer"].update(cronExpression=TEN_CRON if cadence==10 else CRON,payload=TEN_PAYLOAD if cadence==10 else ECONOMY_PAYLOAD)
+    r["timer"].update(cronExpression=TEN_CRON if cadence==10 else CRON,payload=SERIAL_PAYLOAD if profile==SERIAL_PROFILE else TEN_PAYLOAD if cadence==10 else ECONOMY_PAYLOAD)
     return r
 
 def timer_kind(t,caller):
@@ -100,13 +106,14 @@ def timer_kind(t,caller):
         if t.get("id")!=LIVE_TRIGGER or t.get("status") not in ("ACTIVE","PAUSED"):return "unknown"
         rule=t["rule"]["timer"];cron=rule["cronExpression"];payload=rule["payload"]
         finite=single_date(cron);minute=every_minute(cron);five=every_five_minutes(cron);ten=every_ten_minutes(cron)
-        if not (finite or minute or five or ten) or payload not in (STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD):return "unknown"
+        if not (finite or minute or five or ten) or payload not in (STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD):return "unknown"
         x=copy.deepcopy(t)
         x["rule"]["timer"].update(cronExpression="0 0 14 12 ? 2026",payload=STAGE_PAYLOAD)
         if not staged_matches(x,FID,caller,LIVE_TRIGGER,paused=False):return "unknown"
         if finite and payload==STAGE_PAYLOAD:return "staged"
         if five and payload==ECONOMY_PAYLOAD:return "live"
         if ten and payload==TEN_PAYLOAD:return "live10"
+        if ten and payload==SERIAL_PAYLOAD:return "live10v4"
         if minute and payload==LIVE_PAYLOAD:return "legacy"
         return "mixed"
     except (Exception,SystemExit):return "unknown"
@@ -180,6 +187,19 @@ def ten_source(v,env=None):
     return sha
 
 
+def serial_env(env,sha):
+    return {**economy_env(env,sha,10),"RESERVE_AUTO_PROBE_PROFILE":SERIAL_PROFILE}
+
+
+def serial_source(v,env=None):
+    if not isinstance(v,dict) or not isinstance(v.get("environment"),dict):return None
+    e=v["environment"];sha=e.get("RESERVE_AUTO_SOURCE_SHA")
+    if v.get("id") in (LIVE_VERSION,ECONOMY_VERSION,TEN_V3_VERSION) or not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{40}",sha) or e.get("RESERVE_AUTO_CADENCE_MINUTES")!="10" or e.get("RESERVE_AUTO_PROBE_PROFILE")!=SERIAL_PROFILE or v.get("description")!=SERIAL_DESC+sha:return None
+    normalized={**v,"description":DESC_PREFIX+sha}
+    if not exact_live(normalized,LIVE_TRIGGER,None if env is None else serial_env(env,sha)):return None
+    return sha
+
+
 def legacy_version(v,env=None):
     expected=None if env is None else {**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER}
     return v.get("id")==LIVE_VERSION and v.get("description")==DESC_PREFIX+SOURCE and exact_live(v,LIVE_TRIGGER,expected) and "RESERVE_AUTO_CADENCE_MINUTES" not in v.get("environment",{})
@@ -187,7 +207,7 @@ def legacy_version(v,env=None):
 
 def candidate(get):
     v=version(get,FID,LIVE_TAG)
-    require(legacy_version(v) or economy_source(v) or ten_source(v),"Prepared live version differs")
+    require(legacy_version(v) or economy_source(v) or (v.get("id")==TEN_V3_VERSION and ten_source(v)==TEN_V3_SOURCE) or serial_source(v),"Prepared live version differs")
     require(owner(versions(get,FID),LIVE_TAG)==v["id"],"Live alias changed")
     return v
 
@@ -220,6 +240,13 @@ def read_status(request,tag=LIVE_TAG):
         require(at is None or type(at) is int and at>=0 and at//60000%cadence==0,"Invalid observation time")
         require(duration is None or type(duration) is int and 0<=duration<=60000,"Invalid observation duration")
         result.update(sampleAt=at,observationMs=duration)
+        if s.get("probeProfile")==SERIAL_PROFILE and cadence==10:
+            result["probeProfile"]=SERIAL_PROFILE
+            if s.get("sampleProfile")==SERIAL_PROFILE:
+                d=s.get("readiness")
+                require(isinstance(d,dict) and set(d)=={"form","catalog","maintenance"} and all(type(x) is bool for x in d.values()),"Invalid reserve readiness diagnostics")
+                require(all(d.values())==s["reserveReady"],"Inconsistent reserve readiness diagnostics")
+                result.update(sampleProfile=SERIAL_PROFILE,readiness=d)
         if cadence==10 and isinstance(s.get("probeCodes"),dict):
             probes=s["probeCodes"]
             result["probeCodes"]={"first":safe_probe_codes(probes.get("first")),
@@ -336,7 +363,9 @@ def consistent_status(request,get,expected_id,revision=None,consecutive=1):
     streak=0
     observed_mode=None
     for attempt in range(5):
-        require(candidate(get)["id"]==expected_id,"Private alias changed during runtime verification")
+        v=candidate(get)
+        require(v["id"]==expected_id,"Private alias changed during runtime verification")
+        profile=v.get("environment",{}).get("RESERVE_AUTO_PROBE_PROFILE")
         s=read_status(request)
         identity=(s["mode"],s["revision"],s["target"])
         if observed_mode is None:observed_mode=identity
@@ -344,11 +373,11 @@ def consistent_status(request,get,expected_id,revision=None,consecutive=1):
         # mode/revision cannot change during this bounded verification.
         require(identity[:2]==observed_mode[:2],"Owner mode changed during runtime verification")
         if revision is not None:require(main_mode(s,revision),"Owner mode changed during runtime verification")
-        if s["cadenceMinutes"]==expected:
+        if s["cadenceMinutes"]==expected and s.get("probeProfile")==profile:
             streak+=1
             if streak>=consecutive:return s
         else:
-            require(s["cadenceMinutes"] in (1,5) and s["cadenceMinutes"]<expected,"Unexpected running cadence")
+            require((s["cadenceMinutes"] in (1,5) and s["cadenceMinutes"]<expected) or (expected==10 and profile==SERIAL_PROFILE and s["cadenceMinutes"]==10 and s.get("probeProfile") is None),"Unexpected running cadence/profile")
             streak=0
             print("QR runtime verification: old cadence response ignored",flush=True)
         if attempt<4:time.sleep(10)
@@ -414,6 +443,60 @@ def stage_ten(request,get,settings,bundle,env,binding,revision,save):
     require(not status["telemetryFresh"],"Unexpected new-runtime telemetry")
     save("ten_minute_private_candidate_ready",candidateVersion=current["id"],candidateCadenceMinutes=10,permanentMonitorEnabled=False)
     return current
+
+
+def stage_serial(request,get,settings,bundle,env,binding,revision,save):
+    # The failed run 24's immutable version is the only allowed predecessor.
+    # Publish at most one new version, never add a tag or resource.
+    sha=settings.get("GITHUB_SHA","")
+    require(re.fullmatch(r"[a-f0-9]{40}",sha or ""),"Invalid serial monitor source SHA")
+    def guard(expected_id):
+        g,_,_,caller,route,t=inventory(get)
+        require(gateway_binding(g)==binding and route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Serial staging requires exact paused manual state")
+        require(candidate(get)["id"]==expected_id,"Private alias changed concurrently")
+        require(main_mode(read_status(request),revision),"Owner mode changed during staging")
+    current=candidate(get)
+    guard(current["id"])
+    if serial_source(current,env):
+        status=consistent_status(request,get,current["id"],revision,consecutive=2)
+        require(not status["telemetryFresh"] and status.get("probeProfile")==SERIAL_PROFILE,"Serial candidate runtime/stale telemetry not confirmed")
+        save("serial_private_candidate_reused",candidateVersion=current["id"],candidateCadenceMinutes=10,permanentMonitorEnabled=False,newCloudVersionsCreated=0)
+        return current
+    require(current["id"]==TEN_V3_VERSION and ten_source(current,env)==TEN_V3_SOURCE,"Only the exact failed ten-minute v3 candidate can be upgraded")
+    latest=version(get,FID,"$latest")
+    if latest["id"]==TEN_V3_VERSION:
+        require(bundle is not None,"Serial bundle not assembled")
+        payload=publish_request(bundle,serial_env(env,sha),sha)
+        payload["description"]=SERIAL_DESC+sha
+        guard(TEN_V3_VERSION)
+        require(version(get,FID,"$latest")["id"]==TEN_V3_VERSION,"Unreferenced version changed before publication")
+        published=wait(get,request(FUNCTIONS+"/versions",payload,label="Publish one unreferenced serial-read candidate"))
+        latest=version(get,FID,"$latest")
+        require(valid_id(published.get("id")) and latest["id"]==published["id"],"Serial publication readback differs")
+        save("serial_version_published",newCloudVersionsCreated=1,candidateVersion=latest["id"])
+    require(serial_source(latest,env)==sha,"Unreferenced version is not this exact reviewed source; inspect, do not republish")
+    checked=read_status(request,"$latest")
+    require(checked["cadenceMinutes"]==10 and checked.get("probeProfile")==SERIAL_PROFILE and main_mode(checked,revision) and not checked["telemetryFresh"],"Private serial runtime not confirmed")
+    unsigned=invoke(request,FID,"$latest",{"httpMethod":"POST","path":HOOK,"headers":{},"body":"{}","queryStringParameters":{}})
+    require(unsigned.get("statusCode")==401,"Unsigned MAX request not rejected")
+    guard(TEN_V3_VERSION)
+    require(version(get,FID,"$latest")["id"]==latest["id"],"Unreferenced version changed before alias update")
+    wait(get,request(FUNCTIONS+"/versions/"+latest["id"]+":setTag",{"tag":LIVE_TAG},label="Move only the unused prepared QR alias"))
+    current=candidate(get)
+    require(current["id"]==latest["id"] and serial_source(current,env)==sha,"Serial alias readback differs")
+    guard(current["id"])
+    status=consistent_status(request,get,current["id"],revision,consecutive=2)
+    require(not status["telemetryFresh"] and status.get("probeProfile")==SERIAL_PROFILE,"Unexpected serial-runtime telemetry")
+    save("serial_private_candidate_ready",candidateVersion=current["id"],candidateCadenceMinutes=10,permanentMonitorEnabled=False)
+    return current
+
+
+def require_reserve_readiness(runtime_samples,cadence=10):
+    # Three distinct consecutive not-ready samples cannot be treated as a
+    # successful trial. Stop early rather than run for two hours again.
+    slots=sorted(runtime_samples)[-3:]
+    if len(slots)==3 and slots[1]-slots[0]==cadence and slots[2]-slots[1]==cadence:
+        require(any(runtime_samples[s]["reserveReady"] for s in slots),"Reserve unready for three consecutive cycles; stop and inspect catalog/maintenance/form")
 
 
 def wait_timer(get,caller,predicate,seconds=300):
@@ -504,7 +587,7 @@ def dns_report(get):
     except (Exception,SystemExit):pass
     return result
 
-def release(request,settings,report_path,bundle=None):
+def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     action=authorize(settings)
     get=lambda url:request(url,label="Read-only QR release inspection")
     report={"readOnly":action=="inspect","operation":action,"billingVerifiedByApi":False,
@@ -514,13 +597,13 @@ def release(request,settings,report_path,bundle=None):
     g,before,after,caller,route,t=inventory(get)
     binding=gateway_binding(g)
     v=candidate(get)
-    cadence=10 if ten_source(v) else 5 if economy_source(v) else 1
+    cadence=10 if (ten_source(v) or serial_source(v)) else 5 if economy_source(v) else 1
     # For rollback, do not let an intermittent old runtime read prevent
     # returning the exact stopped timer. Its owner state must still match.
     status=read_status(request) if action=="rollback" else consistent_status(request,get,v["id"])
     save("preflight",gateway=route,customQrDomainAttached=binding is not None,candidateCadenceMinutes=cadence,
       timerKind=timer_kind(t,caller),timerStatus=t["status"],
-      permanentMonitorEnabled=timer_kind(t,caller) in ("live","live10","legacy","mixed") and t["status"]=="ACTIVE",status=status,candidateVersion=v["id"],newCloudVersionsCreated=0)
+      permanentMonitorEnabled=timer_kind(t,caller) in ("live","live10","live10v4","legacy","mixed") and t["status"]=="ACTIVE",status=status,candidateVersion=v["id"],newCloudVersionsCreated=0)
     if action=="inspect":
         # One bounded health diagnosis only while the exact manual gateway
         # and staged timer are stopped. Never duplicate a running monitor.
@@ -532,7 +615,7 @@ def release(request,settings,report_path,bundle=None):
     # The existing private version is checked against the exact approved
     # manual settings, without recording credentials in the report.
     env=environment(get,settings);exact_manual(get,FID,env)
-    require(legacy_version(v,env) or economy_source(v,env) or ten_source(v,env),"Live configuration changed")
+    require(legacy_version(v,env) or economy_source(v,env) or (v.get("id")==TEN_V3_VERSION and ten_source(v,env)==TEN_V3_SOURCE) or serial_source(v,env),"Live configuration changed")
     if action=="rollback":
         # Manual router supports both explicit modes but not automatic
         # decisions. Never silently convert auto or override the owner.
@@ -555,13 +638,17 @@ def release(request,settings,report_path,bundle=None):
     save("budget_preflight",economyForecast=forecast,priorSlowTrialForecast=prior)
     require(forecast["withinTarget"] and prior["withinTarget"],"Ten-minute forecast exceeds 50% compute target")
     verify_attached_activation(get,binding)
+    require(callable(catalog_preflight),"Catalog preflight unavailable; monitor remains paused")
+    catalog=catalog_preflight()
+    require(catalog.get("verified") is True and catalog.get("withinAutoCatalogLimit") is True and type(catalog.get("ageMinutes")) is int and 0<=catalog["ageMinutes"]<240,"Recent catalog not confirmed")
+    save("catalog_readiness_preflight",catalogPreflight=catalog)
     manual=manual_status(request)
     save("manual_readiness_preflight",manualHealthDiagnostic={"available":True,**manual})
     revision=manual["revision"]
     require(manual["mode"]=="force_main" and manual["mainHealthy"] and manual["reserveReady"] and main_mode(status,revision),"Healthy forced main and reserve required")
     require(not status["telemetryFresh"],"Wait for old observations to expire before a new activation")
-    v=stage_ten(request,get,settings,bundle,env,binding,revision,save)
-    require(ten_source(v,env),"Only the verified ten-minute monitor may be activated")
+    v=stage_serial(request,get,settings,bundle,env,binding,revision,save)
+    require(serial_source(v,env),"Only the verified serial ten-minute monitor may be activated")
     active_id=v["id"]
     path=TRIGGERS+"/"+LIVE_TRIGGER
     attempted=False
@@ -574,12 +661,12 @@ def release(request,settings,report_path,bundle=None):
         activation_started=int(time.time()*1000)
         save("starting_authorized_monitor",originalGatewaySha256=OLD_SPEC,activationStartedAt=activation_started)
         attempted=True
-        t=patch_timer(request,get,caller,live_rule(caller,10),"live10")
+        t=patch_timer(request,get,caller,live_rule(caller,10,SERIAL_PROFILE),"live10v4")
         if t["status"]=="PAUSED":
             wait(get,request(path+":resume",{},label="Resume exact authorized ten-minute monitor"))
-            t=wait_timer(get,caller,lambda t:timer_kind(t,caller)=="live10" and t["status"]=="ACTIVE")
-        require(timer_kind(t,caller)=="live10" and t["status"]=="ACTIVE","Recurring monitor not confirmed")
-        save("monitor_active_forced_main",permanentMonitorEnabled=True,timerKind="live10",timerStatus="ACTIVE")
+            t=wait_timer(get,caller,lambda t:timer_kind(t,caller)=="live10v4" and t["status"]=="ACTIVE")
+        require(timer_kind(t,caller)=="live10v4" and t["status"]=="ACTIVE","Recurring monitor not confirmed")
+        save("monitor_active_forced_main",permanentMonitorEnabled=True,timerKind="live10v4",timerStatus="ACTIVE")
         # No additional health requests to Amvera: inspect stored results.
         # Six contiguous ten-minute observations prove the actual schedule.
         # Estimate observed runtime plus a margin before route promotion.
@@ -593,13 +680,13 @@ def release(request,settings,report_path,bundle=None):
             same_gateway_binding(get,binding)
             require(digest(spec(get,g))==OLD_SPEC,"Gateway changed during activation")
             current=get(path)
-            require(timer_kind(current,caller)=="live10" and current["status"]=="ACTIVE","Monitor changed during activation")
+            require(timer_kind(current,caller)=="live10v4" and current["status"]=="ACTIVE","Monitor changed during activation")
             require(candidate(get)["id"]==active_id,"Economy alias changed during activation")
-            if status["cadenceMinutes"]!=10:
+            if status["cadenceMinutes"]!=10 or status.get("probeProfile")!=SERIAL_PROFILE:
                 # Not an observation of the running ten-minute monitor.
                 # Preserve the sample series; the next real sample will
                 # detect a missed slot. Three old responses in a row fail closed.
-                require(status["cadenceMinutes"] in (1,5),"Unexpected runtime cadence during activation")
+                require(status["cadenceMinutes"] in (1,5) or status["cadenceMinutes"]==10 and status.get("probeProfile") is None,"Unexpected runtime cadence/profile during activation")
                 stale_runtime_reads+=1
                 save("observe_old_runtime_ignored",status=status,distinctReadySamples=len(samples),staleRuntimeReads=stale_runtime_reads)
                 require(stale_runtime_reads<3,"Repeated old cadence responses during activation")
@@ -607,6 +694,8 @@ def release(request,settings,report_path,bundle=None):
                 time.sleep(20)
                 continue
             stale_runtime_reads=0
+            if status.get("sampleAt") is not None:
+                require(status.get("sampleProfile")==SERIAL_PROFILE or status["sampleAt"]<activation_started,"New sample profile not confirmed")
             changed=record_runtime(runtime_samples,status,activation_started,10)
             record_activation(samples,status,activation_started,10)
             measured=runtime_budget(runtime_samples,10)
@@ -614,7 +703,9 @@ def release(request,settings,report_path,bundle=None):
                  observedRuntimeBudget=measured)
             # Do not let a sequence of slow/uncertain checks disappear from
             # the projection just because a healthy streak starts later.
-            if changed:require_runtime_budget(measured)
+            if changed:
+                require_runtime_budget(measured)
+                require_reserve_readiness(runtime_samples,10)
             if observation_ready(status,revision,10) and len(samples)==6:
                 require_runtime_budget(measured,final=True)
                 save("economy_observed_budget",observedForecast=measured["forecast"],distinctReadySamples=6)
@@ -643,7 +734,7 @@ def release(request,settings,report_path,bundle=None):
         require_runtime_budget(measured,final=True)
         require(observation_ready(status,revision,10) and len(samples)==6,"Readiness changed during public smoke")
         final=inventory(get)
-        require(gateway_binding(final[0])==binding and final[4]=="automatic" and timer_kind(final[5],caller)=="live10" and final[5]["status"]=="ACTIVE","Final monitor and gateway readback differ")
+        require(gateway_binding(final[0])==binding and final[4]=="automatic" and timer_kind(final[5],caller)=="live10v4" and final[5]["status"]=="ACTIVE","Final monitor and gateway readback differ")
         save("promoted_force_main",gateway="automatic",permanentMonitorEnabled=True,publicStatusVerified=True,
           automaticModeEnabled=False,realPurchaseVerified=False)
         return report

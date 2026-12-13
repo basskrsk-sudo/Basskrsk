@@ -126,7 +126,7 @@ def audit(request,report_path,include_metrics=True):
     report.update({"tagCapacity":tag_capacity(rows,FID,LIVE_TAG),"bootstrapPaused":True,"disposableRemoved":True,
       "servingPinsVerified":True,"trialMemoryVerified":True,"gateway":route,"timerKind":kind,"timerStatus":t["status"],
       "stagedTimerPaused":kind=="staged" and t["status"]=="PAUSED",
-      "permanentMonitorEnabled":kind in ("live","live10","legacy","mixed") and t["status"]=="ACTIVE"})
+      "permanentMonitorEnabled":kind in ("live","live10","live10v4","legacy","mixed") and t["status"]=="ACTIVE"})
     save()
     report["trialVersionMetrics"]=read_metrics(request) if include_metrics else {"available":False,"reason":"manual_audit_only"}
     save()

@@ -273,3 +273,20 @@ class Tests(unittest.TestCase):
         request=lambda *a,**k:self.fail("Unexpected cloud mutation")
         with patch("reserve_auto_release.inventory",return_value=(g,{}, {},CALLER,"manual",t)),patch("reserve_auto_release.candidate",return_value=v),patch("reserve_auto_release.ten_source",return_value="a"*40),patch("reserve_auto_release.read_status",return_value={"mode":"force_main","target":"main","revision":8}),patch("reserve_auto_release.consistent_status",return_value={"telemetryFresh":False}):
             self.assertEqual(stage_ten(request,None,{"GITHUB_SHA":"a"*40},None,{},None,8,lambda *a,**k:None),v)
+
+
+    def test_serial_runtime_requires_distinct_profile(self):
+        from reserve_auto_release import SERIAL_PROFILE,SERIAL_PAYLOAD,require_reserve_readiness
+        r=live_rule(CALLER,10,SERIAL_PROFILE)
+        self.assertEqual(r["timer"]["payload"],SERIAL_PAYLOAD)
+        self.assertEqual(timer_kind(timer(r,"ACTIVE"),CALLER),"live10v4")
+        old={"mode":"force_main","revision":8,"target":"main","cadenceMinutes":10}
+        new={**old,"probeProfile":SERIAL_PROFILE}
+        v={"id":"z"*20,"environment":{"RESERVE_AUTO_PROBE_PROFILE":SERIAL_PROFILE}}
+        with patch("reserve_auto_release.candidate",return_value=v),patch("reserve_auto_release.time.sleep"),patch("reserve_auto_release.read_status",side_effect=[old,new,new]):
+            self.assertEqual(consistent_status(None,None,v["id"],8,2),new)
+        failed={10:{"reserveReady":False},20:{"reserveReady":False},30:{"reserveReady":False}}
+        with self.assertRaises(SystemExit):require_reserve_readiness(failed)
+        require_reserve_readiness({10:{"reserveReady":False},20:{"reserveReady":False}})
+        require_reserve_readiness({**failed,30:{"reserveReady":True}})
+        require_reserve_readiness({10:failed[10],30:failed[20],40:failed[30]})

@@ -206,3 +206,27 @@ def refresh_catalog(iam,workspace,tmp,runner=subprocess.run,publisher=publish_ca
                 print("Retained catalog readback: "+json.dumps(retained,sort_keys=True),flush=True)
                 raise SystemExit("Live catalog collection or validation failed; existing catalog unchanged") from None
         publisher(iam,FOLDER,path)
+
+
+def ensure_fresh_catalog(iam,workspace,tmp,previous=saved_catalog,refresh=refresh_catalog):
+    """Verify a recent private snapshot before any recurring monitor starts.
+    Keep the 12-hour readiness limit; require <4 hours at acceptance start.
+    Refresh once only if needed. No synthetic data or relaxed validator.
+    """
+    workspace=Path(workspace);tmp=Path(tmp)
+    script=workspace/"scripts/build-emergency-payment.cjs"
+    require(script.is_file(),"Catalog snapshot script unavailable")
+    def inspect():
+        with tempfile.TemporaryDirectory(prefix="reserve-check-",dir=tmp) as d:
+            return previous(iam,script,workspace,d)
+    def fresh(result):
+        return result.get("verified") is True and result.get("withinAutoCatalogLimit") is True and type(result.get("ageMinutes")) is int and 0<=result["ageMinutes"]<240
+    before=inspect()
+    print("Preactivation catalog readback: "+json.dumps(before,sort_keys=True),flush=True)
+    if fresh(before):
+        return {**before,"refreshed":False}
+    refresh(iam,workspace,tmp)
+    after=inspect()
+    print("Preactivation catalog readback after refresh: "+json.dumps(after,sort_keys=True),flush=True)
+    require(fresh(after),"Fresh private catalog not confirmed; monitor remains paused")
+    return {**after,"refreshed":True}

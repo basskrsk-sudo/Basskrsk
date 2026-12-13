@@ -31,6 +31,9 @@ on:
       - 'scripts/test_reserve_auto_release.py'
       - 'scripts/reserve-auto-router*.cjs'
       - 'scripts/reserve-failover-control*.cjs'
+      - 'scripts/reserve-health-observer*.cjs'
+      - 'scripts/reserve_auto_recovery.py'
+      - 'scripts/test_reserve_auto_recovery.py'
       - 'scripts/reserve_auto_budget.py'
       - 'scripts/test_reserve_auto_budget.py'
 permissions: {}
@@ -53,7 +56,8 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_budget.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
-          node --test scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs
+          python3 -m unittest discover -s scripts -p 'test_reserve_auto_recovery.py'
+          node --test scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-health-observer.test.cjs
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-auto-prepare.yml").read_text(); compile(textwrap.dedent(s.split("          # auto-prepare-v1\n",1)[1].split("          # auto-prepare-end",1)[0]),"prepare.py","exec")'
   prepare:
     needs: validate
@@ -157,8 +161,9 @@ jobs:
           import sys
           sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
           from reserve_auto_release import release
+          from reserve_auto_recovery import ensure_fresh_catalog
           tmp=Path(os.environ["RUNNER_TEMP"])
-          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json",tmp/"auto-economy.zip")
+          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json",tmp/"auto-economy.zip",catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
           # auto-prepare-end
           PY
       - uses: actions/upload-artifact@v4

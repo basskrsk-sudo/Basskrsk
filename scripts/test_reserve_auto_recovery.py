@@ -110,3 +110,21 @@ class Tests(unittest.TestCase):
             self.assertFalse(check(100,private=False)["verified"])
             self.assertEqual(calls,[META])
             self.assertFalse(check(100,valid=False)["verified"])
+
+
+    def test_preactivation_catalog_recent_or_one_verified_refresh(self):
+        from reserve_auto_recovery import ensure_fresh_catalog
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);(base/"scripts").mkdir();(base/"scripts/build-emergency-payment.cjs").touch()
+            calls=[]
+            good={"verified":True,"withinAutoCatalogLimit":True,"ageMinutes":30}
+            stale={**good,"ageMinutes":720}
+            def refresh(*a):calls.append("refresh")
+            self.assertFalse(ensure_fresh_catalog("test",base,base,previous=lambda *a:good,refresh=refresh)["refreshed"])
+            self.assertEqual(calls,[])
+            values=iter([stale,good])
+            self.assertTrue(ensure_fresh_catalog("test",base,base,previous=lambda *a:next(values),refresh=refresh)["refreshed"])
+            self.assertEqual(calls,["refresh"])
+            with self.assertRaises(SystemExit):
+                ensure_fresh_catalog("test",base,base,previous=lambda *a:stale,refresh=refresh)
+            self.assertEqual(calls,["refresh","refresh"])

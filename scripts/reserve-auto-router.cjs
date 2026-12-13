@@ -10,7 +10,7 @@ const {resolveCatalog,validateRemoteCatalog}=require('./build-emergency-payment.
 const {createPrivateTransport}=require('./reserve-club-max-ingress.cjs');
 const {createWebhook,ROUTE}=require('./reserve-failover-max.cjs');
 const FOLDER='b1ga2ubagm7oghmjb5i1',TYPE='yandex.cloud.events.serverless.triggers.TimerMessage';
-const PAYLOAD='reserve-auto-minute-v1',ECONOMY_PAYLOAD='reserve-auto-five-minute-v2',TEN_PAYLOAD='reserve-auto-ten-minute-v3',HB='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
+const PAYLOAD='reserve-auto-minute-v1',ECONOMY_PAYLOAD='reserve-auto-five-minute-v2',TEN_PAYLOAD='reserve-auto-ten-minute-v3',SERIAL_PAYLOAD='reserve-auto-ten-minute-v4',SERIAL_PROFILE='serial-v4',HB='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
 const SAMPLE_PREFIX='control:reserve:v1:sample:';
 const ALLOWED_ORIGINS=new Set(['https://hvostmarket-qr.deploya.online','https://тайга-корм.рф','https://www.тайга-корм.рф','https://qr.хвостмаркет.рф'].map(s=>new URL(s).origin));
 const need=ok=>{if(!ok)throw Error('reserve_auto_guard');};
@@ -21,7 +21,9 @@ function config(env){
  const c=manual.configuration(env);
  need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||'')&&['5','10'].includes(env.RESERVE_AUTO_CADENCE_MINUTES)&&/^[a-f0-9]{40}$/.test(env.RESERVE_AUTO_SOURCE_SHA||''));
  const cadenceMinutes=Number(env.RESERVE_AUTO_CADENCE_MINUTES);
- return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,payload:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
+ const profile=env.RESERVE_AUTO_PROBE_PROFILE;
+ need(profile===undefined||(cadenceMinutes===TEN_STEP&&profile===SERIAL_PROFILE));
+ return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,payload:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
 }
 const isHttp=e=>!!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));
 function timerEvent(e,c,now){
@@ -73,9 +75,9 @@ async function openResource({testId}={}){
      for(const k of oldSampleKeys(rows,cutoff))await query('DECLARE $k AS Utf8; DELETE FROM reserve_events WHERE event_key=$k;',{'$k':k});
    }};
 }
-async function readObservation(resource,context,at,{observeMain=observe,load=resolveCatalog,clock=Date.now,includeDiagnostics=false,includeProbeCodes=false}={}){
+async function readObservation(resource,context,at,{observeMain=observe,load=resolveCatalog,clock=Date.now,includeDiagnostics=false,includeProbeCodes=false,serialReads=false}={}){
  const [report,catalogFresh,heartbeat]=await Promise.all([
-   observeMain(),
+   observeMain({serialReads}),
    Promise.resolve().then(()=>load(context,true)).then(c=>validateRemoteCatalog(c,clock())).then(c=>{const age=clock()-Date.parse(c.createdAt);return Number.isFinite(age)&&age>=-60000&&age<=12*3600000;}).catch(()=>false),
    Promise.resolve().then(()=>resource.maintenance()).then(m=>heartbeatReady(m.heartbeat,m.trace,clock())).catch(()=>false)
  ]);
@@ -137,19 +139,21 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
      if(typeof event==='string'){need(Buffer.byteLength(event)<=32768);event=JSON.parse(event);}
      need(!isHttp(event));
      if(event?.action==='reserve-auto-status'&&Object.keys(event).length===1){
-       return json(200,{ok:true,status:await createController((await open()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status()});
+       const status=await createController((await open()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status();
+       return json(200,{ok:true,status:{...status,...(c.profile?{probeProfile:c.profile}:{})}});
      }
      const started=clock(),at=timerEvent(event,c,started),resource=await open();
      const controller=createController(resource.repo,{now:clock,cadenceMinutes:c.cadenceMinutes});
      const previous=await resource.repo.getSample();
      if(previous&&previous.slot>=Math.floor(at/MINUTE))return json(200,{ok:true,duplicate:true});
-     const observation=await inspect(resource,context,at,{clock,includeProbeCodes:c.cadenceMinutes===TEN_STEP});
+     const serial=c.profile===SERIAL_PROFILE;
+     const observation=await inspect(resource,context,at,{clock,includeProbeCodes:c.cadenceMinutes===TEN_STEP,includeDiagnostics:serial,serialReads:serial});
      const durationMs=clock()-started;
      need(int(durationMs)&&durationMs<=60000);
-     const status=await controller.observe({...observation,durationMs});
+     const status=await controller.observe({...observation,durationMs,...(serial?{probeProfile:SERIAL_PROFILE}:{})});
      try{if(resource.prune)await resource.prune(clock());}catch{console.log('reserve_auto_sample_prune_failed');}
      return json(200,{ok:true,status});
    }catch{return json(503,{ok:false,stage:'auto_router'});}
  };
 }
-module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD};
+module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE};
