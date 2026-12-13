@@ -43,6 +43,10 @@ TEN_V3_SOURCE="e2f46b3338c623183d6ca875c70afe276c9ab664"
 SERIAL_PROFILE="serial-v4"
 SERIAL_PAYLOAD="reserve-auto-ten-minute-v4"
 SERIAL_DESC="Prepared automatic QR economy v4 "
+SERIAL_VERSION="d4e582hkb487a491gj3j"
+SERIAL_SOURCE="6b9cb1590c3de495373966092237d957cc065e73"
+STATUS_RETRY_DELAYS=(8,20)
+TRANSIENT_STATUS_CODES=frozenset((429,502,503,504))
 RECENT_DURATIONS=(1855,10359,2361,9992,9145,1555,10082)
 PRIOR_DURATIONS=(9214,11370,9470,9944,1771,2872)
 CONFIRM="REVIEWED_50_PERCENT_BUDGET_AND_AMVERA"
@@ -194,7 +198,7 @@ def serial_env(env,sha):
 def serial_source(v,env=None):
     if not isinstance(v,dict) or not isinstance(v.get("environment"),dict):return None
     e=v["environment"];sha=e.get("RESERVE_AUTO_SOURCE_SHA")
-    if v.get("id") in (LIVE_VERSION,ECONOMY_VERSION,TEN_V3_VERSION) or not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{40}",sha) or e.get("RESERVE_AUTO_CADENCE_MINUTES")!="10" or e.get("RESERVE_AUTO_PROBE_PROFILE")!=SERIAL_PROFILE or v.get("description")!=SERIAL_DESC+sha:return None
+    if v.get("id")!=SERIAL_VERSION or sha!=SERIAL_SOURCE or e.get("RESERVE_AUTO_CADENCE_MINUTES")!="10" or e.get("RESERVE_AUTO_PROBE_PROFILE")!=SERIAL_PROFILE or v.get("description")!=SERIAL_DESC+sha:return None
     normalized={**v,"description":DESC_PREFIX+sha}
     if not exact_live(normalized,LIVE_TRIGGER,None if env is None else serial_env(env,sha)):return None
     return sha
@@ -227,8 +231,35 @@ def inventory(get):
     require(timer_kind(t,caller)!="unknown","Unexpected prepared trigger rule")
     return g,before,after,caller,route,t
 
+class TransientPrivateStatus(SystemExit):
+    """Only allowlisted temporary failures of the exact read-only action."""
+    def __init__(self,reason):
+        self.reason=reason
+        super().__init__("Temporary private QR status failure: "+reason)
+
+
 def read_status(request,tag=LIVE_TAG):
-    s=object_body(invoke(request,FID,tag,{"action":"reserve-auto-status"})).get("status")
+    try:
+        envelope=invoke(request,FID,tag,{"action":"reserve-auto-status"})
+    except SystemExit as error:
+        # The authenticated workflow transport emits a fixed label and safe
+        # HTTP code/type. Never retry IAM, malformed payload or unknown errors.
+        label="Private QR read-only invocation: "
+        transient={label+"HTTP "+str(code):"http_"+str(code) for code in TRANSIENT_STATUS_CODES}
+        transient.update({label+name:"transport_"+name for name in ("TimeoutError","ConnectionResetError","RemoteDisconnected")})
+        if str(error) not in transient:raise
+        raise TransientPrivateStatus(transient[str(error)]) from None
+    code=envelope.get("statusCode")
+    if code in TRANSIENT_STATUS_CODES:
+        # Known auto_router failure may be YDB, function runtime or network;
+        # do not invent the root cause or count this as an observation.
+        try:body=json.loads(envelope["body"])
+        except (KeyError,TypeError,ValueError):body=None
+        if isinstance(body,dict) and body.get("ok") is False and body.get("stage")=="auto_router":
+            raise TransientPrivateStatus("router_http_"+str(code))
+        if code in (429,502,504) and not (isinstance(body,dict) and "stage" in body):
+            raise TransientPrivateStatus("envelope_http_"+str(code))
+    s=object_body(envelope).get("status")
     require(isinstance(s,dict) and s.get("mode") in ("force_main","force_reserve","auto") and type(s.get("revision")) is int and s["revision"]>=0 and s.get("target") in ("main","reserve","hold") and s.get("main") in ("healthy","down","uncertain","unknown"),"Invalid live status")
     require(all(type(s.get(k)) is bool for k in ("reserveReady","mainHealthy","telemetryFresh")) and type(s.get("healthy")) is int and 0<=s["healthy"]<=6 and type(s.get("failures")) is int and 0<=s["failures"]<=3,"Invalid observation counters")
     result={k:s[k] for k in ("mode","revision","target","main","mainHealthy","reserveReady","telemetryFresh","healthy","failures")}
@@ -252,6 +283,22 @@ def read_status(request,tag=LIVE_TAG):
             result["probeCodes"]={"first":safe_probe_codes(probes.get("first")),
                 "second":None if probes.get("second") is None else safe_probe_codes(probes.get("second"))}
     return result
+
+def read_status_retry(request,tag=LIVE_TAG,verify_retry=None,deadline=None):
+    """At most three reads; no writes, no fabricated samples, no retry of
+    invalid state/security/configuration. Recheck exact inventory on retry."""
+    for attempt in range(len(STATUS_RETRY_DELAYS)+1):
+        try:return read_status(request,tag)
+        except TransientPrivateStatus as error:
+            print("QR private status transient: "+error.reason+"; attempt "+str(attempt+1),flush=True)
+            if attempt==len(STATUS_RETRY_DELAYS):raise
+            delay=STATUS_RETRY_DELAYS[attempt]
+            if deadline is not None:
+                require(time.monotonic()+delay<deadline,"Private status retry would exceed acceptance deadline")
+            time.sleep(delay)
+            if verify_retry is not None:verify_retry()
+            if deadline is not None:require(time.monotonic()<deadline,"Private status retry deadline reached")
+
 
 def main_mode(status,revision):
     return status.get("mode")=="force_main" and status.get("revision")==revision and status.get("target")=="main"
@@ -333,6 +380,7 @@ def require_runtime_budget(report,final=False):
     if final:require(report["enoughSamples"],"Insufficient complete runtime observations for budget")
     if report["enoughSamples"]:
         require(report["forecast"]["withinTarget"],"All observed economy cycles exceed 50% compute target")
+    if final:require(report["unobservedSlotsBetweenSamples"]==0,"Budget cannot be confirmed with missing scheduled observations")
 
 
 def record_activation(samples,status,not_before=0,cadence=5):
@@ -366,7 +414,7 @@ def consistent_status(request,get,expected_id,revision=None,consecutive=1):
         v=candidate(get)
         require(v["id"]==expected_id,"Private alias changed during runtime verification")
         profile=v.get("environment",{}).get("RESERVE_AUTO_PROBE_PROFILE")
-        s=read_status(request)
+        s=read_status_retry(request,verify_retry=lambda:require(candidate(get)["id"]==expected_id,"Private alias changed during retry"))
         identity=(s["mode"],s["revision"],s["target"])
         if observed_mode is None:observed_mode=identity
         # The target can legitimately change as health changes; the owner
@@ -446,48 +494,19 @@ def stage_ten(request,get,settings,bundle,env,binding,revision,save):
 
 
 def stage_serial(request,get,settings,bundle,env,binding,revision,save):
-    # The failed run 24's immutable version is the only allowed predecessor.
-    # Publish at most one new version, never add a tag or resource.
-    sha=settings.get("GITHUB_SHA","")
-    require(re.fullmatch(r"[a-f0-9]{40}",sha or ""),"Invalid serial monitor source SHA")
-    def guard(expected_id):
+    # Run 28 already published and validated this immutable candidate.
+    # No more bundles, cloud publications, alias moves or tag allocation.
+    def guard():
         g,_,_,caller,route,t=inventory(get)
         require(gateway_binding(g)==binding and route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Serial staging requires exact paused manual state")
-        require(candidate(get)["id"]==expected_id,"Private alias changed concurrently")
-        require(main_mode(read_status(request),revision),"Owner mode changed during staging")
-    current=candidate(get)
-    guard(current["id"])
-    if serial_source(current,env):
-        status=consistent_status(request,get,current["id"],revision,consecutive=2)
-        require(not status["telemetryFresh"] and status.get("probeProfile")==SERIAL_PROFILE,"Serial candidate runtime/stale telemetry not confirmed")
-        save("serial_private_candidate_reused",candidateVersion=current["id"],candidateCadenceMinutes=10,permanentMonitorEnabled=False,newCloudVersionsCreated=0)
+        current=candidate(get)
+        require(current["id"]==SERIAL_VERSION and serial_source(current,env)==SERIAL_SOURCE,"Published serial version changed")
         return current
-    require(current["id"]==TEN_V3_VERSION and ten_source(current,env)==TEN_V3_SOURCE,"Only the exact failed ten-minute v3 candidate can be upgraded")
-    latest=version(get,FID,"$latest")
-    if latest["id"]==TEN_V3_VERSION:
-        require(bundle is not None,"Serial bundle not assembled")
-        payload=publish_request(bundle,serial_env(env,sha),sha)
-        payload["description"]=SERIAL_DESC+sha
-        guard(TEN_V3_VERSION)
-        require(version(get,FID,"$latest")["id"]==TEN_V3_VERSION,"Unreferenced version changed before publication")
-        published=wait(get,request(FUNCTIONS+"/versions",payload,label="Publish one unreferenced serial-read candidate"))
-        latest=version(get,FID,"$latest")
-        require(valid_id(published.get("id")) and latest["id"]==published["id"],"Serial publication readback differs")
-        save("serial_version_published",newCloudVersionsCreated=1,candidateVersion=latest["id"])
-    require(serial_source(latest,env)==sha,"Unreferenced version is not this exact reviewed source; inspect, do not republish")
-    checked=read_status(request,"$latest")
-    require(checked["cadenceMinutes"]==10 and checked.get("probeProfile")==SERIAL_PROFILE and main_mode(checked,revision) and not checked["telemetryFresh"],"Private serial runtime not confirmed")
-    unsigned=invoke(request,FID,"$latest",{"httpMethod":"POST","path":HOOK,"headers":{},"body":"{}","queryStringParameters":{}})
-    require(unsigned.get("statusCode")==401,"Unsigned MAX request not rejected")
-    guard(TEN_V3_VERSION)
-    require(version(get,FID,"$latest")["id"]==latest["id"],"Unreferenced version changed before alias update")
-    wait(get,request(FUNCTIONS+"/versions/"+latest["id"]+":setTag",{"tag":LIVE_TAG},label="Move only the unused prepared QR alias"))
-    current=candidate(get)
-    require(current["id"]==latest["id"] and serial_source(current,env)==sha,"Serial alias readback differs")
-    guard(current["id"])
-    status=consistent_status(request,get,current["id"],revision,consecutive=2)
-    require(not status["telemetryFresh"] and status.get("probeProfile")==SERIAL_PROFILE,"Unexpected serial-runtime telemetry")
-    save("serial_private_candidate_ready",candidateVersion=current["id"],candidateCadenceMinutes=10,permanentMonitorEnabled=False)
+    current=guard()
+    status=consistent_status(request,get,SERIAL_VERSION,revision,consecutive=2)
+    require(not status["telemetryFresh"] and status.get("probeProfile")==SERIAL_PROFILE,"Serial candidate runtime/stale telemetry not confirmed")
+    guard()
+    save("serial_private_candidate_reused",candidateVersion=current["id"],candidateCadenceMinutes=10,permanentMonitorEnabled=False,newCloudVersionsCreated=0)
     return current
 
 
@@ -587,6 +606,27 @@ def dns_report(get):
     except (Exception,SystemExit):pass
     return result
 
+def restore_failed_activation(request,get,g,binding,after,before,caller,revision,active_id):
+    # Before promotion the exact manual gateway does not consult the automatic
+    # timer. Pausing that timer is safe even if YDB/status is unavailable or
+    # the owner has changed force_main/force_reserve: no mode write occurs.
+    # After promotion, retain the stronger owner-state guard before touching
+    # any serving route. Never overwrite an unknown specification.
+    same_gateway_binding(get,binding)
+    require(candidate(get)["id"]==active_id,"Private alias changed; inspect before rollback")
+    actual=spec(get,g)
+    if same_spec(actual,after):
+        status=read_status_retry(request,verify_retry=lambda:require(candidate(get)["id"]==active_id,"Private alias changed during rollback"))
+        require(main_mode(status,revision),"Owner mode changed; explicit rollback required")
+        require(digest(change_gateway(request,get,g,after,before))==OLD_SPEC,"Previous gateway restoration not confirmed")
+    else:
+        require(digest(actual)==OLD_SPEC,"Unknown gateway state; explicit inspection required")
+    require(digest(spec(get,g))==OLD_SPEC,"Manual gateway not confirmed before timer stop")
+    require(candidate(get)["id"]==active_id,"Private alias changed before timer stop")
+    restore_timer(request,get,caller)
+    same_gateway_binding(get,binding)
+
+
 def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     action=authorize(settings)
     get=lambda url:request(url,label="Read-only QR release inspection")
@@ -600,7 +640,7 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     cadence=10 if (ten_source(v) or serial_source(v)) else 5 if economy_source(v) else 1
     # For rollback, do not let an intermittent old runtime read prevent
     # returning the exact stopped timer. Its owner state must still match.
-    status=read_status(request) if action=="rollback" else consistent_status(request,get,v["id"])
+    status=read_status_retry(request) if action=="rollback" else consistent_status(request,get,v["id"])
     save("preflight",gateway=route,customQrDomainAttached=binding is not None,candidateCadenceMinutes=cadence,
       timerKind=timer_kind(t,caller),timerStatus=t["status"],
       permanentMonitorEnabled=timer_kind(t,caller) in ("live","live10","live10v4","legacy","mixed") and t["status"]=="ACTIVE",status=status,candidateVersion=v["id"],newCloudVersionsCreated=0)
@@ -624,7 +664,8 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
             manual=safe_status(object_body(invoke(request,FID,MANUAL_TAG,{"action":"reserve-manual-status"})))
             require((manual["mode"],manual["revision"])==(status["mode"],status["revision"]),"Owner mode changed")
             require(manual["mainHealthy"] if status["mode"]=="force_main" else manual["reserveReady"],"Requested rollback target is not ready")
-            require((read_status(request)["mode"],read_status(request)["revision"])==(status["mode"],status["revision"]),"Owner mode changed before rollback")
+            rechecked=read_status_retry(request)
+            require((rechecked["mode"],rechecked["revision"])==(status["mode"],status["revision"]),"Owner mode changed before rollback")
             require(digest(change_gateway(request,get,g,after,before))==OLD_SPEC,"Exact previous gateway not confirmed")
         same_gateway_binding(get,binding)
         restore_timer(request,get,caller)
@@ -674,14 +715,16 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
         samples={}
         runtime_samples={}
         stale_runtime_reads=0
-        while True:
-            status=read_status(request)
-            require(main_mode(status,revision),"Owner changed mode during activation")
+        def verify_active():
             same_gateway_binding(get,binding)
             require(digest(spec(get,g))==OLD_SPEC,"Gateway changed during activation")
             current=get(path)
             require(timer_kind(current,caller)=="live10v4" and current["status"]=="ACTIVE","Monitor changed during activation")
             require(candidate(get)["id"]==active_id,"Economy alias changed during activation")
+        while True:
+            status=read_status_retry(request,verify_retry=verify_active,deadline=deadline)
+            require(main_mode(status,revision),"Owner changed mode during activation")
+            verify_active()
             if status["cadenceMinutes"]!=10 or status.get("probeProfile")!=SERIAL_PROFILE:
                 # Not an observation of the running ten-minute monitor.
                 # Preserve the sample series; the next real sample will
@@ -711,7 +754,9 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
                 save("economy_observed_budget",observedForecast=measured["forecast"],distinctReadySamples=6)
                 break
             require(time.monotonic()<deadline,"Six consecutive healthy ten-minute observations not confirmed")
-            time.sleep(60)
+            # Fewer private YDB/status invocations while the timer runs.
+            # Two-minute polling remains shorter than the ten-minute sample slot.
+            time.sleep(min(120,max(0,deadline-time.monotonic())))
         # No force_auto write. Promote only the known independent QR paths;
         # original incident and payment routes remain unchanged.
         status=consistent_status(request,get,active_id,revision)
@@ -741,17 +786,7 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     except (Exception,SystemExit):
         if attempted:
             save("activation_failed_rollback_attempt")
-            # Automatic rollback only if the owner has not changed mode.
-            # If it did change, leave the current mode untouched and require
-            # an explicit rollback. Do not send customers to an unready main.
-            require(main_mode(read_status(request),revision),"Owner mode changed; explicit rollback required")
-            same_gateway_binding(get,binding)
-            actual=spec(get,g)
-            if same_spec(actual,after):
-                require(digest(change_gateway(request,get,g,after,before))==OLD_SPEC,"Previous gateway restoration not confirmed")
-            else:require(digest(actual)==OLD_SPEC,"Unknown gateway state; explicit inspection required")
-            restore_timer(request,get,caller)
-            same_gateway_binding(get,binding)
+            restore_failed_activation(request,get,g,binding,after,before,caller,revision,active_id)
             save("activation_failed_rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
             # Diagnose only after the actual stop/rollback has been reported.
             # No health request is needed to restore the previous route.
