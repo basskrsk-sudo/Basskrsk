@@ -2618,6 +2618,7 @@
       <button class="submit-btn" id="pay-btn" onclick="launchYooKassaPayment()" style="display:flex;align-items:center;justify-content:center;gap:.6rem;">
         <span>Оплатить</span><span id="pay-amount" style="opacity:.85;font-weight:400;font-size:.9rem;"></span>
       </button>
+      <details style="font-size:.82rem;margin-top:.7rem;color:var(--muted)"><summary style="min-height:44px;padding:12px 0;cursor:pointer">Экстренная оплата при сбое</summary><p>Только если предыдущий платёж не начат или точно отменён. Резервный магазин может не учитывать скидки и бонусы.</p><a href="https://pay.хвостмаркет.рф/" rel="noreferrer" onclick="return allowCatalogEmergency(event)" style="display:block;width:fit-content;margin:10px auto 0;padding:10px 8px;min-height:44px;font-size:13px;font-weight:500;color:#76511f;text-decoration:underline;text-align:center">Открыть резервный магазин</a></details>
       <div id="catalog-payment-countdown" role="timer" aria-live="off" style="display:none;justify-content:space-between;align-items:center;gap:.75rem;background:#eef6ef;color:var(--deep);border:1px solid #cfe3d2;border-radius:var(--radius);padding:.8rem 1rem;margin:.8rem 0;font-size:.85rem;font-weight:650;">
         <span>Осталось времени на оплату</span><strong id="catalog-payment-countdown-value" style="font-size:1.5rem;font-variant-numeric:tabular-nums;white-space:nowrap;"></strong>
       </div>
@@ -2753,7 +2754,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
-<script src="/android-payment.js?v=20261124-5"></script>
+<script src="/android-payment.js?v=20261214-hosted"></script>
 <script src="/payment-countdown.js?v=1"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script>
@@ -6344,6 +6345,12 @@ function buyMoreAfterSuccess() {
 }
 
 let checkoutLaunchRunning=false;
+function allowCatalogEmergency(event){
+  const widget=document.getElementById('yk-payment-element'),button=document.getElementById('pay-btn');
+  const busy=checkoutLaunchRunning||widget?.style.display==='block'||button?.style.display==='none';
+  if(busy){event.preventDefault();return false;}
+  return window.HvostAndroidPayment?.allowEmergency(event,false)!==false;
+}
 async function launchYooKassaPayment(){
   if(checkoutLaunchRunning)return;
   const pending=window.HvostAndroidPayment?.pending();

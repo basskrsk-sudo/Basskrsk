@@ -1,4 +1,4 @@
-/* Shared Android/iOS hosted checkout; legacy export and key retained for existing orders. */
+/* Shared hosted checkout; legacy export and key retained for existing orders. */
 (function(root){
   'use strict';
   var key='hm_android_payment_v1';
@@ -8,7 +8,8 @@
     return /iPhone|iPad|iPod/i.test(n.userAgent||'')||
       (n.platform==='MacIntel'&&Number(n.maxTouchPoints)>1);
   }
-  function hosted(){return android()||ios();}
+  // New orders in modern browsers use one hosted payment; legacy browser fallback remains.
+  function hosted(){return !!(root.crypto&&typeof root.crypto.getRandomValues==='function');}
   function codeValid(code){return /^(TG|TMA)-\d{13}-[a-f0-9]{16}$/.test(String(code||''));}
   function newCode(prefix){
     return (prefix==='TMA'?'TMA':'TG')+'-'+Date.now()+'-'+Array.from(root.crypto.getRandomValues(new Uint8Array(8))).map(function(x){return x.toString(16).padStart(2,'0');}).join('');
@@ -40,6 +41,7 @@
     try{var v=JSON.parse(root.localStorage.getItem(key)||'null');if(v&&v.code===code)root.localStorage.removeItem(key);}catch(_){}
   }
   function go(code){var path=url(code);if(path)root.location.assign(path);}
+  function allowEmergency(event,busy){var p=pending();if(busy||p){event?.preventDefault();if(!busy&&p)go(p.code);return false;}return true;}
   function external(code,tg){
     var path=url(code);if(!path)return false;
     var absolute=new URL(path,root.location.origin).href;
@@ -48,5 +50,5 @@
     }
     root.location.assign(path);return true;
   }
-  root.HvostAndroidPayment={android:android,ios:ios,hosted:hosted,codeValid:codeValid,newCode:newCode,url:url,remember:remember,pending:pending,snapshot:snapshot,clear:clear,go:go,external:external};
+  root.HvostAndroidPayment={android:android,ios:ios,hosted:hosted,allowEmergency:allowEmergency,codeValid:codeValid,newCode:newCode,url:url,remember:remember,pending:pending,snapshot:snapshot,clear:clear,go:go,external:external};
 })(window);

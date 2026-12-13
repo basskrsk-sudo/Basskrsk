@@ -22,6 +22,7 @@ const { matchesQrPaymentRetry } = require('./qr-payment-retry');
 const { storedQrPaymentArgs } = require('./qr-payment-recovery');
 const { redirectPaymentPath, paymentMatchesOrder, redirectContinuation, paymentTiming, hostedContinuationIssue } = require('./redirect-payment-capability');
 const { hostedPaymentDiagnostics } = require('./hosted-payment-diagnostics');
+const {codeValid:hostedCodeValid,hostedDirectPayment,renderDirectPage,sendPaymentHtml}=require('./hosted-direct-payment');
 const { sendTelegram, buildOrderMessage } = require('./telegram');
 const { sendPaidOrderNotifications } = require('./order-notifications');
 const { sendSuperadminSaleProfit } = require('./superadmin-sale-profit');
@@ -329,6 +330,7 @@ function attachQrPayment(order, payment) {
   ).get(expiry, payment.id, order.id, payment.id));
   invalidatePendingOrderSnapshot();
   reservationCleanupScheduler.wake();
+  if(updated&&order.order_code)hostedDirectPayment.remember({...order,yookassa_payment_id:payment.id,reservation_expires_at:updated.reservation_expires_at},payment);
   return { attached: !!updated, expiry:updated?.reservation_expires_at||null };
 }
 const RESERVATION_CLEANUP_BATCH_SIZE = 8;
@@ -423,6 +425,13 @@ function startReservationCleanup() {
   reservationCleanupScheduler.start();
 }
 
+const HOSTED_ORDER_FIELDS='id,order_code,display_number,status,is_partner_self_order,reservation_status,reservation_expires_at,yookassa_payment_id,payment_method,payment_return_url,total,fulfillment_type';
+function hostedOrder(code){return hostedCodeValid(code)?db.prepare('SELECT '+HOSTED_ORDER_FIELDS+' FROM orders WHERE order_code = ?').get(code):null;}
+function getHostedPaymentSeed(code){
+  // No provider request; skip SQLite too when the process cache is absent.
+  if(!hostedDirectPayment.has(code))return null;
+  return hostedDirectPayment.get(hostedOrder(code));
+}
 function registerPaymentRoutes(router) {
   startReservationCleanup();
   // Only the two browser status endpoints share an in-flight provider read.
@@ -782,7 +791,9 @@ function registerPaymentRoutes(router) {
       });
       console.log(`[create-payment] Заказ ${orderId}: платёж создан, payment_id=${payment.id}`);
       // Five minutes for bank confirmation; one minute before creation.
-      const attachedResult = attachQrPayment({ id: orderRowId }, payment);
+      const attachedResult = attachQrPayment({id:orderRowId,order_code:orderId,total:authoritativeAmount,
+        display_number:paymentSummary?.display_number,status:'pending',reservation_status:'active',
+        payment_method:method||'yookassa',payment_return_url:exactPaymentReturnUrl}, payment);
       const paymentExpiry = attachedResult.expiry;
       if (!attachedResult.attached) {
         const latest = db.prepare('SELECT status FROM orders WHERE id=?').get(orderRowId);
@@ -886,6 +897,10 @@ function registerPaymentRoutes(router) {
     }
     const continuation=redirectContinuation(order,payment);
     const qrReceipt=!!redirectPaymentPath(order);
+    if(qrReceipt){
+      if(order.status!=='pending'||order.reservation_status!=='active'||continuation.reservation_expired===true||failure==='payment_mismatch')hostedDirectPayment.forget(order.order_code);
+      else if(payment)hostedDirectPayment.remember(order,payment);
+    }
     const issue=qrReceipt?hostedContinuationIssue(order,payment,continuation,failure):null;
     if(issue)hostedPaymentDiagnostics.record(issue);
     const paidItems=order.status==='paid'?db.prepare('SELECT name,weight,qty FROM order_items WHERE order_id=? ORDER BY id LIMIT ?').all(order.id,qrReceipt?50:1):[];
@@ -893,8 +908,33 @@ function registerPaymentRoutes(router) {
       paid:order.status==='paid',status:order.status,order_code:order.order_code,
       display_number:order.display_number||null,is_partner_self_order:!!order.is_partner_self_order,
       item:paidItems[0]||null,items:paidItems,
-      ...(qrReceipt?{...continuation,amount:order.total,fulfillment_type:order.fulfillment_type,...(issue?{continuation_error:issue}:{})}:{}),
+      ...(qrReceipt?{...continuation,amount:order.total,fulfillment_type:order.fulfillment_type,
+        emergency_allowed:order.status==='failed'&&payment?.status==='canceled'&&paymentMatchesOrder(order,payment),...(issue?{continuation_error:issue}:{})}:{}),
     });
+  });
+
+  // Native HTML fallback: only read the existing payment. No new order,
+  // reservation, charge or changed payment ID.
+  router.get('/api/redirect-payment/:orderCode/direct',async(req,res,ctx)=>{
+    const code=ctx.params.orderCode;
+    let seed=null;
+    try{
+      const order=hostedOrder(code);
+      const deadline=paymentTiming(order).payment_deadline_ms;
+      if(order&&redirectPaymentPath(order)&&order.status==='pending'&&order.reservation_status==='active'&&
+        Number.isFinite(deadline)&&deadline>Date.now()){
+        seed=hostedDirectPayment.get(order);
+        if(!seed&&yookassa.isConfigured()){
+          const payment=await readPolledPaymentStatus(order.yookassa_payment_id);
+          const current=hostedOrder(code);
+          if(current&&current.yookassa_payment_id===order.yookassa_payment_id&&current.reservation_expires_at===order.reservation_expires_at)
+            seed=hostedDirectPayment.remember(current,payment);
+          else hostedDirectPayment.forget(code);
+        }
+      }else hostedDirectPayment.forget(code);
+    }catch(_){/* read failure: never create or expose unverified payment */}
+    hostedDirectPayment.note('direct_pages');
+    sendPaymentHtml(res,renderDirectPage(code,seed),seed?200:409);
   });
 
   // Explicit user action after a lost provider response, including another
@@ -968,4 +1008,4 @@ function registerPaymentRoutes(router) {
   });
 }
 
-module.exports = { registerPaymentRoutes, findSelfOrderingPartner, resolveOrderCommission };
+module.exports = { registerPaymentRoutes, findSelfOrderingPartner, resolveOrderCommission,getHostedPaymentSeed };

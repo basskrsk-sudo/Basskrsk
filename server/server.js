@@ -38,7 +38,8 @@ const { registerReviewRoutes } = require('./routes-reviews');
 const { registerPartnerRoutes } = require('./routes-partners');
 const { registerManagerRoutes } = require('./routes-managers');
 const { registerOrderRoutes } = require('./routes-orders');
-const { registerPaymentRoutes } = require('./routes-payment');
+const { registerPaymentRoutes,getHostedPaymentSeed } = require('./routes-payment');
+const {codeValid:hostedCodeValid,hostedDirectPayment,renderHandoff,sendPaymentHtml}=require('./hosted-direct-payment');
 const { registerWarehouseRoutes } = require('./routes-warehouse');
 const { registerStockMovementRoutes } = require('./routes-stock-movements');
 const { registerCustomerRestockRoutes } = require('./customer-restock-requests');
@@ -90,6 +91,7 @@ let partnerTierReviewTimer = null;
 let partnerTierReviewEnabled=false;
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const hostedPayTemplate=fs.readFileSync(path.join(PUBLIC_DIR,'pay.html'),'utf8');
 // Тот же путь, что и в routes-products.js — фото товаров живут в постоянном
 // хранилище (DATA_DIR), не внутри public/, которая пересобирается заново
 // при каждом деплое. См. подробный комментарий там же.
@@ -275,6 +277,12 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && pathname === '/api/product-qr-route') {
     res.setHeader('Cache-Control', 'no-store');
     return sendJson(res, 200, { independent: process.env.HVOSTMARKET_INDEPENDENT_PRODUCT_QR === '1' });
+  }
+
+  if(req.method==='GET'&&pathname==='/pay.html'&&url.searchParams.getAll('order').length===1&&hostedCodeValid(query.order)){
+    let seed=null;try{seed=getHostedPaymentSeed(query.order);}catch(_){}
+    if(seed)hostedDirectPayment.note('native_pages');
+    return sendPaymentHtml(res,renderHandoff(hostedPayTemplate,query.order,seed));
   }
 
   if (pathname.startsWith('/api/')) {

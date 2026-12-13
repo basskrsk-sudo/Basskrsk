@@ -9,7 +9,8 @@
   var countdown=window.HvostPaymentCountdown&&window.HvostPaymentCountdown.create();
   // Only explicit validation failures known to occur before creating a payment.
   var editCodes=['ORDER_TOTAL_CHANGED','FIRST_PURCHASE_PROMO_INVALID','STOCK_UNAVAILABLE','STOCK_CONFIRMATION_REQUIRED','VARIANT_NOT_FOUND','VARIANT_INACTIVE','POINT_UNAVAILABLE','ADVISOR_SELECTION_ERROR','ADVISOR_SELECTION_REQUIRED','PARTNER_POINT_MISMATCH','INVALID_QUANTITY','INVALID_CATALOG_PRICE','AMBIGUOUS_VARIANT','EMPTY_CART','TOO_MANY_LINES','CUSTOM_ITEM_NOT_ALLOWED','INVALID_ORDER_TOTAL','SELF_ORDER_BONES_FORBIDDEN'];
-  function show(id,on){el(id).hidden=!on;}
+  function show(id,on){var node=el(id);if(node)node.hidden=!on;}
+  function showDirect(on){var node=el('directPage');if(node&&valid){node.href='/api/redirect-payment/'+encodeURIComponent(code)+'/direct';node.hidden=!on;}}
   function safePath(path){
     try{
       var u=new URL(path,location.origin);
@@ -60,7 +61,7 @@
     activeBankLink=link;
     verifiedDeadline=Number.isFinite(data.payment_deadline_ms)?data.payment_deadline_ms:null;
     el('payLink').href=link;el('bankTab').href=link;
-    show('payLink',true);show('bankTab',true);show('copyBank',true);
+    show('payLink',true);show('bankTab',true);show('copyBank',true);showDirect(false);
   }
   function temporaryStatusFailure(){
     // Same exact payment, last verified active deadline, no second POST.
@@ -76,7 +77,7 @@
     show('paymentCountdown',false);
   }
   function showExpired(){
-    clearBankLink();show('recover',false);
+    clearBankLink();showDirect(false);show('recover',false);
     el('title').textContent='Время резерва истекло';
     el('message').textContent='Время оплаты истекло. Проверяем окончательный статус платежа. Если деньги уже списаны, не платите повторно. Нажмите «Проверить оплату». Новый заказ можно оформить после подтверждённой отмены.';
   }
@@ -95,7 +96,7 @@
   }
   function error(message){
     stopCountdown();
-    clearBankLink();show('recover',false);show('result',false);
+    clearBankLink();showDirect(valid);show('recover',false);show('result',false);
     el('title').textContent='Не удалось подтвердить статус';
     el('message').textContent=message;
     show('check',valid);show('browserHelp',valid);
@@ -115,9 +116,9 @@
     if(!el('amount').hidden)el('amount').textContent=data.amount.toLocaleString('ru-RU')+' ₽';
     el('orderNumber').textContent='Заказ '+(data.display_number||code);
     show('payLink',false);show('recover',false);show('result',false);
-    show('check',true);show('browserHelp',true);
+    show('check',true);show('browserHelp',true);show('emergencyLink',false);showDirect(data.status==='pending'&&data.reservation_expired!==true&&data.continuation_error!=='payment_mismatch');
     if(data.paid===true||['failed','canceled','cancelled'].indexOf(data.status)>=0){
-      finished=true;window.HvostAndroidPayment.clear(code);
+      finished=true;window.HvostAndroidPayment.clear(code);showDirect(false);show('emergencyLink',!data.paid&&data.emergency_allowed===true);show('emergencyHelp',!data.paid);
       el('title').textContent=data.paid?'✅ Оплата подтверждена':'Платёж отменён';
       el('message').textContent=data.paid?'Оплата проверена на сервере. Откройте заказ, чтобы увидеть результат.':'Этот платёж не состоялся. Можно вернуться к покупке.';
       if(path){el('result').href=path;show('result',true);}
@@ -150,6 +151,7 @@
         var original=window.HvostAndroidPayment.snapshot(code);
         error(original?'Заказ пока не найден. Возможно, создание ещё не завершилось. Можно повторить запрос с тем же номером заказа.':
           'Заказ пока не найден, а данные покупки остались в исходной вкладке. Вернитесь туда (в том числе в Telegram) и откройте оплату в ней. Если вы уже оплатили, не создавайте новый заказ — проверьте статус ещё раз.');
+        showDirect(false);
         if(original){el('recover').textContent='Повторить запрос этого заказа';show('recover',true);}
         return;
       }
@@ -242,5 +244,11 @@
   window.addEventListener('pageshow',function(e){if(e.persisted){left=false;check(true,true);}});
   window.addEventListener('pagehide',stopCountdown);
   window.addEventListener('online',function(){if(!document.hidden)check(true,true);});
-  if(valid)check(true);else error('Ссылка на оплату некорректна. Откройте заказ из ХвостМаркета.');
+  if(valid){
+    var seed=null;try{seed=JSON.parse(el('paymentSeed')?.textContent||'null');}catch(_){}
+    if(seed&&seed.order_code===code&&seed.status==='pending'&&seed.paid!==true&&providerLink(seed.confirmation_url)&&
+      Number.isFinite(seed.server_now_ms)&&Number.isFinite(seed.payment_deadline_ms)&&seed.payment_deadline_ms>seed.server_now_ms){
+      render(seed);
+    }else{showDirect(true);check(true);}
+  }else error('Ссылка на оплату некорректна. Откройте заказ из ХвостМаркета.');
 })();

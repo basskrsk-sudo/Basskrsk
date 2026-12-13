@@ -20,6 +20,7 @@ const {snapshotSlowSqlite,selectSqliteOperation}=require('./sqlite-runtime-diagn
 const {createBoundedProbe,createSharedHealthReaders,HEALTH_PROBE_TIMEOUT_MS,SQLITE_HEALTH_PROBE_TIMEOUT_MS,CHECKOUT_HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
 const {createCheckoutHealthProbe}=require('./checkout-health');
 const {hostedPaymentDiagnostics}=require('./hosted-payment-diagnostics');
+const {hostedDirectPayment}=require('./hosted-direct-payment');
 const {maintenanceGate}=require('./maintenance-gate');
 const {createIoAlertTracker,createDelayedSampler,IO_CONFIRM_INTERVAL_MS,HEALTH_STARTUP_DELAY_MS}=require('./health-io-alerts');
 const healthReaders=createSharedHealthReaders(db.DB_PATH);
@@ -72,6 +73,23 @@ const WARNING_MEMORY_RATIO = 0.85;
 const {readContainerMemory,memoryMetrics}=require('./container-memory');
 const WARNING_DISK_BYTES = 100 * 1024 * 1024;
 let healthInFlight = null;
+// Bounded RAM diagnostics for slow/failed/disconnected readiness calls.
+// No per-request I/O, customer data, URL or new timers.
+const publicHealthHttp={started:0,completed:0,failed:0,abandoned:0,slow:0,recent:[]};
+function recordPublicHealth(result,started,abandoned=false){
+  const duration=Math.max(0,Math.round(performance.now()-started));
+  if(abandoned)publicHealthHttp.abandoned++;else publicHealthHttp.completed++;
+  if(!abandoned&&result?.status!=='ok')publicHealthHttp.failed++;
+  if(duration>=1500)publicHealthHttp.slow++;
+  if(abandoned||duration>=1500||result?.status!=='ok'){
+    publicHealthHttp.recent.push({at:new Date().toISOString(),duration_ms:duration,
+      outcome:abandoned?'abandoned':result?.status==='ok'?'ok':'degraded',
+      sqlite_ms:result?.probe_sqlite_ms??null,storage_ms:result?.probe_storage_ms??null,
+      sqlite_phase:result?.sqlite_probe_phase??null,sqlite_timeout:result?.sqlite_probe_timed_out===true,
+      storage_timeout:result?.storage_probe_timed_out===true});
+    if(publicHealthHttp.recent.length>16)publicHealthHttp.recent.shift();
+  }
+}
 let lastDatabaseProbe = null;
 let lastDatabaseProbeAt = 0;
 let lastPersistentStorageProbe = null;
@@ -291,6 +309,8 @@ async function metrics() {
     // Process-local counters; no database read or persistent write here.
     health_read_workers:healthReaders.snapshot(),
     hosted_payment_diagnostics:hostedPaymentDiagnostics.snapshot(),
+    hosted_direct_payment:hostedDirectPayment.snapshot(),
+    public_health_http:{...publicHealthHttp,recent:publicHealthHttp.recent.map(x=>({...x}))},
     cpu_throttle:lastSample ? lastSample.cpu_throttle : null,
     slow_operations:snapshotOperations(),
     recent_slow_sync_operations:snapshotSlowSyncOperations(),
@@ -580,9 +600,14 @@ function registerSiteHealthRoutes(router) {
     sendJson(res,200,{status:'ok'});
   });
   router.get('/api/health',async(req,res)=>{
+    const started=performance.now();publicHealthHttp.started++;
+    let recorded=false;
+    const finish=(result,abandoned=false)=>{if(!recorded){recorded=true;recordPublicHealth(result,started,abandoned);}};
+    res.once?.('close',()=>{if(!res.writableFinished)finish(null,true);});
     const result=await healthProbe();
+    if(res.destroyed||req.aborted){finish(result,true);return;}
     res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
-    sendJson(res,result.status==='ok'?200:503,result);
+    sendJson(res,result.status==='ok'?200:503,result);finish(result);
   });
   // Public synthetic quote: no caller-controlled data, orders or stock writes.
   // Run only on request, not on an internal timer. A shared bounded probe

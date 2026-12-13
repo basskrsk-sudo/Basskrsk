@@ -143,7 +143,7 @@
 
 <script src="/config.js"></script>
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
-<script src="/android-payment.js?v=20261124-5"></script>
+<script src="/android-payment.js?v=20261214-hosted"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/qr-cart.js"></script>
 <script src="/qr-cart-scanner.js"></script>
@@ -304,6 +304,10 @@ function clearPendingQrPayment(orderId) {
 function newQrPaymentCode() {
   var bytes = crypto.getRandomValues(new Uint8Array(8));
   return 'TG-' + Date.now() + '-' + Array.from(bytes).map(function(x) { return x.toString(16).padStart(2, '0'); }).join('');
+}
+function allowQrEmergency(event){
+  if(QR_PAYMENT_BUSY||QR_PAYMENT_PREPARING||readPendingQrPayment()){event.preventDefault();if(!QR_PAYMENT_BUSY&&!QR_PAYMENT_PREPARING)showPendingQrPayment();return false;}
+  return window.HvostAndroidPayment?.allowEmergency(event,false)!==false;
 }
 function showPendingQrPayment(message) {
   var saved = readPendingQrPayment();
@@ -702,6 +706,7 @@ function showPhoneStep(useBasket) {
     + advisorField
     + '<div class="note" style="display:block">📍 Точка уже определена по QR-коду товара. Повторно выбирать её не нужно.</div>'
     + '<button class="cta" id="payBtn" onclick="startPayment()">Оплатить ' + fmtPrice(subtotal) + '</button>'
+    + '<details class="small muted" style="margin-top:10px"><summary style="cursor:pointer;min-height:44px;padding:12px 0">Экстренная оплата при сбое</summary><p>Только если прежний платёж не начат или точно отменён. Скидки и бонусы могут не учитываться.</p><a href="https://pay.хвостмаркет.рф/" rel="noreferrer" style="display:block;width:fit-content;margin:10px auto 0;padding:10px 8px;min-height:44px;font-size:13px;font-weight:500;color:#76511f;text-decoration:underline;text-align:center" onclick="return allowQrEmergency(event)">Открыть резервный магазин</a></details>'
     + '<p class="small muted" style="margin-top:10px">Если оплата не открывается, проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.</p>'
     + '<div class="err" id="err"></div>'
     + (useBasket?'<button class="link-btn" onclick="openQrCart()">← Назад в корзину</button>':'<button class="link-btn" onclick="renderCard()">← Назад к товару</button>')+'</div>');
