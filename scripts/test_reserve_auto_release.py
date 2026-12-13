@@ -290,3 +290,63 @@ class Tests(unittest.TestCase):
         require_reserve_readiness({10:{"reserveReady":False},20:{"reserveReady":False}})
         require_reserve_readiness({**failed,30:{"reserveReady":True}})
         require_reserve_readiness({10:failed[10],30:failed[20],40:failed[30]})
+
+
+    def test_run28_transient_private_status_retries_only_read_only_action(self):
+        import json
+        from reserve_auto_release import read_status_retry
+        state={"mode":"force_main","revision":8,"target":"main","main":"healthy","mainHealthy":True,"reserveReady":True,"telemetryFresh":False,"healthy":0,"failures":0,"cadenceMinutes":10,"sampleAt":None,"observationMs":None,"probeProfile":"serial-v4"}
+        good={"statusCode":200,"body":json.dumps({"ok":True,"status":state})}
+        temporary={"statusCode":503,"body":json.dumps({"ok":False,"stage":"auto_router"})}
+        guards=[]
+        with patch("reserve_auto_release.invoke",side_effect=[temporary,temporary,good]) as invoke,patch("reserve_auto_release.time.sleep") as sleep:
+            self.assertEqual(read_status_retry(None,verify_retry=lambda:guards.append(True))["revision"],8)
+            self.assertEqual(invoke.call_count,3)
+            self.assertEqual(guards,[True,True])
+            self.assertEqual([x.args[0] for x in sleep.call_args_list],[8,20])
+            self.assertTrue(all(x.args[-1]=={"action":"reserve-auto-status"} for x in invoke.call_args_list))
+        with patch("reserve_auto_release.invoke",return_value=temporary) as invoke,patch("reserve_auto_release.time.sleep"):
+            with self.assertRaises(SystemExit):read_status_retry(None)
+            self.assertEqual(invoke.call_count,3)
+
+    def test_private_status_security_and_schema_failures_are_not_retried(self):
+        import json
+        from reserve_auto_release import read_status_retry
+        for bad in ({"statusCode":503,"body":json.dumps({"ok":False,"stage":"configuration"})},
+                    {"statusCode":401,"body":json.dumps({"ok":False,"stage":"auto_router"})},
+                    {"statusCode":200,"body":json.dumps({"ok":True,"status":{"private":"bad"}})}):
+            with patch("reserve_auto_release.invoke",return_value=bad) as invoke,patch("reserve_auto_release.time.sleep") as sleep:
+                with self.assertRaises(SystemExit):read_status_retry(None)
+                invoke.assert_called_once();sleep.assert_not_called()
+        for error,retry in ((SystemExit("Private QR read-only invocation: HTTP 503"),True),
+                            (SystemExit("Private QR read-only invocation: HTTP 403"),False),
+                            (SystemExit("Private QR read-only invocation: TimeoutError"),True)):
+            with patch("reserve_auto_release.invoke",side_effect=error) as invoke,patch("reserve_auto_release.time.sleep"):
+                with self.assertRaises(SystemExit):read_status_retry(None)
+                self.assertEqual(invoke.call_count,3 if retry else 1)
+
+    def test_status_outage_manual_gateway_can_stop_timer_without_owner_read(self):
+        from reserve_auto_release import restore_failed_activation,SERIAL_VERSION
+        old={"manual":True};after={"automatic":True}
+        with patch("reserve_auto_release.OLD_SPEC",digest(old)),patch("reserve_auto_release.same_gateway_binding"),patch("reserve_auto_release.candidate",return_value={"id":SERIAL_VERSION}),patch("reserve_auto_release.spec",return_value=old),patch("reserve_auto_release.restore_timer") as stop,patch("reserve_auto_release.read_status_retry",side_effect=SystemExit("status unavailable")) as status,patch("reserve_auto_release.change_gateway") as change:
+            restore_failed_activation(None,None,{},None,after,old,CALLER,8,SERIAL_VERSION)
+            stop.assert_called_once_with(None,None,CALLER);status.assert_not_called();change.assert_not_called()
+        with patch("reserve_auto_release.same_gateway_binding"),patch("reserve_auto_release.candidate",return_value={"id":SERIAL_VERSION}),patch("reserve_auto_release.spec",return_value=after),patch("reserve_auto_release.restore_timer") as stop,patch("reserve_auto_release.read_status_retry",return_value={"mode":"force_reserve","revision":9,"target":"reserve"}),patch("reserve_auto_release.change_gateway") as change:
+            with self.assertRaises(SystemExit):restore_failed_activation(None,None,{},None,after,old,CALLER,8,SERIAL_VERSION)
+            stop.assert_not_called();change.assert_not_called()
+
+    def test_missing_budget_cycles_cannot_pass_final_acceptance(self):
+        runtime={i*10:{"durationMs":1000,"main":"healthy","reserveReady":True} for i in (1,2,4,5,6,7)}
+        report=runtime_budget(runtime,10)
+        self.assertEqual(report["unobservedSlotsBetweenSamples"],1)
+        require_runtime_budget(report)
+        with self.assertRaises(SystemExit):require_runtime_budget(report,final=True)
+
+    def test_run28_exact_serial_candidate_reused_without_publication(self):
+        from reserve_auto_release import stage_serial,SERIAL_VERSION,SERIAL_SOURCE,SERIAL_PROFILE
+        v={"id":SERIAL_VERSION}
+        g={"id":QR_ID,"folderId":FOLDER,"status":"ACTIVE","domain":QR_HOST}
+        t=timer(staged_rule(FID,CALLER,"0 0 14 12 ? 2026"))
+        request=lambda *a,**k:self.fail("Unexpected cloud mutation")
+        with patch("reserve_auto_release.inventory",return_value=(g,{}, {},CALLER,"manual",t)),patch("reserve_auto_release.candidate",return_value=v),patch("reserve_auto_release.serial_source",return_value=SERIAL_SOURCE),patch("reserve_auto_release.consistent_status",return_value={"telemetryFresh":False,"probeProfile":SERIAL_PROFILE}):
+            self.assertEqual(stage_serial(request,None,{},None,{},None,8,lambda *a,**k:None),v)

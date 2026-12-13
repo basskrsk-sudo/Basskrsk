@@ -89,18 +89,6 @@ jobs:
             echo "::error::Activation confirmation did not match the reviewed 50 percent budget code. No cloud changes."
             exit 1
           fi
-      - name: Assemble ten-minute candidate only for explicit activation
-        if: github.event_name == 'workflow_dispatch' && inputs.action == 'activate'
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/auto-economy"
-          cp scripts/reserve-auto-router.cjs "$RUNNER_TEMP/auto-economy/index.js"
-          cp scripts/{build-emergency-payment,reserve-cloud-entry,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox,reserve-failover-control,reserve-failover-max,reserve-qr-redirect,reserve-health-observer,reserve-club-max-ingress,reserve-manual-router}.cjs "$RUNNER_TEMP/auto-economy/"
-          cd "$RUNNER_TEMP/auto-economy"
-          npm init -y >/dev/null
-          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
-          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
-          zip -q "$RUNNER_TEMP/auto-economy.zip" index.js *.cjs package.json package-lock.json
       - name: Inspect or operate the exact prepared QR version
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
@@ -133,7 +121,10 @@ jobs:
                   headers["Content-Type"]="application/x-www-form-urlencoded" if form else "application/json"
                   body=(urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
               try:
-                  with opener.open(urllib.request.Request(url,data=body,headers=headers,method=method),timeout=75) as r:
+                  # Only the exact private read-only status action has a
+                  # shorter transport deadline; deployment/other calls retain theirs.
+                  timeout=20 if label=="Private QR read-only invocation" and data=={"action":"reserve-auto-status"} else 75
+                  with opener.open(urllib.request.Request(url,data=body,headers=headers,method=method),timeout=timeout) as r:
                       raw=r.read(8_000_001)
                   if len(raw)>8_000_000:
                       raise ValueError("Oversized response")
@@ -163,7 +154,7 @@ jobs:
           from reserve_auto_release import release
           from reserve_auto_recovery import ensure_fresh_catalog
           tmp=Path(os.environ["RUNNER_TEMP"])
-          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json",tmp/"auto-economy.zip",catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
+          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json",catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
           # auto-prepare-end
           PY
       - uses: actions/upload-artifact@v4
