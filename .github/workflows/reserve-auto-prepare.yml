@@ -30,6 +30,9 @@ on:
       - 'scripts/reserve_auto_release.py'
       - 'scripts/test_reserve_auto_release.py'
       - 'scripts/reserve-auto-router*.cjs'
+      - 'scripts/reserve-failover-control*.cjs'
+      - 'scripts/reserve_auto_budget.py'
+      - 'scripts/test_reserve_auto_budget.py'
 permissions: {}
 jobs:
   validate:
@@ -56,7 +59,7 @@ jobs:
     needs: validate
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 150
     concurrency:
       group: reserve-checkout-bootstrap
       cancel-in-progress: false
@@ -82,6 +85,18 @@ jobs:
             echo "::error::Activation confirmation did not match the reviewed 50 percent budget code. No cloud changes."
             exit 1
           fi
+      - name: Assemble ten-minute candidate only for explicit activation
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'activate'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/auto-economy"
+          cp scripts/reserve-auto-router.cjs "$RUNNER_TEMP/auto-economy/index.js"
+          cp scripts/{build-emergency-payment,reserve-cloud-entry,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox,reserve-failover-control,reserve-failover-max,reserve-qr-redirect,reserve-health-observer,reserve-club-max-ingress,reserve-manual-router}.cjs "$RUNNER_TEMP/auto-economy/"
+          cd "$RUNNER_TEMP/auto-economy"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/auto-economy.zip" index.js *.cjs package.json package-lock.json
       - name: Inspect or operate the exact prepared QR version
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
@@ -143,7 +158,7 @@ jobs:
           sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
           from reserve_auto_release import release
           tmp=Path(os.environ["RUNNER_TEMP"])
-          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json")
+          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json",tmp/"auto-economy.zip")
           # auto-prepare-end
           PY
       - uses: actions/upload-artifact@v4

@@ -7,7 +7,7 @@ from reserve_auto_stage import STAGE_PURPOSE
 from reserve_auto_prepare import digest,proposal
 from reserve_manual_deploy import OLD,NEW,EXT,ANY,extend,TAG
 from reserve_rollout_preflight import FOLDER,QR_ID,QR_HOST
-from reserve_auto_release import NEW_HOST,gateway_binding,same_gateway_binding,change_gateway,verify_attached_activation
+from reserve_auto_release import NEW_HOST,gateway_binding,same_gateway_binding,change_gateway,verify_attached_activation,every_ten_minutes,TEN_PAYLOAD,ten_source,stage_ten,RECENT_DURATIONS,safe_probe_codes
 CALLER="b"*20
 def timer(rule,status="PAUSED"):
     return {"id":LIVE_TRIGGER,"name":STAGE_NAME,"folderId":FOLDER,"labels":{"project":"hvostmarket","purpose":STAGE_PURPOSE},"status":status,"rule":rule}
@@ -231,3 +231,45 @@ class Tests(unittest.TestCase):
         with patch("reserve_auto_release.invoke",side_effect=SystemExit("private provider response")) as invoke:
             self.assertEqual(manual_diagnostic(None),{"available":False,"reason":"manual_health_unconfirmed"})
             invoke.assert_called_once()
+
+
+    def test_ten_minute_rule_cadence_and_runtime_budget(self):
+        r=live_rule(CALLER,10)
+        self.assertEqual(r["timer"]["cronExpression"],"0/10 * * * ? *")
+        self.assertEqual(r["timer"]["payload"],TEN_PAYLOAD)
+        self.assertEqual(timer_kind(timer(r,"ACTIVE"),CALLER),"live10")
+        self.assertTrue(every_ten_minutes("0,10,20,30,40,50 * * * ? *"))
+        self.assertFalse(every_ten_minutes("0/5 * * * ? *"))
+        x=copy.deepcopy(r);x["timer"]["payload"]=ECONOMY_PAYLOAD
+        self.assertEqual(timer_kind(timer(x,"ACTIVE"),CALLER),"mixed")
+        runtime={};ready={}
+        for i,d in enumerate(RECENT_DURATIONS):
+            st={"cadenceMinutes":10,"sampleAt":600000*(i+1),"observationMs":d,"telemetryFresh":True,
+                "main":"healthy" if i in (0,2,5) else "uncertain","mainHealthy":i in (0,2,5),"reserveReady":True}
+            self.assertFalse(record_runtime(runtime,st,0,5))
+            self.assertTrue(record_runtime(runtime,st,0,10))
+            record_activation(ready,st,0,10)
+        self.assertEqual(len(ready),0)
+        report=runtime_budget(runtime,10)
+        self.assertEqual(report["sampleCount"],7)
+        self.assertEqual(report["uncertainCount"],4)
+        self.assertEqual(report["forecast"]["base"]["calls"],4464)
+        self.assertAlmostEqual(report["forecast"]["conservative"]["roundedHandlerGiBHours"],2.64,places=2)
+        require_runtime_budget(report,final=True)
+
+    def test_ten_runtime_requires_new_cadence_no_old_observations(self):
+        old={"mode":"force_main","revision":8,"target":"main","cadenceMinutes":5}
+        new={**old,"cadenceMinutes":10}
+        ident="z"*20
+        with patch("reserve_auto_release.candidate",return_value={"id":ident}),patch("reserve_auto_release.time.sleep"),patch("reserve_auto_release.read_status",side_effect=[old,new,new]):
+            self.assertEqual(consistent_status(None,None,ident,8,2),new)
+        self.assertEqual(safe_probe_codes({"health":"timeout","checkout":"private text"}),{"live":"unknown","health":"timeout","checkout":"unknown","reserve":"unknown"})
+
+    def test_ten_candidate_reuse_does_not_publish(self):
+        ident="z"*20
+        v={"id":ident}
+        g={"id":QR_ID,"folderId":FOLDER,"status":"ACTIVE","domain":QR_HOST}
+        t=timer(staged_rule(FID,CALLER,"0 0 14 12 ? 2026"))
+        request=lambda *a,**k:self.fail("Unexpected cloud mutation")
+        with patch("reserve_auto_release.inventory",return_value=(g,{}, {},CALLER,"manual",t)),patch("reserve_auto_release.candidate",return_value=v),patch("reserve_auto_release.ten_source",return_value="a"*40),patch("reserve_auto_release.read_status",return_value={"mode":"force_main","target":"main","revision":8}),patch("reserve_auto_release.consistent_status",return_value={"telemetryFresh":False}):
+            self.assertEqual(stage_ten(request,None,{"GITHUB_SHA":"a"*40},None,{},None,8,lambda *a,**k:None),v)
