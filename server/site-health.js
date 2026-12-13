@@ -17,14 +17,16 @@ const { eventLoopStallProfiler } = require('./event-loop-stall-profiler');
 const { createHealthHistory } = require('./health-history');
 const { correlateBackupWithHealth, describeBackupStall } = require('./backup-load-correlation');
 const {snapshotSlowSqlite,selectSqliteOperation}=require('./sqlite-runtime-diagnostics');
-const {createBoundedProbe,readSqliteHealth,readCheckoutHealth,HEALTH_PROBE_TIMEOUT_MS,SQLITE_HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
+const {createBoundedProbe,createSharedHealthReaders,HEALTH_PROBE_TIMEOUT_MS,SQLITE_HEALTH_PROBE_TIMEOUT_MS,CHECKOUT_HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
 const {createCheckoutHealthProbe}=require('./checkout-health');
 const {hostedPaymentDiagnostics}=require('./hosted-payment-diagnostics');
 const {maintenanceGate}=require('./maintenance-gate');
 const {createIoAlertTracker,createDelayedSampler,IO_CONFIRM_INTERVAL_MS,HEALTH_STARTUP_DELAY_MS}=require('./health-io-alerts');
+const healthReaders=createSharedHealthReaders(db.DB_PATH);
 const checkoutHealthProbe=createCheckoutHealthProbe({
-  run:()=>readCheckoutHealth(db.DB_PATH),
+  run:()=>healthReaders.checkout(),
   isPaymentConfigured:()=>require('./yookassa').isConfigured(),
+  timeoutMs:CHECKOUT_HEALTH_PROBE_TIMEOUT_MS,
 });
 // Backup module is loaded lazily to avoid initializing its scheduler during
 // lightweight public readiness checks. Sampling never reads its SQLite state.
@@ -84,7 +86,7 @@ let lastTemporaryStorageProbe = null;
 let lastTemporaryStorageProbeAt = 0;
 let lastCapacityProbe=null,lastCapacityProbeAt=0,capacityInFlight=null;
 let highCpuSamples = 0;
-const boundedDatabase=createBoundedProbe(onPhase=>readSqliteHealth(db.DB_PATH,{onPhase}),{
+const boundedDatabase=createBoundedProbe(onPhase=>healthReaders.sqlite({onPhase}),{
   timeoutMs:SQLITE_HEALTH_PROBE_TIMEOUT_MS,trackSqlitePhase:true
 });
 const boundedPersistentStorage=createBoundedProbe(()=>checkStorageWritable(DATA_DIR));
@@ -285,6 +287,9 @@ async function metrics() {
     backup:backup?{...backup,freshness:backupFreshness(backup)}:null,
     api_performance:snapshotApiPerformance(),
     checkout_diagnostics:checkoutHealthProbe.snapshot(),
+    // Actual diagnostic worker starts, not just logical checkout requests.
+    // Process-local counters; no database read or persistent write here.
+    health_read_workers:healthReaders.snapshot(),
     hosted_payment_diagnostics:hostedPaymentDiagnostics.snapshot(),
     cpu_throttle:lastSample ? lastSample.cpu_throttle : null,
     slow_operations:snapshotOperations(),
