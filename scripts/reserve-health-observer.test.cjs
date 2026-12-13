@@ -58,3 +58,25 @@ test('oversized response is bounded and not returned',async()=>{
  const r=await probe(PROBES[3],{fetchImpl:async()=>new Response('x'.repeat(140000))});
  assert.equal(r.state,'unknown');assert.equal(r.code,'request_failed');
 });
+
+
+test('serial profile never overlaps SQLite-backed requests; first success still uses only four GETs',async()=>{
+ let active=0,peak=0;const calls=[];
+ const r=await observe({serialReads:true,fetchImpl:async(url)=>{
+  const name=PROBES.find(p=>p[1]===url)[0];calls.push(name);
+  if(['health','checkout'].includes(name)){
+   active++;peak=Math.max(peak,active);await new Promise(resolve=>setImmediate(resolve));active--;
+  }
+  return new Response(name==='reserve'?form:JSON.stringify(healthy[name]));
+ }});
+ assert.equal(peak,1);assert.equal(calls.length,4);assert.ok(calls.indexOf('health')<calls.indexOf('checkout'));assert.equal(r.decision,'keep_main');
+});
+test('serial timeout recovery preserves uncertainty and does not manufacture a healthy cycle',async()=>{
+ const counts={};
+ const r=await observe({serialReads:true,sleep:async()=>{},fetchImpl:async(url)=>{
+  const name=PROBES.find(p=>p[1]===url)[0];counts[name]=(counts[name]||0)+1;
+  if(['health','checkout'].includes(name)&&counts[name]===1)throw timeout;
+  return new Response(name==='reserve'?form:JSON.stringify(healthy[name]));
+ }});
+ assert.equal(r.decision,'hold');assert.equal(r.confirmation,'healthy');assert.equal(r.first.health.code,'timeout');
+});

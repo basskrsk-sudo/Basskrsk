@@ -35,22 +35,25 @@ function validateSample(s){
  requireOK(validCadence(sampleCadence(s))&&(sampleCadence(s)===1||s.slot%sampleCadence(s)===0));
  if(s.durationMs!==undefined)requireOK(int(s.durationMs)&&s.durationMs<=60000);
  if(s.probeCodes!==undefined)requireOK(sampleCadence(s)===TEN_STEP&&validSummary(s.probeCodes));
+ if(s.probeProfile!==undefined){const d=s.readiness;
+   requireOK(s.probeProfile==='serial-v4'&&sampleCadence(s)===TEN_STEP&&validSummary(s.probeCodes)&&d&&typeof d==='object'&&Object.keys(d).sort().join(',')==='catalog,form,maintenance'&&Object.values(d).every(x=>typeof x==='boolean')&&Object.values(d).every(Boolean)===s.reserveReady);
+ }
  return s;
 }
-function observation(previous,{at,main,reserveReady,durationMs,probeCodes},cadenceMinutes=1){
+function observation(previous,{at,main,reserveReady,durationMs,probeCodes,probeProfile,readiness},cadenceMinutes=1){
  requireOK(int(at)&&HEALTH.has(main)&&typeof reserveReady==='boolean'&&validCadence(cadenceMinutes));
  if(previous)validateSample(previous);
  const slot=minute(at);
  requireOK(cadenceMinutes===1||slot%cadenceMinutes===0);
  if(previous&&slot<=previous.slot)return null;
- const compatible=previous&&sampleCadence(previous)===cadenceMinutes;
+ const compatible=previous&&sampleCadence(previous)===cadenceMinutes&&previous.probeProfile===probeProfile;
  const contiguous=compatible&&slot===previous.slot+cadenceMinutes;
  const failures=main==='down'&&reserveReady?Math.min(FAILURES,(contiguous?previous.failures:0)+1):0;
  const healthy=main==='healthy'?Math.min(RECOVERY,(contiguous?previous.healthy:0)+1):0;
  let autoTarget=compatible?previous.autoTarget:'main';
  if(failures>=FAILURES)autoTarget='reserve';
  if(healthy>=RECOVERY)autoTarget='main';
- return validateSample({at,slot,main,reserveReady,autoTarget,failures,healthy,...(cadenceMinutes===1?{}:{cadenceMinutes,...(durationMs===undefined?{}:{durationMs}),...(probeCodes===undefined?{}:{probeCodes})})});
+ return validateSample({at,slot,main,reserveReady,autoTarget,failures,healthy,...(cadenceMinutes===1?{}:{cadenceMinutes,...(durationMs===undefined?{}:{durationMs}),...(probeCodes===undefined?{}:{probeCodes}),...(probeProfile===undefined?{}:{probeProfile,readiness})})});
 }
 function fresh(sample,now,cadenceMinutes=1){return !!sample&&sampleCadence(sample)===cadenceMinutes&&int(now)&&sample.at<=now+5000&&now-sample.at<=maxAge(cadenceMinutes);}
 function decision(mode,sample,now,cadenceMinutes=1){
@@ -68,7 +71,7 @@ function decision(mode,sample,now,cadenceMinutes=1){
  // Default to the existing main ingress if no confirmed failover exists.
  const target=selected==='reserve'?(reserveReady?'reserve':'hold'):'main';
  return {mode:mode.mode,revision:mode.rev,target,main:evidence?.main||'unknown',reserveReady,mainHealthy:healthy,telemetryFresh:!!evidence,failures:current?sample.failures:0,healthy:current?sample.healthy:0,
-   ...(cadenceMinutes!==1?{cadenceMinutes,sampleAt:current?sample.at:null,observationMs:current?(sample.durationMs??null):null,...(cadenceMinutes===TEN_STEP&&current&&sample.probeCodes?{probeCodes:sample.probeCodes}:{})}:{})};
+   ...(cadenceMinutes!==1?{cadenceMinutes,sampleAt:current?sample.at:null,observationMs:current?(sample.durationMs??null):null,...(cadenceMinutes===TEN_STEP&&current&&sample.probeCodes?{probeCodes:sample.probeCodes}:{}),...(current&&sample.probeProfile==='serial-v4'?{sampleProfile:sample.probeProfile,readiness:sample.readiness}:{})}:{})};
 }
 function allowedMode(next,sample,now,cadenceMinutes=1){
  if(next==='auto')return true;

@@ -17,6 +17,7 @@ on:
       - 'scripts/reserve-auto-trial.cjs'
       - 'scripts/reserve_auto_recovery.py'
       - 'scripts/reserve_auto_workflow.py'
+      - 'scripts/reserve_catalog_sync.py'
       - 'scripts/reserve_auto_budget.py'
       - 'scripts/build-emergency-payment.cjs'
   pull_request:
@@ -28,18 +29,43 @@ on:
       - 'scripts/reserve_auto_recovery.py'
       - 'scripts/test_reserve_auto_recovery.py'
       - 'scripts/reserve_auto_workflow.py'
+      - 'scripts/reserve_catalog_sync.py'
       - 'scripts/reserve_auto_budget.py'
       - 'scripts/test_reserve_auto_budget.py'
       - 'scripts/reserve-auto-router.cjs'
       - 'scripts/build-emergency-payment.cjs'
       - 'scripts/reserve-catalog-sync.test.cjs'
+      - 'scripts/test_reserve_catalog_sync.py'
 permissions: {}
-concurrency:
-  # PR validation does not authenticate to the cloud. Keep it separate from
-  # the shared single-writer group for all real cloud operations.
-  group: ${{ github.event_name == 'pull_request' && format('reserve-auto-trial-pr-{0}', github.event.pull_request.number) || 'reserve-checkout-bootstrap' }}
-  cancel-in-progress: false
 jobs:
+  scheduled-catalog:
+    # Independent of the two-hour QR acceptance and of skipped validation.
+    if: github.event_name == 'schedule' && github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: reserve-scheduled-catalog
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Report explicitly disabled catalog schedule
+        if: vars.RESERVE_CATALOG_SYNC_ENABLED == '0'
+        run: echo "::warning::Catalog schedule disabled by RESERVE_CATALOG_SYNC_ENABLED=0"
+      - uses: actions/checkout@v4
+        if: vars.RESERVE_CATALOG_SYNC_ENABLED != '0'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: vars.RESERVE_CATALOG_SYNC_ENABLED != '0'
+        with:
+          node-version: '22'
+      - name: Refresh and verify live reserve catalog independently
+        if: vars.RESERVE_CATALOG_SYNC_ENABLED != '0'
+        env:
+          AUTO_QR_ACTION: catalog
+        run: python3 scripts/reserve_auto_workflow.py
   validate:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -65,7 +91,10 @@ jobs:
           python3 -m py_compile scripts/reserve_auto_workflow.py scripts/reserve_auto_budget.py
   trial:
     needs: validate
-    if: ${{ always() && github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && vars.RESERVE_CATALOG_SYNC_ENABLED != '0') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.validate.result == 'success')) }}
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.validate.result == 'success'
+    concurrency:
+      group: reserve-checkout-bootstrap
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 36
     permissions:
@@ -92,14 +121,14 @@ jobs:
           else
             # The checkout below uses depth 2. If the base is unavailable,
             # fail closed and leave catalog refresh to its normal schedule.
-            if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null && git diff --name-only "$BEFORE_SHA" HEAD | grep -Ex 'scripts/(build-emergency-payment\.cjs|reserve_auto_recovery\.py|reserve_catalog_sync\.py)' >/dev/null; then
+            if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null && git diff --name-only "$BEFORE_SHA" HEAD | grep -Ex '(\.github/workflows/reserve-auto-trial\.yml|scripts/(build-emergency-payment\.cjs|reserve_auto_recovery\.py|reserve_catalog_sync\.py|reserve_auto_workflow\.py))' >/dev/null; then
               echo 'changed=true' >> "$GITHUB_OUTPUT"
             else
               echo 'changed=false' >> "$GITHUB_OUTPUT"
             fi
           fi
       - name: Refresh and verify live reserve catalog independently
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.action != 'audit') || (github.event_name == 'push' && steps.catalog_scope.outputs.changed == 'true')
+        if: (github.event_name == 'workflow_dispatch' && inputs.action != 'audit') || (github.event_name == 'push' && steps.catalog_scope.outputs.changed == 'true')
         env:
           AUTO_QR_ACTION: catalog
         run: python3 scripts/reserve_auto_workflow.py

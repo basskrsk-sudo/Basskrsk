@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),a=require('node:assert/strict');
-const {createHandler,timerEvent,oldSampleKeys,publicStatus,chosen,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD}=require('./reserve-auto-router.cjs');
+const {createHandler,timerEvent,oldSampleKeys,publicStatus,chosen,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE}=require('./reserve-auto-router.cjs');
 const {qrPath,MAIN,PAY}=require('./reserve-manual-router.cjs');
 const {MINUTE,MAX_AGE,ECONOMY_STEP,ECONOMY_MAX_AGE}=require('./reserve-failover-control.cjs');
 const fs=require('node:fs'),vm=require('node:vm');
@@ -130,6 +130,24 @@ test('ten-minute handler rejects old payload/off-grid events and exposes bounded
  a.equal((await h(event(now,trigger,TEN_PAYLOAD))).statusCode,200);
  const status=JSON.parse((await h({action:'reserve-auto-status'})).body).status;
  a.equal(status.cadenceMinutes,10);a.deepEqual(status.probeCodes,diagnostics);
+ const pub=await h({httpMethod:'GET',path:'/q/status',headers:{Origin:'https://hvostmarket-qr.deploya.online'},queryStringParameters:{}});
+ a.deepEqual(JSON.parse(pub.body),{ok:true,target:'main'});
+});
+
+
+test('serial candidate stores exact readiness flags, distinguishes prior ten-minute payload and exposes only private diagnostics',async()=>{
+ const env4={...env,RESERVE_AUTO_CADENCE_MINUTES:'10',RESERVE_AUTO_PROBE_PROFILE:SERIAL_PROFILE};
+ let sample=null;const diagnostics={first:{live:'ok',health:'ok',checkout:'ok',reserve:'form_available'},second:null};
+ const readiness={form:true,catalog:false,maintenance:true};
+ const repo={getMode:async()=>({rev:0,mode:'auto',at:0,actor:'initial'}),getSample:async()=>sample,insertSample:async s=>{sample=s;return true;}};
+ const h=createHandler({env:env4,clock:()=>t,open:async()=>({repo}),inspect:async(_r,_c,at,opts)=>{
+  a.equal(opts.serialReads,true);a.equal(opts.includeDiagnostics,true);return {at,main:'healthy',reserveReady:false,probeCodes:diagnostics,readiness};
+ }});
+ a.equal((await h(event(t,trigger,TEN_PAYLOAD))).statusCode,503);
+ a.equal((await h(event(t,trigger,SERIAL_PAYLOAD))).statusCode,200);
+ const status=JSON.parse((await h({action:'reserve-auto-status'})).body).status;
+ a.equal(status.probeProfile,SERIAL_PROFILE);a.equal(status.sampleProfile,SERIAL_PROFILE);
+ a.deepEqual(status.readiness,readiness);a.equal(status.reserveReady,false);
  const pub=await h({httpMethod:'GET',path:'/q/status',headers:{Origin:'https://hvostmarket-qr.deploya.online'},queryStringParameters:{}});
  a.deepEqual(JSON.parse(pub.body),{ok:true,target:'main'});
 });

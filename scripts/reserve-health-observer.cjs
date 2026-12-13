@@ -26,13 +26,13 @@ async function boundedBody(response){
   return Buffer.concat(chunks).toString('utf8');
  }finally{try{await reader.cancel();}catch{}}
 }
-async function probe([name,url,kind],{fetchImpl=fetch,now=Date.now}={}){
+async function probe([name,url,kind],{fetchImpl=fetch,now=Date.now,serialReads=false}={}){
  const start=now();
  const result=(state,code)=>({state,code,ms:Math.max(0,now()-start)});
  try{
   const response=await fetchImpl(url,{method:'GET',redirect:'error',cache:'no-store',
    headers:{Accept:kind==='json'?'application/json':'text/html','Cache-Control':'no-cache'},
-   signal:AbortSignal.timeout(6000)});
+   signal:AbortSignal.timeout(serialReads&&['health','checkout'].includes(name)?9000:6000)});
   if(response.status>=500&&response.status<=599){
    // Parse explicit diagnostic codes even for 503.
    if(kind==='html'||name==='live')return result('down','http_5xx');
@@ -70,15 +70,23 @@ function classify(p){
  return 'uncertain';
 }
 async function scan(options){
- return Object.fromEntries(await Promise.all(PROBES.map(async entry=>[entry[0],await probe(entry,options)])));
+ if(!options.serialReads)return Object.fromEntries(await Promise.all(PROBES.map(async entry=>[entry[0],await probe(entry,options)])));
+ // Do not start the two SQLite-backed requests concurrently on the small
+ // Amvera container. Liveness and the independent reserve remain parallel.
+ const [live,storage, reserve]=await Promise.all([
+   probe(PROBES[0],options),
+   (async()=>{const health=await probe(PROBES[1],options);const checkout=await probe(PROBES[2],options);return {health,checkout};})(),
+   probe(PROBES[3],options)
+ ]);
+ return {live,...storage,reserve};
 }
-async function observe({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
- const first=await scan({fetchImpl,now});
+async function observe({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),serialReads=false}={}){
+ const first=await scan({fetchImpl,now,serialReads});
  const a=classify(first);
  let second=null,decision=a==='healthy'?'keep_main':'hold';
  if(a!=='healthy'){
   await sleep(3000);
-  second=await scan({fetchImpl,now});
+  second=await scan({fetchImpl,now,serialReads});
   const b=classify(second);
   if(a===b&&['main_unavailable','main_storage_failure','main_unreachable'].includes(a)&&
    first.reserve.state==='ok'&&second.reserve.state==='ok')decision='candidate_reserve';
