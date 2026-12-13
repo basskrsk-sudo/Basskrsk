@@ -199,6 +199,79 @@ def main_mode(status,revision):
 def observation_ready(s,revision):
     return s.get("cadenceMinutes")==5 and main_mode(s,revision) and s["telemetryFresh"] and s["mainHealthy"] and s["reserveReady"] and s["healthy"]==6 and s["failures"]==0
 
+# The private manual router already supplies these fixed, non-sensitive
+# diagnostic codes. Do not copy upstream responses or arbitrary strings.
+PROBE_NAMES=("live","health","checkout","reserve")
+PROBE_CODES=frozenset(("ok","form_available","http_5xx","unexpected_http",
+    "unexpected_form","invalid_json","unexpected_live","database_or_storage",
+    "unexpected_health","unexpected_checkout","timeout","request_failed",
+    "no_stock","sample_changed","invalid_price","pricing_mismatch",
+    "receipt_mismatch","db_read_error","payment_not_configured","unknown"))
+
+
+def manual_status(request):
+    body=object_body(invoke(request,FID,MANUAL_TAG,{"action":"reserve-manual-status"}))
+    status=safe_status(body)
+    codes=body["status"].get("probeCodes")
+    if not isinstance(codes,dict):codes={}
+    status["probeCodes"]={k:codes[k] if isinstance(codes.get(k),str) and
+        codes[k] in PROBE_CODES else "unknown" for k in PROBE_NAMES}
+    return status
+
+
+def manual_diagnostic(request):
+    # At most one private read-only invocation. The deployed manual router
+    # itself bounds its probes. Never print the raw provider response.
+    try:
+        return {"available":True,**manual_status(request)}
+    except (Exception,SystemExit):
+        return {"available":False,"reason":"manual_health_unconfirmed"}
+
+
+def record_runtime(samples,status,not_before=0):
+    """Budget includes every distinct observed cycle, not just healthy ones.
+
+    Missing, stale, pre-activation and old-runtime observations are never
+    counted as zero duration. The readiness streak is tracked separately.
+    """
+    at=status.get("sampleAt");duration=status.get("observationMs")
+    if (status.get("cadenceMinutes")!=5 or status.get("telemetryFresh") is not True
+            or type(at) is not int or at<not_before or at//60000%5!=0
+            or type(duration) is not int or not 0<=duration<=60000):
+        return False
+    slot=at//60000
+    row={"durationMs":duration,"main":status.get("main"),
+         "reserveReady":status.get("reserveReady") is True}
+    require(row["main"] in ("healthy","down","uncertain","unknown"),"Invalid budget observation")
+    if slot in samples:
+        require(samples[slot]==row,"Recorded observation changed")
+        return False
+    require(len(samples)<60,"Too many observations in one bounded activation")
+    samples[slot]=row
+    return True
+
+
+def runtime_budget(samples):
+    from reserve_auto_budget import economy_projection
+    if not samples:return {"sampleCount":0,"forecast":None,"enoughSamples":False}
+    durations=[s["durationMs"] for s in samples.values()]
+    slots=sorted(samples)
+    return {"sampleCount":len(samples),
+        "healthyCount":sum(s["main"]=="healthy" and s["reserveReady"] for s in samples.values()),
+        "uncertainCount":sum(s["main"]=="uncertain" for s in samples.values()),
+        "unobservedSlotsBetweenSamples":(slots[-1]-slots[0])//5+1-len(slots),
+        "missingSamplesAreNotZero":True,
+        "enoughSamples":len(samples)>=6,
+        "minMs":min(durations),"maxMs":max(durations),
+        "forecast":economy_projection(durations)}
+
+
+def require_runtime_budget(report,final=False):
+    if final:require(report["enoughSamples"],"Insufficient complete runtime observations for budget")
+    if report["enoughSamples"]:
+        require(report["forecast"]["withinTarget"],"All observed economy cycles exceed 50% compute target")
+
+
 def record_activation(samples,status,not_before=0):
     # Count distinct scheduled observations, not manual evidence or status calls.
     at=status.get("sampleAt");duration=status.get("observationMs")
@@ -366,7 +439,12 @@ def release(request,settings,report_path,bundle=None):
       timerKind=timer_kind(t,caller),timerStatus=t["status"],
       permanentMonitorEnabled=timer_kind(t,caller) in ("live","legacy","mixed") and t["status"]=="ACTIVE",status=status,candidateVersion=v["id"],newCloudVersionsCreated=0)
     if action=="inspect":
-        save("inspection_complete",**dns_report(get))
+        # One bounded health diagnosis only while the exact manual gateway
+        # and staged timer are stopped. Never duplicate a running monitor.
+        diagnostic=({"available":False,"reason":"monitor_not_staged_and_paused"}
+            if route!="manual" or timer_kind(t,caller)!="staged" or t["status"]!="PAUSED"
+            else manual_diagnostic(request))
+        save("inspection_complete",manualHealthDiagnostic=diagnostic,**dns_report(get))
         return report
     # The existing private version is checked against the exact approved
     # manual settings, without recording credentials in the report.
@@ -393,7 +471,8 @@ def release(request,settings,report_path,bundle=None):
     save("budget_preflight",economyForecast=forecast)
     require(forecast["withinTarget"],"Economy forecast exceeds 50% compute target")
     verify_attached_activation(get,binding)
-    manual=safe_status(object_body(invoke(request,FID,MANUAL_TAG,{"action":"reserve-manual-status"})))
+    manual=manual_status(request)
+    save("manual_readiness_preflight",manualHealthDiagnostic={"available":True,**manual})
     revision=manual["revision"]
     require(manual["mode"]=="force_main" and manual["mainHealthy"] and manual["reserveReady"] and main_mode(status,revision),"Healthy forced main and reserve required")
     require(not status["telemetryFresh"],"Wait for old observations to expire before a new activation")
@@ -421,6 +500,7 @@ def release(request,settings,report_path,bundle=None):
         # Estimate observed runtime plus a margin before route promotion.
         deadline=time.monotonic()+2220
         samples={}
+        runtime_samples={}
         stale_runtime_reads=0
         while True:
             status=read_status(request)
@@ -441,28 +521,41 @@ def release(request,settings,report_path,bundle=None):
                 time.sleep(20)
                 continue
             stale_runtime_reads=0
+            changed=record_runtime(runtime_samples,status,activation_started)
             record_activation(samples,status,activation_started)
-            save("observe_live_while_forced_main",status=status,distinctReadySamples=len(samples),staleRuntimeReads=0)
+            measured=runtime_budget(runtime_samples)
+            save("observe_live_while_forced_main",status=status,distinctReadySamples=len(samples),staleRuntimeReads=0,
+                 observedRuntimeBudget=measured)
+            # Do not let a sequence of slow/uncertain checks disappear from
+            # the projection just because a healthy streak starts later.
+            if changed:require_runtime_budget(measured)
             if observation_ready(status,revision) and len(samples)==6:
-                measured=economy_projection(list(samples.values()))
-                save("economy_observed_budget",observedForecast=measured,distinctReadySamples=6)
-                require(measured["withinTarget"],"Observed economy forecast exceeds 50% compute target")
+                require_runtime_budget(measured,final=True)
+                save("economy_observed_budget",observedForecast=measured["forecast"],distinctReadySamples=6)
                 break
             require(time.monotonic()<deadline,"Six consecutive healthy five-minute observations not confirmed")
             time.sleep(55)
         # No force_auto write. Promote only the known independent QR paths;
         # original incident and payment routes remain unchanged.
         status=consistent_status(request,get,ECONOMY_VERSION,revision)
+        record_runtime(runtime_samples,status,activation_started)
         record_activation(samples,status,activation_started)
-        require(observation_ready(status,revision) and len(samples)==6 and economy_projection(list(samples.values()))["withinTarget"],"Readiness or budget changed before gateway cutover")
+        measured=runtime_budget(runtime_samples)
+        save("economy_budget_before_cutover",observedRuntimeBudget=measured)
+        require_runtime_budget(measured,final=True)
+        require(observation_ready(status,revision) and len(samples)==6,"Readiness changed before gateway cutover")
         save("promoting_independent_routes")
         actual=change_gateway(request,get,g,before,after)
         _,_,_,kind=gateway_pair(actual)
         require(kind=="automatic","Gateway cannot be safely rolled back later")
         public_smoke(binding)
         status=consistent_status(request,get,ECONOMY_VERSION,revision)
+        record_runtime(runtime_samples,status,activation_started)
         record_activation(samples,status,activation_started)
-        require(observation_ready(status,revision) and len(samples)==6 and economy_projection(list(samples.values()))["withinTarget"],"Readiness or budget changed during public smoke")
+        measured=runtime_budget(runtime_samples)
+        save("economy_budget_after_cutover",observedRuntimeBudget=measured)
+        require_runtime_budget(measured,final=True)
+        require(observation_ready(status,revision) and len(samples)==6,"Readiness changed during public smoke")
         final=inventory(get)
         require(gateway_binding(final[0])==binding and final[4]=="automatic" and timer_kind(final[5],caller)=="live" and final[5]["status"]=="ACTIVE","Final monitor and gateway readback differ")
         save("promoted_force_main",gateway="automatic",permanentMonitorEnabled=True,publicStatusVerified=True,
@@ -483,4 +576,7 @@ def release(request,settings,report_path,bundle=None):
             restore_timer(request,get,caller)
             same_gateway_binding(get,binding)
             save("activation_failed_rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
+            # Diagnose only after the actual stop/rollback has been reported.
+            # No health request is needed to restore the previous route.
+            save("activation_failed_rolled_back",manualHealthDiagnostic=manual_diagnostic(request))
         raise

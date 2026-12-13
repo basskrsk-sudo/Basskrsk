@@ -2,7 +2,7 @@ import copy
 import unittest
 from unittest.mock import patch
 from reserve_auto_release import (authorize,every_minute,every_five_minutes,timer_kind,live_rule,staged_rule,
-    observation_ready,gateway_pair,LIVE_TRIGGER,FID,LIVE_VERSION,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,CONFIRM,record_activation,consistent_status,ECONOMY_VERSION,ECONOMY_SOURCE,stage_economy)
+    observation_ready,gateway_pair,LIVE_TRIGGER,FID,LIVE_VERSION,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,CONFIRM,record_activation,consistent_status,ECONOMY_VERSION,ECONOMY_SOURCE,stage_economy,record_runtime,runtime_budget,require_runtime_budget,manual_status,manual_diagnostic)
 from reserve_auto_stage import STAGE_PURPOSE
 from reserve_auto_prepare import digest,proposal
 from reserve_manual_deploy import OLD,NEW,EXT,ANY,extend,TAG
@@ -171,3 +171,63 @@ class Tests(unittest.TestCase):
         with patch("reserve_auto_release.inventory",return_value=(g,{}, {},CALLER,"manual",t)),patch("reserve_auto_release.candidate",return_value={"id":LIVE_VERSION}),patch("reserve_auto_release.economy_source",return_value=None),patch("reserve_auto_release.invoke") as invoke:
             with self.assertRaises(SystemExit):stage_economy(request,None,{},None,8,lambda *a,**k:None)
             invoke.assert_not_called()
+
+
+    def test_run_18_all_observed_cycles_exceed_budget_even_if_healthy_only_passes(self):
+        # Distinct stored observations from actual activation run 49005045173.
+        from reserve_auto_budget import economy_projection
+        durations=[9214,11370,9470,9944,1771,2872]
+        runtime={}
+        ready={}
+        for i,d in enumerate(durations):
+            s={"cadenceMinutes":5,"telemetryFresh":True,"main":"uncertain" if i<4 else "healthy",
+               "mainHealthy":i>=4,"reserveReady":True,"sampleAt":(i+1)*300000,"observationMs":d}
+            self.assertTrue(record_runtime(runtime,s,1))
+            self.assertFalse(record_runtime(runtime,s,1))
+            record_activation(ready,s,1)
+        self.assertEqual(len(ready),2)
+        self.assertTrue(economy_projection(list(ready.values()))["withinTarget"])
+        report=runtime_budget(runtime)
+        self.assertEqual(report["sampleCount"],6)
+        self.assertEqual(report["healthyCount"],2)
+        self.assertEqual(report["uncertainCount"],4)
+        self.assertAlmostEqual(report["forecast"]["conservative"]["roundedHandlerGiBHours"],5.880,places=3)
+        self.assertFalse(report["forecast"]["withinTarget"])
+        with self.assertRaises(SystemExit):require_runtime_budget(report)
+        with self.assertRaises(SystemExit):require_runtime_budget(report,final=True)
+
+    def test_runtime_budget_keeps_gaps_and_excludes_stale_and_old_samples(self):
+        samples={}
+        s={"cadenceMinutes":5,"telemetryFresh":True,"main":"healthy","reserveReady":True,
+           "sampleAt":300000,"observationMs":1500}
+        for change in ({"cadenceMinutes":1},{"telemetryFresh":False},{"sampleAt":None},
+                       {"observationMs":None},{"sampleAt":360000}):
+            self.assertFalse(record_runtime(samples,{**s,**change},1))
+        self.assertFalse(record_runtime(samples,s,300001))
+        self.assertTrue(record_runtime(samples,s,1))
+        self.assertTrue(record_runtime(samples,{**s,"sampleAt":900000},1))
+        report=runtime_budget(samples)
+        self.assertEqual(report["sampleCount"],2)
+        self.assertEqual(report["unobservedSlotsBetweenSamples"],1)
+        self.assertTrue(report["missingSamplesAreNotZero"])
+        self.assertFalse(report["enoughSamples"])
+        require_runtime_budget(report)
+        with self.assertRaises(SystemExit):require_runtime_budget(report,final=True)
+        with self.assertRaises(SystemExit):record_runtime(samples,{**s,"observationMs":2000},1)
+
+    def test_manual_diagnosis_is_single_read_and_only_allowlisted_codes(self):
+        import json
+        state={"mode":"force_main","revision":8,"target":"main","main":"uncertain",
+               "reserveReady":True,"mainHealthy":False,"catalog":True,"maintenance":True,
+               "manualOnly":True,"checks":{"live":"ok","health":"unknown","checkout":"ok","reserve":"ok"},
+               "probeCodes":{"live":"ok","health":"timeout","checkout":"unexpected private text","reserve":"form_available","other":"private"}}
+        response={"statusCode":200,"body":json.dumps({"ok":True,"status":state})}
+        with patch("reserve_auto_release.invoke",return_value=response) as invoke:
+            report=manual_diagnostic(None)
+            invoke.assert_called_once()
+            self.assertTrue(report["available"])
+            self.assertEqual(report["probeCodes"],{"live":"ok","health":"timeout","checkout":"unknown","reserve":"form_available"})
+            self.assertNotIn("private",json.dumps(report))
+        with patch("reserve_auto_release.invoke",side_effect=SystemExit("private provider response")) as invoke:
+            self.assertEqual(manual_diagnostic(None),{"available":False,"reason":"manual_health_unconfirmed"})
+            invoke.assert_called_once()
