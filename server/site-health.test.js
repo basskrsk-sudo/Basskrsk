@@ -131,6 +131,10 @@ test('only active admin can inspect process metrics and in-memory event history'
   assert.ok((await metrics()).timestamp);
   assert.ok(r.data.api_performance);
   assert.equal(r.data.checkout_diagnostics.cache_ms,15000);
+  assert.ok(Number.isInteger(r.data.health_read_workers.worker_starts));
+  assert.ok(Number.isInteger(r.data.health_read_workers.combined_batches));
+  assert.ok(r.data.health_read_workers.active_workers<=1);
+  assert.ok(r.data.health_read_workers.pending_reads<=2);
   assert.equal(r.data.hosted_payment_diagnostics.retention,'process');
   assert.equal(r.data.hosted_payment_diagnostics.alert_cooldown_ms,900000);
   assert.ok(Number.isInteger(r.data.checkout_diagnostics.worker_starts));
@@ -389,11 +393,12 @@ test('bounded probe releases callers at deadline without starting another native
   assert.equal(recovered.value,'new value');
   assert.equal(calls,2);
 });
-test('SQLite readiness has bounded additional startup headroom without changing other probe deadlines',()=>{
-  const {SQLITE_HEALTH_PROBE_TIMEOUT_MS,HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
+test('both read-only SQLite diagnostics have bounded startup headroom without changing disk or payment deadlines',()=>{
+  const {SQLITE_HEALTH_PROBE_TIMEOUT_MS,CHECKOUT_HEALTH_PROBE_TIMEOUT_MS,HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
   assert.equal(SQLITE_HEALTH_PROBE_TIMEOUT_MS,4000);
+  assert.equal(CHECKOUT_HEALTH_PROBE_TIMEOUT_MS,4000);
   assert.equal(HEALTH_PROBE_TIMEOUT_MS,2500);
-  assert.ok(SQLITE_HEALTH_PROBE_TIMEOUT_MS<6000,'external observer deadline');
+  assert.ok(SQLITE_HEALTH_PROBE_TIMEOUT_MS<6000&&CHECKOUT_HEALTH_PROBE_TIMEOUT_MS<6000,'external observer deadline');
 });
 test('SQLite timeout captures only safe phase and keeps single-flight slot until native read finishes',async()=>{
   let calls=0,release,mark;
