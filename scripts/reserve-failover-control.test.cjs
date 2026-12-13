@@ -123,3 +123,22 @@ test('economy owner confirmation performs immediate check without creating fake 
  assert.equal((await f.repo.getSample()).failures,0);
  assert.equal((await c.setMode('auto',2)).changed,true);
 });
+
+
+test('ten-minute cycles reset old cadence and gaps, retain three-failure six-recovery thresholds',()=>{
+ const {TEN_STEP,TEN_MAX_AGE,probeSummary}=require('./reserve-failover-control.cjs');
+ const start=1800000000000;
+ const old=observation(null,{at:start,main:'down',reserveReady:true},5);
+ const diag=probeSummary({first:{live:{code:'timeout'},checkout:{code:'arbitrary secret text'}}});
+ assert.equal(diag.first.checkout,'unknown');
+ let p=observation(old,{at:start+10*MINUTE,main:'down',reserveReady:true,probeCodes:diag},TEN_STEP);
+ assert.equal(p.failures,1);
+ p=observation(p,{at:start+20*MINUTE,main:'down',reserveReady:true},TEN_STEP);
+ p=observation(p,{at:start+30*MINUTE,main:'down',reserveReady:true},TEN_STEP);
+ assert.equal(p.autoTarget,'reserve');
+ assert.equal(decision(initial(),p,p.at+TEN_MAX_AGE+1,TEN_STEP).target,'hold');
+ for(let i=1;i<=6;i++){p=observation(p,{at:start+(30+i*10)*MINUTE,main:'healthy',reserveReady:true},TEN_STEP);assert.equal(p.autoTarget,i===6?'main':'reserve');}
+ p=observation(p,{at:p.at+20*MINUTE,main:'healthy',reserveReady:true},TEN_STEP);
+ assert.equal(p.healthy,1);
+ assert.throws(()=>observation(p,{at:p.at+10*MINUTE,main:'healthy',reserveReady:true,probeCodes:{first:{live:'secret'},second:null}},TEN_STEP));
+});

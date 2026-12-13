@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),a=require('node:assert/strict');
-const {createHandler,timerEvent,oldSampleKeys,publicStatus,chosen,PAYLOAD,ECONOMY_PAYLOAD}=require('./reserve-auto-router.cjs');
+const {createHandler,timerEvent,oldSampleKeys,publicStatus,chosen,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD}=require('./reserve-auto-router.cjs');
 const {qrPath,MAIN,PAY}=require('./reserve-manual-router.cjs');
 const {MINUTE,MAX_AGE,ECONOMY_STEP,ECONOMY_MAX_AGE}=require('./reserve-failover-control.cjs');
 const fs=require('node:fs'),vm=require('node:vm');
@@ -115,4 +115,21 @@ test('live handler rejects old minute payload and off-grid cycles before opening
  a.equal((await h(event(t,trigger,PAYLOAD))).statusCode,503);
  const h2=createHandler({env,clock:()=>t+MINUTE,open:async()=>a.fail('unexpected storage')});
  a.equal((await h2(event(t+MINUTE))).statusCode,503);
+});
+
+
+test('ten-minute handler rejects old payload/off-grid events and exposes bounded diagnostics only privately',async()=>{
+ const tenEnv={...env,RESERVE_AUTO_CADENCE_MINUTES:'10'};
+ let now=t,sample=null,opens=0;
+ const diagnostics={first:{live:'ok',health:'timeout',checkout:'ok',reserve:'form_available'},second:null};
+ const repo={getMode:async()=>({rev:0,mode:'auto',at:0,actor:'initial'}),getSample:async()=>sample,insertSample:async s=>{sample=s;return true;}};
+ const h=createHandler({env:tenEnv,clock:()=>now,open:async()=>{opens++;return {repo};},inspect:async(_r,_c,at,opts)=>{a.equal(opts.includeProbeCodes,true);return {at,main:'uncertain',reserveReady:true,probeCodes:diagnostics};}});
+ a.equal((await h(event(t,trigger,ECONOMY_PAYLOAD))).statusCode,503);
+ now=t+5*MINUTE;a.equal((await h(event(now,trigger,TEN_PAYLOAD))).statusCode,503);a.equal(opens,0);
+ now=t+10*MINUTE;
+ a.equal((await h(event(now,trigger,TEN_PAYLOAD))).statusCode,200);
+ const status=JSON.parse((await h({action:'reserve-auto-status'})).body).status;
+ a.equal(status.cadenceMinutes,10);a.deepEqual(status.probeCodes,diagnostics);
+ const pub=await h({httpMethod:'GET',path:'/q/status',headers:{Origin:'https://hvostmarket-qr.deploya.online'},queryStringParameters:{}});
+ a.deepEqual(JSON.parse(pub.body),{ok:true,target:'main'});
 });

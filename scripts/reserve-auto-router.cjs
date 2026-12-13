@@ -4,13 +4,13 @@
 // the existing immutable mode/sample controller; no payment credentials.
 const manual=require('./reserve-manual-router.cjs');
 const {getDriver}=require('./reserve-cloud-entry.cjs');
-const {createController,createRepository,heartbeatReady,classifyObservation,MINUTE,MAX_AGE,ECONOMY_STEP}=require('./reserve-failover-control.cjs');
+const {createController,createRepository,heartbeatReady,classifyObservation,MINUTE,MAX_AGE,ECONOMY_STEP,TEN_STEP,probeSummary}=require('./reserve-failover-control.cjs');
 const {observe,probe,PROBES}=require('./reserve-health-observer.cjs');
 const {resolveCatalog,validateRemoteCatalog}=require('./build-emergency-payment.cjs');
 const {createPrivateTransport}=require('./reserve-club-max-ingress.cjs');
 const {createWebhook,ROUTE}=require('./reserve-failover-max.cjs');
 const FOLDER='b1ga2ubagm7oghmjb5i1',TYPE='yandex.cloud.events.serverless.triggers.TimerMessage';
-const PAYLOAD='reserve-auto-minute-v1',ECONOMY_PAYLOAD='reserve-auto-five-minute-v2',HB='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
+const PAYLOAD='reserve-auto-minute-v1',ECONOMY_PAYLOAD='reserve-auto-five-minute-v2',TEN_PAYLOAD='reserve-auto-ten-minute-v3',HB='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
 const SAMPLE_PREFIX='control:reserve:v1:sample:';
 const ALLOWED_ORIGINS=new Set(['https://hvostmarket-qr.deploya.online','https://тайга-корм.рф','https://www.тайга-корм.рф','https://qr.хвостмаркет.рф'].map(s=>new URL(s).origin));
 const need=ok=>{if(!ok)throw Error('reserve_auto_guard');};
@@ -19,8 +19,9 @@ const hold=()=>({statusCode:503,headers:{'Content-Type':'text/plain; charset=utf
 const int=n=>Number.isSafeInteger(n)&&n>=0;
 function config(env){
  const c=manual.configuration(env);
- need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||'')&&env.RESERVE_AUTO_CADENCE_MINUTES==='5'&&/^[a-f0-9]{40}$/.test(env.RESERVE_AUTO_SOURCE_SHA||''));
- return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes:ECONOMY_STEP,payload:ECONOMY_PAYLOAD};
+ need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||'')&&['5','10'].includes(env.RESERVE_AUTO_CADENCE_MINUTES)&&/^[a-f0-9]{40}$/.test(env.RESERVE_AUTO_SOURCE_SHA||''));
+ const cadenceMinutes=Number(env.RESERVE_AUTO_CADENCE_MINUTES);
+ return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,payload:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
 }
 const isHttp=e=>!!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));
 function timerEvent(e,c,now){
@@ -31,7 +32,7 @@ function timerEvent(e,c,now){
    return at;
  });
  need(times.every(t=>Math.floor(t/MINUTE)===Math.floor(times[0]/MINUTE)));
- if(c.cadenceMinutes===ECONOMY_STEP)need(Math.floor(times[0]/MINUTE)%ECONOMY_STEP===0);
+ if([ECONOMY_STEP,TEN_STEP].includes(c.cadenceMinutes))need(Math.floor(times[0]/MINUTE)%c.cadenceMinutes===0);
  return Math.min(...times);
 }
 function oldSampleKeys(rows,cutoff){
@@ -72,7 +73,7 @@ async function openResource({testId}={}){
      for(const k of oldSampleKeys(rows,cutoff))await query('DECLARE $k AS Utf8; DELETE FROM reserve_events WHERE event_key=$k;',{'$k':k});
    }};
 }
-async function readObservation(resource,context,at,{observeMain=observe,load=resolveCatalog,clock=Date.now,includeDiagnostics=false}={}){
+async function readObservation(resource,context,at,{observeMain=observe,load=resolveCatalog,clock=Date.now,includeDiagnostics=false,includeProbeCodes=false}={}){
  const [report,catalogFresh,heartbeat]=await Promise.all([
    observeMain(),
    Promise.resolve().then(()=>load(context,true)).then(c=>validateRemoteCatalog(c,clock())).then(c=>{const age=clock()-Date.parse(c.createdAt);return Number.isFinite(age)&&age>=-60000&&age<=12*3600000;}).catch(()=>false),
@@ -80,6 +81,7 @@ async function readObservation(resource,context,at,{observeMain=observe,load=res
  ]);
  need(clock()-at<=MAX_AGE);
  const observation=classifyObservation(report,{heartbeat,catalogFresh},at);
+ if(includeProbeCodes)observation.probeCodes=probeSummary(report);
  if(!includeDiagnostics)return observation;
  return {...observation,readiness:{form:!!(report?.first?.reserve?.state==='ok'&&(!report.second||report.second.reserve?.state==='ok')),catalog:catalogFresh===true,maintenance:heartbeat===true}};
 }
@@ -106,7 +108,7 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
        if(event.path===ROUTE){
          let resource;
          const get=async()=>resource||(resource=await open());
-         const control=async()=>createController((await get()).repo,{now:clock,cadenceMinutes:ECONOMY_STEP,verifyManual:async()=>verifyManual(await get(),context,{now:clock})});
+         const control=async()=>createController((await get()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes,verifyManual:async()=>verifyManual(await get(),context,{now:clock})});
          const controller={status:async()=>(await control()).status(),setMode:async(m,r)=>(await control()).setMode(m,r)};
          const max=transportFactory({token:c.token,reviewer:c.reviewer});
          return createWebhook({enabled:true,active:true,manualOnly:false,secret:c.secret,reviewer:c.reviewer,controller,verify:max.verify,deliver:max.deliver,ack:max.ack,now:clock})(event);
@@ -114,13 +116,13 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
        const path=event.version==='2.0'?event.rawPath:event.url??event.path??event.rawPath;
        if(path==='/q/status'){
          if(event.httpMethod!=='GET'||Object.keys(event.queryStringParameters||{}).length||Object.keys(event.multiValueQueryStringParameters||{}).length||event.rawQueryString)return json(400,{ok:false},statusOrigin(event));
-         try{return publicStatus(await createController((await open()).repo,{now:clock,cadenceMinutes:ECONOMY_STEP}).status(),event);}
+         try{return publicStatus(await createController((await open()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status(),event);}
          catch{return json(503,{ok:false},statusOrigin(event));}
        }
        const checked=manual.qrPath(event);
        if(checked?.statusCode!==302)return checked||json(404,{ok:false});
        try{
-         const status=await createController((await open()).repo,{now:clock,cadenceMinutes:ECONOMY_STEP}).status();
+         const status=await createController((await open()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status();
          // A stale reserved mode must not silently route to an unverified provider.
          if(!status.telemetryFresh&&status.target!=='main')return hold();
          if(!status.telemetryFresh&&status.target==='main')return await verifyMain()===true?chosen(checked,'main'):hold();
@@ -135,13 +137,13 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
      if(typeof event==='string'){need(Buffer.byteLength(event)<=32768);event=JSON.parse(event);}
      need(!isHttp(event));
      if(event?.action==='reserve-auto-status'&&Object.keys(event).length===1){
-       return json(200,{ok:true,status:await createController((await open()).repo,{now:clock,cadenceMinutes:ECONOMY_STEP}).status()});
+       return json(200,{ok:true,status:await createController((await open()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status()});
      }
      const started=clock(),at=timerEvent(event,c,started),resource=await open();
-     const controller=createController(resource.repo,{now:clock,cadenceMinutes:ECONOMY_STEP});
+     const controller=createController(resource.repo,{now:clock,cadenceMinutes:c.cadenceMinutes});
      const previous=await resource.repo.getSample();
      if(previous&&previous.slot>=Math.floor(at/MINUTE))return json(200,{ok:true,duplicate:true});
-     const observation=await inspect(resource,context,at,{clock});
+     const observation=await inspect(resource,context,at,{clock,includeProbeCodes:c.cadenceMinutes===TEN_STEP});
      const durationMs=clock()-started;
      need(int(durationMs)&&durationMs<=60000);
      const status=await controller.observe({...observation,durationMs});
@@ -150,4 +152,4 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
    }catch{return json(503,{ok:false,stage:'auto_router'});}
  };
 }
-module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD};
+module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD};

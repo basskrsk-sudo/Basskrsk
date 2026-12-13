@@ -2,7 +2,7 @@
 
 Push/inspect only reads. No new resources, tags, IAM, DNS, orders, payments,
 MAX subscriptions or mode changes. Operator must review actual billing and
-Amvera telemetry before authorizing recurring five-minute calls. Existing mode
+Amvera telemetry before authorizing recurring ten-minute calls. Existing mode
 remains forced, and only the independent QR routes can be promoted.
 """
 import copy
@@ -14,7 +14,7 @@ from urllib.request import Request,build_opener
 from urllib.error import HTTPError
 
 from reserve_auto_stage import (LIVE_TAG,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,
-    DESC_PREFIX,exact_live,check_pins,staged_matches,staged_rule)
+    DESC_PREFIX,exact_live,check_pins,staged_matches,staged_rule,publish_request)
 from reserve_auto_stage_guard import NAME as BOOTSTRAP_NAME,matches as bootstrap_matches,single_date,finite_single_cron
 from reserve_auto_recovery import FID,TRIGGER_ID,OLD_SPEC
 from reserve_auto_prepare import digest,proposal,invoke,object_body,write_report,dns_inventory,NEW_HOST,DEPLOYA_ORIGIN,NoRedirect,exact_manual
@@ -35,6 +35,11 @@ AFTER_SPEC="e62d4cc37e87d89249ddcb4f07e9157a501d3f6edff54ad74f5167319290c1f1"
 CRON="0/5 * * * ? *"
 ECONOMY_PAYLOAD="reserve-auto-five-minute-v2"
 ECONOMY_DESC="Prepared automatic QR economy v2 "
+TEN_CRON="0/10 * * * ? *"
+TEN_PAYLOAD="reserve-auto-ten-minute-v3"
+TEN_DESC="Prepared automatic QR economy v3 "
+RECENT_DURATIONS=(1855,10359,2361,9992,9145,1555,10082)
+PRIOR_DURATIONS=(9214,11370,9470,9944,1771,2872)
 CONFIRM="REVIEWED_50_PERCENT_BUDGET_AND_AMVERA"
 STATUS="/q/status"
 
@@ -69,10 +74,23 @@ def every_five_minutes(value):
     return len(v)==12 and all(re.fullmatch(r"[0-5]?[0-9]",x) for x in v) and {int(x) for x in v}==set(range(0,60,5))
 
 
-def live_rule(caller):
+def every_ten_minutes(value):
+    if not isinstance(value,str):return False
+    p=value.split()
+    if len(p)==5:p.append("*")
+    if len(p)!=6:return False
+    m,h,d,mo,w,y=p
+    if (h,mo,y)!=("*","*","*") or (d,w) not in (("*","?"),("?","*"),("*","*")):return False
+    if m in ("0/10","*/10","0-59/10","0-50/10"):return True
+    v=m.split(",")
+    return len(v)==6 and all(re.fullmatch(r"[0-5]?[0-9]",x) for x in v) and {int(x) for x in v}==set(range(0,60,10))
+
+
+def live_rule(caller,cadence=5):
     # The exact same function, version alias, service account and trigger.
     r=staged_rule(FID,caller,"0 0 14 12 ? 2026")
-    r["timer"].update(cronExpression=CRON,payload=ECONOMY_PAYLOAD)
+    require(cadence in (5,10),"Unsupported live schedule")
+    r["timer"].update(cronExpression=TEN_CRON if cadence==10 else CRON,payload=TEN_PAYLOAD if cadence==10 else ECONOMY_PAYLOAD)
     return r
 
 def timer_kind(t,caller):
@@ -81,13 +99,14 @@ def timer_kind(t,caller):
     try:
         if t.get("id")!=LIVE_TRIGGER or t.get("status") not in ("ACTIVE","PAUSED"):return "unknown"
         rule=t["rule"]["timer"];cron=rule["cronExpression"];payload=rule["payload"]
-        finite=single_date(cron);minute=every_minute(cron);five=every_five_minutes(cron)
-        if not (finite or minute or five) or payload not in (STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD):return "unknown"
+        finite=single_date(cron);minute=every_minute(cron);five=every_five_minutes(cron);ten=every_ten_minutes(cron)
+        if not (finite or minute or five or ten) or payload not in (STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD):return "unknown"
         x=copy.deepcopy(t)
         x["rule"]["timer"].update(cronExpression="0 0 14 12 ? 2026",payload=STAGE_PAYLOAD)
         if not staged_matches(x,FID,caller,LIVE_TRIGGER,paused=False):return "unknown"
         if finite and payload==STAGE_PAYLOAD:return "staged"
         if five and payload==ECONOMY_PAYLOAD:return "live"
+        if ten and payload==TEN_PAYLOAD:return "live10"
         if minute and payload==LIVE_PAYLOAD:return "legacy"
         return "mixed"
     except (Exception,SystemExit):return "unknown"
@@ -136,10 +155,11 @@ def same_gateway_binding(get,expected):
             "QR domain/certificate binding changed")
 
 
-def economy_env(env,sha):
+def economy_env(env,sha,cadence=5):
+    require(cadence in (5,10),"Unexpected economy cadence")
     require(isinstance(sha,str) and re.fullmatch(r"[a-f0-9]{40}",sha),"Invalid economy source SHA")
     return {**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER,
-            "RESERVE_AUTO_CADENCE_MINUTES":"5","RESERVE_AUTO_SOURCE_SHA":sha}
+            "RESERVE_AUTO_CADENCE_MINUTES":str(cadence),"RESERVE_AUTO_SOURCE_SHA":sha}
 
 
 def economy_source(v,env=None):
@@ -151,6 +171,15 @@ def economy_source(v,env=None):
     return sha
 
 
+def ten_source(v,env=None):
+    if not isinstance(v,dict) or not isinstance(v.get("environment"),dict):return None
+    e=v["environment"];sha=e.get("RESERVE_AUTO_SOURCE_SHA")
+    if v.get("id") in (LIVE_VERSION,ECONOMY_VERSION) or not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{40}",sha) or e.get("RESERVE_AUTO_CADENCE_MINUTES")!="10" or v.get("description")!=TEN_DESC+sha:return None
+    normalized={**v,"description":DESC_PREFIX+sha}
+    if not exact_live(normalized,LIVE_TRIGGER,None if env is None else economy_env(env,sha,10)):return None
+    return sha
+
+
 def legacy_version(v,env=None):
     expected=None if env is None else {**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER}
     return v.get("id")==LIVE_VERSION and v.get("description")==DESC_PREFIX+SOURCE and exact_live(v,LIVE_TRIGGER,expected) and "RESERVE_AUTO_CADENCE_MINUTES" not in v.get("environment",{})
@@ -158,7 +187,7 @@ def legacy_version(v,env=None):
 
 def candidate(get):
     v=version(get,FID,LIVE_TAG)
-    require(legacy_version(v) or economy_source(v),"Prepared live version differs")
+    require(legacy_version(v) or economy_source(v) or ten_source(v),"Prepared live version differs")
     require(owner(versions(get,FID),LIVE_TAG)==v["id"],"Live alias changed")
     return v
 
@@ -184,20 +213,24 @@ def read_status(request,tag=LIVE_TAG):
     require(all(type(s.get(k)) is bool for k in ("reserveReady","mainHealthy","telemetryFresh")) and type(s.get("healthy")) is int and 0<=s["healthy"]<=6 and type(s.get("failures")) is int and 0<=s["failures"]<=3,"Invalid observation counters")
     result={k:s[k] for k in ("mode","revision","target","main","mainHealthy","reserveReady","telemetryFresh","healthy","failures")}
     cadence=s.get("cadenceMinutes",1)
-    require(type(cadence) is int and cadence in (1,5),"Invalid monitor cadence")
+    require(type(cadence) is int and cadence in (1,5,10),"Invalid monitor cadence")
     result["cadenceMinutes"]=cadence
-    if cadence==5:
+    if cadence in (5,10):
         at=s.get("sampleAt");duration=s.get("observationMs")
-        require(at is None or type(at) is int and at>=0 and at//60000%5==0,"Invalid observation time")
+        require(at is None or type(at) is int and at>=0 and at//60000%cadence==0,"Invalid observation time")
         require(duration is None or type(duration) is int and 0<=duration<=60000,"Invalid observation duration")
         result.update(sampleAt=at,observationMs=duration)
+        if cadence==10 and isinstance(s.get("probeCodes"),dict):
+            probes=s["probeCodes"]
+            result["probeCodes"]={"first":safe_probe_codes(probes.get("first")),
+                "second":None if probes.get("second") is None else safe_probe_codes(probes.get("second"))}
     return result
 
 def main_mode(status,revision):
     return status.get("mode")=="force_main" and status.get("revision")==revision and status.get("target")=="main"
 
-def observation_ready(s,revision):
-    return s.get("cadenceMinutes")==5 and main_mode(s,revision) and s["telemetryFresh"] and s["mainHealthy"] and s["reserveReady"] and s["healthy"]==6 and s["failures"]==0
+def observation_ready(s,revision,cadence=5):
+    return s.get("cadenceMinutes")==cadence and main_mode(s,revision) and s["telemetryFresh"] and s["mainHealthy"] and s["reserveReady"] and s["healthy"]==6 and s["failures"]==0
 
 # The private manual router already supplies these fixed, non-sensitive
 # diagnostic codes. Do not copy upstream responses or arbitrary strings.
@@ -209,13 +242,16 @@ PROBE_CODES=frozenset(("ok","form_available","http_5xx","unexpected_http",
     "receipt_mismatch","db_read_error","payment_not_configured","unknown"))
 
 
+def safe_probe_codes(codes):
+    if not isinstance(codes,dict):codes={}
+    return {k:codes[k] if isinstance(codes.get(k),str) and codes[k] in PROBE_CODES else "unknown" for k in PROBE_NAMES}
+
+
 def manual_status(request):
     body=object_body(invoke(request,FID,MANUAL_TAG,{"action":"reserve-manual-status"}))
     status=safe_status(body)
     codes=body["status"].get("probeCodes")
-    if not isinstance(codes,dict):codes={}
-    status["probeCodes"]={k:codes[k] if isinstance(codes.get(k),str) and
-        codes[k] in PROBE_CODES else "unknown" for k in PROBE_NAMES}
+    status["probeCodes"]=safe_probe_codes(codes)
     return status
 
 
@@ -228,15 +264,15 @@ def manual_diagnostic(request):
         return {"available":False,"reason":"manual_health_unconfirmed"}
 
 
-def record_runtime(samples,status,not_before=0):
+def record_runtime(samples,status,not_before=0,cadence=5):
     """Budget includes every distinct observed cycle, not just healthy ones.
 
     Missing, stale, pre-activation and old-runtime observations are never
     counted as zero duration. The readiness streak is tracked separately.
     """
     at=status.get("sampleAt");duration=status.get("observationMs")
-    if (status.get("cadenceMinutes")!=5 or status.get("telemetryFresh") is not True
-            or type(at) is not int or at<not_before or at//60000%5!=0
+    if (status.get("cadenceMinutes")!=cadence or status.get("telemetryFresh") is not True
+            or type(at) is not int or at<not_before or at//60000%cadence!=0
             or type(duration) is not int or not 0<=duration<=60000):
         return False
     slot=at//60000
@@ -251,7 +287,7 @@ def record_runtime(samples,status,not_before=0):
     return True
 
 
-def runtime_budget(samples):
+def runtime_budget(samples,cadence=5):
     from reserve_auto_budget import economy_projection
     if not samples:return {"sampleCount":0,"forecast":None,"enoughSamples":False}
     durations=[s["durationMs"] for s in samples.values()]
@@ -259,11 +295,11 @@ def runtime_budget(samples):
     return {"sampleCount":len(samples),
         "healthyCount":sum(s["main"]=="healthy" and s["reserveReady"] for s in samples.values()),
         "uncertainCount":sum(s["main"]=="uncertain" for s in samples.values()),
-        "unobservedSlotsBetweenSamples":(slots[-1]-slots[0])//5+1-len(slots),
+        "unobservedSlotsBetweenSamples":(slots[-1]-slots[0])//cadence+1-len(slots),
         "missingSamplesAreNotZero":True,
         "enoughSamples":len(samples)>=6,
         "minMs":min(durations),"maxMs":max(durations),
-        "forecast":economy_projection(durations)}
+        "forecast":economy_projection(durations,cadence)}
 
 
 def require_runtime_budget(report,final=False):
@@ -272,15 +308,17 @@ def require_runtime_budget(report,final=False):
         require(report["forecast"]["withinTarget"],"All observed economy cycles exceed 50% compute target")
 
 
-def record_activation(samples,status,not_before=0):
+def record_activation(samples,status,not_before=0,cadence=5):
     # Count distinct scheduled observations, not manual evidence or status calls.
     at=status.get("sampleAt");duration=status.get("observationMs")
-    if status.get("cadenceMinutes")!=5 or not status.get("telemetryFresh") or not status.get("mainHealthy") or not status.get("reserveReady") or type(at) is not int or at<not_before or type(duration) is not int:
+    if status.get("cadenceMinutes")!=cadence or not status.get("telemetryFresh") or not status.get("mainHealthy") or not status.get("reserveReady") or type(at) is not int or at<not_before or type(duration) is not int:
         samples.clear()
         return
     slot=at//60000
+    if slot%cadence!=0:
+        samples.clear();return
     if slot in samples:return
-    if samples and slot!=max(samples)+5:samples.clear()
+    if samples and slot!=max(samples)+cadence:samples.clear()
     samples[slot]=duration
     while len(samples)>6:del samples[min(samples)]
 
@@ -293,8 +331,8 @@ def consistent_status(request,get,expected_id,revision=None,consecutive=1):
     count an old response or retry a changed owner revision/unknown version.
     No payment calls, Amvera probes, publishes, or writes here.
     """
-    require(expected_id in (LIVE_VERSION,ECONOMY_VERSION) and consecutive in (1,2),"Unexpected runtime verification request")
-    expected=5 if expected_id==ECONOMY_VERSION else 1
+    require(valid_id(expected_id) and consecutive in (1,2),"Unexpected runtime verification request")
+    expected=5 if expected_id==ECONOMY_VERSION else 1 if expected_id==LIVE_VERSION else 10
     streak=0
     observed_mode=None
     for attempt in range(5):
@@ -310,9 +348,9 @@ def consistent_status(request,get,expected_id,revision=None,consecutive=1):
             streak+=1
             if streak>=consecutive:return s
         else:
-            require(expected==5 and s["cadenceMinutes"]==1,"Unexpected running cadence")
+            require(s["cadenceMinutes"] in (1,5) and s["cadenceMinutes"]<expected,"Unexpected running cadence")
             streak=0
-            print("QR runtime verification: old minute response ignored",flush=True)
+            print("QR runtime verification: old cadence response ignored",flush=True)
         if attempt<4:time.sleep(10)
     raise SystemExit("Prepared version and runtime cadence differ after bounded verification")
 
@@ -330,6 +368,51 @@ def stage_economy(request,get,env,binding,revision,save):
     require(unsigned.get("statusCode")==401,"Unsigned MAX request not rejected")
     require(candidate(get)["id"]==ECONOMY_VERSION,"Private alias changed concurrently")
     save("economy_private_candidate_reused",candidateVersion=current["id"],candidateCadenceMinutes=5,permanentMonitorEnabled=False,newCloudVersionsCreated=0)
+    return current
+
+
+def stage_ten(request,get,settings,bundle,env,binding,revision,save):
+    # Publish at most one immutable candidate. No new function, trigger or tag.
+    sha=settings.get("GITHUB_SHA","")
+    require(re.fullmatch(r"[a-f0-9]{40}",sha or ""),"Invalid ten-minute source SHA")
+    def guard(expected_id):
+        g,_,_,caller,route,t=inventory(get)
+        require(gateway_binding(g)==binding and route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Ten-minute staging requires exact paused manual state")
+        require(candidate(get)["id"]==expected_id,"Private alias changed concurrently")
+        require(main_mode(read_status(request),revision),"Owner mode changed during staging")
+    current=candidate(get)
+    guard(current["id"])
+    if ten_source(current,env):
+        status=consistent_status(request,get,current["id"],revision,consecutive=2)
+        require(not status["telemetryFresh"],"Wait for old observations to expire before a new activation")
+        save("ten_minute_private_candidate_reused",candidateVersion=current["id"],candidateCadenceMinutes=10,permanentMonitorEnabled=False,newCloudVersionsCreated=0)
+        return current
+    require(economy_source(current,env)==ECONOMY_SOURCE,"Only the exact five-minute candidate can be upgraded")
+    latest=version(get,FID,"$latest")
+    if latest["id"]==ECONOMY_VERSION:
+        require(bundle is not None,"Ten-minute bundle not assembled")
+        payload=publish_request(bundle,economy_env(env,sha,10),sha)
+        payload["description"]=TEN_DESC+sha
+        guard(ECONOMY_VERSION)
+        require(version(get,FID,"$latest")["id"]==ECONOMY_VERSION,"Unreferenced version changed before publication")
+        published=wait(get,request(FUNCTIONS+"/versions",payload,label="Publish one unreferenced ten-minute candidate"))
+        latest=version(get,FID,"$latest")
+        require(valid_id(published.get("id")) and latest["id"]==published["id"],"Ten-minute publication readback differs")
+        save("ten_minute_version_published",newCloudVersionsCreated=1,candidateVersion=latest["id"])
+    require(ten_source(latest,env)==sha,"Unreferenced version is not this exact reviewed source; inspect, do not republish")
+    checked=read_status(request,"$latest")
+    require(checked["cadenceMinutes"]==10 and main_mode(checked,revision) and not checked["telemetryFresh"],"Private ten-minute runtime not confirmed")
+    unsigned=invoke(request,FID,"$latest",{"httpMethod":"POST","path":HOOK,"headers":{},"body":"{}","queryStringParameters":{}})
+    require(unsigned.get("statusCode")==401,"Unsigned MAX request not rejected")
+    guard(ECONOMY_VERSION)
+    require(version(get,FID,"$latest")["id"]==latest["id"],"Unreferenced version changed before alias update")
+    wait(get,request(FUNCTIONS+"/versions/"+latest["id"]+":setTag",{"tag":LIVE_TAG},label="Move only the unused prepared QR alias"))
+    current=candidate(get)
+    require(current["id"]==latest["id"] and ten_source(current,env)==sha,"Ten-minute alias readback differs")
+    guard(current["id"])
+    status=consistent_status(request,get,current["id"],revision,consecutive=2)
+    require(not status["telemetryFresh"],"Unexpected new-runtime telemetry")
+    save("ten_minute_private_candidate_ready",candidateVersion=current["id"],candidateCadenceMinutes=10,permanentMonitorEnabled=False)
     return current
 
 
@@ -431,13 +514,13 @@ def release(request,settings,report_path,bundle=None):
     g,before,after,caller,route,t=inventory(get)
     binding=gateway_binding(g)
     v=candidate(get)
-    cadence=5 if economy_source(v) else 1
+    cadence=10 if ten_source(v) else 5 if economy_source(v) else 1
     # For rollback, do not let an intermittent old runtime read prevent
     # returning the exact stopped timer. Its owner state must still match.
     status=read_status(request) if action=="rollback" else consistent_status(request,get,v["id"])
     save("preflight",gateway=route,customQrDomainAttached=binding is not None,candidateCadenceMinutes=cadence,
       timerKind=timer_kind(t,caller),timerStatus=t["status"],
-      permanentMonitorEnabled=timer_kind(t,caller) in ("live","legacy","mixed") and t["status"]=="ACTIVE",status=status,candidateVersion=v["id"],newCloudVersionsCreated=0)
+      permanentMonitorEnabled=timer_kind(t,caller) in ("live","live10","legacy","mixed") and t["status"]=="ACTIVE",status=status,candidateVersion=v["id"],newCloudVersionsCreated=0)
     if action=="inspect":
         # One bounded health diagnosis only while the exact manual gateway
         # and staged timer are stopped. Never duplicate a running monitor.
@@ -449,7 +532,7 @@ def release(request,settings,report_path,bundle=None):
     # The existing private version is checked against the exact approved
     # manual settings, without recording credentials in the report.
     env=environment(get,settings);exact_manual(get,FID,env)
-    require(legacy_version(v,env) or economy_source(v,env),"Live configuration changed")
+    require(legacy_version(v,env) or economy_source(v,env) or ten_source(v,env),"Live configuration changed")
     if action=="rollback":
         # Manual router supports both explicit modes but not automatic
         # decisions. Never silently convert auto or override the owner.
@@ -466,39 +549,41 @@ def release(request,settings,report_path,bundle=None):
         save("rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
         return report
     require(route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Use inspect/rollback for an existing activation")
-    from reserve_auto_budget import economy_projection,DURATIONS
-    forecast=economy_projection(DURATIONS)
-    save("budget_preflight",economyForecast=forecast)
-    require(forecast["withinTarget"],"Economy forecast exceeds 50% compute target")
+    from reserve_auto_budget import economy_projection
+    forecast=economy_projection(RECENT_DURATIONS,10)
+    prior=economy_projection(PRIOR_DURATIONS,10)
+    save("budget_preflight",economyForecast=forecast,priorSlowTrialForecast=prior)
+    require(forecast["withinTarget"] and prior["withinTarget"],"Ten-minute forecast exceeds 50% compute target")
     verify_attached_activation(get,binding)
     manual=manual_status(request)
     save("manual_readiness_preflight",manualHealthDiagnostic={"available":True,**manual})
     revision=manual["revision"]
     require(manual["mode"]=="force_main" and manual["mainHealthy"] and manual["reserveReady"] and main_mode(status,revision),"Healthy forced main and reserve required")
     require(not status["telemetryFresh"],"Wait for old observations to expire before a new activation")
-    v=stage_economy(request,get,env,binding,revision,save)
-    require(economy_source(v,env)==ECONOMY_SOURCE,"Minute monitor must never be activated")
+    v=stage_ten(request,get,settings,bundle,env,binding,revision,save)
+    require(ten_source(v,env),"Only the verified ten-minute monitor may be activated")
+    active_id=v["id"]
     path=TRIGGERS+"/"+LIVE_TRIGGER
     attempted=False
     try:
         same_gateway_binding(get,binding)
         require(digest(spec(get,g))==OLD_SPEC and staged_matches(get(path),FID,caller,LIVE_TRIGGER),"Preflight configuration changed")
-        consistent_status(request,get,ECONOMY_VERSION,revision)
+        consistent_status(request,get,active_id,revision)
         require(staged_matches(get(path),FID,caller,LIVE_TRIGGER),"Prepared timer changed before activation")
         require(digest(spec(get,g))==OLD_SPEC,"Gateway changed before activation")
         activation_started=int(time.time()*1000)
         save("starting_authorized_monitor",originalGatewaySha256=OLD_SPEC,activationStartedAt=activation_started)
         attempted=True
-        t=patch_timer(request,get,caller,live_rule(caller),"live")
+        t=patch_timer(request,get,caller,live_rule(caller,10),"live10")
         if t["status"]=="PAUSED":
-            wait(get,request(path+":resume",{},label="Resume exact authorized five-minute monitor"))
-            t=wait_timer(get,caller,lambda t:timer_kind(t,caller)=="live" and t["status"]=="ACTIVE")
-        require(timer_kind(t,caller)=="live" and t["status"]=="ACTIVE","Recurring monitor not confirmed")
-        save("monitor_active_forced_main",permanentMonitorEnabled=True,timerKind="live",timerStatus="ACTIVE")
+            wait(get,request(path+":resume",{},label="Resume exact authorized ten-minute monitor"))
+            t=wait_timer(get,caller,lambda t:timer_kind(t,caller)=="live10" and t["status"]=="ACTIVE")
+        require(timer_kind(t,caller)=="live10" and t["status"]=="ACTIVE","Recurring monitor not confirmed")
+        save("monitor_active_forced_main",permanentMonitorEnabled=True,timerKind="live10",timerStatus="ACTIVE")
         # No additional health requests to Amvera: inspect stored results.
-        # Six contiguous five-minute observations prove the actual schedule.
+        # Six contiguous ten-minute observations prove the actual schedule.
         # Estimate observed runtime plus a margin before route promotion.
-        deadline=time.monotonic()+2220
+        deadline=time.monotonic()+7320
         samples={}
         runtime_samples={}
         stale_runtime_reads=0
@@ -508,56 +593,57 @@ def release(request,settings,report_path,bundle=None):
             same_gateway_binding(get,binding)
             require(digest(spec(get,g))==OLD_SPEC,"Gateway changed during activation")
             current=get(path)
-            require(timer_kind(current,caller)=="live" and current["status"]=="ACTIVE","Monitor changed during activation")
-            require(candidate(get)["id"]==ECONOMY_VERSION,"Economy alias changed during activation")
-            if status["cadenceMinutes"]!=5:
-                # Not an observation of the running five-minute monitor.
+            require(timer_kind(current,caller)=="live10" and current["status"]=="ACTIVE","Monitor changed during activation")
+            require(candidate(get)["id"]==active_id,"Economy alias changed during activation")
+            if status["cadenceMinutes"]!=10:
+                # Not an observation of the running ten-minute monitor.
                 # Preserve the sample series; the next real sample will
                 # detect a missed slot. Three old responses in a row fail closed.
+                require(status["cadenceMinutes"] in (1,5),"Unexpected runtime cadence during activation")
                 stale_runtime_reads+=1
                 save("observe_old_runtime_ignored",status=status,distinctReadySamples=len(samples),staleRuntimeReads=stale_runtime_reads)
-                require(stale_runtime_reads<3,"Repeated old minute responses during activation")
+                require(stale_runtime_reads<3,"Repeated old cadence responses during activation")
                 require(time.monotonic()<deadline,"Economy runtime not confirmed before deadline")
                 time.sleep(20)
                 continue
             stale_runtime_reads=0
-            changed=record_runtime(runtime_samples,status,activation_started)
-            record_activation(samples,status,activation_started)
-            measured=runtime_budget(runtime_samples)
+            changed=record_runtime(runtime_samples,status,activation_started,10)
+            record_activation(samples,status,activation_started,10)
+            measured=runtime_budget(runtime_samples,10)
             save("observe_live_while_forced_main",status=status,distinctReadySamples=len(samples),staleRuntimeReads=0,
                  observedRuntimeBudget=measured)
             # Do not let a sequence of slow/uncertain checks disappear from
             # the projection just because a healthy streak starts later.
             if changed:require_runtime_budget(measured)
-            if observation_ready(status,revision) and len(samples)==6:
+            if observation_ready(status,revision,10) and len(samples)==6:
                 require_runtime_budget(measured,final=True)
                 save("economy_observed_budget",observedForecast=measured["forecast"],distinctReadySamples=6)
                 break
-            require(time.monotonic()<deadline,"Six consecutive healthy five-minute observations not confirmed")
-            time.sleep(55)
+            require(time.monotonic()<deadline,"Six consecutive healthy ten-minute observations not confirmed")
+            time.sleep(60)
         # No force_auto write. Promote only the known independent QR paths;
         # original incident and payment routes remain unchanged.
-        status=consistent_status(request,get,ECONOMY_VERSION,revision)
-        record_runtime(runtime_samples,status,activation_started)
-        record_activation(samples,status,activation_started)
-        measured=runtime_budget(runtime_samples)
+        status=consistent_status(request,get,active_id,revision)
+        record_runtime(runtime_samples,status,activation_started,10)
+        record_activation(samples,status,activation_started,10)
+        measured=runtime_budget(runtime_samples,10)
         save("economy_budget_before_cutover",observedRuntimeBudget=measured)
         require_runtime_budget(measured,final=True)
-        require(observation_ready(status,revision) and len(samples)==6,"Readiness changed before gateway cutover")
+        require(observation_ready(status,revision,10) and len(samples)==6,"Readiness changed before gateway cutover")
         save("promoting_independent_routes")
         actual=change_gateway(request,get,g,before,after)
         _,_,_,kind=gateway_pair(actual)
         require(kind=="automatic","Gateway cannot be safely rolled back later")
         public_smoke(binding)
-        status=consistent_status(request,get,ECONOMY_VERSION,revision)
-        record_runtime(runtime_samples,status,activation_started)
-        record_activation(samples,status,activation_started)
-        measured=runtime_budget(runtime_samples)
+        status=consistent_status(request,get,active_id,revision)
+        record_runtime(runtime_samples,status,activation_started,10)
+        record_activation(samples,status,activation_started,10)
+        measured=runtime_budget(runtime_samples,10)
         save("economy_budget_after_cutover",observedRuntimeBudget=measured)
         require_runtime_budget(measured,final=True)
-        require(observation_ready(status,revision) and len(samples)==6,"Readiness changed during public smoke")
+        require(observation_ready(status,revision,10) and len(samples)==6,"Readiness changed during public smoke")
         final=inventory(get)
-        require(gateway_binding(final[0])==binding and final[4]=="automatic" and timer_kind(final[5],caller)=="live" and final[5]["status"]=="ACTIVE","Final monitor and gateway readback differ")
+        require(gateway_binding(final[0])==binding and final[4]=="automatic" and timer_kind(final[5],caller)=="live10" and final[5]["status"]=="ACTIVE","Final monitor and gateway readback differ")
         save("promoted_force_main",gateway="automatic",permanentMonitorEnabled=True,publicStatusVerified=True,
           automaticModeEnabled=False,realPurchaseVerified=False)
         return report

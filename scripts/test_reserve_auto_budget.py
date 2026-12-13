@@ -45,3 +45,12 @@ class TestReserveBudget(unittest.TestCase):
         self.assertLess(p["conservative"]["roundedHandlerGiBHours"],5)
         self.assertFalse(economy_projection([7000]*6)["withinTarget"])
         self.assertFalse(economy_projection([60000])["withinTarget"])
+
+    def test_ten_minute_budget_for_both_real_failed_acceptance_runs(self):
+        for durations in ((1855,10359,2361,9992,9145,1555,10082),(9214,11370,9470,9944,1771,2872)):
+            self.assertFalse(economy_projection(durations,5)["withinTarget"])
+            report=economy_projection(durations,10)
+            self.assertEqual(report["base"]["calls"],4464)
+            self.assertTrue(report["withinTarget"])
+            self.assertLess(report["conservative"]["roundedHandlerGiBHours"],3)
+        self.assertFalse(economy_projection([20000]*6,10)["withinTarget"])
