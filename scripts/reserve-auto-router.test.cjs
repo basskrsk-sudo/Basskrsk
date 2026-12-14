@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),a=require('node:assert/strict');
-const {createHandler,timerEvent,oldSampleKeys,publicStatus,chosen,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE}=require('./reserve-auto-router.cjs');
+const {createHandler,timerEvent,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE}=require('./reserve-auto-router.cjs');
 const {qrPath,MAIN,PAY}=require('./reserve-manual-router.cjs');
 const {MINUTE,MAX_AGE,ECONOMY_STEP,ECONOMY_MAX_AGE}=require('./reserve-failover-control.cjs');
 const fs=require('node:fs'),vm=require('node:vm');
@@ -150,4 +150,69 @@ test('serial candidate stores exact readiness flags, distinguishes prior ten-min
  a.deepEqual(status.readiness,readiness);a.equal(status.reserveReady,false);
  const pub=await h({httpMethod:'GET',path:'/q/status',headers:{Origin:'https://hvostmarket-qr.deploya.online'},queryStringParameters:{}});
  a.deepEqual(JSON.parse(pub.body),{ok:true,target:'main'});
+});
+
+const requestEnv={...env,RESERVE_AUTO_CADENCE_MINUTES:'10',RESERVE_AUTO_PROBE_PROFILE:SERIAL_PROFILE,RESERVE_AUTO_REQUEST_PROBE:'1'};
+function requestFixture({options=requestEnv,age=120000,checkout=false,result={main:'down',reserveReady:true}}={}){
+ let now=t+age,mode={rev:1,mode:'auto',at:t,actor:'owner'},sample={at:t,slot:Math.floor(t/MINUTE),main:'healthy',reserveReady:true,autoTarget:'main',failures:0,healthy:6,cadenceMinutes:10};
+ let checks=0,scans=0,reads=0,writeAttempts=0,failRead=false;
+ const repo={getMode:async()=>{reads++;if(failRead)throw Error('state lost');return mode;},getSample:async()=>sample,insertSample:async()=>{writeAttempts++;throw Error('write');},insertMode:async()=>{writeAttempts++;throw Error('write');}};
+ const h=createHandler({env:options,clock:()=>now,open:async()=>({repo}),verifyMain:async()=>{checks++;return typeof checkout==='function'?checkout():checkout;},inspect:async(_r,_c,at,opts)=>{scans++;a.equal(opts.serialReads,true);return {at,...(typeof result==='function'?await result():result)};}});
+ return {h,advance:n=>{now+=n;},mode:m=>{mode={rev:mode.rev+1,mode:m,at:now,actor:'owner'};},loseState:()=>{failRead=true;},counts:()=>({checks,scans,reads,writeAttempts})};
+}
+test('request probe disabled by default and requires exact serial profile and explicit owner auto mode',async()=>{
+ const off=requestFixture({options:{...requestEnv,RESERVE_AUTO_REQUEST_PROBE:undefined}});
+ a.equal((await off.h(qrEvent)).headers.Location,MAIN+'/p/P1/item');a.equal(off.counts().checks,0);
+ const wrong=requestFixture({options:{...requestEnv,RESERVE_AUTO_PROBE_PROFILE:undefined}});
+ a.equal((await wrong.h(qrEvent)).statusCode,503);a.equal(wrong.counts().checks,0);
+ a.equal(requiresRequestProbe({mode:'auto',revision:0,target:'main'},t),false);
+ const recent=requestFixture({age:10000});
+ a.equal((await recent.h(qrEvent)).headers.Location,MAIN+'/p/P1/item');a.equal(recent.counts().checks,0);
+});
+test('request path verifies healthy checkout without deep scan, shares a short per-instance cache and never writes',async()=>{
+ const f=requestFixture({checkout:true});
+ const [one,two]=await Promise.all([f.h(qrEvent),f.h({...qrEvent,path:'/q/p/P2/item2'})]);
+ a.equal(one.headers.Location,MAIN+'/p/P1/item');a.equal(two.headers.Location,MAIN+'/p/P2/item2');
+ a.equal(f.counts().checks,1);a.equal(f.counts().scans,0);a.equal(f.counts().writeAttempts,0);
+ f.advance(30001);a.equal((await f.h(qrEvent)).headers.Location,MAIN+'/p/P1/item');a.equal(f.counts().checks,2);
+});
+test('request path redirects only after strict confirmed down and ready reserve; uncertainty or missing readiness holds',async()=>{
+ for(const [result,target] of [[{main:'down',reserveReady:true},PAY+'/p/P1/item'],[{main:'uncertain',reserveReady:true},null],[{main:'down',reserveReady:false},null],[{main:'healthy',reserveReady:false},MAIN+'/p/P1/item']]){
+   const f=requestFixture({result});const response=await f.h(qrEvent);
+   a.equal(response.statusCode,target?302:503);a.equal(response.headers.Location,target??undefined);
+   a.equal(f.counts().checks,1);a.equal(f.counts().scans,1);a.equal(f.counts().writeAttempts,0);
+ }
+});
+test('owner revision change or state loss during probe cannot be overridden by cached reserve evidence',async()=>{
+ let enter,release;const started=new Promise(r=>{enter=r;}),gate=new Promise(r=>{release=r;});
+ const f=requestFixture({result:async()=>{enter();await gate;return {main:'down',reserveReady:true};}});
+ const pending=f.h(qrEvent);await started;f.mode('force_main');release();
+ a.equal((await pending).headers.Location,MAIN+'/p/P1/item');
+ a.equal((await f.h(qrEvent)).headers.Location,MAIN+'/p/P1/item');a.equal(f.counts().checks,1);a.equal(f.counts().writeAttempts,0);
+ let g;g=requestFixture({result:async()=>{g.loseState();return {main:'down',reserveReady:true};}});
+ a.equal((await g.h(qrEvent)).statusCode,503);a.equal(g.counts().checks,1);
+});
+test('request status only gives a routing instruction; legacy browser uses fixed gateway for valid new-entry QR only',async()=>{
+ const f=requestFixture();const status=await f.h({httpMethod:'GET',path:'/q/status',headers:{Origin:'https://hvostmarket-qr.deploya.online'},queryStringParameters:{}});
+ a.equal(status.statusCode,200);a.deepEqual(JSON.parse(status.body),{ok:true,target:'check'});a.equal(f.counts().checks,0);
+ const browser=require('../deploya/qr-gateway/router.js');
+ const fetchImpl=async(url)=>{a.equal(url,browser.GATEWAY+'/q/status');return {ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>({ok:true,target:'check'})};};
+ const elements=new Map();let visited;
+ const win={location:{href:'https://hvostmarket-qr.deploya.online/p/P1/item',replace:u=>{visited=u;}},document:{getElementById:id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id);}},fetch:fetchImpl};
+ await browser.run(win);a.equal(visited,browser.GATEWAY+'/q/p/P1/item');
+ win.location.href='https://hvostmarket-qr.deploya.online/?payment_return=1';await browser.run(win);a.equal(visited,browser.MAIN+'/?payment_return=1');
+ a.equal(f.counts().writeAttempts,0);
+});
+test('bounded wait cannot release the actual in-flight probe or cache a late result',async()=>{
+ let now=t,release,entered,checks=0,scans=0;
+ const ready=new Promise(r=>{entered=r;}),gate=new Promise(r=>{release=r;});
+ const p=createRequestProbe({clock:()=>now,waitMs:15,verifyMain:async()=>{checks++;return false;},inspect:async(_r,_c,at)=>{scans++;entered();await gate;return {at,main:'down',reserveReady:true};}});
+ const status={revision:1,sampleAt:t};
+ const one=p(status,{},{});await ready;
+ now+=20;a.equal(await one,'hold');
+ a.equal(await p({...status,revision:2},{},{}),'hold');a.equal(checks,1);
+ release();await new Promise(r=>setImmediate(r));
+ now+=1;
+ // A late successful reserve response must not be used by a later request.
+ a.equal(await p(status,{},{}),'reserve');a.equal(checks,2);a.equal(scans,2);
 });
