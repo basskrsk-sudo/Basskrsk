@@ -17,13 +17,15 @@ const need=ok=>{if(!ok)throw Error('reserve_auto_guard');};
 const json=(statusCode,body,headers={})=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store, max-age=0','Referrer-Policy':'no-referrer',...headers},body:JSON.stringify(body)});
 const hold=()=>({statusCode:503,headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','Retry-After':'60'},body:'Маршрут временно не подтверждён. Основной магазин: https://хвостмаркет.рф. Резерв: https://pay.хвостмаркет.рф. Не повторяйте уже начатую оплату.'});
 const int=n=>Number.isSafeInteger(n)&&n>=0;
+const REQUEST_SAMPLE_MS=60000,REQUEST_CACHE_MS=30000,REQUEST_BUDGET_MS=45000;
 function config(env){
  const c=manual.configuration(env);
  need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||'')&&['5','10'].includes(env.RESERVE_AUTO_CADENCE_MINUTES)&&/^[a-f0-9]{40}$/.test(env.RESERVE_AUTO_SOURCE_SHA||''));
  const cadenceMinutes=Number(env.RESERVE_AUTO_CADENCE_MINUTES);
  const profile=env.RESERVE_AUTO_PROBE_PROFILE;
  need(profile===undefined||(cadenceMinutes===TEN_STEP&&profile===SERIAL_PROFILE));
- return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,payload:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
+ need(env.RESERVE_AUTO_REQUEST_PROBE===undefined||(env.RESERVE_AUTO_REQUEST_PROBE==='1'&&profile===SERIAL_PROFILE));
+ return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,requestProbe:env.RESERVE_AUTO_REQUEST_PROBE==='1',payload:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
 }
 const isHttp=e=>!!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));
 function timerEvent(e,c,now){
@@ -92,8 +94,10 @@ function statusOrigin(event){
  if(entries.length!==1||!ALLOWED_ORIGINS.has(entries[0][1]))return {};
  return {'Access-Control-Allow-Origin':entries[0][1],Vary:'Origin'};
 }
-function publicStatus(status,event){
+function publicStatus(status,event,requestCheck=false){
  const headers=statusOrigin(event);
+ // An instruction to use the exact QR gateway, not an assertion of health.
+ if(requestCheck)return json(200,{ok:true,target:'check'},headers);
  if(!status.telemetryFresh)return status.target==='hold'?json(503,{ok:false,target:'hold'},headers):json(503,{ok:false},headers);
  return json(200,{ok:true,target:status.target},headers);
 }
@@ -102,7 +106,52 @@ function chosen(checked,target){
  if(!['main','reserve'].includes(target))return hold();
  return manual.redirectTo(checked,target==='reserve'?'force_reserve':'force_main');
 }
+// Opt-in candidate: an individual NEW QR navigation can verify checkout
+// between slow scheduled observations. Never mutate the mode, streak, order,
+// or payment. Only explicit owner auto mode may use this path.
+function requiresRequestProbe(status,now){
+ return status?.mode==='auto'&&int(status.revision)&&status.revision>0&&status.target==='main'&&
+   !(status.telemetryFresh&&status.mainHealthy&&int(status.sampleAt)&&status.sampleAt<=now+5000&&now-status.sampleAt<=REQUEST_SAMPLE_MS);
+}
+function createRequestProbe({clock=Date.now,verifyMain,inspect,waitMs=REQUEST_BUDGET_MS}){
+ let cached=null,flight=null;
+ const key=s=>s.revision+':'+(s.sampleAt??'none');
+ return async(status,resource,context)=>{
+   const started=clock(),id=key(status);
+   if(cached?.key===id&&started>=cached.at&&started-cached.at<=REQUEST_CACHE_MS)return cached.target;
+   // At most one actual probe per warm instance; a new revision never joins
+   // or replaces an old revision's in-flight work.
+   if(flight&&flight.key!==id)return 'hold';
+   if(!flight){
+     const pending={key:id};flight=pending;
+     pending.promise=(async()=>{
+       let target='hold';
+       try{
+         const ok=await Promise.resolve().then(()=>verifyMain()).catch(()=>false);
+         if(ok===true)target='main';
+         else if(clock()-started<waitMs){
+           // The same strict two-scan classification plus fresh reserve
+           // catalog/heartbeat is required; one checkout error isn't an outage.
+           const result=await inspect(resource,context,started,{clock,serialReads:true});
+           if(result?.at===started){
+             if(result.main==='healthy')target='main';
+             else if(result.main==='down'&&result.reserveReady===true)target='reserve';
+           }
+         }
+       }catch{}
+       const ended=clock();
+       if(ended<started||ended-started>=waitMs)return 'hold';
+       cached={key:id,at:ended,target};
+       return target;
+     })().finally(()=>{if(flight===pending)flight=null;});
+   }
+   let timer;
+   try{return await Promise.race([flight.promise,new Promise(resolve=>{timer=setTimeout(()=>resolve('hold'),waitMs);})]);}
+   finally{clearTimeout(timer);}
+ };
+}
 function createHandler({env=process.env,clock=Date.now,open=openResource,inspect=readObservation,verifyMain=mainCheckout,verifyManual=manual.health,transportFactory=createPrivateTransport}={}){
+ const requestProbe=createRequestProbe({clock,verifyMain,inspect});
  return async(event,context)=>{
    let c;try{c=config(env);}catch{return json(503,{ok:false,stage:'configuration'});}
    try{
@@ -118,13 +167,29 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
        const path=event.version==='2.0'?event.rawPath:event.url??event.path??event.rawPath;
        if(path==='/q/status'){
          if(event.httpMethod!=='GET'||Object.keys(event.queryStringParameters||{}).length||Object.keys(event.multiValueQueryStringParameters||{}).length||event.rawQueryString)return json(400,{ok:false},statusOrigin(event));
-         try{return publicStatus(await createController((await open()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status(),event);}
+         try{const status=await createController((await open()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status();
+           return publicStatus(status,event,c.requestProbe&&requiresRequestProbe(status,clock()));}
          catch{return json(503,{ok:false},statusOrigin(event));}
        }
        const checked=manual.qrPath(event);
        if(checked?.statusCode!==302)return checked||json(404,{ok:false});
        try{
-         const status=await createController((await open()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status();
+         const resource=await open(),controller=createController(resource.repo,{now:clock,cadenceMinutes:c.cadenceMinutes});
+         const status=await controller.status();
+         if(c.requestProbe&&requiresRequestProbe(status,clock())){
+           // This block is read-only and fail-closed. Do not fall through to
+           // the ordinary unknown-state fallback after a failed recheck.
+           try{
+             const target=await requestProbe(status,resource,context);
+             const latest=await controller.status();
+             if(latest.revision!==status.revision||latest.mode!=='auto'||latest.target!=='main'||latest.sampleAt!==status.sampleAt){
+               // A newer manual decision or confirmed scheduled target wins.
+               if(latest.telemetryFresh&&!requiresRequestProbe(latest,clock()))return chosen(checked,latest.target);
+               return hold();
+             }
+             return chosen(checked,target);
+           }catch{return hold();}
+         }
          // A stale reserved mode must not silently route to an unverified provider.
          if(!status.telemetryFresh&&status.target!=='main')return hold();
          if(!status.telemetryFresh&&status.target==='main')return await verifyMain()===true?chosen(checked,'main'):hold();
@@ -156,4 +221,4 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
    }catch{return json(503,{ok:false,stage:'auto_router'});}
  };
 }
-module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE};
+module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE};
