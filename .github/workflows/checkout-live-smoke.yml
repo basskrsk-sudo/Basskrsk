@@ -5,7 +5,7 @@ on:
       mode:
         description: Read-only diagnostic mode
         type: choice
-        options: [storefront, handoff]
+        options: [storefront, handoff, release]
         default: storefront
   pull_request:
     branches: [main]
@@ -37,3 +37,7 @@ jobs:
       - name: Verify public payment handoff assets once
         if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'handoff') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/payment-handoff-release-20261212')
         run: python3 scripts/checkout_live_smoke.py --handoff
+
+      - name: Verify native checkout release without payments
+        if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'release') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/native-payment-release-20261214')
+        run: python3 scripts/checkout_live_smoke.py --release

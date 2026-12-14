@@ -372,10 +372,13 @@ test('VPN guidance is conditional across checkout and recovery surfaces',()=>{
 test('server-rendered seed uses same bank link without mandatory additional status read',async()=>{
  const seed={status:'pending',paid:false,order_code:code,confirmation_url:payment.confirmation.confirmation_url,
    amount:850,server_now_ms:now,payment_deadline_ms:now+300000,return_path:'/p/salon/lung?payment_return='+code};
- const h=harness([],false,'iPhone Safari',{serverSeed:seed});
+ const clock=fakeClock();
+ const h=harness([],false,'iPhone Safari',{serverSeed:seed,clock});
  await flush();assert.equal(h.requests.length,0);assert.equal(h.els.payLink.hidden,false);
  assert.equal(h.els.bankTab.href,seed.confirmation_url);
  assert.equal(h.els.emergencyLink.hidden,true);
+ assert.equal(h.els.paymentCountdownValue.textContent,'05:00');
+ h.events.pagehide();assert.equal(clock.pending(),0);
 });
 test('native direct cache requires same attached payment and original deadline',()=>{
  const {createHostedDirectCache,renderHandoff,renderDirectPage,directUrl}=require('./hosted-direct-payment');

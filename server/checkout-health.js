@@ -62,6 +62,11 @@ function publicCheckoutResult(value){
 // never prices, stock, checkout data or actual payment decisions. 15s is
 // shorter than a minute sample; do not extend it to the failover interval.
 const CHECKOUT_CACHE_MS=15000;
+// A timeout is not a definitive checkout result. The cloud observer confirms
+// an uncertain observation after 3s. Keep a short cooldown, but allow a new
+// bounded read once that window ends. The underlying single-flight slot still
+// belongs to the actual in-flight work, not the caller's timeout.
+const CHECKOUT_TIMEOUT_CACHE_MS=3000;
 function createCheckoutHealthProbe({run,isPaymentConfigured,now=Date.now,
   timeoutMs=2500,cacheMs=CHECKOUT_CACHE_MS}){
   const {createBoundedProbe}=require('./health-probe-runner');
@@ -78,7 +83,8 @@ function createCheckoutHealthProbe({run,isPaymentConfigured,now=Date.now,
       return failed('payment_not_configured');
     }
     const t=now();
-    if(cached&&t>=at&&t-at<cacheMs){counts.cache_hits++;return {...cached};}
+    const ttl=cached?.code==='timeout'?Math.min(cacheMs,CHECKOUT_TIMEOUT_CACHE_MS):cacheMs;
+    if(cached&&t>=at&&t-at<ttl){counts.cache_hits++;return {...cached};}
     if(inFlight){counts.shared_requests++;return inFlight;}
     inFlight=(async()=>{
       const result=await bounded();
@@ -93,9 +99,9 @@ function createCheckoutHealthProbe({run,isPaymentConfigured,now=Date.now,
   // Admin-only, process-local counters, no SQLite, files, timers or labels
   // supplied by callers. Count actual starts inside the bounded runner,
   // not repeated waits on a stuck native operation.
-  check.snapshot=()=>({...counts,cache_ms:cacheMs,
+  check.snapshot=()=>({...counts,cache_ms:cacheMs,timeout_cache_ms:Math.min(cacheMs,CHECKOUT_TIMEOUT_CACHE_MS),
     cached_age_ms:cached?Math.max(0,now()-at):null,
     last_code:cached?.code??null});
   return check;
 }
-module.exports={inspectCheckout,publicCheckoutResult,createCheckoutHealthProbe,CHECKOUT_CACHE_MS};
+module.exports={inspectCheckout,publicCheckoutResult,createCheckoutHealthProbe,CHECKOUT_CACHE_MS,CHECKOUT_TIMEOUT_CACHE_MS};

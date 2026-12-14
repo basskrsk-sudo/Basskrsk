@@ -2,7 +2,8 @@ import hashlib
 import json
 from pathlib import Path
 import unittest
-from checkout_live_smoke import check, check_handoff, render_expected_handoff, MARKERS
+from checkout_live_smoke import (check, check_handoff, render_expected_handoff, MARKERS,
+    check_release, render_expected_native, NATIVE_PAGE, DIRECT_PAGE, PRIMARY, read)
 
 def fixture(*,live=True,health=True,wrong=False,old=False):
     calls=[]
@@ -112,3 +113,39 @@ class TestHandoff(unittest.TestCase):
         self.assertEqual(calls, ["/pay.html", asset])
         self.assertFalse(check_handoff(rendered, js,
             lambda path, kind: (source, {"http": 200}))["complete"])
+
+class TestNativeRelease(unittest.TestCase):
+    def fixture(self, *, bad=None):
+        calls = []
+        native = {"native": "<html>native</html>", "direct": "<html>no payment</html>"}
+        def primary(path, kind):
+            calls.append(path)
+            return json.dumps({"status": "degraded" if path == bad else "ok", "code":"ok",
+                "checks":{"database":"ok","storage":"ok"},"private":"never log"}), {"http":200}
+        def get(path, kind):
+            calls.append(path)
+            raw={"/pay.html":TestHandoff.html,"/payment-handoff.js?v=release-1":TestHandoff.js,
+                NATIVE_PAGE:native["native"],DIRECT_PAGE:native["direct"]}[path]
+            return raw, {"http":409 if path==DIRECT_PAGE else 200,
+                         "privateNoStore":path!=bad,"noReferrer":True}
+        return check_release(TestHandoff.html,TestHandoff.js,native,get,primary),calls
+    def test_exact_release_and_seven_reads(self):
+        report,calls=self.fixture()
+        self.assertTrue(report["complete"])
+        self.assertTrue(report["nativeRouteVerified"])
+        self.assertFalse(report["actualPaymentVerified"])
+        self.assertEqual(report["paymentsCreated"],0)
+        self.assertEqual(len(calls),7)
+        self.assertNotIn("never log",json.dumps(report))
+    def test_failed_prerequisites_stop(self):
+        for bad,n in [("/api/live",1),("/api/health",2),("/api/checkout-health",3),(NATIVE_PAGE,6),(DIRECT_PAGE,7)]:
+            report,calls=self.fixture(bad=bad)
+            self.assertFalse(report["complete"])
+            self.assertEqual(len(calls),n)
+    def test_actual_native_and_allowlist(self):
+        rendered=render_expected_native(Path(__file__).resolve().parents[1])
+        self.assertIn('id="directPage"',rendered["native"])
+        self.assertIn('Ссылка пока недоступна',rendered["direct"])
+        self.assertNotIn('href="https://yookassa.ru',rendered["direct"])
+        with self.assertRaises(ValueError):
+            read("/api/create-payment","application/json",origin=PRIMARY)
