@@ -548,6 +548,16 @@ test('public checkout-health route checks a real quote without creating an order
     db.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(?,?,?)').run(variantId,'health-checkout-shop',3);
     const before=db.prepare('SELECT total_changes() n').get().n;
     const orders=db.prepare('SELECT COUNT(*) n FROM orders').get().n;
+    const combined=await call('/api/qr-readiness');
+    assert.equal(combined.code,200);
+    assert.equal(combined.data.version,1);
+    assert.equal(combined.data.status,'ok');
+    assert.equal(combined.data.health.status,'ok');
+    assert.deepEqual(combined.data.health.checks,{database:'ok',storage:'ok'});
+    assert.deepEqual(combined.data.checkout,{status:'ok',code:'ok'});
+    assert.match(combined.headers['Cache-Control'],/no-store/);
+    assert.ok(!JSON.stringify(combined.data).includes('Private health test'));
+    assert.ok(!JSON.stringify(combined.data).includes(dir));
     const replies=await Promise.all([call('/api/checkout-health'),call('/api/checkout-health')]);
     for(const reply of replies){
       assert.equal(reply.code,200);
@@ -557,7 +567,30 @@ test('public checkout-health route checks a real quote without creating an order
     assert.equal(db.prepare('SELECT total_changes() n').get().n,before);
     assert.equal(db.prepare('SELECT COUNT(*) n FROM orders').get().n,orders);
     assert.equal(db.prepare('SELECT qty FROM stock WHERE variant_id=? AND point_id=?').get(variantId,'health-checkout-shop').qty,3);
+    // An independent storage failure must not be masked by a healthy quote.
+    const originalOpen=fs.promises.open;
+    fs.promises.open=async function(file,...args){
+      if(String(file).includes('.hm-health-'))throw Object.assign(Error('private storage detail'),{code:'EROFS'});
+      return originalOpen.call(this,file,...args);
+    };
+    try{
+      await healthProbe(true);
+      const degraded=await call('/api/qr-readiness');
+      assert.equal(degraded.code,503);
+      assert.equal(degraded.data.status,'degraded');
+      assert.equal(degraded.data.health.checks.storage,'error');
+      assert.deepEqual(degraded.data.checkout,{status:'ok',code:'ok'});
+      assert.ok(!JSON.stringify(degraded.data).includes('private storage detail'));
+    }finally{
+      fs.promises.open=originalOpen;
+      await healthProbe(true);
+    }
     gateway.isConfigured=()=>false;
+    const combinedUnconfigured=await call('/api/qr-readiness');
+    assert.equal(combinedUnconfigured.code,503);
+    assert.equal(combinedUnconfigured.data.status,'degraded');
+    assert.equal(combinedUnconfigured.data.health.status,'ok');
+    assert.deepEqual(combinedUnconfigured.data.checkout,{status:'degraded',code:'payment_not_configured'});
     const unavailable=await call('/api/checkout-health');
     assert.equal(unavailable.code,503);
     assert.deepEqual(unavailable.data,{status:'degraded',code:'payment_not_configured'});

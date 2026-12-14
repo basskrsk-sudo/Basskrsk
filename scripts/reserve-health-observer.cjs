@@ -97,10 +97,44 @@ async function observe({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promise(r=>se
   main_classification:a,confirmation:second?classify(second):null,
   reserve_form_only:true,first,second,dns_changed:false};
 }
+// Diagnostic candidate only: the running observer still uses its pinned
+// independent routes. A shared HTTP transport failure must never be treated
+// as two independent failed probes or as proof of an outage.
+const COMBINED_ROUTE=MAIN+'/api/qr-readiness';
+async function probeCombined({fetchImpl=fetch,now=Date.now}={}){
+ const started=now();
+ const pair=(state,code)=>({health:{state,code,ms:Math.max(0,now()-started)},checkout:{state,code,ms:Math.max(0,now()-started)}});
+ try{
+  const response=await fetchImpl(COMBINED_ROUTE,{method:'GET',redirect:'error',cache:'no-store',
+   headers:{Accept:'application/json','Cache-Control':'no-cache'},signal:AbortSignal.timeout(9000)});
+  if(![200,503].includes(response.status))return pair('unknown','unexpected_http');
+  let body;
+  try{body=JSON.parse(await boundedBody(response));}catch{return pair('unknown','invalid_json');}
+  const h=body?.health,c=body?.checkout;
+  if(body?.version!==1||!['ok','degraded'].includes(h?.status)||!['ok','error'].includes(h?.checks?.database)||
+     !['ok','error'].includes(h?.checks?.storage)||!['ok','degraded','unverified'].includes(c?.status)||
+     !(c.code==='ok'||CHECKOUT_CODES.has(c.code)||['no_stock','sample_changed'].includes(c.code)))
+    return pair('unknown','unexpected_health');
+  const healthOK=h.status==='ok'&&h.checks.database==='ok'&&h.checks.storage==='ok';
+  const healthBad=h.status==='degraded'&&(h.checks.database==='error'||h.checks.storage==='error');
+  const checkoutOK=c.status==='ok'&&c.code==='ok';
+  const checkoutBad=c.status==='degraded'&&CHECKOUT_CODES.has(c.code);
+  const checkoutUnknown=c.status==='unverified'&&['no_stock','sample_changed'].includes(c.code);
+  if(!(healthOK||healthBad)||!(checkoutOK||checkoutBad||checkoutUnknown)||
+     (body.status==='ok')!==(healthOK&&checkoutOK)||
+     (body.status!=='ok'&&body.status!=='degraded')||
+     (response.status===200)!==(healthOK&&checkoutOK))
+    return pair('unknown','unexpected_health');
+  const ms=Math.max(0,now()-started);
+  return {health:{state:healthOK?'ok':'down',code:healthOK?'ok':'database_or_storage',ms},
+    checkout:{state:checkoutOK?'ok':checkoutBad?'down':'unknown',code:c.code,ms}};
+ }catch(e){return pair('unknown',e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'request_failed');}
+}
+
 async function handler(){
  const result=await observe();
  // Fixed codes and timing only; no request payloads, HTML, tokens or contacts.
  console.log(JSON.stringify(result));
  return {statusCode:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(result)};
 }
-module.exports={handler,observe,probe,classify,PROBES};
+module.exports={handler,observe,probe,classify,PROBES,probeCombined,COMBINED_ROUTE};

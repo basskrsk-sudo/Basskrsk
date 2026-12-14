@@ -617,6 +617,19 @@ function registerSiteHealthRoutes(router) {
     res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
     sendJson(res,result.status==='ok'?200:503,result);
   });
+  // A candidate monitor may request both independent readiness verdicts in
+  // one HTTP round-trip. Start them together so the existing bounded reader
+  // can coalesce a fresh schema read and a real synthetic quote into one
+  // short-lived worker. Do not extend cache lifetimes or add timers.
+  // Existing /api/health and /api/checkout-health remain unchanged.
+  router.get('/api/qr-readiness',async(req,res)=>{
+    const [health,checkout]=await Promise.all([healthProbe(),checkoutHealthProbe()]);
+    if(res.destroyed||req.aborted)return;
+    const healthy=health.status==='ok'&&health.checks?.database==='ok'&&
+      health.checks?.storage==='ok'&&checkout.status==='ok'&&checkout.code==='ok';
+    res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
+    sendJson(res,healthy?200:503,{version:1,status:healthy?'ok':'degraded',health,checkout});
+  });
   router.get('/api/admin/system-health',async(req,res,ctx)=>{
     if(!requireActiveAdmin(req,res,ctx))return;
     res.setHeader('Cache-Control','private, no-store');
