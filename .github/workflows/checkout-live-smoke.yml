@@ -5,7 +5,7 @@ on:
       mode:
         description: Read-only diagnostic mode
         type: choice
-        options: [storefront, handoff, release]
+        options: [storefront, handoff, release, latency]
         default: storefront
   pull_request:
     branches: [main]
@@ -13,6 +13,8 @@ on:
       - '.github/workflows/checkout-live-smoke.yml'
       - 'scripts/checkout_live_smoke.py'
       - 'scripts/test_checkout_live_smoke.py'
+      - 'scripts/checkout_health_latency.py'
+      - 'scripts/test_checkout_health_latency.py'
 permissions:
   contents: read
 concurrency:
@@ -41,3 +43,26 @@ jobs:
       - name: Verify native checkout release without payments
         if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'release') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/native-payment-release-20261214')
         run: python3 scripts/checkout_live_smoke.py --release
+
+  latency:
+    # One finite diagnostic on this owner branch, then explicit manual only.
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'latency') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/checkout-health-latency-20261214'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test bounded evidence collection
+        run: python3 -m unittest discover -s scripts -p 'test_checkout_health_latency.py'
+      - name: Collect six sequential timing observations (no activation)
+        run: python3 scripts/checkout_health_latency.py
+  latency-fixtures:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p 'test_checkout_health_latency.py'
