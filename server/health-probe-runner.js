@@ -142,10 +142,11 @@ function startHealthBatch(source,jobs,WorkerClass){
       }
       if(typeof message.ok!=='boolean'||results.has(job.kind))return;
       results.set(job.kind,{ok:message.ok,value:message.value});
-      // Final schema message is sent after the actual SQLite connection
-      // closes. Return this proof without waiting for isolate teardown,
-      // even for one read. Keep the worker slot until actual exit.
-      if(job.kind==='health-sqlite-read'&&!errored)settle(job,results.get(job.kind));
+      // Both final messages follow actual read-only SQLite close. A completed
+      // quote (including a negative verdict) need not await isolate teardown.
+      // The shared worker slot remains occupied until actual exit, including
+      // after a caller timeout. Never overlap native reads or fake success.
+      if(!errored)settle(job,results.get(job.kind));
     });
     worker.once('error',()=>{errored=true;});
     worker.once('exit',code=>{

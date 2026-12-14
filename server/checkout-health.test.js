@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
-const {inspectCheckout,publicCheckoutResult,createCheckoutHealthProbe,CHECKOUT_CACHE_MS}=require('./checkout-health');
+const {inspectCheckout,publicCheckoutResult,createCheckoutHealthProbe,CHECKOUT_CACHE_MS,CHECKOUT_TIMEOUT_CACHE_MS}=require('./checkout-health');
 const {createBoundedProbe,readCheckoutHealth,createSharedHealthReaders,SQLITE_HEALTH_PROBE_TIMEOUT_MS,CHECKOUT_HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
 
 // No partners or owners table: the diagnostic must not read identities.
@@ -220,7 +220,56 @@ test('shared reader never starts overlapping workers, even after an independent 
   assert.equal(await fresh,'ok');
   await waitTurn();
   assert.equal(instances.length,3);
+  let quoteFinished=false;void next.then(()=>{quoteFinished=true;});
   instances[2].emit('message',{kind:'health-checkout-read',ok:true,value:{status:'ok',code:'ok'}});
-  instances[2].emit('exit',0);
+  await Promise.resolve();
+  assert.equal(quoteFinished,true,'completed checkout read need not wait for isolate teardown');
+  assert.equal(readers.snapshot().active_workers,1);
+  const queuedAfterQuote=readers.checkout();
+  await waitTurn();
+  assert.equal(instances.length,3,'no overlapping worker after early checkout result');
   assert.deepEqual(await next,{status:'ok',code:'ok'});
+  instances[2].emit('exit',0);
+  await waitTurn();
+  assert.equal(instances.length,4);
+  instances[3].emit('message',{kind:'health-checkout-read',ok:true,value:{status:'degraded',code:'invalid_price'}});
+  assert.deepEqual(await queuedAfterQuote,{status:'degraded',code:'invalid_price'});
+  instances[3].emit('exit',0);
+});
+
+
+test('a recovered checkout timeout is rechecked after the confirmation cooldown, not served for 15 seconds',async()=>{
+  let t=1000,starts=0,release;
+  const check=createCheckoutHealthProbe({run:()=>{starts++;return starts===1?
+    new Promise(r=>{release=r;}):{status:'ok',code:'ok'};},
+    isPaymentConfigured:()=>true,now:()=>t,timeoutMs:20});
+  assert.equal(CHECKOUT_TIMEOUT_CACHE_MS,3000);
+  assert.deepEqual(await check(),{status:'degraded',code:'timeout'});
+  release({status:'ok',code:'ok'});
+  await new Promise(r=>setImmediate(r));
+  t+=CHECKOUT_TIMEOUT_CACHE_MS-1;
+  assert.deepEqual(await check(),{status:'degraded',code:'timeout'});
+  assert.equal(starts,1,'late result does not retroactively mark timeout healthy');
+  t+=1;
+  const replies=await Promise.all(Array.from({length:100},()=>check()));
+  assert.ok(replies.every(x=>x.status==='ok'&&x.code==='ok'));
+  assert.equal(starts,2,'only one new actual probe after cooldown');
+  t+=CHECKOUT_CACHE_MS-1;
+  assert.deepEqual(await check(),{status:'ok',code:'ok'});
+  assert.equal(starts,2,'successful cache still lasts 15s');
+});
+
+test('timeout cooldown under fallback burst never starts a second stuck native read',async()=>{
+  let t=1000,starts=0,release;
+  const check=createCheckoutHealthProbe({run:()=>{starts++;return new Promise(r=>{release=r;});},
+    isPaymentConfigured:()=>true,now:()=>t,timeoutMs:20});
+  for(let second=0;second<60;second++){
+    t=1000+second*1000;
+    const replies=await Promise.all(Array.from({length:100},()=>check()));
+    assert.ok(replies.every(x=>x.status==='degraded'&&x.code==='timeout'));
+  }
+  assert.equal(starts,1);
+  assert.equal(check.snapshot().worker_starts,1);
+  release({status:'ok',code:'ok'});
+  await new Promise(r=>setImmediate(r));
 });
