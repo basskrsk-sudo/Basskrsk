@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {observe,PROBES,probe}=require('./reserve-health-observer.cjs');
+const {observe,PROBES,probe,probeCombined,COMBINED_ROUTE}=require('./reserve-health-observer.cjs');
 const form='<html><h1>Резервная оплата</h1><form action="/pay"><select name="point"></select></form></html>';
 const healthy={live:{status:'ok'},health:{status:'ok',checks:{database:'ok',storage:'ok'}},checkout:{status:'ok',code:'ok'},reserve:form};
 function fixture(rounds){
@@ -79,4 +79,48 @@ test('serial timeout recovery preserves uncertainty and does not manufacture a h
   return new Response(name==='reserve'?form:JSON.stringify(healthy[name]));
  }});
  assert.equal(r.decision,'hold');assert.equal(r.confirmation,'healthy');assert.equal(r.first.health.code,'timeout');
+});
+
+
+test('combined candidate uses one fixed read-only request and preserves independent verdicts',async()=>{
+ const good={version:1,status:'ok',health:healthy.health,checkout:healthy.checkout};
+ const cases=[
+  [200,good,'ok','ok'],
+  [503,{...good,status:'degraded',health:broken.health[1]},'down','ok'],
+  [503,{...good,status:'degraded',checkout:broken.checkout[1]},'ok','down'],
+  [503,{...good,status:'degraded',health:broken.health[1],checkout:broken.checkout[1]},'down','down'],
+  [503,{...good,status:'degraded',checkout:{status:'unverified',code:'no_stock'}},'ok','unknown']
+ ];
+ for(const [status,body,health,checkout] of cases){
+  let requests=0;
+  const result=await probeCombined({fetchImpl:async(url,options)=>{
+   requests++;assert.equal(url,COMBINED_ROUTE);assert.equal(options.method,'GET');
+   assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');
+   assert.equal(options.headers.Authorization,undefined);assert.equal(options.body,undefined);
+   return new Response(JSON.stringify({...body,private:'never return this'}),{status});
+  }});
+  assert.equal(requests,1);
+  assert.equal(result.health.state,health);assert.equal(result.checkout.state,checkout);
+  assert.doesNotMatch(JSON.stringify(result),/never return this/);
+ }
+});
+
+test('combined transport, old server, and malformed envelopes remain unknown',async()=>{
+ const good={version:1,status:'ok',health:healthy.health,checkout:healthy.checkout};
+ for(const [status,body] of [
+  [404,good],[502,good],[503,good],[200,{...good,version:2}],
+  [200,{...good,health:{status:'ok',checks:{database:'error',storage:'ok'}}}],
+  [503,{...good,status:'degraded',checkout:{status:'degraded',code:'ok'}}],
+  [200,{...good,checkout:null}],[200,{...good,status:'other'}]
+ ]){
+  const r=await probeCombined({fetchImpl:async()=>new Response(JSON.stringify(body),{status})});
+  assert.equal(r.health.state,'unknown');assert.equal(r.checkout.state,'unknown');
+ }
+ const failure=await probeCombined({fetchImpl:async()=>{throw timeout;}});
+ assert.equal(failure.health.code,'timeout');assert.equal(failure.checkout.code,'timeout');
+ assert.equal(failure.health.state,'unknown');assert.equal(failure.checkout.state,'unknown');
+ const invalid=await probeCombined({fetchImpl:async()=>new Response('not json')});
+ assert.equal(invalid.health.state,'unknown');assert.equal(invalid.checkout.state,'unknown');
+ const oversized=await probeCombined({fetchImpl:async()=>new Response('x'.repeat(140000))});
+ assert.equal(oversized.health.state,'unknown');assert.equal(oversized.checkout.state,'unknown');
 });
