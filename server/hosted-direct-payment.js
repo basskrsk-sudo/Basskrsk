@@ -58,7 +58,7 @@ const hostedDirectPayment=createHostedDirectCache();
 function renderHandoff(template,code,seed){
   if(!codeValid(code))return template;
   const direct=escapeHtml(directPath(code));
-  let html=template.replace('<!-- HM_DIRECT_PAGE -->','<a id="directPage" class="btn secondary" href="'+direct+'" rel="noreferrer">Дополнительно · открыть ЮKassa напрямую ↗</a>');
+  let html=template.replace('<!-- HM_DIRECT_PAGE -->','<a id="directPage" class="btn secondary" href="'+direct+'" rel="noreferrer"><small>Если оплата не открывается</small>Открыть запасную страницу оплаты ↗</a>');
   if(!seed||seed.order_code!==code||!directUrl(seed.confirmation_url)||seed.payment_deadline_ms<=seed.server_now_ms)return html;
   const url=escapeHtml(seed.confirmation_url);
   html=html.replace('id="payLink" class="btn primary" hidden','id="payLink" class="btn primary" href="'+url+'"')
@@ -73,7 +73,7 @@ function renderHandoff(template,code,seed){
 }
 function renderDirectPage(code,seed){
   const back=escapeHtml(pagePath(code)),url=seed&&seed.order_code===code?directUrl(seed.confirmation_url):null;
-  const content=url?'<h1>Прямая оплата ЮKassa</h1><p>Заказ '+escapeHtml(seed.display_number||code)+'</p><strong class="amount">'+escapeHtml(seed.amount)+' ₽</strong><p>Это тот же платёж. Ссылка действует только до истечения резерва. Если деньги уже списаны, не платите повторно.</p><a class="primary" href="'+escapeHtml(url)+'" rel="noreferrer">Оплатить заказ</a><a class="secondary" href="'+escapeHtml(url)+'" target="_blank" rel="noopener noreferrer">Открыть в новой вкладке ↗</a>':
+  const content=url?'<h1>Продолжите оплату заказа</h1><p>Заказ '+escapeHtml(seed.display_number||code)+'</p><strong class="amount">'+escapeHtml(seed.amount)+' ₽</strong><p>Это тот же платёж. Ссылка действует только до истечения резерва. Если деньги уже списаны, не платите повторно.</p><a class="primary" href="'+escapeHtml(url)+'" rel="noreferrer">Оплатить заказ</a><a class="secondary" href="'+escapeHtml(url)+'" target="_blank" rel="noopener noreferrer">Открыть оплату в новой вкладке ↗</a>':
     '<h1>Ссылка пока недоступна</h1><p>Новый платёж не создан. Проверьте прежний заказ; если деньги списаны, не платите повторно.</p>';
   return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow"><title>ХвостМаркет — прямая оплата</title><style>*{box-sizing:border-box}body{background:#f7f5ef;color:#0a4a38;font:16px system-ui;margin:0}main{max-width:460px;margin:20px auto;background:#fff;padding:22px;border-radius:16px}h1{font-size:23px}p{line-height:1.55}.amount{font-size:28px}.primary,.secondary{display:block;text-align:center;border-radius:12px;padding:17px;margin:14px auto;text-decoration:none;background:#0a4a38;color:#fff;font-size:18px;font-weight:700}.secondary{width:88%;padding:11px;background:#e1eee5;color:#0a4a38;font-size:14px}.small{display:block;color:#0a4a38;font-size:13px;padding:12px 0}</style></head><body><main>'+content+(back?'<a class="small" href="'+back+'">Проверить этот заказ</a>':'')+'<p>Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Для экстренной оплаты сначала уточните статус прежнего платежа у сотрудника.</p></main></body></html>';
 }

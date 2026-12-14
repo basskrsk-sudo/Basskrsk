@@ -16,9 +16,13 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
   assert.match(html,/src="\/telegram-20261127\/miniapp-network-map\.js\?v=1"/);
   assert.doesNotMatch(html,/data-hm-lazy=|miniapp-module-loader\.js/);
   assert.match(html,/src="\/manual-bonus-admin\.js\?v=20261205"/);
-  // Allow only these four exact VPN presentation changes. The remaining
-  // shell must still match the approved November 27 Git blob.
+  // Allow only the four exact checkout changes; preserve every other byte.
   let vpnBaseline=html;
+  for(const [after,before] of [["/android-payment.js?v=20261214-hosted","/android-payment.js?v=20261124-5"],["<details class=\"hint\" style=\"margin-top:8px\"><summary style=\"cursor:pointer;min-height:44px;padding:12px 0\">Экстренная оплата при сбое</summary><p>Только если прежний платёж не начат или точно отменён. Скидки и бонусы могут не учитываться.</p><a href=\"https://pay.хвостмаркет.рф/\" rel=\"noreferrer\" onclick=\"return allowMiniEmergency(event)\" style=\"display:block;width:fit-content;margin:10px auto 0;padding:10px 8px;min-height:44px;font-size:13px;font-weight:500;color:#76511f;text-decoration:underline;text-align:center\">Открыть резервный магазин</a></details>",""],["function allowMiniEmergency(event){if(miniPayRunning||state.paymentUncertain){event.preventDefault();return false;}return window.HvostAndroidPayment?.allowEmergency(event,false)!==false;}\n",""],["<a class=\"btn btn-light\" style=\"width:88%;margin:10px auto;font-size:14px;padding:11px\" href=\"'+esc(window.HvostAndroidPayment.url(code))+'\">Открыть здесь, если браузер не открылся</a>","<a class=\"btn btn-light\" href=\"'+esc(window.HvostAndroidPayment.url(code))+'\">Открыть здесь, если браузер не открылся</a>"]]){
+    assert.equal(vpnBaseline.split(after).length,2,'Exactly one reviewed checkout change expected');
+    vpnBaseline=vpnBaseline.replace(after,()=>before);
+  }
+  // Allow only the four exact VPN presentation changes.
   for(const [after,before] of [
   [
     "<script src=\"/miniapp-reliability.js?v=20261212-vpn\"></script>",

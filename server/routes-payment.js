@@ -328,9 +328,10 @@ function attachQrPayment(order, payment) {
     "WHERE id=? AND status='pending' AND reservation_status='active' AND (yookassa_payment_id IS NULL OR yookassa_payment_id=?) " +
     "RETURNING reservation_expires_at"
   ).get(expiry, payment.id, order.id, payment.id));
+  // Cache is optional and must never disrupt the committed reservation or its schedulers.
+  try{if(updated&&order.order_code)hostedDirectPayment.remember({...order,yookassa_payment_id:payment.id,reservation_expires_at:updated.reservation_expires_at},payment);}catch(_){}
   invalidatePendingOrderSnapshot();
   reservationCleanupScheduler.wake();
-  if(updated&&order.order_code)hostedDirectPayment.remember({...order,yookassa_payment_id:payment.id,reservation_expires_at:updated.reservation_expires_at},payment);
   return { attached: !!updated, expiry:updated?.reservation_expires_at||null };
 }
 const RESERVATION_CLEANUP_BATCH_SIZE = 8;

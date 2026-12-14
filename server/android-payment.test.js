@@ -365,7 +365,7 @@ test('VPN guidance is conditional across checkout and recovery surfaces',()=>{
  }
  assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
  assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
- assert.match(source('pay.html'),/payment-handoff\.js\?v=20261214-direct/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261214-direct-help/);
 });
 
 
@@ -405,4 +405,13 @@ test('emergency action from an active checkout preserves the original order',()=
  assert.equal(blocked,true);assert.equal(h.navigations[0],'/pay.html?order='+code);
  h.api.clear(code);assert.equal(h.api.allowEmergency({preventDefault(){assert.fail('unexpected block');}},false),true);
  assert.equal(h.api.allowEmergency({preventDefault(){}},true),false);
+});
+
+test('fallback payment labels explain when to use the smaller button',()=>{
+ const html=source('pay.html');
+ assert.match(html,/id="bankTab"[^>]*><small>Если основная кнопка не сработала<\/small>Открыть оплату в новой вкладке/);
+ assert.match(html,/Экстренная оплата при сбое сайта/);
+ assert.doesNotMatch(html,/ЮKassa напрямую/);
+ const {renderHandoff}=require('./hosted-direct-payment');
+ assert.match(renderHandoff(html,code,null),/Если оплата не открывается<\/small>Открыть запасную страницу оплаты/);
 });
