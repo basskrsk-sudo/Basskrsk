@@ -131,10 +131,45 @@ async function probeCombined({fetchImpl=fetch,now=Date.now}={}){
  }catch(e){return pair('unknown',e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'request_failed');}
 }
 
+
+// Unpublished candidate. Combined transport is a positive-only shortcut.
+// Never turn one failed HTTP request into two independent outage signals.
+// On any main failure, execute the original bounded two-scan observer.
+// Preserve the failed shortcut even if the independent first scan recovers:
+// a recovery within this slot is uncertain, not a clean healthy observation.
+async function observeCombined({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ const options={fetchImpl,now,serialReads:true};
+ const [live,pair,reserve]=await Promise.all([
+  probe(PROBES[0],options),probeCombined({fetchImpl,now}),probe(PROBES[3],options)
+ ]);
+ const first={live,...pair,reserve};
+ if(['live','health','checkout'].every(k=>first[k].state==='ok')){
+  return {mode:'observe_only',at:new Date(now()).toISOString(),decision:'keep_main',
+   main_classification:'healthy',confirmation:null,reserve_form_only:true,first,second:null,
+   dns_changed:false,combinedFallback:false};
+ }
+ // A failed combined request is not passed to classify() as an outage.
+ // The original observer independently verifies live, storage, checkout
+ // and reserve, and requires two agreeing down scans before recommending
+ // any switch. Worst-case HTTP requests: 3 + 8, no additional retries.
+ const checked=await observe({...options,sleep});
+ if(checked.decision==='keep_main'){
+  return {...checked,decision:'hold',main_classification:'uncertain',confirmation:'healthy',
+   first,second:checked.first,combinedFallback:true};
+ }
+ // The shortcut also checked the reserve. Do not lose that negative
+ // evidence when the independent scans are returned to the caller.
+ if(first.reserve.state!=='ok'){
+  return {...checked,decision:'hold',main_classification:'uncertain',
+   first:{...checked.first,reserve:first.reserve},combinedFirst:first,combinedFallback:true};
+ }
+ return {...checked,combinedFirst:first,combinedFallback:true};
+}
+
 async function handler(){
  const result=await observe();
  // Fixed codes and timing only; no request payloads, HTML, tokens or contacts.
  console.log(JSON.stringify(result));
  return {statusCode:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(result)};
 }
-module.exports={handler,observe,probe,classify,PROBES,probeCombined,COMBINED_ROUTE};
+module.exports={handler,observe,probe,classify,PROBES,probeCombined,COMBINED_ROUTE,observeCombined};
