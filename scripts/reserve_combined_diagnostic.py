@@ -48,7 +48,7 @@ def bundle(root):
 
 def identity(raw):
     sha=hashlib.sha256(raw).hexdigest()
-    return sha,"combined-diag-"+sha[:16]
+    return sha,"$latest"
 
 
 def env_for(sha):
@@ -136,26 +136,48 @@ def run(request,settings,root,report_path):
     require(main_mode(status,revision),"Explicit forced main required")
     raw=bundle(root)
     sha,tag=identity(raw)
+    # Run 42 stopped before publishing because the conservative tag cap
+    # already includes $latest. Reuse that automatically moved tag only;
+    # all named aliases remain unchanged. inventory() proves the exact
+    # manual gateway and both paused timers reference named aliases.
     rows=versions(get,FID)
-    existing=owner(rows,tag)
-    require(tag_capacity(rows,FID,tag)["freeForCandidate"],"No spare diagnostic tag")
-    if existing is None:
+    capacity=tag_capacity(rows,FID,tag)
+    require(capacity["candidateExists"],"Existing latest tag unavailable")
+    latest=version(get,FID,tag)
+    require(owner(rows,tag)==latest["id"],"Latest tag inventory differs")
+    named_pins={t:v["id"] for v in rows for t in v.get("tags",[]) if t!="$latest"}
+    existing=latest["id"]
+    save("diagnostic_tag_preflight",tagCapacity=capacity,diagnosticTag=tag)
+    def verify_named_pins():
+        current_rows=versions(get,FID)
+        cap=tag_capacity(current_rows,FID,tag)
+        require(cap["candidateExists"] and
+                {t:v["id"] for v in current_rows for t in v.get("tags",[]) if t!="$latest"}==named_pins,
+                "Named version pins changed")
+        return current_rows
+    if not exact_version(latest,sha,tag):
+        # The previous serial release is the only allowed starting latest.
+        # Unknown or partially published versions must be inspected, never
+        # overwritten or silently accepted.
+        require(latest["id"]==SERIAL_VERSION,"Unexpected latest version; inspect before publication")
         require(not any(str(v.get("description","")).startswith(PREFIX) for v in rows),
                 "Existing diagnostic publication differs; inspect instead of creating another")
         require(guard()==binding,"Gateway binding changed before publication")
-        require(owner(versions(get,FID),tag) is None,"Diagnostic tag changed")
+        require(owner(verify_named_pins(),tag)==SERIAL_VERSION and version(get,FID,tag)["id"]==SERIAL_VERSION,
+                "Latest version changed before publication")
         payload={"functionId":FID,"runtime":"nodejs22","entrypoint":"index.handler",
                  "description":PREFIX+sha,"resources":{"memory":"268435456"},"executionTimeout":"60s",
                  "content":base64.b64encode(raw).decode(),"environment":env_for(sha),
-                 "logOptions":{"disabled":True},"tag":[tag]}
+                 "logOptions":{"disabled":True}}
+        save("diagnostic_publication_requested",publicationOutcome="unconfirmed")
         result=wait(get,request(FUNCTIONS+"/versions",payload,label="Publish one isolated diagnostic version"))
         require(valid_id(result.get("id")),"Diagnostic version publication not confirmed")
         existing=result["id"]
-        save("diagnostic_published",newCloudVersionsCreated=1,diagnosticVersion=existing)
+        save("diagnostic_published",newCloudVersionsCreated=1,diagnosticVersion=existing,publicationOutcome="confirmed")
     def verify():
         require(guard()==binding,"Serving gateway or paused timer changed")
         v=version(get,FID,tag)
-        require(v["id"]==existing and exact_version(v,sha,tag) and owner(versions(get,FID),tag)==existing,
+        require(v["id"]==existing and exact_version(v,sha,tag) and owner(verify_named_pins(),tag)==existing,
                 "Diagnostic alias or version changed")
     verify()
     save("diagnostic_ready",diagnosticVersion=existing,bundleSha256=sha)

@@ -25,7 +25,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(z.read(name),(root/"scripts"/src).read_bytes())
         sha,tag=d.identity(a)
         self.assertEqual(len(sha),64)
-        self.assertEqual(tag,"combined-diag-"+sha[:16])
+        self.assertEqual(tag,"$latest")
         self.assertEqual(set(d.env_for(sha)),{"RESERVE_COMBINED_DIAGNOSTIC","RESERVE_COMBINED_DIAGNOSTIC_SHA256"})
 
     def test_exact_version_has_no_service_account_or_credentials(self):
@@ -35,7 +35,7 @@ class Tests(unittest.TestCase):
            "resources":{"memory":"268435456"},"executionTimeout":"60s","environment":d.env_for(sha)}
         self.assertTrue(d.exact_version(v,sha,tag))
         for key,value in (("serviceAccountId","b"*20),("secrets",[{}]),("environment",{**d.env_for(sha),"SECRET":"x"}),
-                          ("description","other"),("tags",["$latest"]),("resources",{"memory":"134217728"})):
+                          ("description","other"),("tags",["unrelated"]),("resources",{"memory":"134217728"})):
             self.assertFalse(d.exact_version({**v,key:value},sha,tag))
 
     def test_six_observations_and_no_retry_on_failed_invocation(self):
@@ -90,3 +90,54 @@ class Tests(unittest.TestCase):
         with patch.object(d,"inventory",return_value=({}, {}, {}, "caller","automatic",{})),patch.object(d,"write_report"):
             with self.assertRaises(SystemExit):
                 d.run(lambda *a,**k:self.fail("unexpected cloud call"),settings,Path("."),Path("unused"))
+
+
+    def test_existing_latest_does_not_require_spare_named_tag(self):
+        from reserve_auto_prepare import tag_capacity
+        rows=[{"functionId":d.FID,"id":"a"*20,"tags":["$latest",*[f"pin{i}" for i in range(9)]]}]
+        cap=tag_capacity(rows,d.FID,"$latest")
+        self.assertEqual(cap["total"],10)
+        self.assertTrue(cap["candidateExists"])
+        self.assertFalse(tag_capacity(rows,d.FID,"new-diagnostic")["freeForCandidate"])
+
+    def test_run_reuses_latest_slot_and_checks_all_named_pins(self):
+        settings={"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_CONFIRM":d.CONFIRM,"AUTO_QR_ACTION":"diagnostic"}
+        raw=b"fixture"
+        sha,tag=d.identity(raw)
+        current={"id":d.SERIAL_VERSION,"functionId":d.FID,"tags":["$latest","auto-qr-live-v1",*[f"pin{i}" for i in range(8)]],
+                 "environment":{"RESERVE_AUTO_SOURCE_SHA":d.SERIAL_SOURCE}}
+        diag={"id":"b"*20,"functionId":d.FID,"status":"ACTIVE","tags":["$latest"],
+              "description":d.PREFIX+sha,"runtime":"nodejs22","entrypoint":"index.handler",
+              "resources":{"memory":"268435456"},"executionTimeout":"60s","environment":d.env_for(sha)}
+        state={"mode":"force_main","revision":8,"target":"main","mainHealthy":True,"reserveReady":True}
+        published=False
+        calls=[]
+        def rows(*_):
+            return ([{**current,"tags":current["tags"][1:]},diag] if published else [current])
+        def request(url,payload=None,**kwargs):
+            nonlocal published
+            self.assertEqual(url,d.FUNCTIONS+"/versions")
+            self.assertNotIn("tag",payload)
+            self.assertNotIn("serviceAccountId",payload)
+            self.assertFalse(published)
+            published=True
+            calls.append(url)
+            return {"id":diag["id"]}
+        observation={"mainHealthy":True,"reserveFormReady":True,"combinedFallback":False}
+        with patch.object(d,"inventory",return_value=({}, {}, {}, "caller","manual",{"status":"PAUSED"})), \
+             patch.object(d,"digest",return_value=d.OLD_SPEC),patch.object(d,"timer_kind",return_value="staged"), \
+             patch.object(d,"candidate",return_value=current),patch.object(d,"gateway_binding",return_value=None), \
+             patch.object(d,"consistent_status",return_value=state),patch.object(d,"manual_status",return_value=state), \
+             patch.object(d,"bundle",return_value=raw),patch.object(d,"versions",side_effect=rows), \
+             patch.object(d,"version",side_effect=lambda *_:diag if published else current), \
+             patch.object(d,"wait",side_effect=lambda _,result:result),patch.object(d,"write_report"), \
+             patch.object(d,"invoke",return_value={}),patch.object(d,"object_body",return_value={}), \
+             patch.object(d,"summarize",return_value=observation), \
+             patch.object(d,"collect",side_effect=lambda probe,save:[probe() for _ in range(6)]):
+            report=d.run(request,settings,Path("."),Path("unused"))
+            self.assertEqual(report["stage"],"diagnostic_complete")
+            self.assertEqual(report["newCloudVersionsCreated"],1)
+            self.assertEqual(len(calls),1)
+            reused=d.run(request,settings,Path("."),Path("unused"))
+            self.assertEqual(reused["newCloudVersionsCreated"],0)
+            self.assertEqual(len(calls),1)
