@@ -17,6 +17,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 
 ORIGIN = "https://xn--80adktilqfjfx.xn--p1ai"
+PRIMARY = "https://tajga-basskrsk.msk1.amvera.tech"
+PROBE_CODE = "TG-0000000000000-0000000000000000"
+NATIVE_PAGE = "/pay.html?order=" + PROBE_CODE
+DIRECT_PAGE = "/api/redirect-payment/" + PROBE_CODE + "/direct"
+PRIMARY_ROUTES = ("/api/live", "/api/health", "/api/checkout-health")
 MARKERS = {
     "validationMessage": 'id="checkout-step-error"',
     "groomerRaceGuard": "catalogGroomerState",
@@ -34,17 +39,33 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def read(path, content_type):
-    # Paths are fixed or a URL-encoded validated ID from the directory.
-    if path not in ("/", "/api/live", "/api/checkout-health", "/api/points?view=storefront", "/pay.html") and not HANDOFF_ASSET.fullmatch(path) and not re.fullmatch(r"/api/points/[-A-Za-z0-9._~%]+/partners", path):
-        raise ValueError("unexpected path")
+def read(path, content_type, *, origin=ORIGIN):
+    if origin == PRIMARY:
+        if path not in PRIMARY_ROUTES:
+            raise ValueError("unexpected primary path")
+    elif origin == ORIGIN:
+        if path not in ("/", "/api/live", "/api/checkout-health", "/api/points?view=storefront", "/pay.html", NATIVE_PAGE, DIRECT_PAGE) and not HANDOFF_ASSET.fullmatch(path) and not re.fullmatch(r"/api/points/[-A-Za-z0-9._~%]+/partners", path):
+            raise ValueError("unexpected path")
+    else:
+        raise ValueError("unexpected origin")
     started = time.monotonic()
     report = {"http": None}
     try:
-        req = Request(ORIGIN + path, headers={"Accept": content_type,
+        req = Request(origin + path, headers={"Accept": content_type,
             "Cache-Control": "no-cache", "User-Agent": "HvostMarket-read-only-release-check/1.0"}, method="GET")
-        with build_opener(NoRedirect()).open(req, timeout=8) as response:
+        opener = build_opener(NoRedirect())
+        try:
+            response = opener.open(req, timeout=8)
+        except HTTPError as exc:
+            if origin != ORIGIN or path != DIRECT_PAGE or exc.code != 409:
+                raise
+            response = exc
+        with response:
             report["http"] = response.status
+            if path in (NATIVE_PAGE, DIRECT_PAGE):
+                directives = {v.strip().lower() for v in response.headers.get("Cache-Control", "").split(",")}
+                report["privateNoStore"] = {"private", "no-store"}.issubset(directives)
+                report["noReferrer"] = response.headers.get("Referrer-Policy", "").lower() == "no-referrer"
             accepted = ("application/javascript", "text/javascript") if content_type == "application/javascript" else (content_type,)
             if response.headers.get_content_type() not in accepted:
                 return None, {**report, "reason": "content_type"}
@@ -165,11 +186,76 @@ def check_handoff(expected_html, expected_js, get=read):
     return report
 
 
+def render_expected_native(repo_root):
+    # Fixed nonexistent timestamp, no DB, HTTP, or provider calls.
+    script = """
+const fs=require('node:fs'),path=require('node:path');
+const root=path.resolve(process.argv[1]),code=process.argv[2];
+const {renderHandoff,renderDirectPage}=require(path.join(root,'server/hosted-direct-payment.js'));
+process.stdout.write(JSON.stringify({
+  native:renderHandoff(fs.readFileSync(path.join(root,'public/pay.html'),'utf8'),code,null),
+  direct:renderDirectPage(code,null)
+}));
+"""
+    result = subprocess.run(["node", "-e", script, str(repo_root), PROBE_CODE],
+                            capture_output=True, check=True, timeout=10)
+    if len(result.stdout) > MAX_BYTES:
+        raise ValueError("unexpected rendered page size")
+    return json.loads(result.stdout)
+
+
+def read_primary(path, kind):
+    return read(path, kind, origin=PRIMARY)
+
+
+def check_release(expected_html, expected_js, expected_native, get=read, primary=read_primary):
+    # Seven GETs maximum; stop on a failed prerequisite. No real purchase.
+    report = {"readOnly": True, "paymentsCreated": 0, "maxRequests": 7,
+              "backendRevisionVerified": False, "actualPaymentVerified": False,
+              "nativeRouteVerified": False, "complete": False}
+    for path, key in zip(PRIMARY_ROUTES, ("live", "health", "checkout")):
+        raw, response = primary(path, "application/json")
+        obj = as_object(raw)
+        ok = response.get("http") == 200 and obj.get("status") == "ok"
+        if key == "health":
+            checks = obj.get("checks")
+            ok = ok and isinstance(checks, dict) and checks.get("database") == "ok" and checks.get("storage") == "ok"
+        if key == "checkout":
+            ok = ok and obj.get("code") == "ok"
+        report[key] = {**response, "ok": ok}
+        if key == "health":
+            report[key]["timings"] = {k: obj[k] for k in ("probe_ms", "probe_sqlite_ms", "probe_storage_ms",
+                "sqlite_probe_age_ms", "storage_probe_age_ms") if type(obj.get(k)) in (int,float) and 0 <= obj[k] <= 86_400_000}
+        if not ok:
+            return report
+    report["staticHandoff"] = check_handoff(expected_html, expected_js, get)
+    if not report["staticHandoff"]["complete"]:
+        return report
+    for route, key, status in ((NATIVE_PAGE, "native", 200), (DIRECT_PAGE, "direct", 409)):
+        raw, response = get(route, "text/html")
+        same = isinstance(raw,str) and normalized_text(raw) == normalized_text(expected_native[key])
+        report[key] = {**response, "matchesRepository": same}
+        if not (same and response.get("http") == status and response.get("privateNoStore") is True
+                and response.get("noReferrer") is True):
+            return report
+    report["nativeRouteVerified"] = True
+    report["complete"] = True
+    return report
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Bounded read-only checkout checks")
-    parser.add_argument("--handoff", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--handoff", action="store_true")
+    modes.add_argument("--release", action="store_true")
     args = parser.parse_args()
-    if args.handoff:
+    if args.release:
+        root = Path(__file__).resolve().parents[1]
+        report = check_release(render_expected_handoff(root),
+            (root / "public" / "payment-handoff.js").read_bytes().decode("utf-8"),
+            render_expected_native(root))
+        print("Live native checkout release: " + json.dumps(report, sort_keys=True), flush=True)
+    elif args.handoff:
         root = Path(__file__).resolve().parents[1]
         public = root / "public"
         report = check_handoff(render_expected_handoff(root),
