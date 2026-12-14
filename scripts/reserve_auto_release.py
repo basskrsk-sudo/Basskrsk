@@ -7,11 +7,15 @@ remains forced, and only the independent QR routes can be promoted.
 """
 import copy
 import datetime as dt
+import errno
+import http.client
 import json
 import re
+import socket
+import ssl
 import time
 from urllib.request import Request,build_opener
-from urllib.error import HTTPError
+from urllib.error import HTTPError,URLError
 
 from reserve_auto_stage import (LIVE_TAG,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,
     DESC_PREFIX,exact_live,check_pins,staged_matches,staged_rule,publish_request)
@@ -47,6 +51,9 @@ SERIAL_VERSION="d4e582hkb487a491gj3j"
 SERIAL_SOURCE="6b9cb1590c3de495373966092237d957cc065e73"
 STATUS_RETRY_DELAYS=(8,20)
 TRANSIENT_STATUS_CODES=frozenset((429,502,503,504))
+TRANSIENT_TRANSPORT_CODES=frozenset(("TimeoutError","ConnectionResetError","RemoteDisconnected",
+    "ConnectionRefusedError","ConnectionAbortedError","BrokenPipeError","TemporaryDNS",
+    "NetworkUnreachable","HostUnreachable","NetworkDown"))
 RECENT_DURATIONS=(1855,10359,2361,9992,9145,1555,10082)
 PRIOR_DURATIONS=(9214,11370,9470,9944,1771,2872)
 CONFIRM="REVIEWED_50_PERCENT_BUDGET_AND_AMVERA"
@@ -231,6 +238,38 @@ def inventory(get):
     require(timer_kind(t,caller)!="unknown","Unexpected prepared trigger rule")
     return g,before,after,caller,route,t
 
+def private_status_transport_code(error):
+    """Fixed diagnostic codes for the exact read-only private-status call.
+
+    urllib wraps socket/DNS/TLS failures in URLError. Inspect its typed reason,
+    not exception text. Certificate failures, permanent DNS failures, malformed
+    input and unknown causes remain terminal. Never log the reason or URL.
+    """
+    if isinstance(error,HTTPError):
+        return "HTTPError"
+    reason=error.reason if isinstance(error,URLError) else error
+    if isinstance(reason,ssl.SSLCertVerificationError):
+        return "TLSVerificationError"
+    if isinstance(reason,ssl.SSLError):
+        return "TLSFailure"
+    if isinstance(reason,socket.gaierror):
+        return "TemporaryDNS" if reason.errno==socket.EAI_AGAIN else "DNSFailure"
+    if isinstance(reason,http.client.RemoteDisconnected):
+        return "RemoteDisconnected"
+    if isinstance(reason,TimeoutError):
+        return "TimeoutError"
+    if isinstance(reason,OSError):
+        code={errno.ETIMEDOUT:"TimeoutError",errno.ECONNRESET:"ConnectionResetError",
+            errno.ECONNREFUSED:"ConnectionRefusedError",errno.ECONNABORTED:"ConnectionAbortedError",
+            errno.EPIPE:"BrokenPipeError",errno.ENETUNREACH:"NetworkUnreachable",
+            errno.EHOSTUNREACH:"HostUnreachable",errno.ENETDOWN:"NetworkDown"}.get(reason.errno)
+        if code:return code
+        # Some Python socket exceptions have no errno.
+        for kind in (ConnectionResetError,ConnectionRefusedError,ConnectionAbortedError,BrokenPipeError):
+            if isinstance(reason,kind):return kind.__name__
+    return "URLError" if isinstance(error,URLError) else "UnclassifiedTransportError"
+
+
 class TransientPrivateStatus(SystemExit):
     """Only allowlisted temporary failures of the exact read-only action."""
     def __init__(self,reason):
@@ -246,7 +285,7 @@ def read_status(request,tag=LIVE_TAG):
         # HTTP code/type. Never retry IAM, malformed payload or unknown errors.
         label="Private QR read-only invocation: "
         transient={label+"HTTP "+str(code):"http_"+str(code) for code in TRANSIENT_STATUS_CODES}
-        transient.update({label+name:"transport_"+name for name in ("TimeoutError","ConnectionResetError","RemoteDisconnected")})
+        transient.update({label+name:"transport_"+name for name in TRANSIENT_TRANSPORT_CODES})
         if str(error) not in transient:raise
         raise TransientPrivateStatus(transient[str(error)]) from None
     code=envelope.get("statusCode")
