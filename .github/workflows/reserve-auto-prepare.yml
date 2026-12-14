@@ -3,12 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'Inspect, explicitly activate the prepared monitor, or roll back'
+        description: 'Inspect, activate, roll back, or run six isolated diagnostic probes'
         type: choice
         default: inspect
-        options: [inspect, activate, rollback]
+        options: [inspect, activate, rollback, diagnostic]
       confirmation:
-        description: 'For activate only: enter REVIEWED_50_PERCENT_BUDGET_AND_AMVERA after reviewing actual billing and hosting metrics'
+        description: 'Activate: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first)'
         type: string
         required: false
   push:
@@ -36,6 +36,9 @@ on:
       - 'scripts/test_reserve_auto_recovery.py'
       - 'scripts/reserve_auto_budget.py'
       - 'scripts/test_reserve_auto_budget.py'
+      - 'scripts/reserve_combined_diagnostic.py'
+      - 'scripts/test_reserve_combined_diagnostic.py'
+      - 'scripts/reserve-combined-diagnostic*.cjs'
 permissions: {}
 jobs:
   validate:
@@ -55,6 +58,8 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_stage.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_budget.py'
+          python3 -m unittest discover -s scripts -p 'test_reserve_combined_diagnostic.py'
+          node --test scripts/reserve-combined-diagnostic.test.cjs
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_recovery.py'
           node --test scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-health-observer.test.cjs
@@ -87,6 +92,15 @@ jobs:
         run: |
           if [ "$AUTO_QR_CONFIRM" != "REVIEWED_50_PERCENT_BUDGET_AND_AMVERA" ]; then
             echo "::error::Activation confirmation did not match the reviewed 50 percent budget code. No cloud changes."
+            exit 1
+          fi
+      - name: Verify explicit finite diagnostic confirmation before cloud authentication
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'diagnostic'
+        env:
+          AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
+        run: |
+          if [ "$AUTO_QR_CONFIRM" != "REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES" ]; then
+            echo "::error::Review actual billing before finite diagnostic. No cloud changes."
             exit 1
           fi
       - name: Inspect or operate the exact prepared QR version
@@ -160,7 +174,12 @@ jobs:
           from reserve_auto_release import release
           from reserve_auto_recovery import ensure_fresh_catalog
           tmp=Path(os.environ["RUNNER_TEMP"])
-          release(lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method),os.environ,tmp/"auto-prepare-report.json",catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
+          cloud=lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method)
+          if os.environ.get("AUTO_QR_ACTION")=="diagnostic":
+              from reserve_combined_diagnostic import run
+              run(cloud,os.environ,Path(os.environ["GITHUB_WORKSPACE"]),tmp/"auto-prepare-report.json")
+          else:
+              release(cloud,os.environ,tmp/"auto-prepare-report.json",catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
           # auto-prepare-end
           PY
       - uses: actions/upload-artifact@v4
