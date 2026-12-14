@@ -135,6 +135,12 @@ jobs:
               except urllib.error.HTTPError as e:
                   raise SystemExit(f"{label}: HTTP {e.code}") from None
               except Exception as e:
+                  if label=="Private QR read-only invocation" and data=={"action":"reserve-auto-status"}:
+                      # The transport wrapper must preserve the safe typed
+                      # cause of URLError so the bounded retry can distinguish
+                      # transient network faults from TLS/permanent DNS errors.
+                      from reserve_auto_release import private_status_transport_code
+                      raise SystemExit(f"{label}: {private_status_transport_code(e)}") from None
                   raise SystemExit(f"{label}: {type(e).__name__}") from None
 
           url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]

@@ -325,6 +325,80 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(SystemExit):read_status_retry(None)
                 self.assertEqual(invoke.call_count,3 if retry else 1)
 
+    def test_run34_urllib_wrapped_transport_faults_are_classified_without_raw_details(self):
+        import errno,http.client,socket,ssl
+        from urllib.error import URLError
+        from reserve_auto_release import private_status_transport_code,TRANSIENT_TRANSPORT_CODES
+        cases=[
+            (URLError(TimeoutError("secret")), "TimeoutError", True),
+            (URLError(socket.gaierror(socket.EAI_AGAIN,"private host")), "TemporaryDNS", True),
+            (URLError(ConnectionResetError(errno.ECONNRESET,"private address")), "ConnectionResetError", True),
+            (URLError(http.client.RemoteDisconnected("private response")), "RemoteDisconnected", True),
+            (URLError(OSError(errno.ENETUNREACH,"private network")), "NetworkUnreachable", True),
+            (URLError(ConnectionRefusedError("private address")), "ConnectionRefusedError", True),
+            (URLError(ssl.SSLCertVerificationError("private certificate")), "TLSVerificationError", False),
+            (URLError(ssl.SSLError("private TLS")), "TLSFailure", False),
+            (URLError(socket.gaierror(socket.EAI_NONAME,"private host")), "DNSFailure", False),
+            (URLError("timeout-looking private string"), "URLError", False),
+            (ValueError("private malformed data"), "UnclassifiedTransportError", False),
+        ]
+        for error,code,retry in cases:
+            with self.subTest(code=code):
+                self.assertEqual(private_status_transport_code(error),code)
+                self.assertEqual(code in TRANSIENT_TRANSPORT_CODES,retry)
+
+    def test_run34_real_workflow_request_preserves_only_exact_status_transport_code(self):
+        import json,socket,textwrap,urllib.error,urllib.parse,urllib.request
+        from pathlib import Path
+        from unittest.mock import Mock
+        from reserve_auto_release import read_status_retry
+        source=(Path(__file__).resolve().parents[1]/".github/workflows/reserve-auto-prepare.yml").read_text()
+        # Run the actual workflow transport definition, not an imitation.
+        python=textwrap.dedent(source.split("          # auto-prepare-v1\n",1)[1].split("          # auto-prepare-end",1)[0])
+        function=python[python.index("def request("):python.index("\nurl=os.environ[")]
+        opener=Mock()
+        scope={"urllib":urllib,"json":json,"opener":opener}
+        exec(compile(function,"workflow-request","exec"),scope)
+        request=scope["request"]
+        label="Private QR read-only invocation"
+        url="https://functions.yandexcloud.net/"+"a"*20
+        error=urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN,"private DNS detail"))
+        opener.open.side_effect=error
+        for action,wanted in (("reserve-auto-status","TemporaryDNS"),("reserve-manual-status","URLError")):
+            with self.assertRaises(SystemExit) as caught:request(url,"private token",{"action":action},label=label)
+            self.assertEqual(str(caught.exception),label+": "+wanted)
+        # Exact status retry: two read-only failures then genuine valid result;
+        # each retry must recheck the caller's guard, and no sample is invented.
+        state={"mode":"force_main","revision":8,"target":"main","main":"healthy","mainHealthy":True,"reserveReady":True,"telemetryFresh":False,"healthy":0,"failures":0}
+        good={"statusCode":200,"body":json.dumps({"ok":True,"status":state})}
+        from contextlib import nullcontext
+        response=Mock()
+        response.read.return_value=json.dumps(good).encode()
+        opener.open.reset_mock()
+        opener.open.side_effect=[error,error,nullcontext(response)]
+        guard=Mock()
+        with patch("reserve_auto_release.time.sleep") as sleep:
+            checked=read_status_retry(lambda url,data=None,label="API":request(url,"private token",data,label=label),verify_retry=guard)
+        self.assertEqual(checked["revision"],8)
+        self.assertEqual(opener.open.call_count,3)
+        self.assertEqual(guard.call_count,2)
+        self.assertEqual([x.args[0] for x in sleep.call_args_list],[8,20])
+        for call in opener.open.call_args_list:
+            self.assertEqual(json.loads(call.args[0].data),{"action":"reserve-auto-status"})
+            self.assertEqual(call.kwargs["timeout"],20)
+
+    def test_run34_unknown_or_permanent_transport_and_retry_guard_fail_closed(self):
+        from reserve_auto_release import read_status_retry
+        for code in ("URLError","TLSVerificationError","TLSFailure","DNSFailure","UnclassifiedTransportError"):
+            with patch("reserve_auto_release.invoke",side_effect=SystemExit("Private QR read-only invocation: "+code)) as invoke,patch("reserve_auto_release.time.sleep") as sleep:
+                with self.assertRaises(SystemExit):read_status_retry(None)
+                invoke.assert_called_once();sleep.assert_not_called()
+        with patch("reserve_auto_release.invoke",side_effect=SystemExit("Private QR read-only invocation: TemporaryDNS")) as invoke,patch("reserve_auto_release.time.sleep"):
+            def changed():raise SystemExit("Exact inventory changed")
+            with self.assertRaisesRegex(SystemExit,"Exact inventory changed"):
+                read_status_retry(None,verify_retry=changed)
+            invoke.assert_called_once()
+
     def test_status_outage_manual_gateway_can_stop_timer_without_owner_read(self):
         from reserve_auto_release import restore_failed_activation,SERIAL_VERSION
         old={"manual":True};after={"automatic":True}
