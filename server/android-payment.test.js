@@ -61,6 +61,7 @@ function harness(responses,withSnapshot=false,ua='Android Chrome',extra={}){
  h.api.remember(code,'qr',withSnapshot?body:null);
  if(extra.seed)extra.seed(h,body);
  const fetch=async(url,opts)=>{requests.push({url,method:opts.method,body:opts.body});const r=responses.shift();if(!r)throw Error('unexpected request');if(r.wait)await r.wait;if(r.error)throw Error(r.error);return {status:r.status||200,ok:(r.status||200)<300,json:async()=>r.data||{}}};
+ if(extra.serverSeed)document.getElementById('paymentSeed').textContent=JSON.stringify(extra.serverSeed);
  const context={window:h.window,document,location:{origin:'https://example.test',search:'?order='+code},URL,URLSearchParams,AbortController,Date,fetch,setTimeout,clearTimeout,navigator:{},localStorage:h.localStorage};
  vm.runInNewContext(source('payment-countdown.js'),context);
  if(extra.clock){const create=h.window.HvostPaymentCountdown.create;h.window.HvostPaymentCountdown.create=()=>create(extra.clock);}
@@ -86,13 +87,13 @@ test('request not received: explicit retry uses exact saved orderId, never creat
  await flush();assert.equal(h.requests.length,1);assert.equal(h.els.recover.hidden,false);
  await h.els.recover.onclick();assert.equal(h.requests[1].url,'/api/create-payment');assert.equal(JSON.parse(h.requests[1].body).orderId,code);assert.equal(h.requests[2].method,'GET');
 });
-test('iPhone Safari, iOS Telegram, iPad desktop mode and Android share hosted checkout; desktop stays unchanged',()=>{
+test('modern mobile and desktop browsers use one hosted payment',()=>{
  for(const ua of ['iPhone Safari','iPhone CriOS','iPhone Telegram','iPad Safari','iPod Safari','Android Chrome']){
   assert.equal(helper(ua).api.hosted(),true,ua);
  }
  assert.equal(helper('Macintosh Safari',{platform:'MacIntel',maxTouchPoints:5}).api.hosted(),true);
- assert.equal(helper('Macintosh Safari',{platform:'MacIntel',maxTouchPoints:0}).api.hosted(),false);
- assert.equal(helper('Windows Chrome').api.hosted(),false);
+ assert.equal(helper('Macintosh Safari',{platform:'MacIntel',maxTouchPoints:0}).api.hosted(),true);
+ assert.equal(helper('Windows Chrome').api.hosted(),true);
  for(const file of ['index.html','p.html','miniapp.html'])assert.match(source(file),/HvostAndroidPayment\??\.hosted\(\)/);
 });
 test('iOS storage restrictions keep order pointer and exact snapshot in the original tab',()=>{
@@ -364,5 +365,53 @@ test('VPN guidance is conditional across checkout and recovery surfaces',()=>{
  }
  assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
  assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
- assert.match(source('pay.html'),/payment-handoff\.js\?v=20261212-link-vpn/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261214-direct-help/);
+});
+
+
+test('server-rendered seed uses same bank link without mandatory additional status read',async()=>{
+ const seed={status:'pending',paid:false,order_code:code,confirmation_url:payment.confirmation.confirmation_url,
+   amount:850,server_now_ms:now,payment_deadline_ms:now+300000,return_path:'/p/salon/lung?payment_return='+code};
+ const h=harness([],false,'iPhone Safari',{serverSeed:seed});
+ await flush();assert.equal(h.requests.length,0);assert.equal(h.els.payLink.hidden,false);
+ assert.equal(h.els.bankTab.href,seed.confirmation_url);
+ assert.equal(h.els.emergencyLink.hidden,true);
+});
+test('native direct cache requires same attached payment and original deadline',()=>{
+ const {createHostedDirectCache,renderHandoff,renderDirectPage,directUrl}=require('./hosted-direct-payment');
+ let t=now;const c=createHostedDirectCache({now:()=>t,limit:2});
+ const seed=c.remember(order,payment);assert.ok(seed);
+ assert.equal(c.get(order).confirmation_url,payment.confirmation.confirmation_url);
+ assert.equal(c.get({...order,yookassa_payment_id:'pay-other'}),null);
+ assert.ok(c.remember(order,payment));
+ assert.equal(c.get({...order,reservation_expires_at:'2026-11-24 12:06:00'}),null);
+ for(const p of [{...payment,paid:true},{...payment,status:'succeeded'},{...payment,confirmation:{type:'redirect',confirmation_url:'https://yookassa.ru.evil.invalid/x'}}])assert.equal(c.remember(order,p),null);
+ assert.equal(directUrl('https://user@yookassa.ru/pay'),null);
+ assert.equal(directUrl('http://yookassa.ru/pay'),null);
+ assert.ok(c.remember(order,payment));
+ const html=renderHandoff(source('pay.html'),code,seed);
+ assert.match(html,/id="payLink" class="btn primary" href="https:\/\/yookassa\.ru\/pay\/one"/);
+ assert.match(html,/id="bankTab" class="btn secondary" href="https:\/\/yookassa\.ru\/pay\/one"/);
+ assert.match(html,/id="emergencyLink" class="btn tertiary" hidden/);
+ assert.match(renderDirectPage(code,seed),/href="https:\/\/yookassa\.ru\/pay\/one"/);
+ assert.doesNotMatch(renderDirectPage(code,null),/href="https:\/\/yookassa\.ru\/pay\/one"/);
+ t+=300001;assert.equal(c.get(order),null);assert.equal(c.snapshot().active,0);
+ assert.doesNotMatch(JSON.stringify(c.snapshot()),/https:|pay-one|abcdef/);
+});
+test('emergency action from an active checkout preserves the original order',()=>{
+ const h=helper('iPhone Safari');let blocked=false;
+ h.api.remember(code,'qr',{orderId:code,confirmationMode:'redirect'});
+ assert.equal(h.api.allowEmergency({preventDefault(){blocked=true;}},false),false);
+ assert.equal(blocked,true);assert.equal(h.navigations[0],'/pay.html?order='+code);
+ h.api.clear(code);assert.equal(h.api.allowEmergency({preventDefault(){assert.fail('unexpected block');}},false),true);
+ assert.equal(h.api.allowEmergency({preventDefault(){}},true),false);
+});
+
+test('fallback payment labels explain when to use the smaller button',()=>{
+ const html=source('pay.html');
+ assert.match(html,/id="bankTab"[^>]*><small>Если основная кнопка не сработала<\/small>Открыть оплату в новой вкладке/);
+ assert.match(html,/Экстренная оплата при сбое сайта/);
+ assert.doesNotMatch(html,/ЮKassa напрямую/);
+ const {renderHandoff}=require('./hosted-direct-payment');
+ assert.match(renderHandoff(html,code,null),/Если оплата не открывается<\/small>Открыть запасную страницу оплаты/);
 });

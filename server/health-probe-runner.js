@@ -142,10 +142,10 @@ function startHealthBatch(source,jobs,WorkerClass){
       }
       if(typeof message.ok!=='boolean'||results.has(job.kind))return;
       results.set(job.kind,{ok:message.ok,value:message.value});
-      // In a two-read batch, the schema connection has already closed.
-      // Report that completed independent check without waiting for checkout
-      // I/O. The coordinator still owns the worker until actual exit.
-      if(jobs.length===2&&job.kind==='health-sqlite-read')settle(job,results.get(job.kind));
+      // Final schema message is sent after the actual SQLite connection
+      // closes. Return this proof without waiting for isolate teardown,
+      // even for one read. Keep the worker slot until actual exit.
+      if(job.kind==='health-sqlite-read'&&!errored)settle(job,results.get(job.kind));
     });
     worker.once('error',()=>{errored=true;});
     worker.once('exit',code=>{

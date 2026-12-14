@@ -201,6 +201,7 @@ test('payment status polls use narrow order projections and re-read after provid
       readPolledPaymentStatus:provider,
       redirectPaymentPath,paymentMatchesOrder,redirectContinuation,paymentTiming,hostedContinuationIssue,
       hostedPaymentDiagnostics:{record:code=>hostedIssues.push(code)},
+      hostedDirectPayment:require('./hosted-direct-payment').createHostedDirectCache(),
       sendJson:(res,status,body)=>{res.status=status;res.body=body;},
       console,
       finalizePaidOrder:()=>{finalizations++;},

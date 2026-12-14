@@ -211,7 +211,16 @@ test('shared reader never starts overlapping workers, even after an independent 
   let finished=false;void fresh.then(()=>{finished=true;});
   instances[1].emit('message',{kind:'health-sqlite-read',ok:true,value:'ok'});
   await Promise.resolve();
-  assert.equal(finished,false,'single-read success still requires actual worker exit');
+  assert.equal(finished,true,'completed schema read need not wait for isolate teardown');
+  assert.equal(readers.snapshot().active_workers,1);
+  const next=readers.checkout();
+  await waitTurn();
+  assert.equal(instances.length,2,'worker slot retained until actual exit');
   instances[1].emit('exit',0);
   assert.equal(await fresh,'ok');
+  await waitTurn();
+  assert.equal(instances.length,3);
+  instances[2].emit('message',{kind:'health-checkout-read',ok:true,value:{status:'ok',code:'ok'}});
+  instances[2].emit('exit',0);
+  assert.deepEqual(await next,{status:'ok',code:'ok'});
 });
