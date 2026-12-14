@@ -5,7 +5,7 @@ from email.message import Message
 from urllib.error import HTTPError, URLError
 from unittest.mock import Mock
 from checkout_health_latency import (run,read_latency,summarize,PRIMARY,ORIGIN,
-    ROUNDS,INTERVAL_SECONDS,TIMEOUT_SECONDS)
+    ROUNDS,INTERVAL_SECONDS,TIMEOUT_SECONDS,COMBINED,compare)
 
 
 def response(data,status=200):
@@ -96,3 +96,62 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):read_latency("https://example.invalid","/api/health")
         self.assertFalse(summarize("/api/health",{"status":"ok","checks":{}})["ok"])
         self.assertEqual(summarize("/api/health",{"sqlite_probe_phase":"private"})["sqlite_probe_phase"],None)
+
+
+    def test_compare_alternates_and_requires_fresh_schema(self):
+        calls=[]
+        sleeps=[]
+        def get(origin,path):
+            self.assertEqual(origin,PRIMARY)
+            calls.append(path)
+            h={"ok":True,"sqlite_probe_cached":False,"probe_sqlite_ms":600,"elapsedMs":1200}
+            if path==COMBINED:
+                return {"ok":True,"versionConfirmed":True,"health":h,"elapsedMs":1500}
+            if path=="/api/health":return h
+            return {"ok":True,"elapsedMs":900}
+        report=compare(get,sleeps.append,lambda:0)
+        self.assertTrue(report["complete"])
+        self.assertTrue(report["comparable"])
+        self.assertEqual(report["medianReadinessMs"],{"combined":1500,"split":2100})
+        self.assertEqual(report["requests"],15)
+        self.assertEqual(calls,["/api/live",COMBINED,"/api/live","/api/health","/api/checkout-health"]*3)
+        self.assertEqual(sleeps,[INTERVAL_SECONDS]*5)
+        self.assertFalse(report["actualPaymentVerified"])
+        self.assertFalse(report["automaticActivationVerified"])
+        def warm(origin,path):
+            data=get(origin,path)
+            if path=="/api/health":data["sqlite_probe_cached"]=True
+            return data
+        cached=compare(warm,lambda _:None,lambda:0)
+        self.assertTrue(cached["complete"])
+        self.assertFalse(cached["comparable"])
+        self.assertIsNone(cached["medianReadinessMs"])
+
+    def test_compare_stops_without_retry_if_endpoint_missing_or_liveness_unknown(self):
+        calls=[]
+        def get(origin,path):
+            calls.append(path)
+            return {"ok":path=="/api/live","http":404 if path==COMBINED else 200}
+        report=compare(get,lambda n:self.fail("must stop"),lambda:0)
+        self.assertEqual(calls,["/api/live",COMBINED])
+        self.assertFalse(report["combinedRouteVerified"])
+        self.assertFalse(report["complete"])
+        self.assertIsNone(report["medianReadinessMs"])
+        dead=compare(lambda *_:{"ok":False},lambda n:self.fail("must stop"),lambda:0)
+        self.assertEqual(dead["requests"],1)
+
+    def test_combined_http_allowlist_and_validated_envelope(self):
+        health={"status":"ok","checks":{"database":"ok","storage":"ok"},"sqlite_probe_cached":False,
+                "probe_sqlite_ms":1000,"private":"secret response"}
+        good={"version":1,"status":"ok","health":health,"checkout":{"status":"ok","code":"ok"}}
+        self.assertTrue(summarize(COMBINED,good)["ok"])
+        self.assertFalse(summarize(COMBINED,{**good,"version":True})["ok"])
+        self.assertFalse(summarize(COMBINED,{**good,"checkout":{"status":"degraded","code":"timeout"}})["ok"])
+        self.assertFalse(summarize(COMBINED,{**good,"health":None})["ok"])
+        opener=Mock()
+        opener.open.return_value=response(good)
+        row=read_latency(PRIMARY,COMBINED,opener_factory=lambda:opener)
+        self.assertTrue(row["ok"])
+        self.assertTrue(row["versionConfirmed"])
+        self.assertNotIn("secret",json.dumps(row))
+        with self.assertRaises(ValueError):read_latency(ORIGIN,COMBINED)

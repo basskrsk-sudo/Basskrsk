@@ -5,7 +5,7 @@ on:
       mode:
         description: Read-only diagnostic mode
         type: choice
-        options: [storefront, handoff, release, latency]
+        options: [storefront, handoff, release, latency, compare]
         default: storefront
   pull_request:
     branches: [main]
@@ -46,7 +46,7 @@ jobs:
 
   latency:
     # One finite diagnostic on this owner branch, then explicit manual only.
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'latency') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/checkout-health-latency-20261214'))
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'latency' || inputs.mode == 'compare')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'diagnostics/checkout-health-latency-20261214' || github.head_ref == 'diagnostics/combined-readiness-20261214')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -56,7 +56,11 @@ jobs:
       - name: Test bounded evidence collection
         run: python3 -m unittest discover -s scripts -p 'test_checkout_health_latency.py'
       - name: Collect six sequential timing observations (no activation)
+        if: inputs.mode == 'latency' || github.head_ref == 'diagnostics/checkout-health-latency-20261214'
         run: python3 scripts/checkout_health_latency.py
+      - name: Compare deployed combined and split readiness (max 15 GETs)
+        if: inputs.mode == 'compare' || github.head_ref == 'diagnostics/combined-readiness-20261214'
+        run: python3 scripts/checkout_health_latency.py --compare
   latency-fixtures:
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
