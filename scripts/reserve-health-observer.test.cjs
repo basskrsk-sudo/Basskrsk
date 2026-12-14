@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {observe,PROBES,probe,probeCombined,COMBINED_ROUTE}=require('./reserve-health-observer.cjs');
+const {observe,PROBES,probe,probeCombined,COMBINED_ROUTE,observeCombined}=require('./reserve-health-observer.cjs');
 const form='<html><h1>Резервная оплата</h1><form action="/pay"><select name="point"></select></form></html>';
 const healthy={live:{status:'ok'},health:{status:'ok',checks:{database:'ok',storage:'ok'}},checkout:{status:'ok',code:'ok'},reserve:form};
 function fixture(rounds){
@@ -123,4 +123,66 @@ test('combined transport, old server, and malformed envelopes remain unknown',as
  assert.equal(invalid.health.state,'unknown');assert.equal(invalid.checkout.state,'unknown');
  const oversized=await probeCombined({fetchImpl:async()=>new Response('x'.repeat(140000))});
  assert.equal(oversized.health.state,'unknown');assert.equal(oversized.checkout.state,'unknown');
+});
+
+
+function combinedFixture({initial=healthy,independent=[healthy],pairStatus=200,pairBody,firstLive,firstReserve}={}){
+ const calls=[],counts={};
+ const fetchImpl=async(url,options)=>{
+  assert.equal(options.method,'GET');assert.equal(options.redirect,'error');
+  const name=url===COMBINED_ROUTE?'combined':PROBES.find(p=>p[1]===url)?.[0];
+  assert.ok(name,'unexpected route');calls.push(name);
+  counts[name]=(counts[name]||0)+1;
+  let item;
+  if(name==='combined'){
+   item=pairBody??[pairStatus,{version:1,status:'ok',health:initial.health,checkout:initial.checkout}];
+  }else if(['live','reserve'].includes(name)&&counts[name]===1){
+   item=(name==='live'?firstLive:firstReserve)??initial[name];
+  }else{
+   const i=counts[name]-(['live','reserve'].includes(name)?2:1);
+   item=independent[Math.min(i,independent.length-1)][name];
+  }
+  if(item instanceof Error)throw item;
+  const [status,value]=Array.isArray(item)?item:[200,item];
+  return new Response(typeof value==='string'?value:JSON.stringify(value),{status});
+ };
+ return {fetchImpl,calls};
+}
+test('combined candidate healthy path uses three GETs and never runs independent scans',async()=>{
+ const f=combinedFixture();let retries=0;
+ const r=await observeCombined({...f,sleep:async()=>retries++});
+ assert.equal(r.decision,'keep_main');assert.equal(r.combinedFallback,false);
+ assert.equal(r.first.health.state,'ok');assert.equal(r.first.checkout.state,'ok');
+ assert.deepEqual(f.calls.sort(),['combined','live','reserve']);assert.equal(retries,0);
+});
+test('failed combined shortcut followed by recovery remains uncertain',async()=>{
+ for(const failure of [timeout,[404,{}],[503,{version:2}]]){
+  const f=combinedFixture({pairBody:failure});
+  const r=await observeCombined({...f,sleep:async()=>assert.fail('unnecessary independent retry')});
+  assert.equal(r.decision,'hold');assert.equal(r.confirmation,'healthy');
+  assert.equal(r.main_classification,'uncertain');assert.equal(r.combinedFallback,true);
+  assert.equal(f.calls.length,7);assert.equal(r.second.health.state,'ok');
+ }
+});
+test('shared transport failure cannot cause reserve without two agreeing independent failures',async()=>{
+ const recovering=combinedFixture({pairBody:timeout,firstLive:timeout,independent:[outage,healthy]});
+ const a=await observeCombined({...recovering,sleep:async()=>{}});
+ assert.equal(a.decision,'hold');assert.equal(recovering.calls.length,11);
+ const down=combinedFixture({pairBody:timeout,firstLive:timeout,independent:[outage,outage]});
+ const b=await observeCombined({...down,sleep:async()=>{}});
+ assert.equal(b.decision,'candidate_reserve');assert.equal(b.confirmation,'main_unreachable');
+ assert.equal(down.calls.length,11);
+ const storage=combinedFixture({pairBody:timeout,independent:[broken,broken]});
+ const c=await observeCombined({...storage,sleep:async()=>{}});
+ assert.equal(c.decision,'candidate_reserve');assert.equal(c.main_classification,'main_storage_failure');
+});
+test('a negative reserve observation cannot disappear after the independent fallback',async()=>{
+ const f=combinedFixture({pairBody:timeout,firstReserve:[503,'unavailable'],independent:[outage,outage]});
+ const r=await observeCombined({...f,sleep:async()=>{}});
+ assert.equal(r.decision,'hold');assert.equal(r.first.reserve.state,'down');
+ assert.equal(f.calls.length,11);
+ const healthyMain=combinedFixture({firstReserve:[503,'unavailable']});
+ const h=await observeCombined({...healthyMain,sleep:async()=>{}});
+ assert.equal(h.decision,'keep_main');assert.equal(h.first.reserve.state,'down');
+ assert.equal(healthyMain.calls.length,3);
 });
