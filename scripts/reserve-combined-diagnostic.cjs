@@ -21,7 +21,7 @@ function createHandler({env=process.env,inspect=observeCombined,clock=Date.now}=
    const observation=await inspect();
    const durationMs=clock()-start;
    if(!Number.isSafeInteger(durationMs)||durationMs<0||durationMs>60000)return json(503,{ok:false,stage:'duration'});
-   return json(200,{ok:true,diagnosticOnly:true,readOnly:true,paymentsCreated:0,durationMs,observation});
+   return json(200,{ok:true,diagnosticOnly:true,readOnly:true,paymentsCreated:0,bundleSha256:env.RESERVE_COMBINED_DIAGNOSTIC_SHA256,durationMs,observation});
   }catch{return json(503,{ok:false,stage:'observation'});}
  };
 }
