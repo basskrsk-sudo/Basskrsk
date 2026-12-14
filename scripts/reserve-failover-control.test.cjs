@@ -142,3 +142,35 @@ test('ten-minute cycles reset old cadence and gaps, retain three-failure six-rec
  assert.equal(p.healthy,1);
  assert.throws(()=>observation(p,{at:p.at+10*MINUTE,main:'healthy',reserveReady:true,probeCodes:{first:{live:'secret'},second:null}},TEN_STEP));
 });
+
+
+test('v5 shares owner revision but isolates scheduled data and refuses stale or recovered auto authorization',async()=>{
+ const {COMBINED_PROFILE,createRepository}=require('./reserve-failover-control.cjs');
+ const rows=new Map();
+ const pool={withSessionRetry:async fn=>fn({executeQuery:async(sql,p)=>{
+   if(sql.includes('INSERT INTO')){if(rows.has(p.$key))throw Object.assign(Error('duplicate'),{code:400120});rows.set(p.$key,p.$value);return {};}
+   if(sql.includes('event_key=$key'))return {resultSets:[{rows:rows.has(p.$key)?[{k:p.$key,v:rows.get(p.$key)}]:[]}]};
+   const keys=[...rows.keys()].filter(k=>k>=p.$start&&k<p.$end).sort().reverse().slice(0,1);
+   return {resultSets:[{rows:keys.map(k=>({k,v:rows.get(k)}))}]};
+ }})};
+ const v4=createRepository(pool,{utf8:v=>v},s=>s.rows,{live:true});
+ const v5=createRepository(pool,{utf8:v=>v},s=>s.rows,{live:true,sampleProfile:COMBINED_PROFILE});
+ let now=base;
+ const clean={live:'ok',health:'ok',checkout:'ok',reserve:'form_available'};
+ const diag={first:clean,second:null},recoveredDiag={first:{...clean,health:'timeout',checkout:'timeout'},second:clean};
+ const ready={catalog:true,form:true,maintenance:true};
+ await v4.insertMode({rev:1,mode:'force_main',at:base,actor:'owner'});
+ const old=observation(null,{at:now,main:'healthy',reserveReady:true,probeCodes:diag,probeProfile:'serial-v4',readiness:ready},10);
+ await v4.insertSample(old);
+ assert.equal((await v5.getMode()).rev,1);
+ assert.equal(await v5.getSample(),null);
+ const c=createController(v5,{now:()=>now,cadenceMinutes:10,verifyManual:async()=>({main:'healthy',reserveReady:true})});
+ assert.equal((await c.setMode('auto',1)).reason,'unverified');
+ const observe=async(main,recovered=false)=>c.observe({at:now,main,reserveReady:true,durationMs:1000,probeProfile:COMBINED_PROFILE,probeCodes:recovered?recoveredDiag:diag,readiness:ready,recovered});
+ await observe('uncertain',true);assert.equal((await c.setMode('auto',1)).reason,'unverified');
+ now+=10*MINUTE;await observe('healthy');assert.equal((await c.setMode('auto',1)).reason,'unverified');
+ now+=10*MINUTE;await observe('healthy');assert.equal((await c.setMode('auto',1)).changed,true);
+ assert.equal((await v4.getMode()).rev,2);assert.deepEqual(await v4.getSample(),old);
+ assert.equal((await v5.getSample()).probeProfile,COMBINED_PROFILE);
+ await assert.rejects(v5.cleanup());
+});
