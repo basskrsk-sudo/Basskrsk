@@ -157,6 +157,12 @@ async function observeCombined({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promi
   return {...checked,decision:'hold',main_classification:'uncertain',confirmation:'healthy',
    first,second:checked.first,combinedFallback:true};
  }
+ // The shortcut also checked the reserve. Do not lose that negative
+ // evidence when the independent scans are returned to the caller.
+ if(first.reserve.state!=='ok'){
+  return {...checked,decision:'hold',main_classification:'uncertain',
+   first:{...checked.first,reserve:first.reserve},combinedFirst:first,combinedFallback:true};
+ }
  return {...checked,combinedFirst:first,combinedFallback:true};
 }
 
