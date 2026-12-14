@@ -89,7 +89,15 @@ const {writeNotificationMarker}=require('./deployment-notification');
 const {validateFirstPurchasePromo}=require('./first-purchase-promo');
 const club=require('./routes-partner-club');
 
+// Match server.js startup: register routes and initialize their schema before
+// any HTTP request, reader lock, writer lock or backup worker is started.
+// In particular, routes-business-founders imports expense-documents, whose
+// top-level CREATE TABLE/INDEX must not run for the first time under load.
+const {registerProductRoutes}=require('./routes-products');
+const {registerBusinessFounderRoutes}=require('./routes-business-founders');
 const router=new Router();registerPaymentRoutes(router);
+registerProductRoutes(router);
+registerBusinessFounderRoutes(router);
 const server=http.createServer(async(req,res)=>{
   try{
     const u=new URL(req.url,'http://localhost');
@@ -579,14 +587,10 @@ test('checkout cannot expose a bank link before the payment ID commits under a r
 // database, fake YooKassa, live financial reads and the real snapshot worker.
 // Do not use the production server, credentials or provider network.
 test('10, 50 and 100 concurrent buyers with catalog, founder dashboard and snapshot',{timeout:150000},async()=>{
-  const {registerProductRoutes}=require('./routes-products');
-  const {registerBusinessFounderRoutes}=require('./routes-business-founders');
   const {signToken}=require('./auth');
   const {configureFounder}=require('./business-founders');
   const {createDatabaseSnapshot}=require('./database-snapshot');
   const {DatabaseSync}=require('node:sqlite');
-  registerProductRoutes(router);
-  registerBusinessFounderRoutes(router);
   await fixtureWrite(()=>{
     const founder=configureFounder(1,{login:'scale-test-founder',phone:'79139999999',
       password:'isolated-test-password-only',active:true});
