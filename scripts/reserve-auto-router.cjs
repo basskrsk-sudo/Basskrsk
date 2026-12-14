@@ -26,7 +26,7 @@ function config(env){
  const profile=env.RESERVE_AUTO_PROBE_PROFILE;
  need(profile===undefined||(cadenceMinutes===TEN_STEP&&[SERIAL_PROFILE,COMBINED_PROFILE].includes(profile)));
  need(env.RESERVE_AUTO_REQUEST_PROBE===undefined||(env.RESERVE_AUTO_REQUEST_PROBE==='1'&&profile===SERIAL_PROFILE));
- return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,requestProbe:env.RESERVE_AUTO_REQUEST_PROBE==='1',payload:profile===COMBINED_PROFILE?COMBINED_PAYLOAD:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
+ return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,sourceSha:env.RESERVE_AUTO_SOURCE_SHA,requestProbe:env.RESERVE_AUTO_REQUEST_PROBE==='1',payload:profile===COMBINED_PROFILE?COMBINED_PAYLOAD:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
 }
 const isHttp=e=>!!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));
 function timerEvent(e,c,now){
@@ -210,7 +210,7 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
      need(!isHttp(event));
      if(event?.action==='reserve-auto-status'&&Object.keys(event).length===1){
        const status=await createController((await openProfile()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status();
-       return json(200,{ok:true,status:{...status,...(c.profile?{probeProfile:c.profile}:{})}});
+       return json(200,{ok:true,status:{...status,...(c.profile?{probeProfile:c.profile}:{}),...(c.profile===COMBINED_PROFILE?{sourceSha:c.sourceSha}:{})}});
      }
      const started=clock(),at=timerEvent(event,c,started),resource=await openProfile();
      const controller=createController(resource.repo,{now:clock,cadenceMinutes:c.cadenceMinutes});
