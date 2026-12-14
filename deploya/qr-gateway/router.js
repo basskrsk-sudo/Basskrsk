@@ -49,7 +49,7 @@
  async function select(fetchImpl){
    try{
      const s=await getJSON(fetchImpl,GATEWAY+'/q/status');
-     if(s.ok&&s.data?.ok===true&&['main','reserve','hold'].includes(s.data.target))return s.data.target;
+     if(s.ok&&s.data?.ok===true&&['main','reserve','hold','check'].includes(s.data.target))return s.data.target;
      // An explicit pause must never be overridden by a browser fallback.
      if(s.data?.target==='hold')return 'hold';
    }catch{}
@@ -72,6 +72,9 @@
    if(route.kind==='main'){navigate(route.url);return;}
    const target=await select(win.fetch.bind(win));
    if(target==='main'||target==='reserve'){navigate((target==='main'?MAIN:PAY)+route.path);return;}
+   // Only the fixed, validated product/root route goes through the gateway.
+   // The server owns the read-only confirmation; the browser never guesses reserve.
+   if(target==='check'){navigate(GATEWAY+'/q'+(route.path==='/'?'':route.path));return;}
    status.textContent='Не удалось подтвердить готовность оплаты. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если вы ещё не начинали платёж, можно открыть магазин вручную. Не повторяйте уже начатую оплату.';
    mainLink.href=MAIN+route.path;mainLink.hidden=false;
    payLink.href=PAY+route.path;payLink.hidden=false;
