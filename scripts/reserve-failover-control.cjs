@@ -77,7 +77,7 @@ function decision(mode,sample,now,cadenceMinutes=1){
  // Default to the existing main ingress if no confirmed failover exists.
  const target=selected==='reserve'?(reserveReady?'reserve':'hold'):'main';
  return {mode:mode.mode,revision:mode.rev,target,main:evidence?.main||'unknown',reserveReady,mainHealthy:healthy,telemetryFresh:!!evidence,failures:current?sample.failures:0,healthy:current?sample.healthy:0,
-   ...(cadenceMinutes!==1?{cadenceMinutes,sampleAt:current?sample.at:null,observationMs:current?(sample.durationMs??null):null,...(cadenceMinutes===TEN_STEP&&current&&sample.probeCodes?{probeCodes:sample.probeCodes}:{}),...(current&&['serial-v4',COMBINED_PROFILE].includes(sample.probeProfile)?{sampleProfile:sample.probeProfile,readiness:sample.readiness,...(sample.probeProfile===COMBINED_PROFILE?{recovered:sample.recovered}:{})}:{})}:{})};
+   ...(cadenceMinutes!==1?{cadenceMinutes,sampleAt:current?sample.at:null,observationMs:current?(sample.durationMs??null):null,...(cadenceMinutes===TEN_STEP&&current&&sample.probeCodes?{probeCodes:sample.probeCodes}:{}),...(current&&['serial-v4',COMBINED_PROFILE].includes(sample.probeProfile)?{sampleProfile:sample.probeProfile,readiness:sample.readiness,...(sample.probeProfile===COMBINED_PROFILE?{recovered:sample.recovered,sampleMain:sample.main,sampleReserveReady:sample.reserveReady}:{})}:{})}:{})};
 }
 function allowedMode(next,sample,now,cadenceMinutes=1){
  if(next==='auto')return true;
@@ -174,6 +174,9 @@ function createController(repository,{now=Date.now,cadenceMinutes=1,verifyManual
        if((await repository.getMode()).rev!==expectedRevision)return {changed:false,reason:'stale',status:await status()};
      }else{
        if(!allowedMode(next,sample,now(),cadenceMinutes)||(verifyManual&&next==='auto'&&!fresh(sample,now(),cadenceMinutes)))return {changed:false,reason:'unverified',status:await status()};
+       // v5 may enter auto only on fresh scheduled main and reserve evidence.
+       // Manual evidence and recovered timeouts cannot authorize auto mode.
+       if(next==='auto'&&sample?.probeProfile===COMBINED_PROFILE&&!(sample.main==='healthy'&&sample.reserveReady&&sample.healthy>=2&&sample.autoTarget==='main'))return {changed:false,reason:'unverified',status:await status()};
        if(current.mode===next)return {changed:false,reason:'already',status:await status()};
      }
      // Unique revision INSERT is the compare-and-set. An explicit fresh check
