@@ -10,7 +10,7 @@ from reserve_rollout_preflight import FOLDER,FUNCTIONS,GATEWAYS,YDB,YDB_ID,BUCKE
 FID="d4eesbfsplp8u8vm2s2h"
 RUNTIME="aje72hustortsrgjrk88"
 NAME="hvostmarket-reserve-checkout-staging"
-FLAGS=("ok","test","catalog","maxIdentity","qr","priceAndAdvisor","idempotent","callback","returnPage","journal","outboxRetry","cleanup")
+FLAGS=("ok","test","catalog","maxIdentity","qr","priceAndAdvisor","idempotent","callback","returnPage","journal","outboxRetry","receiptTask","receiptRetry","cleanup")
 STAGES={"disabled_guard","request","catalog","max_identity","ydb","qr","attempt","callback","return","journal","cleanup"}
 
 

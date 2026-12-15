@@ -1,12 +1,8 @@
 name: Reserve live integrated activation
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/reserve-live-activation.yml'
-      - 'scripts/reserve_live_activation.py'
-      - 'scripts/reserve-live-entry.cjs'
+  # This is the historical pinned timer-repair procedure, not a feature
+  # release pipeline. Never run its production step on unrelated merges.
   pull_request:
     paths:
       - '.github/workflows/reserve-live-activation.yml'
@@ -36,7 +32,7 @@ jobs:
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-live-activation.yml").read_text(); compile(textwrap.dedent(s.split("          # reserve-live-activation-v1\n",1)[1].split("          # reserve-live-activation-end",1)[0]),"activation.py","exec")'
   activate:
     needs: validate
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
