@@ -47,7 +47,7 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
    need(!result.duplicate&&Number.isSafeInteger(durationMs)&&durationMs>=0&&durationMs<=60000);
    const status=result.status;
    need(status.sampleAt===at&&status.sampleProfile===WARM_PROFILE&&status.telemetryFresh===true);
-   return json(200,{ok:true,...identity,slot:event.slot,at,durationMs,main:status.sampleMain,reserveReady:status.sampleReserveReady,readiness:status.readiness,warmFallback:status.warmFallback,probeCodes:status.probeCodes});
+   return json(200,{ok:true,...identity,slot:event.slot,at,durationMs,main:status.sampleMain,reserveReady:status.sampleReserveReady,readiness:status.readiness,warmFallback:status.warmFallback,probeCodes:status.probeCodes,...(result.maintenanceEvidence?{maintenanceEvidence:result.maintenanceEvidence}:{})});
   }catch{return json(503,{ok:false,stage:'v6_isolated_cycle'});}
  };
 }

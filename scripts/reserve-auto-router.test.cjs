@@ -275,3 +275,26 @@ test('v6 full routing candidate requires exact three-minute profile and two inde
   a.equal((await h(event(now,trigger,WARM_PAYLOAD))).statusCode,503);
  }
 });
+
+test('v6 maintenance evidence retries only transient reads and requires a complete exact fresh pair',async()=>{
+ const {readMaintenance,maintenanceCode}=require('./reserve-auto-router.cjs');
+ const shape=Object.fromEntries(['object','hasMessages','bounded','type','folder','trigger','payload','fresh','noOperatorAction'].map(k=>[k,true]));
+ const h={v:2,release:'live-integrated-timer-r2',triggerId:'a1siua5oijdgjfj32gga',stage:'done',ok:true,complete:true,at:t-1000};
+ const trace={v:2,release:h.release,stage:'done',at:h.at,shape};
+ a.equal(maintenanceCode(h,trace,t),'ready');
+ a.equal(maintenanceCode(h,{...trace,stage:'received',at:t},t),'in_progress');
+ a.equal(maintenanceCode(h,{...trace,at:t},t),'pair_transition');
+ a.equal(maintenanceCode(h,{...trace,stage:'outbox_failed',at:t},t),'outbox_failed');
+ a.equal(maintenanceCode(h,trace,t+420001),'stale');
+ a.equal(maintenanceCode(h,{...trace,shape:{...shape,trigger:false}},t),'invalid');
+ let reads=0,waits=0;
+ const r=await readMaintenance({maintenance:async()=>++reads===1?{heartbeat:h,trace:{...trace,stage:'received',at:t}}:{heartbeat:h,trace}},{clock:()=>t,retry:true,sleep:async ms=>{a.equal(ms,350);waits++;}});
+ a.deepEqual(r,{first:'in_progress',final:'ready',retried:true,ready:true});a.equal(reads,2);a.equal(waits,1);
+ reads=0;
+ const failed=await readMaintenance({maintenance:async()=>{reads++;return {heartbeat:h,trace:{...trace,stage:'poll_failed'}};}},{clock:()=>t,retry:true,sleep:async()=>a.fail('known failure must not be retried')});
+ a.deepEqual(failed,{first:'poll_failed',final:'poll_failed',retried:false,ready:false});a.equal(reads,1);
+ const broken=await readMaintenance({maintenance:async()=>{throw Error('storage error');}},{clock:()=>t,retry:true,sleep:async()=>{}});
+ a.deepEqual(broken,{first:'read_error',final:'read_error',retried:true,ready:false});
+ const previousFailure=await readMaintenance({maintenance:async()=>({heartbeat:{...h,stage:'outbox_failed',ok:false},trace:{...trace,stage:'received',at:t}})},{clock:()=>t,retry:true,sleep:async()=>a.fail('known failure')});
+ a.equal(previousFailure.ready,false);a.equal(previousFailure.retried,false);
+});
