@@ -7,7 +7,11 @@ const MINUTE=60000,MAX_AGE=150000,RECOVERY=6,FAILURES=3;
 const ECONOMY_STEP=5,ECONOMY_MAX_AGE=375000;
 const TEN_STEP=10,TEN_MAX_AGE=675000;
 const COMBINED_PROFILE='combined-v5';
-const validCadence=n=>[1,ECONOMY_STEP,TEN_STEP].includes(n);
+const WARM_PROFILE='warm-first-v6',WARM_STEP=3,WARM_MAX_AGE=315000,WARM_FAILURES=2;
+const OUTAGE_CLASSES=new Set(['main_unavailable','main_storage_failure','main_unreachable']);
+const validCadence=n=>[1,WARM_STEP,ECONOMY_STEP,TEN_STEP].includes(n);
+const diagnosticProfile=p=>['serial-v4',COMBINED_PROFILE,WARM_PROFILE].includes(p);
+const failureLimit=n=>n===WARM_STEP?WARM_FAILURES:FAILURES;
 const PROBE_NAMES=['live','health','checkout','reserve'];
 const PROBE_CODES=new Set(['ok','form_available','http_5xx','unexpected_http','unexpected_form','invalid_json','unexpected_live','database_or_storage','unexpected_health','unexpected_checkout','timeout','request_failed','no_stock','sample_changed','invalid_price','pricing_mismatch','receipt_mismatch','db_read_error','payment_not_configured','unknown']);
 const summarizeScan=p=>Object.fromEntries(PROBE_NAMES.map(k=>[k,PROBE_CODES.has(p?.[k]?.code)?p[k].code:'unknown']));
@@ -17,7 +21,7 @@ const validSummary=p=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).
 // A recovered combined transport timeout is NOT a clean health sample.
 const recoveredTimeout=p=>validSummary(p)&&p.first.live==='ok'&&p.first.health==='timeout'&&p.first.checkout==='timeout'&&p.first.reserve==='form_available'&&!!p.second&&p.second.live==='ok'&&p.second.health==='ok'&&p.second.checkout==='ok'&&p.second.reserve==='form_available';
 const sampleCadence=s=>s?.cadenceMinutes??1;
-const maxAge=n=>n===TEN_STEP?TEN_MAX_AGE:n===ECONOMY_STEP?ECONOMY_MAX_AGE:MAX_AGE;
+const maxAge=n=>n===WARM_STEP?WARM_MAX_AGE:n===TEN_STEP?TEN_MAX_AGE:n===ECONOMY_STEP?ECONOMY_MAX_AGE:MAX_AGE;
 const MODES=new Set(['auto','force_reserve','force_main']);
 const HEALTH=new Set(['healthy','down','uncertain']);
 const requireOK=ok=>{if(!ok)throw Error('reserve_control_invalid');};
@@ -34,19 +38,30 @@ function validateMode(m){
  return m;
 }
 function validateSample(s){
- requireOK(s&&int(s.at)&&int(s.slot)&&s.slot===minute(s.at)&&HEALTH.has(s.main)&&typeof s.reserveReady==='boolean'&&['main','reserve'].includes(s.autoTarget)&&int(s.failures)&&s.failures<=FAILURES&&int(s.healthy)&&s.healthy<=RECOVERY);
+ requireOK(s&&int(s.at)&&int(s.slot)&&s.slot===minute(s.at)&&HEALTH.has(s.main)&&typeof s.reserveReady==='boolean'&&['main','reserve'].includes(s.autoTarget)&&int(s.failures)&&s.failures<=failureLimit(sampleCadence(s))&&int(s.healthy)&&s.healthy<=RECOVERY);
  requireOK(validCadence(sampleCadence(s))&&(sampleCadence(s)===1||s.slot%sampleCadence(s)===0));
  if(s.durationMs!==undefined)requireOK(int(s.durationMs)&&s.durationMs<=60000);
- if(s.probeCodes!==undefined)requireOK(sampleCadence(s)===TEN_STEP&&validSummary(s.probeCodes));
+ if(s.probeCodes!==undefined)requireOK([TEN_STEP,WARM_STEP].includes(sampleCadence(s))&&validSummary(s.probeCodes));
+ if(sampleCadence(s)===WARM_STEP)requireOK(s.probeProfile===WARM_PROFILE);
  if(s.probeProfile!==undefined){const d=s.readiness;
-   requireOK(['serial-v4',COMBINED_PROFILE].includes(s.probeProfile)&&sampleCadence(s)===TEN_STEP&&validSummary(s.probeCodes)&&d&&typeof d==='object'&&Object.keys(d).sort().join(',')==='catalog,form,maintenance'&&Object.values(d).every(x=>typeof x==='boolean')&&Object.values(d).every(Boolean)===s.reserveReady);
+   requireOK(diagnosticProfile(s.probeProfile)&&sampleCadence(s)===(s.probeProfile===WARM_PROFILE?WARM_STEP:TEN_STEP)&&validSummary(s.probeCodes)&&d&&typeof d==='object'&&Object.keys(d).sort().join(',')==='catalog,form,maintenance'&&Object.values(d).every(x=>typeof x==='boolean')&&Object.values(d).every(Boolean)===s.reserveReady);
  }
  if(s.probeProfile===COMBINED_PROFILE){
    requireOK(typeof s.recovered==='boolean'&&(!s.recovered||s.main==='uncertain'&&s.reserveReady&&recoveredTimeout(s.probeCodes)));
  }else requireOK(s.recovered===undefined);
+ if(s.probeProfile===WARM_PROFILE){
+   requireOK(int(s.durationMs)&&typeof s.warmFallback==='boolean');
+   if(s.main==='down'){
+     requireOK(s.warmFallback===true&&OUTAGE_CLASSES.has(s.outageClass)&&s.probeCodes.second!==null&&
+       s.probeCodes.first.reserve==='form_available'&&s.probeCodes.second.reserve==='form_available');
+   }else requireOK(s.outageClass===undefined);
+   if(s.main==='healthy')requireOK(s.warmFallback===false&&s.probeCodes.second===null&&
+     ['live','health','checkout'].every(k=>s.probeCodes.first[k]==='ok'));
+   if(s.main==='uncertain')requireOK(s.warmFallback===true);
+ }else requireOK(s.warmFallback===undefined&&s.outageClass===undefined);
  return s;
 }
-function observation(previous,{at,main,reserveReady,durationMs,probeCodes,probeProfile,readiness,recovered},cadenceMinutes=1){
+function observation(previous,{at,main,reserveReady,durationMs,probeCodes,probeProfile,readiness,recovered,warmFallback,outageClass},cadenceMinutes=1){
  requireOK(int(at)&&HEALTH.has(main)&&typeof reserveReady==='boolean'&&validCadence(cadenceMinutes));
  if(previous)validateSample(previous);
  const slot=minute(at);
@@ -54,12 +69,13 @@ function observation(previous,{at,main,reserveReady,durationMs,probeCodes,probeP
  if(previous&&slot<=previous.slot)return null;
  const compatible=previous&&sampleCadence(previous)===cadenceMinutes&&previous.probeProfile===probeProfile;
  const contiguous=compatible&&slot===previous.slot+cadenceMinutes;
- const failures=main==='down'&&reserveReady?Math.min(FAILURES,(contiguous?previous.failures:0)+1):0;
+ const limit=failureLimit(cadenceMinutes);
+ const failures=main==='down'&&reserveReady?Math.min(limit,(contiguous?previous.failures:0)+1):0;
  const healthy=main==='healthy'?Math.min(RECOVERY,(contiguous?previous.healthy:0)+1):0;
  let autoTarget=compatible?previous.autoTarget:'main';
- if(failures>=FAILURES)autoTarget='reserve';
+ if(failures>=limit)autoTarget='reserve';
  if(healthy>=RECOVERY)autoTarget='main';
- return validateSample({at,slot,main,reserveReady,autoTarget,failures,healthy,...(cadenceMinutes===1?{}:{cadenceMinutes,...(durationMs===undefined?{}:{durationMs}),...(probeCodes===undefined?{}:{probeCodes}),...(probeProfile===undefined?{}:{probeProfile,readiness}),...(recovered===undefined?{}:{recovered})})});
+ return validateSample({at,slot,main,reserveReady,autoTarget,failures,healthy,...(cadenceMinutes===1?{}:{cadenceMinutes,...(durationMs===undefined?{}:{durationMs}),...(probeCodes===undefined?{}:{probeCodes}),...(probeProfile===undefined?{}:{probeProfile,readiness}),...(recovered===undefined?{}:{recovered}),...(warmFallback===undefined?{}:{warmFallback}),...(outageClass===undefined?{}:{outageClass})})});
 }
 function fresh(sample,now,cadenceMinutes=1){return !!sample&&sampleCadence(sample)===cadenceMinutes&&int(now)&&sample.at<=now+5000&&now-sample.at<=maxAge(cadenceMinutes);}
 function decision(mode,sample,now,cadenceMinutes=1){
@@ -72,12 +88,12 @@ function decision(mode,sample,now,cadenceMinutes=1){
  const manualCurrent=cadenceMinutes!==1&&mode.mode!=='auto'&&!!e&&e.at<=now+5000&&now-e.at<=maxAge(cadenceMinutes)&&(!current||e.at>=sample.at);
  const evidence=manualCurrent?e:current?sample:null;
  const healthy=evidence?.main==='healthy',reserveReady=evidence?.reserveReady===true;
- const selected=mode.mode==='force_reserve'?'reserve':mode.mode==='force_main'?'main':sampleCadence(sample)===cadenceMinutes?(sample?.autoTarget||'main'):'main';
+ const selected=mode.mode==='force_reserve'?'reserve':mode.mode==='force_main'||(cadenceMinutes===WARM_STEP&&mode.rev===0)?'main':sampleCadence(sample)===cadenceMinutes?(sample?.autoTarget||'main'):'main';
  // Stale telemetry must not be interpreted as a proven outage or healthy reserve.
  // Default to the existing main ingress if no confirmed failover exists.
  const target=selected==='reserve'?(reserveReady?'reserve':'hold'):'main';
  return {mode:mode.mode,revision:mode.rev,target,main:evidence?.main||'unknown',reserveReady,mainHealthy:healthy,telemetryFresh:!!evidence,failures:current?sample.failures:0,healthy:current?sample.healthy:0,
-   ...(cadenceMinutes!==1?{cadenceMinutes,sampleAt:current?sample.at:null,observationMs:current?(sample.durationMs??null):null,...(cadenceMinutes===TEN_STEP&&current&&sample.probeCodes?{probeCodes:sample.probeCodes}:{}),...(current&&['serial-v4',COMBINED_PROFILE].includes(sample.probeProfile)?{sampleProfile:sample.probeProfile,readiness:sample.readiness,...(sample.probeProfile===COMBINED_PROFILE?{recovered:sample.recovered,sampleMain:sample.main,sampleReserveReady:sample.reserveReady}:{})}:{})}:{})};
+   ...(cadenceMinutes!==1?{cadenceMinutes,sampleAt:current?sample.at:null,observationMs:current?(sample.durationMs??null):null,...([TEN_STEP,WARM_STEP].includes(cadenceMinutes)&&current&&sample.probeCodes?{probeCodes:sample.probeCodes}:{}),...(current&&diagnosticProfile(sample.probeProfile)?{sampleProfile:sample.probeProfile,readiness:sample.readiness,...(sample.probeProfile===COMBINED_PROFILE?{recovered:sample.recovered,sampleMain:sample.main,sampleReserveReady:sample.reserveReady}:sample.probeProfile===WARM_PROFILE?{warmFallback:sample.warmFallback,sampleMain:sample.main,sampleReserveReady:sample.reserveReady,...(sample.outageClass?{outageClass:sample.outageClass}:{})}:{})}:{})}:{})};
 }
 function allowedMode(next,sample,now,cadenceMinutes=1){
  if(next==='auto')return true;
@@ -99,10 +115,11 @@ function routePlan(event,status){
 function createRepository(pool,typed,decode,{testId,live=false,sampleProfile}={}){
  requireOK(pool&&typeof pool.withSessionRetry==='function'&&typeof typed?.utf8==='function'&&typeof decode==='function');
  requireOK((live===true&&testId===undefined)||(live===false&&typeof testId==='string'&&/^[a-f0-9]{32}$/.test(testId)));
- requireOK(sampleProfile===undefined||(live===true&&sampleProfile===COMBINED_PROFILE));
+ requireOK(sampleProfile===undefined||(live===true&&[COMBINED_PROFILE,WARM_PROFILE].includes(sampleProfile)));
  const prefix=live?'control:reserve:v1:':'test:control:reserve:'+testId+':';
- // Share owner revisions, isolate v5 scheduled samples from pinned v4.
- const kindPrefix=kind=>kind==='sample'&&sampleProfile===COMBINED_PROFILE?'control:reserve:v5:':prefix;
+ // Share owner revisions; keep v5/v6 scheduled observations separate.
+ const kindPrefix=kind=>kind==='sample'&&sampleProfile===WARM_PROFILE?'control:reserve:v6:':kind==='sample'&&sampleProfile===COMBINED_PROFILE?'control:reserve:v5:':prefix;
+ const checkProfile=(kind,v)=>{if(kind==='sample'&&sampleProfile===WARM_PROFILE)requireOK(v.probeProfile===WARM_PROFILE);return v;};
  const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
  function read(result,max){
    const set=result?.resultSets?.[0];
@@ -112,7 +129,7 @@ function createRepository(pool,typed,decode,{testId,live=false,sampleProfile}={}
  }
  function parse(row,kind){
    requireOK(typeof row?.k==='string'&&row.k.startsWith(kindPrefix(kind)+kind+':')&&typeof row.v==='string'&&row.v.length<=2048);
-   const v=kind==='mode'?validateMode(JSON.parse(row.v)):validateSample(JSON.parse(row.v));
+   const v=checkProfile(kind,kind==='mode'?validateMode(JSON.parse(row.v)):validateSample(JSON.parse(row.v)));
    requireOK(row.k===kindPrefix(kind)+kind+':'+padded(kind==='mode'?v.rev:v.slot));
    return v;
  }
@@ -122,7 +139,7 @@ function createRepository(pool,typed,decode,{testId,live=false,sampleProfile}={}
    return rows.length?parse(rows[0],kind):null;
  }
  async function insert(kind,value){
-   const v=kind==='mode'?validateMode(value):validateSample(value);
+   const v=checkProfile(kind,kind==='mode'?validateMode(value):validateSample(value));
    const key=kindPrefix(kind)+kind+':'+padded(kind==='mode'?v.rev:v.slot),payload=JSON.stringify(v);
    try{
      await query('DECLARE $key AS Utf8; DECLARE $value AS Utf8; INSERT INTO reserve_events (event_key,payload) VALUES ($key,$value);',{'$key':key,'$value':payload});
@@ -173,10 +190,10 @@ function createController(repository,{now=Date.now,cadenceMinutes=1,verifyManual
        evidence={at,main:checked.main,reserveReady:checked.reserveReady};
        if((await repository.getMode()).rev!==expectedRevision)return {changed:false,reason:'stale',status:await status()};
      }else{
-       if(!allowedMode(next,sample,now(),cadenceMinutes)||(verifyManual&&next==='auto'&&!fresh(sample,now(),cadenceMinutes)))return {changed:false,reason:'unverified',status:await status()};
+       if(!allowedMode(next,sample,now(),cadenceMinutes)||((verifyManual||cadenceMinutes===WARM_STEP)&&next==='auto'&&!fresh(sample,now(),cadenceMinutes)))return {changed:false,reason:'unverified',status:await status()};
        // v5 may enter auto only on fresh scheduled main and reserve evidence.
        // Manual evidence and recovered timeouts cannot authorize auto mode.
-       if(next==='auto'&&sample?.probeProfile===COMBINED_PROFILE&&!(sample.main==='healthy'&&sample.reserveReady&&sample.healthy>=2&&sample.autoTarget==='main'))return {changed:false,reason:'unverified',status:await status()};
+       if(next==='auto'&&(sample?.probeProfile===COMBINED_PROFILE||cadenceMinutes===WARM_STEP)&&!(sample?.main==='healthy'&&sample.reserveReady&&sample.healthy>=2&&sample.autoTarget==='main'))return {changed:false,reason:'unverified',status:await status()};
        if(current.mode===next)return {changed:false,reason:'already',status:await status()};
      }
      // Unique revision INSERT is the compare-and-set. An explicit fresh check
@@ -194,4 +211,4 @@ function classifyObservation(report,{heartbeat,catalogFresh},now){
  const reserveReady=!!(report?.first?.reserve?.state==='ok'&&(!report.second||report.second.reserve?.state==='ok')&&heartbeat===true&&catalogFresh===true);
  return {at:now,main,reserveReady};
 }
-module.exports={MINUTE,MAX_AGE,ECONOMY_STEP,ECONOMY_MAX_AGE,TEN_STEP,TEN_MAX_AGE,COMBINED_PROFILE,recoveredTimeout,probeSummary,observation,decision,allowedMode,routePlan,createRepository,createController,heartbeatReady,classifyObservation,initial};
+module.exports={MINUTE,MAX_AGE,ECONOMY_STEP,ECONOMY_MAX_AGE,TEN_STEP,TEN_MAX_AGE,COMBINED_PROFILE,WARM_STEP,WARM_MAX_AGE,WARM_PROFILE,OUTAGE_CLASSES,recoveredTimeout,probeSummary,observation,decision,allowedMode,routePlan,createRepository,createController,heartbeatReady,classifyObservation,initial};
