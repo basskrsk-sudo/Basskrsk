@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 from reserve_rollout_preflight import (FOLDER,FUNCTIONS,GATEWAYS,MAIN_HOSTS,PAY_HOST,QR_ID,
     cloud_list,by_name,checkout_gateway,domains,spec,route_info,private_access,public_state,valid_id)
 from reserve_live_activation import REPAIR_TAG,TRIGGER_ID,CALLER_ID,TRIGGERS,timer_matches,timer_rule,timer_result
-from reserve_scanner_release import PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,compatible
+from reserve_scanner_release import TAGS,MANUAL_TAG,compatible,worker_tag,worker_status_ok
 
 DNS="https://dns.api.cloud.yandex.net/dns/v1/zones"
 CERT="https://certificate-manager.api.cloud.yandex.net/certificate-manager/v1/certificates"
@@ -192,7 +192,7 @@ def reserve(request,get,public,now):
     gateways=cloud_list(get,GATEWAYS,"apiGateways")
     g=checkout_gateway(gateways);need(g and g.get("status")=="ACTIVE" and domains(g)=={PAY_HOST})
     info,tag=route_info(spec(get,g),fid)
-    need(tag in (REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG) and info["singleVersion"] and info["singleInvoker"] and not info["unexpectedPaths"])
+    need(tag in TAGS and info["singleVersion"] and info["singleInvoker"] and not info["unexpectedPaths"])
     if tag!=REPAIR_TAG:
         from reserve_rollout_preflight import version
         original=version(get,fid,REPAIR_TAG)
@@ -201,12 +201,17 @@ def reserve(request,get,public,now):
     q=[x for x in gateways if x.get("id")==QR_ID and x.get("folderId")==FOLDER]
     need(len(q)==1 and q[0].get("status")=="ACTIVE")
     timer=get(TRIGGERS+"/"+TRIGGER_ID)
-    need(timer.get("id")==TRIGGER_ID and timer_matches(timer,timer_rule(fid,REPAIR_TAG,CALLER_ID)))
-    response=request("https://functions.yandexcloud.net/"+fid+"?"+urlencode({"tag":REPAIR_TAG,"integration":"raw"}),{"action":"reserve-maintenance-status"},label="Read existing reserve heartbeat")
+    actual_worker=worker_tag(timer,fid,CALLER_ID)
+    need(tag!=MANUAL_TAG or actual_worker==MANUAL_TAG)
+    if actual_worker==MANUAL_TAG:
+        from reserve_rollout_preflight import version
+        original=version(get,fid,REPAIR_TAG)
+        compatible(version(get,fid,actual_worker),original["environment"],actual_worker)
+    response=request("https://functions.yandexcloud.net/"+fid+"?"+urlencode({"tag":actual_worker,"integration":"raw"}),{"action":"reserve-maintenance-status"},label="Read existing reserve heartbeat")
     status=json.loads(response["body"])
     need(response.get("statusCode")==200 and status.get("ok") is True and status.get("release")==REPAIR_TAG)
     checks=public_state(public)
-    return {"release":tag,"maintenanceRelease":REPAIR_TAG,"sixRoutes":True,"timerFresh":timer_result(status,REPAIR_TAG,int(now.timestamp()*1000)),
+    return {"release":tag,"maintenanceRelease":REPAIR_TAG,"maintenanceVersion":actual_worker,"sixRoutes":True,"timerFresh":worker_status_ok(status,actual_worker,int(now.timestamp()*1000)),
             "publicForm":checks["formAvailable"],"qrRoutes":checks["qrRedirects"],
             "mainDomainsAttached":sorted(domains(q[0])&MAIN_HOSTS),"paymentCreationTested":False}
 

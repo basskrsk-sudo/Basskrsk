@@ -10,6 +10,7 @@ const {createWorker}=require('./reserve-notice-worker.cjs');
 const SHOP='1409606',FOLDER='b1ga2ubagm7oghmjb5i1',SOURCE='hvostmarket_emergency_v2';
 const CURSOR='maintenance:reserve:captured-through:v1',HEARTBEAT='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
 const TRIGGER_ID='a1siua5oijdgjfj32gga',RELEASE='live-integrated-timer-r2';
+const RECEIPT_WORKER="receipt-worker-v1";
 const TIMER_TYPE='yandex.cloud.events.serverless.triggers.TimerMessage',TIMER_PAYLOAD='reserve-payment-maintenance-v1';
 const STAGES=new Set(['invalid_event','received','heartbeat_failed','poll_failed','outbox_failed','incomplete','done']);
 const WINDOW=30*60000,OVERLAP=10*60000,MAX_MISSING=3;
@@ -156,7 +157,7 @@ function createHandler({env=process.env,clock=Date.now,loadCatalog=resolveCatalo
      try{
        const h=await resource.read(HEARTBEAT),trace=safeTrace(await resource.read(TRACE));
        const heartbeat=h?.v===2&&h.release===RELEASE&&h.triggerId===TRIGGER_ID&&Number.isSafeInteger(h.at)&&STAGES.has(h.stage)?
-         {at:h.at,triggerId:TRIGGER_ID,release:RELEASE,stage:h.stage,ok:h.ok===true,complete:h.complete===true}:null;
+         {at:h.at,triggerId:TRIGGER_ID,release:RELEASE,stage:h.stage,ok:h.ok===true,complete:h.complete===true,...(h.receiptWorker===RECEIPT_WORKER?{receiptWorker:RECEIPT_WORKER}:{})}:null;
        return json(200,{ok:true,release:RELEASE,heartbeat,trace});
      }catch{return json(503,{ok:false,stage:'heartbeat'});}
    }
@@ -167,7 +168,7 @@ function createHandler({env=process.env,clock=Date.now,loadCatalog=resolveCatalo
        stage='max';need(await verifyMax(maxNotificationConfig(env))===true);
        stage='provider';const now=clock();await captured(get,now-60000,now);
        stage='journal';await resource.read(CURSOR);
-       return json(200,{ok:true,release:RELEASE,catalog:true,ydb:true,maxIdentity:true,providerRead:true,points:cat.points.length,variants:cat.variants.length});
+       return json(200,{ok:true,release:RELEASE,receiptWorker:RECEIPT_WORKER,catalog:true,ydb:true,maxIdentity:true,providerRead:true,points:cat.points.length,variants:cat.variants.length});
      }catch{return json(503,{ok:false,stage});}
    }
    // Raw invocation HTTP status is always 200 for a returned value. Persist
@@ -190,7 +191,7 @@ function createHandler({env=process.env,clock=Date.now,loadCatalog=resolveCatalo
    try{drain=await createWorker({repository:resource.repository,notify,now:clock,reportError:()=>{},cleanupReceiptContacts:env.RESERVE_RECEIPT_CLEANUP_ENABLED==='1'}).drain();}catch{}
    const ok=!!poll&&!!drain&&!drain.partial;
    const stage=!poll?'poll_failed':!drain||drain.partial?'outbox_failed':!poll.complete?'incomplete':'done';
-   const heartbeat={v:2,at:clock(),triggerId:trigger,release:RELEASE,stage,ok,complete:!!poll?.complete};
+   const heartbeat={v:2,at:clock(),triggerId:trigger,release:RELEASE,stage,ok,complete:!!poll?.complete,receiptWorker:RECEIPT_WORKER};
    await trace(stage,heartbeat.at);
    try{await resource.write(HEARTBEAT,heartbeat);}
    catch{await trace('heartbeat_failed');throw Error('reserve_timer_heartbeat_write');}

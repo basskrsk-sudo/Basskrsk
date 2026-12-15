@@ -1,6 +1,7 @@
-"""Guarded checkout-only scanner release. Do not change the pinned timer,
-DNS, IAM, QR routing mode, YooKassa webhook or fiscal contact scheme."""
+"""Guarded reserve checkout release. Manual receipt mode upgrades the existing
+worker first and preserves its heartbeat identity. No DNS, IAM or webhook changes."""
 import base64
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -18,7 +19,10 @@ from reserve_rollout_preflight import (FUNCTIONS,GATEWAYS,PAY_HOST,ROUTES,cloud_
 PREVIEW_TAG="live-qr-preview-v1"
 SCANNER_TAG="live-qr-scanner-v1"
 COMPACT_TAG="live-qr-compact-v1"
-TAGS=(REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG)
+MANUAL_TAG="live-qr-manual-receipt-v1"
+COMPANY_EMAIL="XBOCTMAPKET@yandex.ru"
+RECEIPT_WORKER="receipt-worker-v1"
+TAGS=(REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,MANUAL_TAG)
 ASSETS={"qr-scanner-v1":"reserve-qr-scanner.cjs","qr-decoder-v1":"jsQR-1.4.0.js"}
 FILES={"index.js","build-emergency-payment.cjs","reserve-cloud-entry.cjs","reserve-flow.cjs","reserve-event-journal.cjs","reserve-ydb-store.cjs",
        "reserve-notification-outbox.cjs","reserve-notice-worker.cjs","reserve-qr-scanner.cjs","jsQR-1.4.0.js","jsQR-LICENSE.txt","package.json","package-lock.json"}
@@ -38,10 +42,11 @@ def digest(bundle):
 
 
 def release_env(base,tag,source):
-    need(tag in (PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG) and re.fullmatch(r"[a-f0-9]{64}",source),"Unexpected scanner release")
-    need(not any(k in base for k in ("RESERVE_RECEIPT_PHONE_ENABLED","RESERVE_RECEIPT_CLEANUP_ENABLED","RESERVE_QR_SCANNER_ENABLED","RESERVE_QR_SCANNER_PREVIEW","RESERVE_QR_COMPACT_PREVIEW")),"Unexpected existing feature settings")
+    need(tag in (PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,MANUAL_TAG) and re.fullmatch(r"[a-f0-9]{64}",source),"Unexpected scanner release")
+    need(not any(k in base for k in ("RESERVE_RECEIPT_PHONE_ENABLED","RESERVE_RECEIPT_CLEANUP_ENABLED","RESERVE_QR_SCANNER_ENABLED","RESERVE_QR_SCANNER_PREVIEW","RESERVE_QR_COMPACT_PREVIEW","RESERVE_RECEIPT_MANUAL_ENABLED","RESERVE_RECEIPT_ARCHIVE_EMAIL")),"Unexpected existing feature settings")
     result={**base,"RESERVE_RUNTIME_DIGEST":source,"RESERVE_QR_SCANNER_ENABLED":"1","RESERVE_QR_SCANNER_PREVIEW":"1" if tag==PREVIEW_TAG else "0"}
-    if tag==COMPACT_TAG:result["RESERVE_QR_COMPACT_PREVIEW"]="1"
+    if tag in (COMPACT_TAG,MANUAL_TAG):result["RESERVE_QR_COMPACT_PREVIEW"]="1"
+    if tag==MANUAL_TAG:result.update({"RESERVE_RECEIPT_MANUAL_ENABLED":"1","RESERVE_RECEIPT_ARCHIVE_EMAIL":COMPANY_EMAIL})
     return result
 
 
@@ -67,6 +72,12 @@ def destination(action,serving):
     if action=="compact":
         need(serving in (SCANNER_TAG,COMPACT_TAG),"First enable the verified scanner")
         return COMPACT_TAG
+    if action=="manual_receipt":
+        need(serving in (COMPACT_TAG,MANUAL_TAG),"Compact checkout required")
+        return MANUAL_TAG
+    if action=="rollback_receipt":
+        need(serving in (COMPACT_TAG,MANUAL_TAG),"Unexpected manual receipt rollback source")
+        return COMPACT_TAG
     if action=="rollback_compact":
         need(serving in (SCANNER_TAG,COMPACT_TAG),"Unexpected compact rollback source")
         return SCANNER_TAG
@@ -77,16 +88,51 @@ def destination(action,serving):
 
 def page_check(html,tag,preview=False):
     need(isinstance(html,str) and "Резервная оплата" in html and 'action="/pay"' in html and 'name="point"' in html and "ТЕСТОВЫЙ МАГАЗИН" not in html,"Reserve form unavailable")
-    scan=tag in (SCANNER_TAG,COMPACT_TAG) or tag==PREVIEW_TAG and preview
+    scan=tag in (SCANNER_TAG,COMPACT_TAG,MANUAL_TAG) or tag==PREVIEW_TAG and preview
     need(('id="reserve-qr-open"' in html)==scan,"Unexpected scanner form")
-    if tag==COMPACT_TAG:
+    if tag in (COMPACT_TAG,MANUAL_TAG):
         need('id="reserve-cart-add"' in html and 'data-reserve-cart-row=' in html and '/?hm_asset=qr-scanner-v2' in html,"Compact cart not present")
-    if tag==COMPACT_TAG and preview:
+    if tag in (COMPACT_TAG,MANUAL_TAG) and preview:
         need('name="a" value="scanner-preview"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="email"' not in html and 'name="phone"' not in html and 'type="button" disabled>Тестирование без оплаты' in html,"Optional receipt preview is not read-only")
+    elif tag==MANUAL_TAG:
+        need('name="receipt_mode" value="manual-v1"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="phone"' not in html and not re.search(r'name="email"[^>]*\brequired\b',html) and 'name="a" value="scanner-preview"' not in html and COMPANY_EMAIL not in html,"Optional receipt form not verified")
     elif tag==PREVIEW_TAG and preview:
         need('name="a" value="scanner-preview"' in html and "Проверка сканера — оплата недоступна" in html and 'name="email"' not in html and 'name="phone"' not in html and 'type="button" disabled>Тестирование без оплаты' in html,"Preview is not read-only")
     else:
         need('name="a" value="scanner-preview"' not in html and re.search(r'name="email"[^>]*\brequired\b',html) and 'name="send_receipt_email"' not in html,"Live fiscal contact changed")
+
+
+def worker_tag(timer,fid,caller):
+    matches=[tag for tag in (REPAIR_TAG,MANUAL_TAG) if timer_matches(timer,timer_rule(fid,tag,caller))]
+    need(len(matches)==1,"Unexpected existing maintenance timer")
+    return matches[0]
+
+
+def worker_status_ok(status,tag,now,since=0):
+    if status.get("release")!=REPAIR_TAG or not timer_result(status,REPAIR_TAG,now):
+        return False
+    h=status["heartbeat"]
+    return tag!=MANUAL_TAG or h.get("receiptWorker")==RECEIPT_WORKER and h["at"]>=since
+
+
+def move_worker(request,get,current,fid,caller,target):
+    # Compare-and-update ONLY the existing trigger rule, preserving schedule,
+    # payload, invoker, retries, identity and all other resource properties.
+    path=TRIGGERS+"/"+TRIGGER_ID
+    before=worker_tag(current,fid,caller)
+    need(target in (REPAIR_TAG,MANUAL_TAG) and get(path)==current,"Maintenance timer changed concurrently")
+    if target==before:return current
+    rule=copy.deepcopy(current["rule"])
+    timer=rule["timer"]
+    action="invokeFunction" if "invokeFunction" in timer else "invokeFunctionWithRetry"
+    timer[action]["functionTag"]=target
+    wait(get,request(path,{"updateMask":"rule","rule":rule},label="Retarget existing receipt-capable timer",method="PATCH"))
+    deadline=time.monotonic()+120
+    while True:
+        t=get(path)
+        if timer_matches(t,timer_rule(fid,target,caller)):return t
+        need(t.get("id")==TRIGGER_ID and t.get("status")!="PAUSED" and time.monotonic()<deadline,"Maintenance timer update not confirmed")
+        time.sleep(3)
 
 
 def release(request,provider,public,storage,bundle,settings,action):
@@ -119,10 +165,37 @@ def release(request,provider,public,storage,bundle,settings,action):
         matching=[t for t in listed if t.get("name")==TIMER]
         need(len(matching)==1 and matching[0].get("id")==TRIGGER_ID and all(t.get("id")==TRIGGER_ID or fid not in json.dumps(t) for t in listed),"Unexpected maintenance consumers")
         actual=get(TRIGGERS+"/"+TRIGGER_ID)
-        need(timer_matches(actual,timer_rule(fid,REPAIR_TAG,caller)),"Maintenance timer is not pinned to old release")
+        tag=worker_tag(actual,fid,caller)
+        compatible(version(get,fid,tag),base,tag)
         if fresh:
-            status=body(invoke(REPAIR_TAG,{"action":"reserve-maintenance-status"}),"Existing timer status")
-            need(status.get("release")==REPAIR_TAG and timer_result(status,REPAIR_TAG,int(time.time()*1000)),"Existing timer heartbeat not fresh")
+            status=body(invoke(tag,{"action":"reserve-maintenance-status"}),"Existing timer status")
+            need(worker_status_ok(status,tag,int(time.time()*1000)),"Existing timer heartbeat not fresh")
+        return actual,tag
+
+    def upgrade_worker(new):
+        current,tag=maintenance()
+        if tag==MANUAL_TAG:return
+        since=int(time.time()*1000)
+        try:
+            move_worker(request,get,current,fid,caller,MANUAL_TAG)
+            deadline=time.monotonic()+440
+            while True:
+                actual,tag=maintenance(fresh=False)
+                need(tag==MANUAL_TAG and version(get,fid,tag)["id"]==new["id"],"New worker identity changed")
+                status=body(invoke(tag,{"action":"reserve-maintenance-status"}),"Receipt worker heartbeat")
+                if worker_status_ok(status,tag,int(time.time()*1000),since):
+                    print("Receipt-capable worker heartbeat verified; original routing identity preserved",flush=True)
+                    return
+                need(time.monotonic()<deadline,"Receipt worker heartbeat not confirmed")
+                time.sleep(8)
+        except (Exception,SystemExit):
+            actual=get(TRIGGERS+"/"+TRIGGER_ID)
+            # No new checkout has been switched yet. If exact new timer is
+            # observed, restore the former worker; never move unexpected state.
+            if timer_matches(actual,timer_rule(fid,MANUAL_TAG,caller)) and spec(get,g)==before and serving!=MANUAL_TAG:
+                move_worker(request,get,actual,fid,caller,REPAIR_TAG)
+                print("Restored prior maintenance worker; checkout unchanged",flush=True)
+            raise SystemExit("Receipt worker upgrade failed; no checkout switch") from None
 
     def pending():
         p=provider_pending(provider,creds(base))
@@ -135,16 +208,17 @@ def release(request,provider,public,storage,bundle,settings,action):
             need(code==200,"Public scanner form unavailable")
             page_check(raw.decode("utf-8","replace"),tag,preview)
         if tag!=REPAIR_TAG:
-            for name in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if tag==COMPACT_TAG else ASSETS):
+            for name in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if tag in (COMPACT_TAG,MANUAL_TAG) else ASSETS):
                 code,headers,raw=public("https://"+PAY_HOST+"/?hm_asset="+name)
                 need(code==200 and "javascript" in next((v for k,v in headers.items() if k.lower()=="content-type"),"") and 1000<len(raw)<400000,"Public scanner asset unavailable")
 
-    if action in ("rollback","rollback_compact"):
+    if action in ("rollback","rollback_compact","rollback_receipt"):
         # Rollback must not depend on the broken scanner, provider-list or
         # fresh heartbeat. Credentials and form protocol are identical.
         # Restore only the known old gateway spec; never revert to a broken
         # scanner because the post-rollback read-only checks fail.
-        maintenance(fresh=False)
+        _,worker=maintenance(fresh=False)
+        need(serving!=MANUAL_TAG or worker==MANUAL_TAG,"Receipt worker must remain active for pending tasks")
         prior=version(get,fid,target);compatible(prior,base,target)
         if serving!=target:
             need(spec(get,g)==before and version(get,fid,target)["id"]==prior["id"],"Rollback version or gateway changed")
@@ -154,7 +228,8 @@ def release(request,provider,public,storage,bundle,settings,action):
         print("Old checkout restored and verified; timer unchanged",flush=True)
         return
 
-    maintenance()
+    _,active_worker=maintenance()
+    need(serving!=MANUAL_TAG or active_worker==MANUAL_TAG,"Receipt checkout without receipt worker")
     catalog=catalog_state(storage,dt.datetime.now(dt.timezone.utc))
     need(catalog.get("bucket")=="private" and catalog.get("object")=="fresh" and catalog.get("ageHours",999)<=12,"Fresh private catalog not confirmed")
     verify_public(serving)
@@ -177,15 +252,17 @@ def release(request,provider,public,storage,bundle,settings,action):
     need(new["environment"]==env and private_access(get,fid),"Scanner source or access differs")
     ready=body(invoke(target,{"action":"reserve-live-readiness"}),"New checkout read-only readiness")
     need(ready.get("release")==REPAIR_TAG and all(ready.get(k) is True for k in ("catalog","ydb","maxIdentity","providerRead")),"Scanner dependencies not ready")
+    if target==MANUAL_TAG:need(ready.get("receiptWorker")==RECEIPT_WORKER,"Receipt worker source not verified")
     for q,preview in [({},False),({"scanner":"1"},True)]:
         page=invoke(target,{"httpMethod":"GET","path":"/","queryStringParameters":q})
         need(page.get("statusCode")==200,"Private scanner form unavailable")
         page_check(page.get("body"),target,preview)
     with zipfile.ZipFile(bundle) as z:
-        for name,filename in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if target==COMPACT_TAG else ASSETS).items():
+        for name,filename in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if target in (COMPACT_TAG,MANUAL_TAG) else ASSETS).items():
             asset=invoke(target,{"httpMethod":"GET","path":"/","queryStringParameters":{"hm_asset":name}})
             need(asset.get("statusCode")==200 and isinstance(asset.get("body"),str) and asset["body"].encode()==z.read(filename),"Private scanner asset differs from bundle")
 
+    if target==MANUAL_TAG:upgrade_worker(new)
     maintenance();pending()
     need(spec(get,g)==before and version(get,fid,serving)["id"]==previous["id"] and version(get,fid,target)["id"]==new["id"],"Pinned releases or gateway changed")
     after=tagged(before,target)
@@ -201,4 +278,4 @@ def release(request,provider,public,storage,bundle,settings,action):
             maintenance()
             print("Restored prior pinned checkout; timer untouched",flush=True)
         raise SystemExit("Scanner checkout switch not confirmed; inspect gateway before retry") from None
-    print("Scanner checkout mode verified: "+action+"; existing maintenance timer, fiscal mode and DNS unchanged",flush=True)
+    print("Scanner checkout mode verified: "+action+"; receipt worker checked, payment credentials and DNS unchanged",flush=True)
