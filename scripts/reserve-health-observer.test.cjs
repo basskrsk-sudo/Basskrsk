@@ -224,3 +224,16 @@ test('warm-first still requires independent storage and checkout evidence',async
  assert.equal(r.decision,'candidate_reserve');assert.equal(r.confirmation,'main_storage_failure');
  assert.equal(f.calls.length,11);
 });
+
+test('v6 optimized fallback stops an already uncertain independent scan but never skips down confirmation',async()=>{
+ const mixed={...healthy,checkout:[503,{}]};
+ const f=combinedFixture({pairBody:[503,{}],independent:[mixed,outage]});
+ const a=await observeWarmFirst({...f,stopOnUncertain:true,sleep:async()=>assert.fail('unnecessary second scan')});
+ assert.equal(a.decision,'hold');assert.equal(a.main_classification,'uncertain');assert.equal(a.second,null);assert.equal(f.calls.length,7);
+ const d=combinedFixture({pairBody:timeout,independent:[outage,outage]});
+ let sleeps=0;const b=await observeWarmFirst({...d,stopOnUncertain:true,sleep:async()=>{sleeps++;}});
+ assert.equal(b.decision,'candidate_reserve');assert.equal(b.confirmation,'main_unreachable');assert.equal(sleeps,1);assert.equal(d.calls.length,11);
+ const negative=combinedFixture({pairBody:timeout,firstReserve:[503,'unavailable'],independent:[mixed,outage]});
+ const n=await observeWarmFirst({...negative,stopOnUncertain:true,sleep:async()=>assert.fail('unexpected retry')});
+ assert.equal(n.decision,'hold');assert.notEqual(n.first.reserve.state,'ok');
+});
