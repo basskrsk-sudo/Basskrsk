@@ -1430,7 +1430,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           </select>
         </div>
         <div id="admin-key-stock"></div>
-        <details><summary class="ks-detail-toggle">Все товары — подробные остатки</summary><div class="ks-table-scroll">
+        <details><summary class="ks-detail-toggle">Прежняя таблица — суммарно по товарам</summary><div class="ks-table-scroll">
         <table class="tbl">
           <thead>
             <tr id="stock-thead-row">
@@ -3000,8 +3000,8 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 
 <script src="salon-photo-gallery.js?v=70"></script>
 <script src="max-connect.js?v=2"></script>
-<link rel="stylesheet" href="/key-treat-stock.css?v=1">
-<script src="/key-treat-stock.js?v=1"></script>
+<link rel="stylesheet" href="/key-treat-stock.css?v=20261215-full">
+<script src="/key-treat-stock.js?v=20261215-full"></script>
 <script src="admin-navigation.js?v=20261203-manager-map"></script>
 <script src="admin-point.js?v=3"></script>
 <script src="/admin-point-equipment.js?v=20261119"></script>
@@ -5483,8 +5483,8 @@ async function submitBones() {
 }
 
 function renderStock() {
-  window.HvostKeyStock.mount(document.getElementById('admin-key-stock'),
-    window.HvostKeyStock.fromAdmin(STOCK_TABLE_POINTS, adminProducts, ADMIN_CITIES_CACHE),
+  window.HvostKeyStock.mountCatalog(document.getElementById('admin-key-stock'),
+    window.HvostKeyStock.fromAdminCatalog(STOCK_TABLE_POINTS, adminProducts, ADMIN_CITIES_CACHE),
     async function(){ await loadStockTablePoints(); await loadAdminProducts(); renderStock(); });
   const theadRow = document.getElementById('stock-thead-row');
   theadRow.innerHTML = '<th>Товар</th>' +
