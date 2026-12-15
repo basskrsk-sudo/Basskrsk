@@ -17,7 +17,8 @@ from reserve_rollout_preflight import (FUNCTIONS,GATEWAYS,PAY_HOST,ROUTES,cloud_
 
 PREVIEW_TAG="live-qr-preview-v1"
 SCANNER_TAG="live-qr-scanner-v1"
-TAGS=(REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG)
+COMPACT_TAG="live-qr-compact-v1"
+TAGS=(REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG)
 ASSETS={"qr-scanner-v1":"reserve-qr-scanner.cjs","qr-decoder-v1":"jsQR-1.4.0.js"}
 FILES={"index.js","build-emergency-payment.cjs","reserve-cloud-entry.cjs","reserve-flow.cjs","reserve-event-journal.cjs","reserve-ydb-store.cjs",
        "reserve-notification-outbox.cjs","reserve-notice-worker.cjs","reserve-qr-scanner.cjs","jsQR-1.4.0.js","jsQR-LICENSE.txt","package.json","package-lock.json"}
@@ -37,9 +38,11 @@ def digest(bundle):
 
 
 def release_env(base,tag,source):
-    need(tag in (PREVIEW_TAG,SCANNER_TAG) and re.fullmatch(r"[a-f0-9]{64}",source),"Unexpected scanner release")
-    need(not any(k in base for k in ("RESERVE_RECEIPT_PHONE_ENABLED","RESERVE_RECEIPT_CLEANUP_ENABLED","RESERVE_QR_SCANNER_ENABLED","RESERVE_QR_SCANNER_PREVIEW")),"Unexpected existing feature settings")
-    return {**base,"RESERVE_RUNTIME_DIGEST":source,"RESERVE_QR_SCANNER_ENABLED":"1","RESERVE_QR_SCANNER_PREVIEW":"1" if tag==PREVIEW_TAG else "0"}
+    need(tag in (PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG) and re.fullmatch(r"[a-f0-9]{64}",source),"Unexpected scanner release")
+    need(not any(k in base for k in ("RESERVE_RECEIPT_PHONE_ENABLED","RESERVE_RECEIPT_CLEANUP_ENABLED","RESERVE_QR_SCANNER_ENABLED","RESERVE_QR_SCANNER_PREVIEW","RESERVE_QR_COMPACT_PREVIEW")),"Unexpected existing feature settings")
+    result={**base,"RESERVE_RUNTIME_DIGEST":source,"RESERVE_QR_SCANNER_ENABLED":"1","RESERVE_QR_SCANNER_PREVIEW":"1" if tag==PREVIEW_TAG else "0"}
+    if tag==COMPACT_TAG:result["RESERVE_QR_COMPACT_PREVIEW"]="1"
+    return result
 
 
 def compatible(v,base,tag):
@@ -61,6 +64,12 @@ def destination(action,serving):
     if action=="enable":
         need(serving in (PREVIEW_TAG,SCANNER_TAG),"First publish and check the phone preview")
         return SCANNER_TAG
+    if action=="compact":
+        need(serving in (SCANNER_TAG,COMPACT_TAG),"First enable the verified scanner")
+        return COMPACT_TAG
+    if action=="rollback_compact":
+        need(serving in (SCANNER_TAG,COMPACT_TAG),"Unexpected compact rollback source")
+        return SCANNER_TAG
     if action=="rollback":
         return REPAIR_TAG
     raise SystemExit("Unknown scanner release action")
@@ -68,9 +77,13 @@ def destination(action,serving):
 
 def page_check(html,tag,preview=False):
     need(isinstance(html,str) and "Резервная оплата" in html and 'action="/pay"' in html and 'name="point"' in html and "ТЕСТОВЫЙ МАГАЗИН" not in html,"Reserve form unavailable")
-    scan=tag==SCANNER_TAG or tag==PREVIEW_TAG and preview
+    scan=tag in (SCANNER_TAG,COMPACT_TAG) or tag==PREVIEW_TAG and preview
     need(('id="reserve-qr-open"' in html)==scan,"Unexpected scanner form")
-    if tag==PREVIEW_TAG and preview:
+    if tag==COMPACT_TAG:
+        need('id="reserve-cart-add"' in html and 'data-reserve-cart-row=' in html and '/?hm_asset=qr-scanner-v2' in html,"Compact cart not present")
+    if tag==COMPACT_TAG and preview:
+        need('name="a" value="scanner-preview"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="email"' not in html and 'name="phone"' not in html and 'type="button" disabled>Тестирование без оплаты' in html,"Optional receipt preview is not read-only")
+    elif tag==PREVIEW_TAG and preview:
         need('name="a" value="scanner-preview"' in html and "Проверка сканера — оплата недоступна" in html and 'name="email"' not in html and 'name="phone"' not in html and 'type="button" disabled>Тестирование без оплаты' in html,"Preview is not read-only")
     else:
         need('name="a" value="scanner-preview"' not in html and re.search(r'name="email"[^>]*\brequired\b',html) and 'name="send_receipt_email"' not in html,"Live fiscal contact changed")
@@ -122,20 +135,21 @@ def release(request,provider,public,storage,bundle,settings,action):
             need(code==200,"Public scanner form unavailable")
             page_check(raw.decode("utf-8","replace"),tag,preview)
         if tag!=REPAIR_TAG:
-            for name in ASSETS:
+            for name in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if tag==COMPACT_TAG else ASSETS):
                 code,headers,raw=public("https://"+PAY_HOST+"/?hm_asset="+name)
                 need(code==200 and "javascript" in next((v for k,v in headers.items() if k.lower()=="content-type"),"") and 1000<len(raw)<400000,"Public scanner asset unavailable")
 
-    if action=="rollback":
+    if action in ("rollback","rollback_compact"):
         # Rollback must not depend on the broken scanner, provider-list or
         # fresh heartbeat. Credentials and form protocol are identical.
         # Restore only the known old gateway spec; never revert to a broken
         # scanner because the post-rollback read-only checks fail.
         maintenance(fresh=False)
-        if serving!=REPAIR_TAG:
-            need(spec(get,g)==before and version(get,fid,REPAIR_TAG)["id"]==old["id"],"Rollback version or gateway changed")
-            gateway_update(request,get,g,before,tagged(before,REPAIR_TAG))
-        verify_public(REPAIR_TAG)
+        prior=version(get,fid,target);compatible(prior,base,target)
+        if serving!=target:
+            need(spec(get,g)==before and version(get,fid,target)["id"]==prior["id"],"Rollback version or gateway changed")
+            gateway_update(request,get,g,before,tagged(before,target))
+        verify_public(target)
         maintenance()
         print("Old checkout restored and verified; timer unchanged",flush=True)
         return
@@ -168,7 +182,7 @@ def release(request,provider,public,storage,bundle,settings,action):
         need(page.get("statusCode")==200,"Private scanner form unavailable")
         page_check(page.get("body"),target,preview)
     with zipfile.ZipFile(bundle) as z:
-        for name,filename in ASSETS.items():
+        for name,filename in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if target==COMPACT_TAG else ASSETS).items():
             asset=invoke(target,{"httpMethod":"GET","path":"/","queryStringParameters":{"hm_asset":name}})
             need(asset.get("statusCode")==200 and isinstance(asset.get("body"),str) and asset["body"].encode()==z.read(filename),"Private scanner asset differs from bundle")
 

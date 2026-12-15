@@ -92,10 +92,10 @@ function createCandidateHandler({env=process.env,loadCatalog=resolveCatalog,open
      stage='qr';
      const get=(path,queryStringParameters)=>checkout({httpMethod:'GET',path,queryStringParameters},context);
      const home=await get('/');
-     need(home.statusCode===200&&home.body.includes('id="reserve-qr-open"')&&home.body.includes('/?hm_asset=qr-scanner-v1')&&home.headers['Content-Security-Policy'].includes("script-src 'self'"));
+     need(home.statusCode===200&&home.body.includes('id="reserve-qr-open"')&&home.body.includes('/?hm_asset=qr-scanner-v2')&&home.body.includes('id="reserve-cart-add"')&&home.headers['Content-Security-Policy'].includes("script-src 'self'"));
      // Exercise the exact packaged same-origin decoder and controller. The
      // test-only adapter cannot create a payment or send a real message.
-     for(const name of ['qr-scanner-v1','qr-decoder-v1']){
+     for(const name of ['qr-scanner-v2','qr-decoder-v1']){
        const asset=await get('/',{hm_asset:name});
        need(asset.statusCode===200&&asset.headers['Content-Type'].startsWith('application/javascript')&&typeof asset.body==='string'&&asset.body.length>1000&&asset.body.length<400000);
      }

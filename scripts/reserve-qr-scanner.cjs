@@ -67,6 +67,12 @@
     if(empty<0)return bad('В резервной оплате можно выбрать до пяти разных позиций.');
     return {ok:true,point:code.point,row:empty,id:variant.id,qty:1};
   }
+  function visibleRows(rows,expanded=-1){
+    const visible=rows.map(r=>!!r.id);
+    if(Number.isInteger(expanded)&&expanded>=0&&expanded<rows.length&&!rows[expanded].id)visible[expanded]=true;
+    if(!visible.some(Boolean)&&visible.length)visible[0]=true;
+    return visible;
+  }
   function mount(win){
     const doc=win.document,form=doc.getElementById('reserve-checkout-form'),panel=doc.getElementById('reserve-qr-panel');
     if(!form||!panel)return;
@@ -77,6 +83,24 @@
     const status=find('reserve-qr-status'),paste=find('reserve-qr-link'),pasteButton=find('reserve-qr-paste');
     const choiceBox=find('reserve-qr-choices'),choice=find('reserve-qr-choice'),addChoice=find('reserve-qr-add-choice');
     const total=find('reserve-qr-total');
+    const cartFields=Array.from(form.querySelectorAll('[data-reserve-cart-row]'));
+    const removeButtons=Array.from(form.querySelectorAll('[data-reserve-cart-remove]'));
+    const addManual=find('reserve-cart-add');
+    // Old cached pages lack compact controls; keep their original layout.
+    const compact=!!addManual&&cartFields.length===5&&removeButtons.length===5;
+    let expanded=-1;
+    const rows=()=>items.map((s,i)=>({id:s.value,qty:qty[i].value}));
+    function syncCart(){
+      if(!compact)return;
+      if(expanded>=0&&items[expanded].value)expanded=-1;
+      const visible=visibleRows(rows(),expanded);
+      cartFields.forEach((f,i)=>{
+        if(!visible[i]&&!items[i].value)qty[i].value='1';
+        f.hidden=!visible[i];
+        removeButtons[i].hidden=!visible[i]||(!items[i].value&&visible.filter(Boolean).length===1);
+      });
+      addManual.hidden=items.every(s=>s.value)||items.some((s,i)=>!s.value&&visible[i]);
+    }
     if(!point||!advisor||items.length!==5||qty.length!==5||[open,close,camera,video,status,paste,pasteButton,choiceBox,choice,addChoice,total].some(v=>!v))return;
     const points=Array.from(point.options).filter(o=>o.value).map(o=>({id:o.value,name:o.textContent}));
     const variants=Array.from(items[0].options).filter(o=>o.value).map(o=>({id:o.value,productId:o.dataset.product,slug:o.dataset.slug,name:o.textContent,cents:Number(o.dataset.cents)}));
@@ -112,6 +136,7 @@
         cents+=p*n;
       }
       total.textContent=valid?'Итого: '+(cents/100).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽':'Проверьте количество товаров';
+      syncCart();
     }
     function apply(code,variantId){
       if(submitting)return;
@@ -126,6 +151,7 @@
       if(!result.ok){say(result.message);return;}
       if(point.value!==result.point){point.value=result.point;currentPoint=result.point;updateAdvisor();}
       items[result.row].value=result.id;qty[result.row].value=String(result.qty);
+      expanded=-1;
       stop();updateTotal();
       say('Добавлено: '+items[result.row].options[items[result.row].selectedIndex].textContent+'. Количество: '+result.qty+'. Можно сканировать следующий товар.');
     }
@@ -188,11 +214,36 @@
       }
       currentPoint=point.value;updateAdvisor();
     });
-    for(const element of [...items,...qty])element.addEventListener('change',updateTotal);
+    if(compact){
+      addManual.addEventListener('click',()=>{
+        if(submitting)return;
+        stop();clearChoice();
+        expanded=items.findIndex(s=>!s.value);
+        if(expanded<0)return;
+        syncCart();items[expanded].focus();
+      });
+      removeButtons.forEach((button,i)=>button.addEventListener('click',()=>{
+        if(submitting)return;
+        stop();clearChoice();
+        items[i].value='';qty[i].value='1';
+        expanded=-1;updateTotal();
+        say('Позиция удалена. Можно сканировать или добавить другой товар.');
+      }));
+    }
+    for(const element of items)element.addEventListener('change',()=>{
+      if(compact&&!element.value){
+        const i=items.indexOf(element);qty[i].value='1';expanded=-1;
+      }
+      updateTotal();
+    });
+    for(const element of qty){
+      element.addEventListener('change',updateTotal);
+      element.addEventListener('input',updateTotal);
+    }
     form.addEventListener('submit',()=>{submitting=true;stop();clearChoice();});
     doc.addEventListener('visibilitychange',()=>{if(doc.hidden)stop();});
     win.addEventListener('pagehide',stop);
-    win.addEventListener('pageshow',e=>{if(e.persisted){submitting=false;stop();}});
+    win.addEventListener('pageshow',e=>{if(e.persisted){submitting=false;stop();updateTotal();}});
     advisor.required=true;
     if(point.value&&advisor.value==='auto'){
       const option=point.options[point.selectedIndex];
@@ -200,5 +251,5 @@
     }
     panel.hidden=false;updateTotal();
   }
-  return {parseCode,planScan,mount};
+  return {parseCode,planScan,visibleRows,mount};
 });
