@@ -149,3 +149,65 @@ class Tests(unittest.TestCase):
         with self.assertRaises(SystemExit):page_check(common+phone+submit+'</form>'+receipt,CONTACT_TAG)
         page_check(common+phone+submit+receipt+'</form>',CONTACT_TAG)
         browser_headers({"Referrer-Policy":"strict-origin"},CONTACT_TAG)
+
+
+    def quota_fixture(self):
+        fid="a"*20
+        base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}
+        tags=[REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,MANUAL_TAG,BROWSER_TAG,"historical-one","historical-two","historical-three","historical-four"]
+        rows=[]
+        for i,tag in enumerate(tags):
+            v={"id":str(i)*20,"functionId":fid,"status":"ACTIVE","tags":[tag],
+               "environment":base if tag==REPAIR_TAG else release_env(base,tag,"a"*64) if tag in TAGS else {},
+               "description":"Integrated live reserve "+tag,"runtime":"nodejs22","entrypoint":"index.handler","serviceAccountId":RUNTIME}
+            if tag==BROWSER_TAG:v["tags"].append("$latest")
+            rows.append(v)
+        calls=[]
+        preview=rows[1]
+        def get(url):
+            if "/scalingPolicies?" in url:return {"scalingPolicies":[]}
+            if url==FUNCTIONS+"/versions/"+preview["id"]:return copy.deepcopy(preview)
+            if "/versions?" in url:return {"versions":copy.deepcopy(rows)}
+            if "/versions:byTag?" in url and "tag="+PREVIEW_TAG in url:return copy.deepcopy(preview)
+            raise AssertionError("Unexpected read")
+        def request(url,data,label):
+            calls.append((url,data,label))
+            self.assertEqual(data,{"tag":PREVIEW_TAG})
+            if url.endswith(":removeTag"):preview["tags"].remove(PREVIEW_TAG)
+            elif url.endswith(":setTag"):preview["tags"].append(PREVIEW_TAG)
+            else:raise AssertionError("Unexpected write")
+            return {"done":True,"response":{}}
+        return fid,base,rows,calls,get,request
+    def test_quota_recovery_removes_one_retired_label_not_a_version(self):
+        fid,base,rows,calls,get,request=self.quota_fixture()
+        checks=[]
+        verify=lambda:checks.append(True)
+        before=free_retired_preview(request,get,fid,base,"serverless.functionTags.count",verify)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(calls[0][0],FUNCTIONS+"/versions/"+rows[1]["id"]+":removeTag")
+        self.assertEqual(len(checks),3)
+        self.assertEqual(tag_inventory(rows,fid),{k:v for k,v in before.items() if k!=PREVIEW_TAG})
+        self.assertEqual(len(rows),10)
+        restore_retired_preview(request,get,fid,before,verify)
+        self.assertEqual(tag_inventory(rows,fid),before)
+        self.assertEqual(calls[-1][0],FUNCTIONS+"/versions/"+rows[1]["id"]+":setTag")
+    def test_quota_recovery_rejects_other_quotas_unknown_low_count_and_used_preview(self):
+        for reason,mode in [("serverless.concurrentFunctionOperations.count","normal"),("unclassified","low"),("serverless.functionTags.count","shared"),("serverless.functionTags.count","policy"),("serverless.functionTags.count","changed")]:
+            fid,base,rows,calls,get,request=self.quota_fixture()
+            if mode=="low":rows.pop()
+            if mode=="shared":
+                rows[5]["tags"].remove("$latest");rows[1]["tags"].append("$latest")
+            original=get
+            if mode=="policy":
+                def get(url):
+                    if "/scalingPolicies?" in url:return {"scalingPolicies":[{"functionId":fid,"tag":PREVIEW_TAG}]}
+                    return original(url)
+            def verify():
+                if mode=="changed":raise SystemExit("Gateway changed")
+            with self.assertRaises(SystemExit):free_retired_preview(request,get,fid,base,reason,verify)
+            self.assertEqual(calls,[])
+    def test_unclassified_full_tag_inventory_can_recover_only_preview(self):
+        fid,base,rows,calls,get,request=self.quota_fixture()
+        free_retired_preview(request,get,fid,base,"unclassified",lambda:None)
+        self.assertEqual(len(calls),1)
+        self.assertTrue(calls[0][0].endswith(":removeTag"))
