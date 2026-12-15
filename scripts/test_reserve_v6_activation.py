@@ -24,6 +24,55 @@ class TestV6Activation(unittest.TestCase):
             with self.assertRaises(SystemExit):r.authorize({"GITHUB_EVENT_NAME":event,"AUTO_QR_ACTION":"activate-v6","AUTO_QR_CONFIRM":confirmation})
         self.assertEqual(r.authorize({"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"activate-v6","AUTO_QR_CONFIRM":r.WARM_CONFIRM}),"activate-v6")
 
+    def test_finite_only_authorization_does_not_authorize_recurring(self):
+        for event,confirmation in (("push",r.WARM_FINITE_CONFIRM),("workflow_dispatch",r.WARM_CONFIRM),("workflow_dispatch","")):
+            with self.assertRaises(SystemExit):r.authorize({"GITHUB_EVENT_NAME":event,"AUTO_QR_ACTION":"verify-v6-timer","AUTO_QR_CONFIRM":confirmation})
+        self.assertEqual(r.authorize({"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"verify-v6-timer","AUTO_QR_CONFIRM":r.WARM_FINITE_CONFIRM}),"verify-v6-timer")
+        with self.assertRaises(SystemExit):r.authorize({"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"activate-v6","AUTO_QR_CONFIRM":r.WARM_FINITE_CONFIRM})
+
+    def test_finite_only_restores_stopped_timer_never_promotes(self):
+        from contextlib import ExitStack
+        cron,slots=v.finite_schedule(dt.datetime(2026,12,15,12,0,tzinfo=dt.timezone.utc))
+        before=r.staged_rule(r.FID,CALLER,"0 0 17 12 ? 2026")
+        live={"timer":timer(before),"reports":[],"patches":[]}
+        candidate={"id":"e"*20}
+        def inventory(_):
+            return ({},{},{},CALLER,"manual",live["timer"])
+        def patch_timer(request,get,caller,rule,kind):
+            self.assertEqual(kind,"finite3v6")
+            live["patches"].append(kind)
+            live["timer"]=timer(rule,"ACTIVE")
+            return live["timer"]
+        def request(url,body,label):
+            self.assertTrue(url.endswith(":pause"))
+            live["timer"]["status"]="PAUSED"
+            return {}
+        def restore(request,get,caller):
+            live["timer"]=timer(before)
+        def save(stage,**fields):
+            live["reports"].append({"stage":stage,**fields})
+        settings={"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"verify-v6-timer","AUTO_QR_CONFIRM":r.WARM_FINITE_CONFIRM,"GITHUB_SHA":SOURCE}
+        checked=[state(at) for at in slots]+[state(slots[-1])]
+        with ExitStack() as stack:
+            for name,value in (("inventory",inventory),("candidate",lambda _:candidate),("gateway_binding",lambda _:None),("warm_source",lambda *a:SOURCE),("patch_timer",patch_timer),("restore_timer",restore),("wait_timer",lambda *a,**k:live["timer"]),("manual_status",lambda _:state()),("consistent_status",lambda *a,**k:state(None)),("verify_attached_activation",lambda *a:None)):
+                stack.enter_context(patch.object(r,name,side_effect=value))
+            stack.enter_context(patch.object(r,"read_status_retry",side_effect=checked))
+            promote=stack.enter_context(patch.object(r,"change_gateway"))
+            smoke=stack.enter_context(patch.object(r,"public_smoke"))
+            stack.enter_context(patch.object(v,"verify_bundle",return_value="a"*64))
+            stack.enter_context(patch.object(v,"stage",return_value=candidate))
+            stack.enter_context(patch.object(v,"finite_schedule",return_value=(cron,slots)))
+            stack.enter_context(patch.object(v,"wait_until"))
+            stack.enter_context(patch.object(v,"wait"))
+            stack.enter_context(patch.object(v.time,"time",return_value=slots[0]/1000-40))
+            v.activate(request,lambda _:live["timer"],settings,None,{},None,lambda:{"verified":True,"withinAutoCatalogLimit":True,"ageMinutes":1},save,{})
+            promote.assert_not_called();smoke.assert_not_called()
+        self.assertEqual(live["patches"],["finite3v6"])
+        self.assertEqual(r.timer_kind(live["timer"],CALLER),"staged")
+        self.assertEqual(live["timer"]["status"],"PAUSED")
+        self.assertEqual(live["reports"][-1]["stage"],"v6_finite_verified_stopped")
+        self.assertFalse(live["reports"][-1]["permanentMonitorEnabled"])
+
     def test_finite_exact_six_and_three_minute_schedule(self):
         for now in (dt.datetime(2026,12,15,12,0,tzinfo=dt.timezone.utc),dt.datetime(2026,12,15,23,48,tzinfo=dt.timezone.utc)):
             cron,slots=v.finite_schedule(now)
