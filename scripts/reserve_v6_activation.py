@@ -213,10 +213,11 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
         guard()
         state=r.read_status_retry(request,verify_retry=guard,deadline=time.monotonic()+max(1,(slot+STEP-int(time.time()*1000))/1000))
         guard()
+        require(int(time.time()*1000)<slot+STEP,"Slot readback exceeded its finite inspection window")
         row=sample_status(state,revision,source,slot)
         remember(rows,row)
         measured=budget(list(rows.values()))
-        save("v6_actual_timer_observation",timerSamples=list(rows.values()),timerBudget=measured,realTimerDeliveryVerified=False)
+        save("v6_actual_timer_observation",timerSamples=list(rows.values()),timerBudget=measured,realTimerDeliveryVerified=kind=="live3v6")
         return state
     def resume(kind,cron=None):
         actual=get(path)
@@ -259,8 +260,7 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
             state=read_slot(slot,"live3v6")
             last=slot
             require(budget(list(rows.values()))["withinTarget"],"Recurring v6 observation exceeds compute target")
-            if state.get("healthy",0)>=2:break
-        require(last is not None and state.get("healthy",0)>=2,"Recurring timer did not establish two clean observations")
+        require(last==first+STEP and state.get("healthy",0)>=2,"Recurring timer did not establish two clean observations")
         verify("live3v6")
         require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed before QR cutover")
         save("v6_promoting_independent_routes")
