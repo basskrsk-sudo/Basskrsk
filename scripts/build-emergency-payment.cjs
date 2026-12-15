@@ -168,6 +168,10 @@ function resolveAdvisor(point,selection){
   if((point.partners||[]).length)fail("Выберите грумера или «Выбрал всё сам».");
   return {id:null,source:"none"};
 }
+const COMPANY_EMAIL="XBOCTMAPKET@yandex.ru";
+function validReceiptEmail(email){
+  return typeof email==="string"&&email.length<=254&&!/[\u0000-\u001f\u007f]/.test(email)&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email);
+}
 function priceCart(catalog,pointId,lines,amount,email,selection,phone){
   const point=catalog.points.find(p=>p.id===pointId);
   if(!point)fail("Выберите действующую точку.");
@@ -184,7 +188,7 @@ function priceCart(catalog,pointId,lines,amount,email,selection,phone){
   if(amount!=null&&amount!==""&&money(amount)!==total)fail("Сумма не совпадает с резервным каталогом. Проверьте цену и количество; при расхождении обратитесь к сотруднику.");
   if(phone!==undefined){
     if(email!==undefined||typeof phone!=="string"||!/^79\d{9}$/.test(phone))fail("Укажите действующий российский мобильный телефон для кассового чека.");
-  }else if(typeof email!=="string"||email.length>254||/[\u0000-\u001f\u007f]/.test(email)||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email))fail("Укажите email для кассового чека.");
+  }else if(!validReceiptEmail(email))fail("Укажите email для кассового чека.");
   return {point,items,total,email,...(phone===undefined?{}:{phone}),advisor:resolveAdvisor(point,selection)};
 }
 
@@ -260,7 +264,10 @@ function config(env=process.env){
   const origin=new URL(env.EMERGENCY_BASE_URL||"");
   const credentials=paymentCredentials(env);
   if(origin.protocol!=="https:"||origin.username||origin.password||origin.pathname!=="/"||origin.search||origin.hash||!/^[0-9a-f]{64,}$/i.test(env.EMERGENCY_SIGNING_KEY||"")||!["0","1"].includes(env.EMERGENCY_EXPECT_TEST))fail("Incomplete deployment configuration");
-  return {origin:origin.origin,key:env.EMERGENCY_SIGNING_KEY,...credentials,test:env.EMERGENCY_EXPECT_TEST==="1",enabled:env.EMERGENCY_ENABLED==="1",phoneReceiptEnabled:env.RESERVE_RECEIPT_PHONE_ENABLED==="1",qrScannerEnabled:env.RESERVE_QR_SCANNER_ENABLED==="1",qrScannerPreview:env.RESERVE_QR_SCANNER_PREVIEW==="1",compactReceiptPreview:env.RESERVE_QR_COMPACT_PREVIEW==="1"};
+  const manualReceiptEmail=env.RESERVE_RECEIPT_MANUAL_ENABLED==="1"?env.RESERVE_RECEIPT_ARCHIVE_EMAIL:undefined;
+  if(env.RESERVE_RECEIPT_MANUAL_ENABLED==="1"&&(!validReceiptEmail(manualReceiptEmail)||env.RESERVE_RECEIPT_PHONE_ENABLED==="1"||env.RESERVE_NOTIFICATION_OUTBOX!=="1"||!maxNotificationConfig(env)?.privateIdentity))fail("Manual receipt settings incomplete");
+  if(manualReceiptEmail&&env.EMERGENCY_EXPECT_TEST==="0"&&manualReceiptEmail!==COMPANY_EMAIL)fail("Unexpected merchant receipt inbox");
+  return {origin:origin.origin,key:env.EMERGENCY_SIGNING_KEY,...credentials,manualReceiptEmail,test:env.EMERGENCY_EXPECT_TEST==="1",enabled:env.EMERGENCY_ENABLED==="1",phoneReceiptEnabled:env.RESERVE_RECEIPT_PHONE_ENABLED==="1",qrScannerEnabled:env.RESERVE_QR_SCANNER_ENABLED==="1",qrScannerPreview:env.RESERVE_QR_SCANNER_PREVIEW==="1",compactReceiptPreview:env.RESERVE_QR_COMPACT_PREVIEW==="1"};
 }
 function sign(c,obj){
   const data=Buffer.from(JSON.stringify(obj)).toString("base64url");
@@ -362,7 +369,7 @@ function cookie(event,name){
 function notificationText(kind,order){
   if(kind==="receipt"){
     const state={succeeded:"зарегистрирован",pending:"ожидает регистрации",canceled:"ошибка регистрации"}[order.receiptRegistration]||"проверьте в ЮKassa";
-    return [(order.test===true?"ТЕСТ — ":"")+"📩 Клиент запросил чек | Резерв","Заказ: "+order.code,"ID платежа ЮKassa: "+order.paymentId,"Точка: "+order.point,"Сумма: "+order.amount+" ₽","Email клиента: "+(order.email||"не сохранён — проверьте контакт в ЮKassa"),"Кассовый чек: "+state,order.email?"Откройте платёж в ЮKassa, проверьте актуальный статус и отправьте зарегистрированный чек на этот адрес с почты ХвостМаркет. Не формируйте повторный чек.":"Откройте платёж в ЮKassa, проверьте регистрацию чека и подтверждённый контакт покупателя. Не отправляйте чек на непроверенный адрес и не формируйте повторный чек.",order.retry===true?"Повторная доставка задачи: проверьте, не отправляли ли уже чек.":"",order.test===true?"Тестовая задача — не отправляйте письмо.":""].filter(Boolean).join("\n").slice(0,3900);
+    return [(order.test===true?"ТЕСТ — ":"")+"📩 Клиент запросил чек | Резерв","Заказ: "+order.code,"ID платежа ЮKassa: "+order.paymentId,"Точка: "+order.point,"Сумма: "+order.amount+" ₽","Email клиента: "+(order.email||"не сохранён — уточните у покупателя"),"Кассовый чек: "+state,order.email?"Откройте платёж в ЮKassa, проверьте актуальный статус и отправьте зарегистрированный чек на этот адрес с почты "+COMPANY_EMAIL+". Не формируйте повторный чек.":"Откройте платёж в ЮKassa, проверьте регистрацию чека и подтверждённый контакт покупателя. Не отправляйте чек на непроверенный адрес и не формируйте повторный чек.",order.retry===true?"Повторная доставка задачи: проверьте, не отправляли ли уже чек.":"",order.test===true?"Тестовая задача — не отправляйте письмо.":""].filter(Boolean).join("\n").slice(0,3900);
   }
   const title=kind==="paid"?"🟢 Успешная продажа | Резерв":"🟡 Попытка покупки | Резерв";
   return [(order.test===true?"ТЕСТ — ":"")+title,"Точка: "+order.point,"Грумер: "+(order.advisor||"Не назначен"),"Товары: "+order.items,"Сумма: "+order.amount+" ₽","Заказ: "+order.code,"Yandex Cloud",order.retry===true?"Повторное уведомление: статус на момент события; проверьте актуальные данные.":"",order.test===true?"Проверка уведомлений. Не является реальной продажей.":kind==="paid"?"Ожидает восстановления учёта":""].filter(Boolean).join("\n").slice(0,3900);
@@ -455,13 +462,28 @@ function confirmationUrl(p){
 // "Receipts by YooKassa" supports email delivery only; keep that mode unchanged.
 function receiptFields(c,preview=false){
   if(preview)return '<fieldset><legend>Кассовый чек — предпросмотр</legend><input id="receipt-by-email" name="send_receipt_email" type="checkbox" value="1"><label for="receipt-by-email">Отправить чек на почту</label><div class="receipt-email"><label for="receipt-email">Электронная почта</label><input id="receipt-email" type="email" inputmode="email" maxlength="254" autocomplete="off" placeholder="name@example.com"><small>Предпросмотр: данные не отправляются, оплата отключена.</small></div></fieldset>';
+  if(c.manualReceiptEmail)return '<fieldset><legend>Кассовый чек</legend>'+hidden("receipt_mode","manual-v1")+'<input id="receipt-by-email" name="send_receipt_email" type="checkbox" value="1"><label for="receipt-by-email">Отправить чек на почту</label><div class="receipt-email"><label for="receipt-email">Электронная почта</label><input id="receipt-email" name="email" type="text" inputmode="email" maxlength="254" autocomplete="email" placeholder="name@example.com"><small>После оплаты администратор отправит зарегистрированный чек на этот адрес.</small></div><small>Кассовый чек оформляется независимо от выбора. Без email обратитесь к сотруднику за чеком по номеру заказа.</small></fieldset>';
   if(!c.phoneReceiptEnabled)return '<label for="receipt-email">Email для кассового чека</label><input id="receipt-email" name="email" type="email" maxlength="254" required autocomplete="email">';
   // CSS-only toggle works with the existing script-free CSP and miniapp browsers.
   // Both inputs are intentionally non-required at the HTML level: an invisible
   // stale field must not block submission. Server validates the selected field.
   return '<fieldset><legend>Кассовый чек</legend><input id="receipt-by-email" name="send_receipt_email" type="checkbox" value="1"><label for="receipt-by-email">Отправить чек на почту</label><div class="receipt-phone"><label for="receipt-phone">Номер телефона для чека</label><input id="receipt-phone" name="phone" type="tel" inputmode="tel" maxlength="32" autocomplete="tel" placeholder="+7 900 000-00-00"></div><div class="receipt-email"><label for="receipt-email">Электронная почта для чека</label><input id="receipt-email" name="email" type="text" inputmode="email" maxlength="254" autocomplete="email" placeholder="name@example.com"><small>После оплаты администратор получит запрос и отправит зарегистрированный чек с почты ХвостМаркет.</small></div></fieldset>';
 }
-function receiptContact(params,c){
+function receiptContact(params,c,a){
+  if(a.receiptMode==="manual-v1"||params.has("receipt_mode")){
+    // Bind the receipt mode and archive to the signed attempt. Retried requests
+    // must not silently change the fiscal payload or receipt task.
+    if(a.receiptMode!=="manual-v1"||params.getAll("receipt_mode").length!==1||params.get("receipt_mode")!=="manual-v1"||
+       !validReceiptEmail(c.manualReceiptEmail)||a.archiveKey!==crypto.createHash("sha256").update(c.manualReceiptEmail).digest("hex")||
+       params.getAll("email").length>1||params.has("phone")||params.getAll("send_receipt_email").length>1)fail("Обновите страницу резервной оплаты. Если платёж начат, уточните его статус.");
+    const checked=params.get("send_receipt_email");
+    if(checked!==null&&checked!=="1")fail("Некорректные данные для чека.");
+    const email=(params.get("email")||"").trim();
+    if(checked==="1"&&!validReceiptEmail(email))fail("Укажите действующий email для отправки чека.");
+    // Merchant's explicitly configured receipt archive; not buyer contact.
+    params.set("email",checked==="1"?email:"");
+    return {email:c.manualReceiptEmail,...(checked==="1"?{requestAddress:email}:{})};
+  }
   if(params.getAll("email").length!==1||params.getAll("phone").length>1||params.getAll("send_receipt_email").length>1)fail("Некорректные данные для чека.");
   const email=params.get("email").trim(),phone=params.get("phone"),byEmail=params.get("send_receipt_email");
   // Existing signed forms and retry requests from older versions continue
@@ -508,7 +530,7 @@ function scannerPanel(){
 }
 function form(cat,c,point,product,scan=false,preview=false){
   // A phone-test page cannot initiate payment: it has no signed attempt.
-  const a=preview?"scanner-preview":sign(c,{kind:"attempt",nonce:crypto.randomBytes(16).toString("hex"),iat:Date.now(),version:catalogVersion(cat)});
+  const a=preview?"scanner-preview":sign(c,{kind:"attempt",nonce:crypto.randomBytes(16).toString("hex"),iat:Date.now(),version:catalogVersion(cat),...(c.manualReceiptEmail?{receiptMode:"manual-v1",archiveKey:crypto.createHash("sha256").update(c.manualReceiptEmail).digest("hex")}:{})});
   const points='<option value="">Выберите салон</option>'+cat.points.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===point?" selected":"")+(scan?' data-default="'+esc(p.defaultPartner||"")+'" data-partners="'+esc(JSON.stringify(p.partners||[]))+'"':"")+'>'+esc(p.name+(p.address?" — "+p.address:""))+'</option>').join("");
   const selectedPoint=cat.points.find(p=>p.id===point);
   const advisorOptions='<option value="auto">Автоматически</option><option value="self">Выбрал всё сам</option>'+ (selectedPoint?.partners||[]).map(p=>'<option value="'+esc(p.id)+'"'+(p.id===selectedPoint.defaultPartner?' selected':'')+'>'+esc(p.name)+'</option>').join("");
@@ -569,7 +591,7 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
       const code=codeFor(a.nonce),url="/return?a="+encodeURIComponent(token);
       const p=await callProvider(c,"/payments/"+encodeURIComponent(ref.id));
       if(p.id!==ref.id||!isMatchingPayment(p,code,ref.total,c.test))fail("Mismatch");
-      if(p.status==="succeeded"&&p.paid===true&&(!p.refunded_amount||Number(p.refunded_amount.value)===0)){await observe("confirm",p.id);return respond(200,checkPage(c.test?"Тестовый платёж подтверждён":"Оплата подтверждена","Сумма "+rub(ref.total)+" ₽. Покажите подтверждение сотруднику. Не платите повторно.",code));}
+      if(p.status==="succeeded"&&p.paid===true&&(!p.refunded_amount||Number(p.refunded_amount.value)===0)){await observe("confirm",p.id);return respond(200,checkPage(c.test?"Тестовый платёж подтверждён":"Оплата подтверждена","Сумма "+rub(ref.total)+" ₽. Покажите подтверждение сотруднику. Не платите повторно."+(a.receiptMode==="manual-v1"?" Кассовый чек можно получить у сотрудника по номеру заказа. Если запросили отправку на email, администратор отправит зарегистрированный чек.":""),code));}
       if(p.status==="succeeded"&&p.refunded_amount&&Number(p.refunded_amount.value)>0)return respond(200,checkPage("Платёж возвращён полностью или частично","Уточните статус у сотрудника.",code));
       if(p.status==="canceled")return respond(200,checkPage("Платёж отменён","ЮKassa подтвердила отмену. Обратитесь к сотруднику перед новой оплатой.",code));
       return respond(200,checkPage("Платёж проверяется","Оплата пока не подтверждена. Не платите повторно.",code,url));
@@ -601,21 +623,22 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
     const body=event.isBase64Encoded?Buffer.from(event.body||"","base64").toString("utf8"):event.body||"";
     if(typeof body!=="string"||Buffer.byteLength(body)>8192)fail("Слишком большой запрос.");
     params=new URLSearchParams(body);
-    const allowed=new Set(["a","point","item","qty","amount","email","advisor","phone","send_receipt_email"]);
+    const allowed=new Set(["a","point","item","qty","amount","email","advisor","phone","send_receipt_email","receipt_mode"]);
     for(const k of params.keys())if(!allowed.has(k))fail("Некорректные данные.");
-    for(const k of ["a","point","amount","email","advisor"])if(params.getAll(k).length!==1)fail("Некорректные данные.");
+    for(const k of ["a","point","amount","advisor"])if(params.getAll(k).length!==1)fail("Некорректные данные.");
     a=verify(c,params.get("a"),"attempt",20*60000);
     const cat=await loadCatalog(context,true);
     if(a.version!==catalogVersion(cat))fail("Каталог изменился. Если платёж начат, обратитесь к сотруднику.");
     const ids=params.getAll("item"),qty=params.getAll("qty");
     if(ids.length!==qty.length||ids.length>5)fail("Некорректный список.");
-    const contact=receiptContact(params,c);
+    const contact=receiptContact(params,c,a);
     cart=priceCart(cat,params.get("point"),ids.map((id,i)=>({id,qty:qty[i]})).filter(v=>v.id),params.get("amount"),contact.email,params.get("advisor"),contact.phone);
     payload=paymentPayload(cart,codeFor(a.nonce),c.origin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
-    if(contact.requestEmail){
+    const requestAddress=contact.requestAddress||(contact.requestEmail?contact.email:undefined);
+    if(requestAddress){
       // Bind the private request to the exact payment without exposing its email in metadata.
-      const proof=crypto.createHmac("sha256",c.key).update(JSON.stringify([payload.metadata,payload.amount.value,contact.email])).digest("hex");
-      receiptRequest={email:contact.email,proof};
+      const proof=crypto.createHmac("sha256",c.key).update(JSON.stringify([payload.metadata,payload.amount.value,requestAddress])).digest("hex");
+      receiptRequest={email:requestAddress,proof};
       payload.metadata.receipt_request=proof;
     }
   }catch(e){return respond(e.code==="RESERVE_CATALOG_UNAVAILABLE"?503:400,html("Проверьте данные",'<p>'+esc(e.message)+'</p><p>Если ранее нажимали оплату, уточните её статус у сотрудника. Не платите повторно.</p>'));}

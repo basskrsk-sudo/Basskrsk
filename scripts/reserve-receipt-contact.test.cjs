@@ -4,10 +4,10 @@ const assert=require('node:assert/strict');
 const {createHandler,makeSnapshot}=require('./build-emergency-payment.cjs');
 const origin='https://example.com';
 const cat=makeSnapshot([{id:'salon',name:'Салон',active:1}],[{id:1,name:'Лакомство',variants:[{id:10,weight:'50 г',price:250,active:1}]}],new Date().toISOString());
-function fixture(enabled=true,failProvider=false){
+function fixture(enabled=true,failProvider=false,archiveEmail){
   const calls=[],attempts=[],requests=[];
   const h=createHandler(async()=>({attempt:async(code,data,request)=>{attempts.push({code,data});requests.push(request);return {recorded:true};}}),{
-    loadConfig:()=>({origin,key:'a'.repeat(64),enabled:true,test:true,phoneReceiptEnabled:enabled}),
+    loadConfig:()=>({origin,key:'a'.repeat(64),enabled:true,test:true,phoneReceiptEnabled:enabled,manualReceiptEmail:archiveEmail}),
     loadCatalog:async()=>cat,requireDurableAttempt:true,
     callProvider:async(c,path,payload,key)=>{
       assert.equal(path,'/payments');calls.push({payload,key});
@@ -96,4 +96,52 @@ test('uncertain provider response preserves same signed attempt and only selecte
   const retry=await f.post(token,{email:'',phone:'79000000000'});
   assert.equal(retry.statusCode,503);
   assert.deepEqual(f.calls[0],f.calls[1]);
+});
+
+test('manual checkbox: no customer email or phone needed unless explicitly requested',async()=>{
+ const archive='merchant@example.com',f=fixture(false,false,archive),{r,token}=await f.get();
+ assert.match(r.body,/name="receipt_mode" value="manual-v1"/);
+ assert.match(r.body,/name="send_receipt_email" type="checkbox" value="1"/);
+ assert.doesNotMatch(r.body,/name="phone"|name="email"[^>]*required/);
+ assert.equal((await f.post(token,{receipt_mode:'manual-v1'})).statusCode,303);
+ assert.deepEqual(f.calls[0].payload.receipt.customer,{email:archive});
+ assert.equal(f.calls[0].payload.receipt.items.length,1);
+ assert.equal(f.requests[0],undefined);
+ assert.equal(f.calls[0].payload.metadata.receipt_request,undefined);
+ assert.equal((await f.post(token,{receipt_mode:'manual-v1',email:'ignored@example.com'})).statusCode,303);
+ assert.deepEqual(f.calls[1],f.calls[0]);assert.equal(f.requests[1],undefined);
+});
+test('manual request: selected buyer email is only stored in private task',async()=>{
+ const archive='merchant@example.com',f=fixture(false,false,archive),{token}=await f.get();
+ for(const fields of [{receipt_mode:'manual-v1',send_receipt_email:'1'},{receipt_mode:'manual-v1',send_receipt_email:'1',email:'bad'},{receipt_mode:'manual-v1',email:'buyer@example.com',send_receipt_email:'0'},{receipt_mode:'manual-v1',phone:'79000000000'},{email:'buyer@example.com'}]){
+   assert.equal((await f.post(token,fields)).statusCode,400);
+ }
+ assert.equal(f.calls.length,0);assert.equal(f.requests.length,0);
+ const fields={receipt_mode:'manual-v1',send_receipt_email:'1',email:'buyer@example.com'};
+ assert.equal((await f.post(token,fields)).statusCode,303);
+ assert.equal((await f.post(token,fields)).statusCode,303);
+ assert.deepEqual(f.calls[0],f.calls[1]);
+ assert.deepEqual(f.calls[0].payload.receipt.customer,{email:archive});
+ assert.equal(f.requests[0].email,fields.email);
+ assert.equal(f.requests[0].proof,f.calls[0].payload.metadata.receipt_request);
+ assert.doesNotMatch(JSON.stringify(f.calls[0]),/buyer@example.com/);
+});
+test('manual signed forms cannot downgrade or silently switch archives; legacy forms remain valid',async()=>{
+ const old=fixture(false),{token:legacy}=await old.get();
+ const f=fixture(false,false,'merchant@example.com'),{token}=await f.get();
+ assert.equal((await f.post(legacy,{email:'buyer@example.com'})).statusCode,303);
+ assert.deepEqual(f.calls[0].payload.receipt.customer,{email:'buyer@example.com'});
+ assert.equal((await old.post(token,{receipt_mode:'manual-v1',email:''})).statusCode,400);
+ const changed=fixture(false,false,'changed@example.com');
+ assert.equal((await changed.post(token,{receipt_mode:'manual-v1',email:''})).statusCode,400);
+ assert.equal(changed.calls.length,0);
+});
+test('manual retry never includes an unselected address',async()=>{
+ const f=fixture(false,true,'merchant@example.com'),{token}=await f.get();
+ const r=await f.post(token,{receipt_mode:'manual-v1',email:'ignored@example.com'});
+ assert.equal(r.statusCode,503);
+ assert.doesNotMatch(r.body,/ignored@example.com|merchant@example.com/);
+ assert.match(r.body,/name="receipt_mode" value="manual-v1"/);
+ assert.equal((await f.post(token,{receipt_mode:'manual-v1',email:''})).statusCode,503);
+ assert.deepEqual(f.calls[0],f.calls[1]);
 });

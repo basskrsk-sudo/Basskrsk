@@ -59,7 +59,7 @@ function createCandidateHandler({env=process.env,loadCatalog=resolveCatalog,open
      stage='ydb';
      resource=await open();
      need(resource?.pool&&resource?.typed&&typeof resource.decode==='function');
-     const c={origin:ORIGIN,key:randomBytes(32).toString('hex'),shop:'synthetic-only',secret:'synthetic-only',test:true,enabled:true,qrScannerEnabled:true,phoneReceiptEnabled:true};
+     const c={origin:ORIGIN,key:randomBytes(32).toString('hex'),shop:'synthetic-only',secret:'synthetic-only',test:true,enabled:true,qrScannerEnabled:true,manualReceiptEmail:"merchant-test@example.com"};
      const paymentId='probe-'+randomBytes(16).toString('hex');
      let order,params,providerPayload,providerKey,providerCreates=0,settled=false,clock=now();
      const calls=[];
@@ -69,7 +69,7 @@ function createCandidateHandler({env=process.env,loadCatalog=resolveCatalog,open
          need(body&&/^[a-f0-9]{64}$/.test(key||'')&&body.metadata.source==='hvostmarket_emergency_v2'&&body.metadata.emergency_order===order&&
            body.metadata.point_id===point.id&&body.metadata.partner_id===point.defaultPartner&&body.metadata.advisor_source===point.defaultSource&&
            body.metadata.items===JSON.stringify([[variant.id,1,variant.price]])&&body.amount.currency==='RUB'&&body.amount.value===(variant.price/100).toFixed(2)&&
-           body.receipt.customer.email==='reserve-test@example.com'&&Object.keys(body.receipt.customer).length===1&&
+           body.receipt.customer.email==='merchant-test@example.com'&&Object.keys(body.receipt.customer).length===1&&
            /^[a-f0-9]{64}$/.test(body.metadata.receipt_request||'')&&!JSON.stringify(body.metadata).includes('reserve-test@example.com')&&
            body.receipt.items.length===1&&body.receipt.items[0].amount.value===body.amount.value);
          if(providerPayload)need(JSON.stringify(body)===providerPayload&&key===providerKey);
@@ -119,7 +119,7 @@ function createCandidateHandler({env=process.env,loadCatalog=resolveCatalog,open
      need((await keysQuery(resource,keys)).size===0);
      owned=true;report.qr=true;
      stage='attempt';
-     params=new URLSearchParams({a:token,point:point.id,item:variant.id,qty:'1',amount:'',advisor:'auto',email:'reserve-test@example.com',phone:'',send_receipt_email:'1'});
+     params=new URLSearchParams({a:token,point:point.id,item:variant.id,qty:'1',amount:'',advisor:'auto',email:'reserve-test@example.com',receipt_mode:'manual-v1',send_receipt_email:'1'});
      const post=p=>checkout({httpMethod:'POST',path:'/pay',headers:{origin:ORIGIN,'content-type':'application/x-www-form-urlencoded'},body:p.toString()},context);
      const invalid=new URLSearchParams(params);invalid.set('amount','0.01');
      need((await post(invalid)).statusCode===400&&providerCreates===0);
