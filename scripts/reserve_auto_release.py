@@ -57,6 +57,7 @@ WARM_PAYLOAD="reserve-auto-three-minute-v6"
 WARM_DESC="Prepared automatic QR warm v6 "
 WARM_CRON="0/3 * * * ? *"
 WARM_CONFIRM="REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION"
+WARM_DEFER_CONFIRM="ACTIVATE_V6_BILLING_REVIEW_DEFERRED"
 DIAGNOSTIC_VERSION="d4e52nt3ksp7ret3orkb"
 DIAGNOSTIC_SHA="6d946a8b886f4a8cb62f4239da420c079d83b732607138b4d0c46297070eaa69"
 COMBINED_DURATIONS=(10581,810,853,10807,1019,1371)
@@ -76,7 +77,7 @@ def authorize(settings):
     require(action in ("inspect","activate","activate-v5","activate-v6","rollback") and event in ("push","workflow_dispatch"),"Unexpected release operation")
     require(action=="inspect" or event=="workflow_dispatch","Live changes require explicit manual workflow")
     require(action not in ("activate","activate-v5") or settings.get("AUTO_QR_CONFIRM")==CONFIRM,"Review actual billing and Amvera metrics before activation")
-    require(action!="activate-v6" or settings.get("AUTO_QR_CONFIRM")==WARM_CONFIRM,"Review whole-account billing before v6 activation")
+    require(action!="activate-v6" or settings.get("AUTO_QR_CONFIRM") in (WARM_CONFIRM,WARM_DEFER_CONFIRM),"Explicit v6 approval with billing reviewed or deferred required")
     return action
 
 def every_minute(value):
@@ -884,7 +885,9 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     action=authorize(settings)
     get=lambda url:request(url,label="Read-only QR release inspection")
     report={"readOnly":action=="inspect","operation":action,"billingVerifiedByApi":False,
-      "operatorConfirmedReview":action in ("activate","activate-v5","activate-v6"),"dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
+      "operatorConfirmedReview":action in ("activate","activate-v5") or action=="activate-v6" and settings.get("AUTO_QR_CONFIRM")==WARM_CONFIRM,
+      "operatorDeferredAccountBillingReview":action=="activate-v6" and settings.get("AUTO_QR_CONFIRM")==WARM_DEFER_CONFIRM,
+      "dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
     def save(stage,**fields):
         report.update(stage=stage,**fields);write_report(report_path,report)
     g,before,after,caller,route,t=inventory(get)
