@@ -80,11 +80,13 @@ async function scan(options){
  ]);
  return {live,...storage,reserve};
 }
-async function observe({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),serialReads=false}={}){
+async function observe({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),serialReads=false,stopOnUncertain=false}={}){
  const first=await scan({fetchImpl,now,serialReads});
  const a=classify(first);
  let second=null,decision=a==='healthy'?'keep_main':'hold';
- if(a!=='healthy'){
+ // An uncertain independent scan cannot establish an outage even if the
+ // next scan is down. Warm-first may stop in this already-safe hold state.
+ if(a!=='healthy'&&!(stopOnUncertain&&a==='uncertain')){
   await sleep(3000);
   second=await scan({fetchImpl,now,serialReads});
   const b=classify(second);
@@ -151,8 +153,8 @@ async function observeCombined({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promi
 // combined request at all when liveness is already unconfirmed.
 // A positive shortcut has the same evidence as v5. Negative evidence still
 // requires the unchanged independent serial observer, never an inferred outage.
-async function observeWarmFirst({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
- const options={fetchImpl,now,serialReads:true};
+async function observeWarmFirst({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),stopOnUncertain=false}={}){
+ const options={fetchImpl,now,serialReads:true,stopOnUncertain};
  const reservePromise=probe(PROBES[3],options);
  const live=await probe(PROBES[0],options);
  if(live.state!=='ok'){
