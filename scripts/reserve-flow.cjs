@@ -4,9 +4,10 @@ const {paidEvent,attemptEvent}=require('./reserve-event-journal.cjs');
 // never changes the payment result. Durable delivery is opt-in until cloud acceptance.
 function createReserveFlow({store,notify,outbox,fetchPayment,expectedTest,expectedSource='hvostmarket_emergency_v2',reportError=()=>{}}){
   if(typeof expectedTest!=='boolean')throw Error('Explicit payment environment required');
-  async function capture(event,kind,message){
+  async function capture(event,kind,message,receiptOptions={}){
     try{
-      if(outbox)return await outbox.capture(event,kind,message);
+      if(outbox)return await outbox.capture(event,kind,message,receiptOptions);
+      if(receiptOptions.request||receiptOptions.proof)throw Error('Private receipt request requires durable outbox');
       if(!await store.insertIfAbsent(event.key,event))return {recorded:false,duplicate:true};
       let notified=false;
       try{notified=await notify(kind,message)===true;}catch{reportError('notification_failed');}
@@ -15,14 +16,16 @@ function createReserveFlow({store,notify,outbox,fetchPayment,expectedTest,expect
     }catch{reportError('journal_failed');return {recorded:false,duplicate:false};}
   }
   return {
-    async attempt(code,order){return capture(attemptEvent(code,order),'attempt',{...order,code});},
+    async attempt(code,order,request){return capture(attemptEvent(code,order),'attempt',{...order,code},{request});},
     async confirm(paymentId){
       if(!/^[a-zA-Z0-9-]{10,100}$/.test(paymentId||''))throw Error('Invalid payment ID');
       const payment=await fetchPayment(paymentId);
       if(payment.id!==paymentId)throw Error('Payment ID mismatch');
       const event=paidEvent(payment,expectedTest,expectedSource);
       if(!event)return {confirmed:false};
-      const result=await capture(event,'paid',{point:event.pointId,advisor:event.partnerId,items:JSON.stringify(event.items),amount:event.amount,code:event.order});
+      const proof=payment.metadata?.receipt_request;
+      const receiptRegistration=['succeeded','pending','canceled'].includes(payment.receipt_registration)?payment.receipt_registration:null;
+      const result=await capture(event,'paid',{point:event.pointId,advisor:event.partnerId,items:JSON.stringify(event.items),amount:event.amount,code:event.order},{proof,receiptRegistration});
       return {confirmed:true,...result};
     }
   };

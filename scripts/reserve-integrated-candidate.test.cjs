@@ -12,9 +12,12 @@ function fixture(failInsert=false){
    if(q.includes('INSERT')){
      if(failInsert)throw Error('database outage');
      const pairs=p.$event?[[p.$event,p.$eventValue],[p.$pending,p.$pendingValue]]:[[p.$key,p.$value]];
+     if(p.$requestValue)pairs.push([p.$request,p.$requestValue]);
+     if(p.$receipt)pairs.push([p.$receipt,p.$receiptValue],[p.$receiptPending,p.$receiptPendingValue]);
      assert.ok(pairs.every(([k])=>k.startsWith('test:')));
      if(pairs.some(([k])=>rows.has(k)))throw Object.assign(Error('conflict'),{code:400120});
      for(const [k,v] of pairs)rows.set(k,v);
+     if(q.includes('DELETE')){assert.ok(p.$request.startsWith('test:receipt-request:'));rows.delete(p.$request);}
      return {};
    }
    if(q.includes('DELETE')){for(const k of Object.values(p)){assert.ok(k.startsWith('test:'));rows.delete(k);}deletes++;return {};}
@@ -29,7 +32,7 @@ test('real checkout orchestration through test-scoped repository, with retry, ca
  const f=fixture(),r=await createCandidateHandler(f.deps)(action,{});
  assert.equal(r.statusCode,200,r.body);
  const result=JSON.parse(r.body);
- for(const key of ['ok','test','catalog','maxIdentity','qr','priceAndAdvisor','idempotent','callback','returnPage','journal','outboxRetry','cleanup'])assert.equal(result[key],true,key);
+ for(const key of ['ok','test','catalog','maxIdentity','qr','priceAndAdvisor','idempotent','callback','returnPage','journal','outboxRetry','receiptTask','receiptRetry','cleanup'])assert.equal(result[key],true,key);
  assert.equal(result.realPayments,0);assert.equal(result.realMessages,0);assert.equal(result.paymentsEnabled,false);
  assert.deepEqual([...f.rows.keys()],['paid:live-payment']);
  assert.equal(f.counts().identities,1);assert.ok(f.counts().reads>=5);

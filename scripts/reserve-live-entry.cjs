@@ -187,7 +187,7 @@ function createHandler({env=process.env,clock=Date.now,loadCatalog=resolveCatalo
        readCursor:async()=>{const v=await resource.read(CURSOR);if(v===null)return null;need(v.v===1);return v.end;},
        writeCursor:end=>resource.write(CURSOR,{v:1,end})});
    }catch{/* No watermark advance on failed checks. */}
-   try{drain=await createWorker({repository:resource.repository,notify,now:clock,reportError:()=>{}}).drain();}catch{}
+   try{drain=await createWorker({repository:resource.repository,notify,now:clock,reportError:()=>{},cleanupReceiptContacts:env.RESERVE_RECEIPT_CLEANUP_ENABLED==='1'}).drain();}catch{}
    const ok=!!poll&&!!drain&&!drain.partial;
    const stage=!poll?'poll_failed':!drain||drain.partial?'outbox_failed':!poll.complete?'incomplete':'done';
    const heartbeat={v:2,at:clock(),triggerId:trigger,release:RELEASE,stage,ok,complete:!!poll?.complete};

@@ -10,6 +10,8 @@ on:
       - 'scripts/reserve_catalog_sync.py'
       - 'scripts/test_reserve_catalog_sync.py'
       - 'scripts/build-emergency-payment.cjs'
+      - 'public/vendor/jsQR-1.4.0.js'
+      - 'public/vendor/jsQR-LICENSE.txt'
       - '.github/workflows/reserve-checkout-tests.yml'
       - '.github/workflows/reserve-cloud-bootstrap.yml'
 permissions:
@@ -37,9 +39,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/reserve-source"
           cp scripts/reserve-cloud-entry.cjs "$RUNNER_TEMP/reserve-source/index.js"
           cp scripts/build-emergency-payment.cjs scripts/reserve-flow.cjs scripts/reserve-event-journal.cjs scripts/reserve-ydb-store.cjs scripts/reserve-notification-outbox.cjs "$RUNNER_TEMP/reserve-source/"
+          cp scripts/reserve-qr-scanner.cjs public/vendor/jsQR-1.4.0.js public/vendor/jsQR-LICENSE.txt "$RUNNER_TEMP/reserve-source/"
           cd "$RUNNER_TEMP/reserve-source"
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
-          zip -q "$RUNNER_TEMP/reserve-source.zip" *.js *.cjs
+          zip -q "$RUNNER_TEMP/reserve-source.zip" *.js *.cjs jsQR-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
           name: reserve-staging-source

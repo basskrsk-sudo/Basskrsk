@@ -31,5 +31,5 @@ class Tests(unittest.TestCase):
         b={k:True for k in FLAGS}
         b.update({"paymentsEnabled":False,"realPayments":0,"realMessages":0})
         check_report({"statusCode":200,"body":json.dumps(b)})
-        for change in ({"cleanup":False},{"realPayments":1},{"realMessages":1},{"callback":False},{"paymentsEnabled":True}):
+        for change in ({"cleanup":False},{"receiptTask":False},{"receiptRetry":False},{"realPayments":1},{"realMessages":1},{"callback":False},{"paymentsEnabled":True}):
             with self.assertRaises(SystemExit):check_report({"statusCode":200,"body":json.dumps({**b,**change})})
