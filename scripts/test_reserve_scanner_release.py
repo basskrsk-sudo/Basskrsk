@@ -6,6 +6,45 @@ from unittest.mock import patch
 from reserve_scanner_release import *
 
 class Tests(unittest.TestCase):
+    def test_public_propagation_retries_only_read_checks(self):
+        calls=[]
+        def check_pin():calls.append("pin")
+        def verify(tag):
+            calls.append(tag)
+            if calls.count(tag)<3:raise SystemExit("Old form")
+        verify_pinned_public(verify,check_pin,CONTACT_TAG,pause=lambda seconds:calls.append(seconds))
+        self.assertEqual(calls,["pin",CONTACT_TAG,"pin",8,"pin",CONTACT_TAG,"pin",8,"pin",CONTACT_TAG,"pin"])
+
+    def test_public_propagation_persistent_mismatch_fails_closed(self):
+        calls=[]
+        def verify(tag):
+            calls.append(tag)
+            raise SystemExit("Form mismatch")
+        with self.assertRaisesRegex(SystemExit,"Form mismatch"):
+            verify_pinned_public(verify,lambda:None,CONTACT_TAG,pause=lambda seconds:calls.append(seconds))
+        self.assertEqual(calls,[CONTACT_TAG,8,CONTACT_TAG,8,CONTACT_TAG,8,CONTACT_TAG])
+
+    def test_public_propagation_stops_on_concurrent_pin_change(self):
+        calls=[]
+        def check_pin():
+            calls.append("pin")
+            if len(calls)>1:raise SystemExit("Pin changed")
+        def verify(tag):
+            calls.append(tag)
+            raise SystemExit("Old form")
+        with self.assertRaisesRegex(SystemExit,"Pin changed"):
+            verify_pinned_public(verify,check_pin,CONTACT_TAG,pause=lambda seconds:calls.append(seconds))
+        self.assertEqual(calls,["pin",CONTACT_TAG,"pin"])
+
+    def test_public_propagation_rechecks_pin_after_success(self):
+        calls=[]
+        def check_pin():
+            calls.append("pin")
+            if len(calls)>1:raise SystemExit("Pin changed")
+        with self.assertRaisesRegex(SystemExit,"Pin changed"):
+            verify_pinned_public(lambda tag:calls.append(tag),check_pin,CONTACT_TAG,pause=lambda seconds:calls.append(seconds))
+        self.assertEqual(calls,["pin",CONTACT_TAG,"pin"])
+
     def test_destinations(self):
         self.assertEqual(destination("preview",REPAIR_TAG),PREVIEW_TAG)
         self.assertEqual(destination("enable",PREVIEW_TAG),SCANNER_TAG)
