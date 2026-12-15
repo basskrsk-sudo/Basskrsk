@@ -52,6 +52,11 @@ SERIAL_SOURCE="6b9cb1590c3de495373966092237d957cc065e73"
 COMBINED_PROFILE="combined-v5"
 COMBINED_PAYLOAD="reserve-auto-ten-minute-v5"
 COMBINED_DESC="Prepared automatic QR combined v5 "
+WARM_PROFILE="warm-first-v6"
+WARM_PAYLOAD="reserve-auto-three-minute-v6"
+WARM_DESC="Prepared automatic QR warm v6 "
+WARM_CRON="0/3 * * * ? *"
+WARM_CONFIRM="REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION"
 DIAGNOSTIC_VERSION="d4e52nt3ksp7ret3orkb"
 DIAGNOSTIC_SHA="6d946a8b886f4a8cb62f4239da420c079d83b732607138b4d0c46297070eaa69"
 COMBINED_DURATIONS=(10581,810,853,10807,1019,1371)
@@ -68,9 +73,10 @@ STATUS="/q/status"
 def authorize(settings):
     action=settings.get("AUTO_QR_ACTION","inspect")
     event=settings.get("GITHUB_EVENT_NAME")
-    require(action in ("inspect","activate","activate-v5","rollback") and event in ("push","workflow_dispatch"),"Unexpected release operation")
+    require(action in ("inspect","activate","activate-v5","activate-v6","rollback") and event in ("push","workflow_dispatch"),"Unexpected release operation")
     require(action=="inspect" or event=="workflow_dispatch","Live changes require explicit manual workflow")
     require(action not in ("activate","activate-v5") or settings.get("AUTO_QR_CONFIRM")==CONFIRM,"Review actual billing and Amvera metrics before activation")
+    require(action!="activate-v6" or settings.get("AUTO_QR_CONFIRM")==WARM_CONFIRM,"Review whole-account billing before v6 activation")
     return action
 
 def every_minute(value):
@@ -108,12 +114,47 @@ def every_ten_minutes(value):
     return len(v)==6 and all(re.fullmatch(r"[0-5]?[0-9]",x) for x in v) and {int(x) for x in v}==set(range(0,60,10))
 
 
+def every_three_minutes(value):
+    if not isinstance(value,str):return False
+    p=value.split()
+    if len(p)==5:p.append("*")
+    if len(p)!=6:return False
+    m,h,d,mo,w,y=p
+    if (h,mo,y)!=("*","*","*") or (d,w) not in (("*","?"),("?","*"),("*","*")):return False
+    if m in ("0/3","*/3","0-59/3","0-57/3"):return True
+    v=m.split(",")
+    return len(v)==20 and all(re.fullmatch(r"[0-5]?[0-9]",x) for x in v) and {int(x) for x in v}==set(range(0,60,3))
+
+
+def finite_warm_slots(cron):
+    # Six exact UTC slots, on a single calendar date. No recurring cron.
+    if not isinstance(cron,str):return None
+    p=cron.split()
+    if len(p)!=6 or p[4]!="?":return None
+    m,h,d,mo,_,y=p
+    if not all(re.fullmatch(r"[0-9]{1,2}",x) for x in (h,d)) or not re.fullmatch(r"[0-9]{4}",y):return None
+    months={x:i+1 for i,x in enumerate(("JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"))}
+    month=int(mo) if re.fullmatch(r"[0-9]{1,2}",mo) else months.get(mo.upper())
+    if not month:return None
+    if re.fullmatch(r"[0-9]{1,2}-[0-9]{1,2}/3",m):
+        a,b=map(int,m[:-2].split("-"))
+        if b-a!=15:return None
+        values=list(range(a,b+1,3))
+    else:
+        v=m.split(",")
+        if len(v)!=6 or not all(re.fullmatch(r"[0-9]{1,2}",x) for x in v):return None
+        values=sorted(map(int,v))
+    if values!=list(range(values[0],values[0]+16,3)) or values[0]%3 or not 0<=values[0]<=42 or not 2026<=int(y)<=2099:return None
+    try:return tuple(int(dt.datetime(int(y),month,int(d),int(h),n,tzinfo=dt.timezone.utc).timestamp()*1000) for n in values)
+    except ValueError:return None
+
+
 def live_rule(caller,cadence=5,profile=None):
-    require(profile is None or cadence==10 and profile in (SERIAL_PROFILE,COMBINED_PROFILE),"Invalid monitor profile")
+    require(profile is None or cadence==10 and profile in (SERIAL_PROFILE,COMBINED_PROFILE) or cadence==3 and profile==WARM_PROFILE,"Invalid monitor profile")
     # The exact same function, version alias, service account and trigger.
     r=staged_rule(FID,caller,"0 0 14 12 ? 2026")
-    require(cadence in (5,10),"Unsupported live schedule")
-    r["timer"].update(cronExpression=TEN_CRON if cadence==10 else CRON,payload=COMBINED_PAYLOAD if profile==COMBINED_PROFILE else SERIAL_PAYLOAD if profile==SERIAL_PROFILE else TEN_PAYLOAD if cadence==10 else ECONOMY_PAYLOAD)
+    require(cadence in (5,10) or cadence==3 and profile==WARM_PROFILE,"Unsupported live schedule")
+    r["timer"].update(cronExpression=WARM_CRON if cadence==3 else TEN_CRON if cadence==10 else CRON,payload=WARM_PAYLOAD if cadence==3 else COMBINED_PAYLOAD if profile==COMBINED_PROFILE else SERIAL_PAYLOAD if profile==SERIAL_PROFILE else TEN_PAYLOAD if cadence==10 else ECONOMY_PAYLOAD)
     return r
 
 def timer_kind(t,caller):
@@ -123,7 +164,8 @@ def timer_kind(t,caller):
         if t.get("id")!=LIVE_TRIGGER or t.get("status") not in ("ACTIVE","PAUSED"):return "unknown"
         rule=t["rule"]["timer"];cron=rule["cronExpression"];payload=rule["payload"]
         finite=single_date(cron);minute=every_minute(cron);five=every_five_minutes(cron);ten=every_ten_minutes(cron)
-        if not (finite or minute or five or ten) or payload not in (STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,COMBINED_PAYLOAD):return "unknown"
+        three=every_three_minutes(cron);warm_finite=finite_warm_slots(cron) is not None
+        if not (finite or minute or five or ten or three or warm_finite) or payload not in (STAGE_PAYLOAD,LIVE_PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,COMBINED_PAYLOAD,WARM_PAYLOAD):return "unknown"
         x=copy.deepcopy(t)
         x["rule"]["timer"].update(cronExpression="0 0 14 12 ? 2026",payload=STAGE_PAYLOAD)
         if not staged_matches(x,FID,caller,LIVE_TRIGGER,paused=False):return "unknown"
@@ -132,6 +174,8 @@ def timer_kind(t,caller):
         if ten and payload==TEN_PAYLOAD:return "live10"
         if ten and payload==SERIAL_PAYLOAD:return "live10v4"
         if ten and payload==COMBINED_PAYLOAD:return "live10v5"
+        if three and payload==WARM_PAYLOAD:return "live3v6"
+        if warm_finite and payload==WARM_PAYLOAD:return "finite3v6"
         if minute and payload==LIVE_PAYLOAD:return "legacy"
         return "mixed"
     except (Exception,SystemExit):return "unknown"
@@ -234,6 +278,21 @@ def combined_source(v,env=None):
     return sha
 
 
+def warm_env(env,sha):
+    require(isinstance(sha,str) and re.fullmatch(r"[a-f0-9]{40}",sha),"Invalid v6 source SHA")
+    return {**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER,
+            "RESERVE_AUTO_CADENCE_MINUTES":"3","RESERVE_AUTO_SOURCE_SHA":sha,"RESERVE_AUTO_PROBE_PROFILE":WARM_PROFILE}
+
+
+def warm_source(v,env=None):
+    if not isinstance(v,dict) or not isinstance(v.get("environment"),dict):return None
+    e=v["environment"];sha=e.get("RESERVE_AUTO_SOURCE_SHA")
+    if (not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{40}",sha)
+            or e.get("RESERVE_AUTO_CADENCE_MINUTES")!="3" or e.get("RESERVE_AUTO_PROBE_PROFILE")!=WARM_PROFILE
+            or e.get("RESERVE_AUTO_REQUEST_PROBE") is not None or v.get("description")!=WARM_DESC+sha):return None
+    return sha if exact_live({**v,"description":DESC_PREFIX+sha},LIVE_TRIGGER,None if env is None else warm_env(env,sha)) else None
+
+
 def legacy_version(v,env=None):
     expected=None if env is None else {**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER}
     return v.get("id")==LIVE_VERSION and v.get("description")==DESC_PREFIX+SOURCE and exact_live(v,LIVE_TRIGGER,expected) and "RESERVE_AUTO_CADENCE_MINUTES" not in v.get("environment",{})
@@ -241,7 +300,7 @@ def legacy_version(v,env=None):
 
 def candidate(get):
     v=version(get,FID,LIVE_TAG)
-    require(legacy_version(v) or economy_source(v) or (v.get("id")==TEN_V3_VERSION and ten_source(v)==TEN_V3_SOURCE) or serial_source(v) or combined_source(v),"Prepared live version differs")
+    require(legacy_version(v) or economy_source(v) or (v.get("id")==TEN_V3_VERSION and ten_source(v)==TEN_V3_SOURCE) or serial_source(v) or combined_source(v) or warm_source(v),"Prepared live version differs")
     require(owner(versions(get,FID),LIVE_TAG)==v["id"],"Live alias changed")
     return v
 
@@ -326,9 +385,9 @@ def read_status(request,tag=LIVE_TAG):
     require(all(type(s.get(k)) is bool for k in ("reserveReady","mainHealthy","telemetryFresh")) and type(s.get("healthy")) is int and 0<=s["healthy"]<=6 and type(s.get("failures")) is int and 0<=s["failures"]<=3,"Invalid observation counters")
     result={k:s[k] for k in ("mode","revision","target","main","mainHealthy","reserveReady","telemetryFresh","healthy","failures")}
     cadence=s.get("cadenceMinutes",1)
-    require(type(cadence) is int and cadence in (1,5,10),"Invalid monitor cadence")
+    require(type(cadence) is int and cadence in (1,3,5,10),"Invalid monitor cadence")
     result["cadenceMinutes"]=cadence
-    if cadence in (5,10):
+    if cadence in (3,5,10):
         at=s.get("sampleAt");duration=s.get("observationMs")
         require(at is None or type(at) is int and at>=0 and at//60000%cadence==0,"Invalid observation time")
         require(duration is None or type(duration) is int and 0<=duration<=60000,"Invalid observation duration")
@@ -353,6 +412,19 @@ def read_status(request,tag=LIVE_TAG):
             probes=s["probeCodes"]
             result["probeCodes"]={"first":safe_probe_codes(probes.get("first")),
                 "second":None if probes.get("second") is None else safe_probe_codes(probes.get("second"))}
+    if cadence==3:
+        require(s.get("probeProfile")==WARM_PROFILE and isinstance(s.get("sourceSha"),str) and re.fullmatch(r"[a-f0-9]{40}",s["sourceSha"]) and s["failures"]<=2,"Invalid v6 runtime identity")
+        result.update(probeProfile=WARM_PROFILE,sourceSha=s["sourceSha"])
+        if result.get("sampleAt") is not None:
+            d=s.get("readiness");p=s.get("probeCodes")
+            require(s.get("sampleProfile")==WARM_PROFILE and type(result.get("observationMs")) is int and s.get("sampleMain") in ("healthy","down","uncertain") and type(s.get("sampleReserveReady")) is bool and type(s.get("warmFallback")) is bool,"Invalid v6 sample")
+            require(isinstance(d,dict) and set(d)=={"form","catalog","maintenance"} and all(type(v) is bool for v in d.values()) and all(d.values())==s["sampleReserveReady"],"Invalid v6 readiness")
+            require(isinstance(p,dict) and set(p)=={"first","second"} and isinstance(p["first"],dict) and all(q is None or isinstance(q,dict) and set(q)==set(PROBE_NAMES) and all(isinstance(v,str) and v in PROBE_CODES for v in q.values()) for q in p.values()),"Invalid v6 probe evidence")
+            if s["sampleMain"]=="healthy":require(not s["warmFallback"] and p["second"] is None and all(p["first"][k]=="ok" for k in ("live","health","checkout")),"Invalid healthy v6 evidence")
+            if s["sampleMain"]=="down":require(s["warmFallback"] and s.get("outageClass") in ("main_unavailable","main_storage_failure","main_unreachable") and p["second"] is not None,"Invalid down v6 evidence")
+            if s["sampleMain"]=="uncertain":require(s["warmFallback"],"Invalid uncertain v6 evidence")
+            result.update(sampleProfile=WARM_PROFILE,readiness=d,probeCodes=p,sampleMain=s["sampleMain"],sampleReserveReady=s["sampleReserveReady"],warmFallback=s["warmFallback"])
+        else:require(s.get("sampleProfile") is None,"Unexpected v6 sample profile")
     if result.get("sampleProfile")==COMBINED_PROFILE:
         require(type(result.get("sampleAt")) is int and type(result.get("observationMs")) is int and
                 isinstance(s.get("probeCodes"),dict) and set(s["probeCodes"])=={"first","second"},
@@ -522,13 +594,14 @@ def consistent_status(request,get,expected_id,revision=None,consecutive=1):
     No payment calls, Amvera probes, publishes, or writes here.
     """
     require(valid_id(expected_id) and consecutive in (1,2),"Unexpected runtime verification request")
-    expected=5 if expected_id==ECONOMY_VERSION else 1 if expected_id==LIVE_VERSION else 10
+    expected=None
     streak=0
     observed_mode=None
     for attempt in range(5):
         v=candidate(get)
         require(v["id"]==expected_id,"Private alias changed during runtime verification")
         profile=v.get("environment",{}).get("RESERVE_AUTO_PROBE_PROFILE")
+        expected=3 if profile==WARM_PROFILE else 5 if expected_id==ECONOMY_VERSION else 1 if expected_id==LIVE_VERSION else 10
         s=read_status_retry(request,verify_retry=lambda:require(candidate(get)["id"]==expected_id,"Private alias changed during retry"))
         identity=(s["mode"],s["revision"],s["target"])
         if observed_mode is None:observed_mode=identity
@@ -538,10 +611,11 @@ def consistent_status(request,get,expected_id,revision=None,consecutive=1):
         if revision is not None:require(main_mode(s,revision),"Owner mode changed during runtime verification")
         if s["cadenceMinutes"]==expected and s.get("probeProfile")==profile:
             if profile==COMBINED_PROFILE:require(s.get("sourceSha")==combined_source(v),"Unexpected v5 runtime source")
+            if profile==WARM_PROFILE:require(s.get("sourceSha")==warm_source(v),"Unexpected v6 runtime source")
             streak+=1
             if streak>=consecutive:return s
         else:
-            require((s["cadenceMinutes"] in (1,5) and s["cadenceMinutes"]<expected) or (expected==10 and profile in (SERIAL_PROFILE,COMBINED_PROFILE) and s["cadenceMinutes"]==10 and s.get("probeProfile") in ((None,SERIAL_PROFILE) if profile==COMBINED_PROFILE else (None,))),"Unexpected running cadence/profile")
+            require((s["cadenceMinutes"] in (1,5) and s["cadenceMinutes"]<expected) or (expected==10 and profile in (SERIAL_PROFILE,COMBINED_PROFILE) and s["cadenceMinutes"]==10 and s.get("probeProfile") in ((None,SERIAL_PROFILE) if profile==COMBINED_PROFILE else (None,))) or (expected==3 and s["cadenceMinutes"]==10 and s.get("probeProfile")==COMBINED_PROFILE and s.get("sourceSha")=="323bd7db04f84219f0b4fc24e7b102f6607de014"),"Unexpected running cadence/profile")
             streak=0
             print("QR runtime verification: old cadence response ignored",flush=True)
         if attempt<4:time.sleep(10)
@@ -810,19 +884,19 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     action=authorize(settings)
     get=lambda url:request(url,label="Read-only QR release inspection")
     report={"readOnly":action=="inspect","operation":action,"billingVerifiedByApi":False,
-      "operatorConfirmedReview":action in ("activate","activate-v5"),"dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
+      "operatorConfirmedReview":action in ("activate","activate-v5","activate-v6"),"dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
     def save(stage,**fields):
         report.update(stage=stage,**fields);write_report(report_path,report)
     g,before,after,caller,route,t=inventory(get)
     binding=gateway_binding(g)
     v=candidate(get)
-    cadence=10 if (ten_source(v) or serial_source(v) or combined_source(v)) else 5 if economy_source(v) else 1
+    cadence=3 if warm_source(v) else 10 if (ten_source(v) or serial_source(v) or combined_source(v)) else 5 if economy_source(v) else 1
     # For rollback, do not let an intermittent old runtime read prevent
     # returning the exact stopped timer. Its owner state must still match.
     status=read_status_retry(request) if action=="rollback" else consistent_status(request,get,v["id"])
     save("preflight",gateway=route,customQrDomainAttached=binding is not None,candidateCadenceMinutes=cadence,
       timerKind=timer_kind(t,caller),timerStatus=t["status"],
-      permanentMonitorEnabled=timer_kind(t,caller) in ("live","live10","live10v4","live10v5","legacy","mixed") and t["status"]=="ACTIVE",status=status,candidateVersion=v["id"],newCloudVersionsCreated=0)
+      permanentMonitorEnabled=timer_kind(t,caller) in ("live","live10","live10v4","live10v5","live3v6","legacy","mixed") and t["status"]=="ACTIVE",status=status,candidateVersion=v["id"],newCloudVersionsCreated=0)
     if action=="inspect":
         # One bounded health diagnosis only while the exact manual gateway
         # and staged timer are stopped. Never duplicate a running monitor.
@@ -834,7 +908,7 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     # The existing private version is checked against the exact approved
     # manual settings, without recording credentials in the report.
     env=environment(get,settings);exact_manual(get,FID,env)
-    require(legacy_version(v,env) or economy_source(v,env) or (v.get("id")==TEN_V3_VERSION and ten_source(v,env)==TEN_V3_SOURCE) or serial_source(v,env) or combined_source(v,env),"Live configuration changed")
+    require(legacy_version(v,env) or economy_source(v,env) or (v.get("id")==TEN_V3_VERSION and ten_source(v,env)==TEN_V3_SOURCE) or serial_source(v,env) or combined_source(v,env) or warm_source(v,env),"Live configuration changed")
     if action=="rollback":
         # Manual router supports both explicit modes but not automatic
         # decisions. Never silently convert auto or override the owner.
@@ -852,6 +926,10 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
         save("rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
         return report
     require(route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Use inspect/rollback for an existing activation")
+    if action=="activate-v6":
+        from reserve_v6_activation import activate
+        return activate(request,get,settings,bundle,env,binding,catalog_preflight,save,report)
+    require(not warm_source(v),"Use activate-v6 for prepared three-minute profile")
     from reserve_auto_budget import economy_projection
     combined=action=="activate-v5"
     profile=COMBINED_PROFILE if combined else SERIAL_PROFILE
