@@ -72,6 +72,15 @@ async function openResource({testId,profile}={}){
      const found=new Map(rows.map(r=>[r.k,JSON.parse(r.v)]));
      return {heartbeat:found.get(HB),trace:found.get(TRACE)};
    },
+   // Trial measures the same indexed retention read, but only within its
+   // isolated namespace. Never delete any production record.
+   async trialPruneCheck(now){
+     need(warm&&typeof testId==='string'&&/^[a-f0-9]{32}$/.test(testId));
+     const p='test:control:reserve:'+testId+':sample:';
+     const cutoff=Math.max(0,Math.floor(now/MINUTE)-1440);
+     const rows=read(await query('DECLARE $a AS Utf8; DECLARE $b AS Utf8; SELECT event_key AS k FROM reserve_events WHERE event_key >= $a AND event_key < $b ORDER BY event_key LIMIT 20;',{'$a':p,'$b':p+String(cutoff).padStart(12,'0')}),20);
+     need(rows.length===0);
+   },
    // Bounded exact-key deletion only for expired live sample rows. Never mode,
    // order, payment or maintenance rows. Retain at least 24 hours of samples.
    async prune(now){
@@ -163,6 +172,23 @@ function createRequestProbe({clock=Date.now,verifyMain,inspect,waitMs=REQUEST_BU
    finally{clearTimeout(timer);}
  };
 }
+// Shared by the actual timer and isolated trial. The trial substitutes
+// its exact test namespace and a read-only retention query.
+async function runObservationCycle(resource,context,at,{clock=Date.now,started=clock(),inspect=readObservation,profile,cadenceMinutes,requirePrune=false}={}){
+ const controller=createController(resource.repo,{now:clock,cadenceMinutes});
+ const previous=await resource.repo.getSample();
+ if(previous&&previous.slot>=Math.floor(at/MINUTE))return {duplicate:true};
+ const serial=profile===SERIAL_PROFILE,combined=profile===COMBINED_PROFILE,warm=profile===WARM_PROFILE;
+ const observation=await inspect(resource,context,at,{clock,includeProbeCodes:[TEN_STEP,WARM_STEP].includes(cadenceMinutes),includeDiagnostics:serial||combined||warm,serialReads:serial,combinedReads:combined,warmReads:warm});
+ const durationMs=clock()-started;
+ need(int(durationMs)&&durationMs<=60000);
+ const status=await controller.observe({...observation,durationMs,...(serial||combined||warm?{probeProfile:profile}:{})});
+ try{
+   if(requirePrune)need(typeof resource.prune==='function');
+   if(resource.prune)await resource.prune(clock());
+ }catch(e){if(requirePrune)throw e;console.log('reserve_auto_sample_prune_failed');}
+ return {status};
+}
 function createHandler({env=process.env,clock=Date.now,open=openResource,inspect=readObservation,verifyMain=mainCheckout,verifyManual=manual.health,transportFactory=createPrivateTransport}={}){
  const requestProbe=createRequestProbe({clock,verifyMain,inspect});
  return async(event,context)=>{
@@ -222,17 +248,9 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
        return json(200,{ok:true,status:{...status,...(c.profile?{probeProfile:c.profile}:{}),...([COMBINED_PROFILE,WARM_PROFILE].includes(c.profile)?{sourceSha:c.sourceSha}:{})}});
      }
      const started=clock(),at=timerEvent(event,c,started),resource=await openProfile();
-     const controller=createController(resource.repo,{now:clock,cadenceMinutes:c.cadenceMinutes});
-     const previous=await resource.repo.getSample();
-     if(previous&&previous.slot>=Math.floor(at/MINUTE))return json(200,{ok:true,duplicate:true});
-     const serial=c.profile===SERIAL_PROFILE,combined=c.profile===COMBINED_PROFILE,warm=c.profile===WARM_PROFILE;
-     const observation=await inspect(resource,context,at,{clock,includeProbeCodes:[TEN_STEP,WARM_STEP].includes(c.cadenceMinutes),includeDiagnostics:serial||combined||warm,serialReads:serial,combinedReads:combined,warmReads:warm});
-     const durationMs=clock()-started;
-     need(int(durationMs)&&durationMs<=60000);
-     const status=await controller.observe({...observation,durationMs,...(serial||combined||warm?{probeProfile:c.profile}:{})});
-     try{if(resource.prune)await resource.prune(clock());}catch{console.log('reserve_auto_sample_prune_failed');}
-     return json(200,{ok:true,status});
+     const result=await runObservationCycle(resource,context,at,{clock,started,inspect,profile:c.profile,cadenceMinutes:c.cadenceMinutes});
+     return json(200,result.duplicate?{ok:true,duplicate:true}:{ok:true,status:result.status});
    }catch{return json(503,{ok:false,stage:'auto_router'});}
  };
 }
-module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE,WARM_PAYLOAD,WARM_PROFILE};
+module.exports={handler:createHandler(),createHandler,runObservationCycle,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE,WARM_PAYLOAD,WARM_PROFILE};
