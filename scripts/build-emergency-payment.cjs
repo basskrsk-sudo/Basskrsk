@@ -168,7 +168,7 @@ function resolveAdvisor(point,selection){
   if((point.partners||[]).length)fail("Выберите грумера или «Выбрал всё сам».");
   return {id:null,source:"none"};
 }
-function priceCart(catalog,pointId,lines,amount,email,selection){
+function priceCart(catalog,pointId,lines,amount,email,selection,phone){
   const point=catalog.points.find(p=>p.id===pointId);
   if(!point)fail("Выберите действующую точку.");
   if(!Array.isArray(lines)||lines.length<1||lines.length>5)fail("Выберите от одного до пяти разных товаров.");
@@ -182,8 +182,10 @@ function priceCart(catalog,pointId,lines,amount,email,selection){
   const total=items.reduce((sum,v)=>sum+v.price*v.qty,0);
   if(total<100||total>2000000)fail("Сумма вне разрешённого диапазона: 1–20 000 ₽.");
   if(amount!=null&&amount!==""&&money(amount)!==total)fail("Сумма не совпадает с резервным каталогом. Проверьте цену и количество; при расхождении обратитесь к сотруднику.");
-  if(typeof email!=="string"||email.length>254||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email))fail("Укажите email для кассового чека.");
-  return {point,items,total,email,advisor:resolveAdvisor(point,selection)};
+  if(phone!==undefined){
+    if(email!==undefined||typeof phone!=="string"||!/^79\d{9}$/.test(phone))fail("Укажите действующий российский мобильный телефон для кассового чека.");
+  }else if(typeof email!=="string"||email.length>254||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email))fail("Укажите email для кассового чека.");
+  return {point,items,total,email,...(phone===undefined?{}:{phone}),advisor:resolveAdvisor(point,selection)};
 }
 
 function paymentPayload(cart,code,returnUrl,version){
@@ -193,7 +195,7 @@ function paymentPayload(cart,code,returnUrl,version){
   return {amount:{value:rub(cart.total),currency:"RUB"},capture:true,description:("Резерв ХвостМаркет "+code+" "+cart.point.name).slice(0,128),
     confirmation:{type:"redirect",return_url:returnUrl,enforce:true},
     metadata:{source:"hvostmarket_emergency_v2",emergency_order:code,point_id:cart.point.id,partner_id:cart.advisor.id||'',advisor_source:cart.advisor.source,items,catalog_version:version},
-    receipt:{customer:{email:cart.email},items:cart.items.map(v=>({description:v.name,quantity:String(v.qty)+".000",amount:{value:rub(v.price),currency:"RUB"},vat_code:1,payment_subject:"commodity",payment_mode:"full_payment"}))}};
+    receipt:{customer:cart.phone?{phone:cart.phone}:{email:cart.email},items:cart.items.map(v=>({description:v.name,quantity:String(v.qty)+".000",amount:{value:rub(v.price),currency:"RUB"},vat_code:1,payment_subject:"commodity",payment_mode:"full_payment"}))}};
 }
 
 function isMatchingPayment(p,code,cents,test){
@@ -243,7 +245,7 @@ const API="https://api.yookassa.ru/v3";
 const SOURCE="hvostmarket_emergency_v2";
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const hidden=(name,value)=>'<input type="hidden" name="'+esc(name)+'" value="'+esc(value)+'">';
-const html=(title,body)=>'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>ХвостМаркет — '+esc(title)+'</title><style>body{font:16px system-ui;max-width:560px;margin:24px auto;padding:0 16px;color:#18392c;background:#fafbf8}label{display:block;margin:12px 0 4px}select,input,button{box-sizing:border-box;font:inherit;width:100%;padding:12px;border:1px solid #80968b;border-radius:8px;background:white}button{background:#1c3a2f;color:white;margin-top:16px}fieldset{border:1px solid #cbd8cf;border-radius:10px;margin:12px 0}a{color:#1c3a2f}small{display:block;margin:12px 0}</style></head><body><h1>ХвостМаркет</h1><h2>'+esc(title)+'</h2>'+body+'</body></html>';
+const html=(title,body)=>'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>ХвостМаркет — '+esc(title)+'</title><style>body{font:16px system-ui;max-width:560px;margin:24px auto;padding:0 16px;color:#18392c;background:#fafbf8}label{display:block;margin:12px 0 4px}select,input,button{box-sizing:border-box;font:inherit;width:100%;padding:12px;border:1px solid #80968b;border-radius:8px;background:white}button{background:#1c3a2f;color:white;margin-top:16px}fieldset{border:1px solid #cbd8cf;border-radius:10px;margin:12px 0}a{color:#1c3a2f}small{display:block;margin:12px 0}#receipt-by-email{width:auto;height:20px;vertical-align:middle;margin:12px 8px 12px 0;accent-color:#1c3a2f}label[for="receipt-by-email"]{display:inline;cursor:pointer}#receipt-by-email:not(:checked)~.receipt-email,#receipt-by-email:checked~.receipt-phone{display:none}</style></head><body><h1>ХвостМаркет</h1><h2>'+esc(title)+'</h2>'+body+'</body></html>';
 const respond=(statusCode,body,extra={})=>({statusCode,isBase64Encoded:false,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, private","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://yookassa.ru https://*.yookassa.ru https://yoomoney.ru https://*.yoomoney.ru; base-uri 'none'; frame-ancestors 'none'",...extra},body});
 function paymentCredentials(env=process.env){
   function read(names){
@@ -257,7 +259,7 @@ function config(env=process.env){
   const origin=new URL(env.EMERGENCY_BASE_URL||"");
   const credentials=paymentCredentials(env);
   if(origin.protocol!=="https:"||origin.username||origin.password||origin.pathname!=="/"||origin.search||origin.hash||!/^[0-9a-f]{64,}$/i.test(env.EMERGENCY_SIGNING_KEY||"")||!["0","1"].includes(env.EMERGENCY_EXPECT_TEST))fail("Incomplete deployment configuration");
-  return {origin:origin.origin,key:env.EMERGENCY_SIGNING_KEY,...credentials,test:env.EMERGENCY_EXPECT_TEST==="1",enabled:env.EMERGENCY_ENABLED==="1"};
+  return {origin:origin.origin,key:env.EMERGENCY_SIGNING_KEY,...credentials,test:env.EMERGENCY_EXPECT_TEST==="1",enabled:env.EMERGENCY_ENABLED==="1",phoneReceiptEnabled:env.RESERVE_RECEIPT_PHONE_ENABLED==="1"};
 }
 function sign(c,obj){
   const data=Buffer.from(JSON.stringify(obj)).toString("base64url");
@@ -441,6 +443,37 @@ function confirmationUrl(p){
   if(u.protocol!=="https:"||u.username||u.password||u.port||!["yoomoney.ru","yookassa.ru"].some(h=>u.hostname===h||u.hostname.endsWith("."+h)))fail("Invalid confirmation URL");
   return u.href;
 }
+// Phone delivery is opt-in at deployment only after the actual fiscal
+// provider's ability to register AND deliver phone-only receipts is verified.
+// "Receipts by YooKassa" supports email delivery only; keep that mode unchanged.
+function receiptFields(c){
+  if(!c.phoneReceiptEnabled)return '<label for="receipt-email">Email для кассового чека</label><input id="receipt-email" name="email" type="email" maxlength="254" required autocomplete="email">';
+  // CSS-only toggle works with the existing script-free CSP and miniapp browsers.
+  // Both inputs are intentionally non-required at the HTML level: an invisible
+  // stale field must not block submission. Server validates the selected field.
+  return '<fieldset><legend>Кассовый чек</legend><input id="receipt-by-email" name="send_receipt_email" type="checkbox" value="1"><label for="receipt-by-email">Отправить чек на почту</label><div class="receipt-phone"><label for="receipt-phone">Номер телефона для чека</label><input id="receipt-phone" name="phone" type="tel" inputmode="tel" maxlength="32" autocomplete="tel" placeholder="+7 900 000-00-00"></div><div class="receipt-email"><label for="receipt-email">Электронная почта для чека</label><input id="receipt-email" name="email" type="text" inputmode="email" maxlength="254" autocomplete="email" placeholder="name@example.com"></div></fieldset>';
+}
+function receiptContact(params,c){
+  if(params.getAll("email").length!==1||params.getAll("phone").length>1||params.getAll("send_receipt_email").length>1)fail("Некорректные данные для чека.");
+  const email=params.get("email").trim(),phone=params.get("phone"),byEmail=params.get("send_receipt_email");
+  // Existing signed forms and retry requests from older versions continue
+  // to work using the exact same email-only payload and idempotence key.
+  if(phone===null&&byEmail===null)return {email};
+  if(!c.phoneReceiptEnabled||phone===null||(byEmail!==null&&byEmail!=="1"))fail("Обновите страницу резервной оплаты. Если платёж начат, уточните его статус.");
+  if(byEmail==="1"){
+    params.set("phone","");
+    return {email};
+  }
+  if(phone.length>32||!/^[+\d\s()-]+$/.test(phone))fail("Укажите действующий российский мобильный телефон для кассового чека.");
+  let digits=phone.replace(/\D/g,"");
+  if(/^9\d{9}$/.test(digits))digits="7"+digits;
+  if(/^89\d{9}$/.test(digits))digits="7"+digits.slice(1);
+  if(!/^79\d{9}$/.test(digits))fail("Укажите действующий российский мобильный телефон для кассового чека.");
+  // Drop the unselected contact, including from the existing retry page.
+  params.set("email","");
+  params.set("phone",digits);
+  return {phone:digits};
+}
 function form(cat,c,point,product){
   const a=sign(c,{kind:"attempt",nonce:crypto.randomBytes(16).toString("hex"),iat:Date.now(),version:catalogVersion(cat)});
   const points='<option value="">Выберите салон</option>'+cat.points.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===point?" selected":"")+'>'+esc(p.name+(p.address?" — "+p.address:""))+'</option>').join("");
@@ -448,7 +481,7 @@ function form(cat,c,point,product){
   const advisorOptions='<option value="auto">Автоматически</option><option value="self">Выбрал всё сам</option>'+ (selectedPoint?.partners||[]).map(p=>'<option value="'+esc(p.id)+'"'+(p.id===selectedPoint.defaultPartner?' selected':'')+'>'+esc(p.name)+'</option>').join("");
   const pick=cat.variants.filter(v=>v.productId===product||v.slug===product);
   const rows=Array.from({length:5},(_,i)=>'<fieldset><legend>Товар '+(i+1)+(i?" (необязательно)":"")+'</legend><select name="item" aria-label="Товар '+(i+1)+'"><option value="">Выберите товар</option>'+cat.variants.map(v=>'<option value="'+esc(v.id)+'"'+(i===0&&pick.length===1&&v.id===pick[0].id?" selected":"")+'>'+esc(v.name+" — "+rub(v.price)+" ₽")+'</option>').join("")+'</select><label>Количество</label><input name="qty" type="number" min="1" max="20" value="1" required></fieldset>').join("");
-  return html("Резервная оплата", (c.test?"<p><strong>ТЕСТОВЫЙ МАГАЗИН — не оплачивайте реальные покупки.</strong></p>":"")+'<p>Используйте только при недоступности основной оплаты. Если уже начали платёж на основном сайте, сначала уточните его статус.</p><form method="post" action="/pay">'+hidden("a",a)+'<label>Салон</label><select required name="point">'+points+'</select><label>Грумер</label><select name="advisor">'+advisorOptions+'</select>'+rows+'<p>Стоимость рассчитывается автоматически по выбранным товарам.</p>'+hidden("amount","")+'<label>Email для кассового чека</label><input name="email" type="email" maxlength="254" required autocomplete="email"><small>Сумма рассчитывается по резервному каталогу. Скидки, бонусы и остатки не рассчитываются; уточните наличие у сотрудника.</small><small>Если ЮKassa не открывается, проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.</small><button>Перейти к оплате через ЮKassa</button></form>');
+  return html("Резервная оплата", (c.test?"<p><strong>ТЕСТОВЫЙ МАГАЗИН — не оплачивайте реальные покупки.</strong></p>":"")+'<p>Используйте только при недоступности основной оплаты. Если уже начали платёж на основном сайте, сначала уточните его статус.</p><form method="post" action="/pay">'+hidden("a",a)+'<label>Салон</label><select required name="point">'+points+'</select><label>Грумер</label><select name="advisor">'+advisorOptions+'</select>'+rows+'<p>Стоимость рассчитывается автоматически по выбранным товарам.</p>'+hidden("amount","")+receiptFields(c)+'<small>Сумма рассчитывается по резервному каталогу. Скидки, бонусы и остатки не рассчитываются; уточните наличие у сотрудника.</small><small>Если ЮKassa не открывается, проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.</small><button>Перейти к оплате через ЮKassa</button></form>');
 }
 function retryPage(params,code,message){
   return html("Проверка оплаты",'<p>'+esc(message)+'</p><p>Номер: '+esc(code)+'</p><p>Не создавайте новый заказ и не меняйте параметры, пока не проверен предыдущий.</p><p>Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.</p><form method="post" action="/pay">'+Array.from(params,([k,v])=>hidden(k,v)).join("")+'<button>Повторить запрос того же платежа</button></form>');
@@ -521,7 +554,7 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
     const body=event.isBase64Encoded?Buffer.from(event.body||"","base64").toString("utf8"):event.body||"";
     if(typeof body!=="string"||Buffer.byteLength(body)>8192)fail("Слишком большой запрос.");
     params=new URLSearchParams(body);
-    const allowed=new Set(["a","point","item","qty","amount","email","advisor"]);
+    const allowed=new Set(["a","point","item","qty","amount","email","advisor","phone","send_receipt_email"]);
     for(const k of params.keys())if(!allowed.has(k))fail("Некорректные данные.");
     for(const k of ["a","point","amount","email","advisor"])if(params.getAll(k).length!==1)fail("Некорректные данные.");
     a=verify(c,params.get("a"),"attempt",20*60000);
@@ -529,7 +562,8 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
     if(a.version!==catalogVersion(cat))fail("Каталог изменился. Если платёж начат, обратитесь к сотруднику.");
     const ids=params.getAll("item"),qty=params.getAll("qty");
     if(ids.length!==qty.length||ids.length>5)fail("Некорректный список.");
-    cart=priceCart(cat,params.get("point"),ids.map((id,i)=>({id,qty:qty[i]})).filter(v=>v.id),params.get("amount"),params.get("email").trim(),params.get("advisor"));
+    const contact=receiptContact(params,c);
+    cart=priceCart(cat,params.get("point"),ids.map((id,i)=>({id,qty:qty[i]})).filter(v=>v.id),params.get("amount"),contact.email,params.get("advisor"),contact.phone);
     payload=paymentPayload(cart,codeFor(a.nonce),c.origin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
   }catch(e){return respond(e.code==="RESERVE_CATALOG_UNAVAILABLE"?503:400,html("Проверьте данные",'<p>'+esc(e.message)+'</p><p>Если ранее нажимали оплату, уточните её статус у сотрудника. Не платите повторно.</p>'));}
   const code=codeFor(a.nonce);
