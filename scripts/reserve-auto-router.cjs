@@ -4,15 +4,15 @@
 // the existing immutable mode/sample controller; no payment credentials.
 const manual=require('./reserve-manual-router.cjs');
 const {getDriver}=require('./reserve-cloud-entry.cjs');
-const {createController,createRepository,heartbeatReady,classifyObservation,MINUTE,MAX_AGE,ECONOMY_STEP,TEN_STEP,COMBINED_PROFILE,recoveredTimeout,probeSummary}=require('./reserve-failover-control.cjs');
-const {observe,observeCombined,probe,PROBES}=require('./reserve-health-observer.cjs');
+const {createController,createRepository,heartbeatReady,classifyObservation,MINUTE,MAX_AGE,ECONOMY_STEP,TEN_STEP,COMBINED_PROFILE,WARM_STEP,WARM_PROFILE,OUTAGE_CLASSES,recoveredTimeout,probeSummary}=require('./reserve-failover-control.cjs');
+const {observe,observeCombined,observeWarmFirst,probe,PROBES}=require('./reserve-health-observer.cjs');
 const {resolveCatalog,validateRemoteCatalog}=require('./build-emergency-payment.cjs');
 const {createPrivateTransport}=require('./reserve-club-max-ingress.cjs');
 const {createWebhook,ROUTE}=require('./reserve-failover-max.cjs');
 const FOLDER='b1ga2ubagm7oghmjb5i1',TYPE='yandex.cloud.events.serverless.triggers.TimerMessage';
 const PAYLOAD='reserve-auto-minute-v1',ECONOMY_PAYLOAD='reserve-auto-five-minute-v2',TEN_PAYLOAD='reserve-auto-ten-minute-v3',SERIAL_PAYLOAD='reserve-auto-ten-minute-v4',SERIAL_PROFILE='serial-v4',HB='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
-const COMBINED_PAYLOAD='reserve-auto-ten-minute-v5';
-const SAMPLE_PREFIX='control:reserve:v1:sample:',COMBINED_SAMPLE_PREFIX='control:reserve:v5:sample:';
+const COMBINED_PAYLOAD='reserve-auto-ten-minute-v5',WARM_PAYLOAD='reserve-auto-three-minute-v6';
+const SAMPLE_PREFIX='control:reserve:v1:sample:',COMBINED_SAMPLE_PREFIX='control:reserve:v5:sample:',WARM_SAMPLE_PREFIX='control:reserve:v6:sample:';
 const ALLOWED_ORIGINS=new Set(['https://hvostmarket-qr.deploya.online','https://тайга-корм.рф','https://www.тайга-корм.рф','https://qr.хвостмаркет.рф'].map(s=>new URL(s).origin));
 const need=ok=>{if(!ok)throw Error('reserve_auto_guard');};
 const json=(statusCode,body,headers={})=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store, max-age=0','Referrer-Policy':'no-referrer',...headers},body:JSON.stringify(body)});
@@ -21,12 +21,12 @@ const int=n=>Number.isSafeInteger(n)&&n>=0;
 const REQUEST_SAMPLE_MS=60000,REQUEST_CACHE_MS=30000,REQUEST_BUDGET_MS=45000;
 function config(env){
  const c=manual.configuration(env);
- need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||'')&&['5','10'].includes(env.RESERVE_AUTO_CADENCE_MINUTES)&&/^[a-f0-9]{40}$/.test(env.RESERVE_AUTO_SOURCE_SHA||''));
+ need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||'')&&['3','5','10'].includes(env.RESERVE_AUTO_CADENCE_MINUTES)&&/^[a-f0-9]{40}$/.test(env.RESERVE_AUTO_SOURCE_SHA||''));
  const cadenceMinutes=Number(env.RESERVE_AUTO_CADENCE_MINUTES);
  const profile=env.RESERVE_AUTO_PROBE_PROFILE;
- need(profile===undefined||(cadenceMinutes===TEN_STEP&&[SERIAL_PROFILE,COMBINED_PROFILE].includes(profile)));
+ need(cadenceMinutes===WARM_STEP?profile===WARM_PROFILE:profile===undefined||(cadenceMinutes===TEN_STEP&&[SERIAL_PROFILE,COMBINED_PROFILE].includes(profile)));
  need(env.RESERVE_AUTO_REQUEST_PROBE===undefined||(env.RESERVE_AUTO_REQUEST_PROBE==='1'&&profile===SERIAL_PROFILE));
- return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,sourceSha:env.RESERVE_AUTO_SOURCE_SHA,requestProbe:env.RESERVE_AUTO_REQUEST_PROBE==='1',payload:profile===COMBINED_PROFILE?COMBINED_PAYLOAD:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
+ return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,sourceSha:env.RESERVE_AUTO_SOURCE_SHA,requestProbe:env.RESERVE_AUTO_REQUEST_PROBE==='1',payload:profile===WARM_PROFILE?WARM_PAYLOAD:profile===COMBINED_PROFILE?COMBINED_PAYLOAD:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
 }
 const isHttp=e=>!!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));
 function timerEvent(e,c,now){
@@ -37,11 +37,11 @@ function timerEvent(e,c,now){
    return at;
  });
  need(times.every(t=>Math.floor(t/MINUTE)===Math.floor(times[0]/MINUTE)));
- if([ECONOMY_STEP,TEN_STEP].includes(c.cadenceMinutes))need(Math.floor(times[0]/MINUTE)%c.cadenceMinutes===0);
+ if([WARM_STEP,ECONOMY_STEP,TEN_STEP].includes(c.cadenceMinutes))need(Math.floor(times[0]/MINUTE)%c.cadenceMinutes===0);
  return Math.min(...times);
 }
 function oldSampleKeys(rows,cutoff,prefix=SAMPLE_PREFIX){
- need([SAMPLE_PREFIX,COMBINED_SAMPLE_PREFIX].includes(prefix)&&Array.isArray(rows)&&rows.length<=20&&int(cutoff));
+ need([SAMPLE_PREFIX,COMBINED_SAMPLE_PREFIX,WARM_SAMPLE_PREFIX].includes(prefix)&&Array.isArray(rows)&&rows.length<=20&&int(cutoff));
  return rows.map(({k})=>{
    need(typeof k==='string'&&k.startsWith(prefix)&&/^\d{12}$/.test(k.slice(prefix.length))&&Number(k.slice(prefix.length))<cutoff);
    return k;
@@ -49,7 +49,8 @@ function oldSampleKeys(rows,cutoff,prefix=SAMPLE_PREFIX){
 }
 async function openResource({testId,profile}={}){
  const combined=profile===COMBINED_PROFILE;
- const prefix=combined?COMBINED_SAMPLE_PREFIX:SAMPLE_PREFIX;
+ const warm=profile===WARM_PROFILE;
+ const prefix=warm?WARM_SAMPLE_PREFIX:combined?COMBINED_SAMPLE_PREFIX:SAMPLE_PREFIX;
  const {TypedValues:typed,TypedData}=require('ydb-sdk'),driver=await getDriver();
  const pool=driver.tableClient,decode=set=>TypedData.createNativeObjects(set);
  const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
@@ -58,7 +59,7 @@ async function openResource({testId,profile}={}){
    const rows=decode(set);need(Array.isArray(rows)&&rows.length===set.rows.length);
    return rows;
  }
- return {repo:createRepository(pool,typed,decode,testId===undefined?{live:true,...(combined?{sampleProfile:COMBINED_PROFILE}:{})}:{testId}),
+ return {repo:createRepository(pool,typed,decode,testId===undefined?{live:true,...(warm?{sampleProfile:WARM_PROFILE}:combined?{sampleProfile:COMBINED_PROFILE}:{})}:{testId}),
    async trialSamples(){
      need(typeof testId==='string'&&/^[a-f0-9]{32}$/.test(testId));
      const prefix='test:control:reserve:'+testId+':sample:';
@@ -80,15 +81,23 @@ async function openResource({testId,profile}={}){
      for(const k of oldSampleKeys(rows,cutoff,prefix))await query('DECLARE $k AS Utf8; DELETE FROM reserve_events WHERE event_key=$k;',{'$k':k});
    }};
 }
-async function readObservation(resource,context,at,{observeMain,load=resolveCatalog,clock=Date.now,includeDiagnostics=false,includeProbeCodes=false,serialReads=false,combinedReads=false}={}){
+async function readObservation(resource,context,at,{observeMain,load=resolveCatalog,clock=Date.now,includeDiagnostics=false,includeProbeCodes=false,serialReads=false,combinedReads=false,warmReads=false}={}){
  const [report,catalogFresh,heartbeat]=await Promise.all([
-   (observeMain??(combinedReads?observeCombined:observe))({serialReads}),
+   (observeMain??(warmReads?observeWarmFirst:combinedReads?observeCombined:observe))({serialReads}),
    Promise.resolve().then(()=>load(context,true)).then(c=>validateRemoteCatalog(c,clock())).then(c=>{const age=clock()-Date.parse(c.createdAt);return Number.isFinite(age)&&age>=-60000&&age<=12*3600000;}).catch(()=>false),
    Promise.resolve().then(()=>resource.maintenance()).then(m=>heartbeatReady(m.heartbeat,m.trace,clock())).catch(()=>false)
  ]);
  need(clock()-at<=MAX_AGE);
  const observation=classifyObservation(report,{heartbeat,catalogFresh},at);
- if(includeProbeCodes||combinedReads)observation.probeCodes=probeSummary(report);
+ if(includeProbeCodes||combinedReads||warmReads)observation.probeCodes=probeSummary(report);
+ if(warmReads){
+   need(report.warmFirst===true&&typeof report.combinedFallback==='boolean');
+   observation.warmFallback=report.combinedFallback;
+   if(observation.main==='down'){
+     need(OUTAGE_CLASSES.has(report.main_classification)&&report.main_classification===report.confirmation&&report.second);
+     observation.outageClass=report.main_classification;
+   }
+ }
  if(combinedReads)observation.recovered=observation.main==='uncertain'&&observation.reserveReady&&report.combinedFallback===true&&report.confirmation==='healthy'&&recoveredTimeout(observation.probeCodes);
  if(!includeDiagnostics)return observation;
  return {...observation,readiness:{form:!!(report?.first?.reserve?.state==='ok'&&(!report.second||report.second.reserve?.state==='ok')),catalog:catalogFresh===true,maintenance:heartbeat===true}};
@@ -210,20 +219,20 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
      need(!isHttp(event));
      if(event?.action==='reserve-auto-status'&&Object.keys(event).length===1){
        const status=await createController((await openProfile()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status();
-       return json(200,{ok:true,status:{...status,...(c.profile?{probeProfile:c.profile}:{}),...(c.profile===COMBINED_PROFILE?{sourceSha:c.sourceSha}:{})}});
+       return json(200,{ok:true,status:{...status,...(c.profile?{probeProfile:c.profile}:{}),...([COMBINED_PROFILE,WARM_PROFILE].includes(c.profile)?{sourceSha:c.sourceSha}:{})}});
      }
      const started=clock(),at=timerEvent(event,c,started),resource=await openProfile();
      const controller=createController(resource.repo,{now:clock,cadenceMinutes:c.cadenceMinutes});
      const previous=await resource.repo.getSample();
      if(previous&&previous.slot>=Math.floor(at/MINUTE))return json(200,{ok:true,duplicate:true});
-     const serial=c.profile===SERIAL_PROFILE,combined=c.profile===COMBINED_PROFILE;
-     const observation=await inspect(resource,context,at,{clock,includeProbeCodes:c.cadenceMinutes===TEN_STEP,includeDiagnostics:serial||combined,serialReads:serial,combinedReads:combined});
+     const serial=c.profile===SERIAL_PROFILE,combined=c.profile===COMBINED_PROFILE,warm=c.profile===WARM_PROFILE;
+     const observation=await inspect(resource,context,at,{clock,includeProbeCodes:[TEN_STEP,WARM_STEP].includes(c.cadenceMinutes),includeDiagnostics:serial||combined||warm,serialReads:serial,combinedReads:combined,warmReads:warm});
      const durationMs=clock()-started;
      need(int(durationMs)&&durationMs<=60000);
-     const status=await controller.observe({...observation,durationMs,...(serial||combined?{probeProfile:c.profile}:{})});
+     const status=await controller.observe({...observation,durationMs,...(serial||combined||warm?{probeProfile:c.profile}:{})});
      try{if(resource.prune)await resource.prune(clock());}catch{console.log('reserve_auto_sample_prune_failed');}
      return json(200,{ok:true,status});
    }catch{return json(503,{ok:false,stage:'auto_router'});}
  };
 }
-module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE};
+module.exports={handler:createHandler(),createHandler,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE,WARM_PAYLOAD,WARM_PROFILE};

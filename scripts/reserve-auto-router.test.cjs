@@ -243,3 +243,35 @@ test('combined v5 keeps recovered timeout uncertain, stores isolated profile and
  const disabled=createHandler({env:{...env5,RESERVE_AUTO_REQUEST_PROBE:'1'},open:async()=>a.fail('request probe not approved for v5')});
  a.equal((await disabled(event(t,trigger,COMBINED_PAYLOAD))).statusCode,503);
 });
+
+test('v6 full routing candidate requires exact three-minute profile and two independent confirmed outage observations',async()=>{
+ const {WARM_PROFILE,WARM_PAYLOAD}=require('./reserve-auto-router.cjs');
+ const warmEnv={...env,RESERVE_AUTO_CADENCE_MINUTES:'3',RESERVE_AUTO_PROBE_PROFILE:WARM_PROFILE};
+ let now=t,mode={rev:8,mode:'force_main',at:t,actor:'owner'},sample=null,main='healthy',ready=true,probes=0,opens=0;
+ const clean={live:'ok',health:'ok',checkout:'ok',reserve:'form_available'};
+ const failed={live:'timeout',health:'timeout',checkout:'timeout',reserve:'form_available'};
+ const repo={getMode:async()=>mode,getSample:async()=>sample,insertSample:async s=>{sample=s;return true;}};
+ const handler=createHandler({env:warmEnv,clock:()=>now,open:async opts=>{a.equal(opts.profile,WARM_PROFILE);opens++;return {repo};},
+  inspect:async(_r,_c,at,opts)=>{probes++;a.equal(opts.warmReads,true);a.equal(opts.combinedReads,false);a.equal(opts.includeDiagnostics,true);
+    return {at,main,reserveReady:ready,probeCodes:main==='healthy'?{first:clean,second:null}:{first:failed,second:failed},
+      readiness:{form:true,catalog:ready,maintenance:true},warmFallback:main!=='healthy',...(main==='down'?{outageClass:'main_unreachable'}:{})};}});
+ a.equal((await handler(event(t))).statusCode,503);
+ a.equal((await handler(event(t+MINUTE,trigger,WARM_PAYLOAD))).statusCode,503);a.equal(opens,0);
+ async function step(m,r=true){main=m;ready=r;now+=3*MINUTE;const reply=await handler(event(now,trigger,WARM_PAYLOAD));a.equal(reply.statusCode,200);return JSON.parse(reply.body).status;}
+ await step('healthy');await step('healthy');mode={rev:9,mode:'auto',at:now,actor:'owner'};
+ a.equal((await step('down')).target,'main');a.equal((await step('down')).target,'reserve');
+ a.equal((await handler(qrEvent)).headers.Location,PAY+'/p/P1/item');
+ const p=probes;a.equal(JSON.parse((await handler(event(now,trigger,WARM_PAYLOAD))).body).duplicate,true);a.equal(probes,p);
+ a.equal((await step('down',false)).target,'hold');a.equal((await handler(qrEvent)).statusCode,503);
+ for(let i=0;i<6;i++)a.equal((await step('healthy')).target,i===5?'main':'reserve');
+ const status=JSON.parse((await handler({action:'reserve-auto-status'})).body).status;
+ a.equal(status.probeProfile,WARM_PROFILE);a.equal(status.sourceSha,warmEnv.RESERVE_AUTO_SOURCE_SHA);a.equal(status.sampleProfile,WARM_PROFILE);
+ a.deepEqual(JSON.parse((await handler({httpMethod:'GET',path:'/q/status',queryStringParameters:{}})).body),{ok:true,target:'main'});
+ const prefix='control:reserve:v6:sample:';
+ a.deepEqual(oldSampleKeys([{k:prefix+'000000000001'}],2,prefix),[prefix+'000000000001']);
+ a.throws(()=>oldSampleKeys([{k:'control:reserve:v5:sample:000000000001'}],2,prefix));
+ for(const patch of [{RESERVE_AUTO_PROBE_PROFILE:undefined},{RESERVE_AUTO_CADENCE_MINUTES:'10'},{RESERVE_AUTO_REQUEST_PROBE:'1'}]){
+  const h=createHandler({env:{...warmEnv,...patch},clock:()=>now,open:async()=>a.fail('invalid profile cannot open storage')});
+  a.equal((await h(event(now,trigger,WARM_PAYLOAD))).statusCode,503);
+ }
+});
