@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 from reserve_rollout_preflight import (FOLDER,FUNCTIONS,GATEWAYS,MAIN_HOSTS,PAY_HOST,QR_ID,
     cloud_list,by_name,checkout_gateway,domains,spec,route_info,private_access,public_state,valid_id)
 from reserve_live_activation import REPAIR_TAG,TRIGGER_ID,CALLER_ID,TRIGGERS,timer_matches,timer_rule,timer_result
-from reserve_scanner_release import PREVIEW_TAG,SCANNER_TAG,compatible
+from reserve_scanner_release import PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,compatible
 
 DNS="https://dns.api.cloud.yandex.net/dns/v1/zones"
 CERT="https://certificate-manager.api.cloud.yandex.net/certificate-manager/v1/certificates"
@@ -192,7 +192,7 @@ def reserve(request,get,public,now):
     gateways=cloud_list(get,GATEWAYS,"apiGateways")
     g=checkout_gateway(gateways);need(g and g.get("status")=="ACTIVE" and domains(g)=={PAY_HOST})
     info,tag=route_info(spec(get,g),fid)
-    need(tag in (REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG) and info["singleVersion"] and info["singleInvoker"] and not info["unexpectedPaths"])
+    need(tag in (REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG) and info["singleVersion"] and info["singleInvoker"] and not info["unexpectedPaths"])
     if tag!=REPAIR_TAG:
         from reserve_rollout_preflight import version
         original=version(get,fid,REPAIR_TAG)

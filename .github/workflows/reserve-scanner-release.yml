@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'preview: phone test without payment; enable: device test passed; rollback: old checkout'
+        description: 'compact: compact basket; rollback_compact: previous scanner; preview/enable/rollback: original release'
         type: choice
         required: true
-        default: preview
-        options: [preview, enable, rollback]
+        default: compact
+        options: [compact, rollback_compact, preview, enable, rollback]
   push:
     branches: [main]
     paths:
@@ -72,7 +72,7 @@ jobs:
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
-          SCANNER_ACTION: ${{ inputs.action || 'preview' }}
+          SCANNER_ACTION: ${{ inputs.action || 'compact' }}
         run: |
           python3 - <<'PY'
           # reserve-scanner-release-v1
@@ -84,8 +84,8 @@ jobs:
           audience="https://github.com/basskrsk-sudo"
           if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-scanner-release.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch"):
               raise SystemExit("Unexpected live reserve activation caller")
-          if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("SCANNER_ACTION")!="preview":
-              raise SystemExit("Only preview can run automatically")
+          if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("SCANNER_ACTION")!="compact":
+              raise SystemExit("Only compact checkout can run automatically")
           def valid_id(value):
               return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
           class NoRedirect(urllib.request.HTTPRedirectHandler):

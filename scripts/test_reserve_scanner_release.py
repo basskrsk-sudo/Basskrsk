@@ -15,7 +15,7 @@ class Tests(unittest.TestCase):
 
     def test_env_keeps_timer_and_fiscal_settings(self):
         base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}
-        for tag in (PREVIEW_TAG,SCANNER_TAG):
+        for tag in (PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG):
             env=release_env(base,tag,"a"*64)
             self.assertEqual(env["RESERVE_MAINTENANCE_RELEASE"],REPAIR_TAG)
             self.assertEqual(env["EMERGENCY_SIGNING_KEY"],"fixture")
@@ -44,3 +44,19 @@ class Tests(unittest.TestCase):
             self.assertEqual(digest(paths[0]),digest(paths[1]))
             with zipfile.ZipFile(paths[1],"a") as z:z.writestr("unexpected","fixture")
             with self.assertRaises(SystemExit):digest(paths[1])
+
+    def test_compact_release_preserves_previous_scanner(self):
+        self.assertEqual(destination("compact",SCANNER_TAG),COMPACT_TAG)
+        self.assertEqual(destination("compact",COMPACT_TAG),COMPACT_TAG)
+        self.assertEqual(destination("rollback_compact",COMPACT_TAG),SCANNER_TAG)
+        with self.assertRaises(SystemExit):destination("compact",REPAIR_TAG)
+
+    def test_compact_checkout_keeps_fiscal_contact_and_optional_receipt_preview_is_nonpayable(self):
+        common='Резервная оплата <form action="/pay"><select name="point"></select><button id="reserve-qr-open"></button><button id="reserve-cart-add"></button><fieldset data-reserve-cart-row="0"></fieldset><script src="/?hm_asset=qr-scanner-v2"></script>'
+        normal=common+'<input name="a" value="signed"><input name="email" required>'
+        page_check(normal,COMPACT_TAG)
+        demo=common+'<input name="a" value="scanner-preview"><input name="send_receipt_email" type="checkbox"><button type="button" disabled>Тестирование без оплаты</button>'
+        page_check(demo,COMPACT_TAG,True)
+        with self.assertRaises(SystemExit):page_check(demo,COMPACT_TAG)
+        with self.assertRaises(SystemExit):page_check(normal,COMPACT_TAG,True)
+        with self.assertRaises(SystemExit):page_check(demo+'<input name="email">',COMPACT_TAG,True)

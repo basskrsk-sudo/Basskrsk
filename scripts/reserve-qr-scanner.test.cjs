@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
-const {parseCode,planScan}=require('./reserve-qr-scanner.cjs');
+const {parseCode,planScan,visibleRows,mount}=require('./reserve-qr-scanner.cjs');
 const {createHandler,makeSnapshot}=require('./build-emergency-payment.cjs');
 const points=[{id:'salon'},{id:'other'}];
 const variants=[{id:'10',productId:'1',slug:'lung',name:'Лёгкое 50 г'},{id:'20',productId:'2',slug:'heart',name:'Сердце 30 г'},{id:'21',productId:'2',slug:'heart',name:'Сердце 50 г'}];
@@ -106,18 +106,18 @@ test('scanner assets and UI are opt-in, same origin, and cannot touch catalog, j
  const c={origin:'https://pay.хвостмаркет.рф',key:'a'.repeat(64),enabled:true,test:true,qrScannerEnabled:true};
  const handler=createHandler(async()=>{opens++;return null;},{loadConfig:()=>c,loadCatalog:async()=>{loads++;return cat;},callProvider:async()=>{calls++;throw Error('must not call provider');}});
  const get=(path='/',query)=>handler({httpMethod:'GET',path,queryStringParameters:query},{});
- for(const name of ['qr-scanner-v1','qr-decoder-v1']){
+ for(const name of ['qr-scanner-v1','qr-scanner-v2','qr-decoder-v1']){
   const result=await get('/',{hm_asset:name});
   assert.equal(result.statusCode,200);assert.match(result.headers['Content-Type'],/javascript/);
   new vm.Script(result.body);
  }
  assert.equal((await get('/',{hm_asset:'../catalog.json'})).statusCode,404);
  assert.equal((await get('/',{hm_asset:'qr-scanner-v1',other:'1'})).statusCode,404);
- assert.equal((await handler({httpMethod:'GET',path:'/',queryStringParameters:{hm_asset:'qr-scanner-v1'},multiValueQueryStringParameters:{hm_asset:['qr-scanner-v1','qr-decoder-v1']}})).statusCode,404);
+ assert.equal((await handler({httpMethod:'GET',path:'/',queryStringParameters:{hm_asset:'qr-scanner-v1'},multiValueQueryStringParameters:{hm_asset:['qr-scanner-v1','qr-scanner-v2','qr-decoder-v1']}})).statusCode,404);
  assert.equal(calls+loads+opens,0);
  const page=await get('/p/salon/lung');
  assert.equal(page.statusCode,200);assert.match(page.body,/Сканировать QR на упаковке/);
- assert.match(page.body,/src="\/\?hm_asset=qr-scanner-v1"/);
+ assert.match(page.body,/src="\/\?hm_asset=qr-scanner-v2"/);
  assert.match(page.body,/value="salon" selected data-default="7"/);
  assert.match(page.body,/value="10" selected data-product="1" data-slug="lung" data-cents="25000"/);
  assert.match(page.headers['Content-Security-Policy'],/script-src 'self'/);
@@ -160,4 +160,77 @@ test('phone preview uses the actual catalog but no usable payment attempt or con
  assert.equal(post.statusCode,400);assert.equal(calls,0);
  c.qrScannerPreview=false;
  const enabled=await get();assert.match(enabled.body,/reserve-qr-open/);assert.doesNotMatch(enabled.body,/scanner-preview/);assert.match(enabled.body,/name="email"[^>]*required/);
+});
+
+test('only purchased rows or a deliberately opened manual row are visible',()=>{
+ const rows=empty();
+ assert.deepEqual(visibleRows(rows),[true,false,false,false,false]);
+ rows[0]={id:'10',qty:1};
+ assert.deepEqual(visibleRows(rows),[true,false,false,false,false]);
+ assert.deepEqual(visibleRows(rows,1),[true,true,false,false,false]);
+ rows[1]={id:'20',qty:1};rows[3]={id:'21',qty:2};
+ assert.deepEqual(visibleRows(rows),[true,true,false,true,false]);
+ rows[0]={id:'',qty:1};
+ assert.deepEqual(visibleRows(rows),[false,true,false,true,false]);
+});
+test('compact controller mounts and keeps manual, scan, remove, repeat and totals in sync',()=>{
+ function element(value='',opts=[]){
+   return {value,options:opts,hidden:false,textContent:'',dataset:{},disabled:false,
+     listeners:{},addEventListener(k,f){this.listeners[k]=f;},fire(k){this.listeners[k]?.({});},
+     get selectedIndex(){return Math.max(0,this.options.findIndex(o=>o.value===this.value));},
+     appendChild(o){this.options.push(o);},replaceChildren(...a){this.options=a;},prepend(o){this.options.unshift(o);},focus(){this.focused=true;}};
+ }
+ const opt=(value,textContent,dataset={})=>({value,textContent,dataset});
+ const point=element('',[opt('','Выберите салон'),opt('salon','Salon',{default:'7',partners:'[{"id":"7","name":"Groomer"}]'})]);
+ const advisor=element('auto',[opt('auto','Автоматически')]);
+ const items=Array.from({length:5},()=>element('',[opt('','Выберите товар'),opt('10','Лёгкое 50 г',{product:'1',slug:'lung',cents:'25000'}),opt('20','Сердце 50 г',{product:'2',slug:'heart',cents:'36000'})]));
+ const qty=Array.from({length:5},()=>element('1'));
+ const fields=Array.from({length:5},()=>element()),remove=Array.from({length:5},()=>element());
+ const ids={};for(const id of ['reserve-qr-panel','reserve-qr-open','reserve-qr-close','reserve-qr-camera','reserve-qr-video','reserve-qr-status','reserve-qr-link','reserve-qr-paste','reserve-qr-choices','reserve-qr-choice','reserve-qr-add-choice','reserve-qr-total','reserve-cart-add'])ids[id]=element();
+ const form=element();form.elements={point,advisor};form.querySelectorAll=q=>({'select[name="item"]':items,'input[name="qty"]':qty,'[data-reserve-cart-row]':fields,'[data-reserve-cart-remove]':remove})[q]||[];
+ ids['reserve-checkout-form']=form;
+ const doc={getElementById:id=>ids[id],createElement:()=>element(),addEventListener(){}};
+ mount({document:doc,clearTimeout(){},addEventListener(){}});
+ const scan=product=>{ids['reserve-qr-link'].value=main+'/p/salon/'+product;ids['reserve-qr-paste'].fire('click');};
+ const shown=()=>fields.map(f=>!f.hidden);
+ assert.deepEqual(shown(),[true,false,false,false,false]);
+ assert.equal(ids['reserve-cart-add'].hidden,true);
+ scan('lung');
+ assert.equal(point.value,'salon');assert.equal(advisor.value,'7');
+ assert.deepEqual(shown(),[true,false,false,false,false]);
+ assert.equal(ids['reserve-qr-total'].textContent,'Итого: 250 ₽');
+ assert.equal(ids['reserve-cart-add'].hidden,false);
+ ids['reserve-cart-add'].fire('click');
+ assert.deepEqual(shown(),[true,true,false,false,false]);
+ scan('lung');
+ assert.equal(qty[0].value,'2');assert.deepEqual(shown(),[true,false,false,false,false]);
+ assert.equal(ids['reserve-qr-total'].textContent,'Итого: 500 ₽');
+ scan('heart');assert.deepEqual(shown(),[true,true,false,false,false]);
+ assert.equal(ids['reserve-qr-total'].textContent,'Итого: 860 ₽');
+ remove[0].fire('click');assert.deepEqual(shown(),[false,true,false,false,false]);assert.equal(qty[0].value,'1');
+ assert.equal(ids['reserve-qr-total'].textContent,'Итого: 360 ₽');
+ ids['reserve-cart-add'].fire('click');assert.deepEqual(shown(),[true,true,false,false,false]);
+ items[0].value='10';items[0].fire('change');qty[0].value='2';qty[0].fire('input');
+ assert.equal(ids['reserve-qr-total'].textContent,'Итого: 860 ₽');
+ remove[0].fire('click');remove[1].fire('click');assert.deepEqual(shown(),[true,false,false,false,false]);
+ assert.equal(ids['reserve-qr-total'].textContent,'Итого: 0 ₽');
+});
+
+test('compact nonpayable preview displays the optional email checkbox without sending contacts',async()=>{
+ const cat=makeSnapshot([{id:'salon',name:'Salon',active:1}],[{id:1,slug:'lung',name:'Treat',variants:[{id:10,weight:'50g',price:250}]}],new Date().toISOString());
+ let calls=0;
+ const c={origin:'https://pay.хвостмаркет.рф',key:'a'.repeat(64),enabled:true,test:false,qrScannerEnabled:true,compactReceiptPreview:true};
+ const handler=createHandler(async()=>null,{loadConfig:()=>c,loadCatalog:async()=>cat,callProvider:async()=>{calls++;throw Error('must not call provider');}});
+ const get=query=>handler({httpMethod:'GET',path:'/',queryStringParameters:query},{});
+ const normal=await get();
+ assert.equal(normal.statusCode,200);assert.match(normal.body,/name="email"[^>]*required/);
+ assert.doesNotMatch(normal.body,/name="send_receipt_email"/);assert.match(normal.body,/id="reserve-cart-add"/);
+ const p=await get({scanner:'1'});assert.equal(p.statusCode,200);
+ assert.match(p.body,/name="a" value="scanner-preview"/);
+ assert.match(p.body,/name="send_receipt_email" type="checkbox" value="1"/);
+ assert.match(p.body,/Отправить чек на почту/);
+ assert.match(p.body,/Предпросмотр: данные не отправляются/);
+ assert.doesNotMatch(p.body,/name="email"|name="phone"|Перейти к оплате через ЮKassa/);
+ const post=await handler({httpMethod:'POST',path:'/pay',headers:{origin:c.origin,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({a:'scanner-preview',point:'salon',item:'10',qty:'1',amount:'',advisor:'auto',email:'reserve-test@example.com',send_receipt_email:'1'}).toString()},{});
+ assert.equal(post.statusCode,400);assert.equal(calls,0);
 });
