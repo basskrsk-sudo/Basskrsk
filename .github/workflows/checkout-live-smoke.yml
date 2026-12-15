@@ -70,3 +70,66 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts -p 'test_checkout_health_latency.py'
+
+
+  miniapp-stock-release:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/live-miniapp-stock-20261215'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Confirm deployed Telegram and MAX stock panels and protected endpoint
+        run: |
+          python3 - <<'PY'
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+          from pathlib import Path
+          from urllib.parse import urlparse
+          import hashlib
+          host = 'хвостмаркет.рф'.encode('idna').decode('ascii')
+          base = 'https://' + host
+          def digest(file):
+              return hashlib.sha256((Path('public')/file).read_bytes()).hexdigest()
+          tg = 'telegram-20261127/miniapp-work.js'
+          mx = 'miniapp-work.js'
+          tg_url = '/'+tg+'?v=manual-bonus-20261205-stock-20261215'
+          mx_url = '/'+mx+'?v='+digest(mx)[:20]
+          targets = [
+              ('/miniapp.html','miniapp.html',[tg_url],False),
+              ('/max-miniapp.html','max-miniapp.html',[mx_url,'data-hm-lazy="key-stock"'],False),
+              (tg_url,tg,['/api/staff/point-stock','mountCatalog','loadTelegramPointStock'],True),
+              (mx_url,mx,['/api/staff/point-stock','mountCatalog',"ensureWorkModule('key-stock','HvostKeyStock')"],True),
+          ]
+          failed = False
+          def get(route):
+              return urlopen(Request(base+route, headers={'User-Agent':'HvostMarket-ReleaseCheck/1.0','Cache-Control':'no-cache','Accept-Encoding':'identity'}), timeout=15)
+          for route, local, markers, exact in targets:
+              try:
+                  with get(route) as response:
+                      body=response.read(2_000_001)
+                      if len(body)>2_000_000 or response.status!=200 or urlparse(response.geturl()).hostname!=host:
+                          raise ValueError('unexpected response')
+                  content=body.decode('utf-8')
+                  missing=[m for m in markers if m not in content]
+                  same=hashlib.sha256(body).hexdigest()==digest(local)
+                  passed=not missing and (same or not exact)
+                  print(local,'result='+('PASS' if passed else 'FAIL'),'exact_bytes='+str(same),'missing='+repr(missing),flush=True)
+                  failed |= not passed
+              except Exception as exc:
+                  print(local,'ERROR',type(exc).__name__,str(exc)[:160],flush=True)
+                  failed=True
+          try:
+              with get('/api/staff/point-stock') as response:
+                  print('staff endpoint unexpectedly returned',response.status,flush=True)
+                  failed=True
+          except HTTPError as exc:
+              protected=exc.code in (401,403) and urlparse(exc.geturl()).hostname==host
+              print('staff endpoint protected='+str(protected),'status='+str(exc.code),flush=True)
+              failed |= not protected
+          except Exception as exc:
+              print('staff endpoint ERROR',type(exc).__name__,str(exc)[:160],flush=True)
+              failed=True
+          raise SystemExit(1 if failed else 0)
+          PY
