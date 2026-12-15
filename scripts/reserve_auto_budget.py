@@ -61,6 +61,46 @@ def economy_projection(durations,interval_minutes=5):
             "notAnActualBill":True}
 
 
+# Evidence from 13 distinct v5 cloud timer slots on 2026-12-15
+# (GitHub Actions run 49456262464). Include slow and recovered cycles.
+V5_FAILED_ACCEPTANCE_MS=(11574,9168,13999,12859,10753,13209,1901,11079,10151,9157,11530,11391,2481)
+
+def ten_minute_candidate_projection(durations,interval_minutes=3,memory_mib=256):
+    """Planning only; never authorizes or updates a live schedule.
+
+    Two consecutive independently confirmed down slots. Budget the existing
+    accepted trigger age (75s) and bounded handler duration (60s) after the
+    second scheduled slot. Delivery is not guaranteed by this calculation:
+    missed slots, uncertain health, unready reserve and DNS/client delays
+    invalidate the bound. Keep at least half the shared free compute budget.
+    """
+    require(isinstance(durations,(tuple,list)) and 1<=len(durations)<=60
+            and all(type(x) is int and 0<=x<=60000 for x in durations),"Invalid candidate observations")
+    require(type(interval_minutes) is int and interval_minutes in (3,4,5,10),"Invalid planning interval")
+    require(type(memory_mib) is int and memory_mib in (128,256),"Invalid planning memory")
+    calls=31*1440//interval_minutes
+    allocated=memory_mib/1024
+    def rounded(values):
+        return calls*allocated*sum(math.ceil(x/100)*100 for x in values)/len(values)/3600000
+    base=rounded(durations)
+    conservative=rounded([x+2000 for x in durations])
+    bound=2*interval_minutes*60+75+60
+    # Round down to the provider's 100ms billing quantum before deducting
+    # the 2s per-call allowance. This is a conservative mean-duration target.
+    max_mean_with_allowance=math.floor(5*3600000/calls/allocated/100)*100
+    return {"days":31,"intervalMinutes":interval_minutes,"allocatedMemoryMiB":memory_mib,
+            "calls":calls,"sampleCount":len(durations),"confirmations":2,
+            "nominalWorstCaseSeconds":bound,"withinTenMinutesIfDelivered":bound<=600,
+            "handlerMeanMs":round(sum(durations)/len(durations),2),
+            "baseRoundedGiBHours":round(base,3),"withAllowanceGiBHours":round(conservative,3),
+            "computeTargetGiBHours":5,"withinComputeTarget":conservative<=5,
+            "meanHandlerTargetMs":max(0,max_mean_with_allowance-2000),
+            "enoughSamplesForInitialEstimate":len(durations)>=6,
+            "notAnActualBill":True,"includesOnlyMonitor":True,
+            "billingVerified":False,"activationAuthorized":False,
+            "requiresActualMemoryValidation":memory_mib!=256,
+            "excludesMissedSlotsDnsClientAndOtherCloudServices":True}
+
 def metric_summary(response,metric,operation):
     require(operation in ("sum","max"),"Unexpected aggregation")
     rows=response.get("metrics")
