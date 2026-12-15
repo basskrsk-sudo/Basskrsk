@@ -90,18 +90,48 @@ async function openResource({testId,profile}={}){
      for(const k of oldSampleKeys(rows,cutoff,prefix))await query('DECLARE $k AS Utf8; DELETE FROM reserve_events WHERE event_key=$k;',{'$k':k});
    }};
 }
+const TIMER_SHAPE=['object','hasMessages','bounded','type','folder','trigger','payload','fresh','noOperatorAction'];
+const WORKER_FAILURES=['invalid_event','heartbeat_failed','poll_failed','outbox_failed','incomplete'];
+function maintenanceCode(h,t,now){
+ if(heartbeatReady(h,t,now))return 'ready';
+ const valid=v=>v?.v===2&&v.release==='live-integrated-timer-r2'&&int(v.at)&&v.at<=now+5000;
+ if(!t||!h)return 'missing';
+ if(!valid(h)||!valid(t)||h.triggerId!=='a1siua5oijdgjfj32gga')return 'invalid';
+ if(now-t.at>420000||now-h.at>420000)return 'stale';
+ if(WORKER_FAILURES.includes(t.stage))return t.stage;
+ if(WORKER_FAILURES.includes(h.stage))return h.stage;
+ if(!TIMER_SHAPE.every(k=>t.shape?.[k]===true))return 'invalid';
+ if(t.stage==='received'&&t.at>=h.at&&h.stage==='done'&&h.ok===true&&h.complete===true)return 'in_progress';
+ if(t.stage==='done'&&t.at>h.at&&h.stage==='done'&&h.ok===true&&h.complete===true)return 'pair_transition';
+ return 'unconfirmed';
+}
+async function readMaintenance(resource,{clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),retry=false}={}){
+ async function once(){
+   try{const m=await resource.maintenance();return maintenanceCode(m?.heartbeat,m?.trace,clock());}
+   catch{return 'read_error';}
+ }
+ const first=await once();
+ let final=first;
+ // One additional read only for an inconclusive transition or read error.
+ // A known worker failure is never retried away.
+ const retried=retry&&['in_progress','pair_transition','read_error'].includes(first);
+ if(retried){await sleep(350);final=await once();}
+ return {first,final,retried,ready:final==='ready'};
+}
 async function readObservation(resource,context,at,{observeMain,load=resolveCatalog,clock=Date.now,includeDiagnostics=false,includeProbeCodes=false,serialReads=false,combinedReads=false,warmReads=false}={}){
- const [report,catalogFresh,heartbeat]=await Promise.all([
-   (observeMain??(warmReads?observeWarmFirst:combinedReads?observeCombined:observe))({serialReads}),
+ const [report,catalogFresh,maintenance]=await Promise.all([
+   (observeMain??(warmReads?observeWarmFirst:combinedReads?observeCombined:observe))({serialReads,...(warmReads?{stopOnUncertain:true}:{})}),
    Promise.resolve().then(()=>load(context,true)).then(c=>validateRemoteCatalog(c,clock())).then(c=>{const age=clock()-Date.parse(c.createdAt);return Number.isFinite(age)&&age>=-60000&&age<=12*3600000;}).catch(()=>false),
-   Promise.resolve().then(()=>resource.maintenance()).then(m=>heartbeatReady(m.heartbeat,m.trace,clock())).catch(()=>false)
+   readMaintenance(resource,{clock,retry:warmReads})
  ]);
+ const heartbeat=maintenance.ready;
  need(clock()-at<=MAX_AGE);
  const observation=classifyObservation(report,{heartbeat,catalogFresh},at);
  if(includeProbeCodes||combinedReads||warmReads)observation.probeCodes=probeSummary(report);
  if(warmReads){
    need(report.warmFirst===true&&typeof report.combinedFallback==='boolean');
    observation.warmFallback=report.combinedFallback;
+   observation.maintenanceEvidence=maintenance;
    if(observation.main==='down'){
      need(OUTAGE_CLASSES.has(report.main_classification)&&report.main_classification===report.confirmation&&report.second);
      observation.outageClass=report.main_classification;
@@ -187,7 +217,7 @@ async function runObservationCycle(resource,context,at,{clock=Date.now,started=c
    if(requirePrune)need(typeof resource.prune==='function');
    if(resource.prune)await resource.prune(clock());
  }catch(e){if(requirePrune)throw e;console.log('reserve_auto_sample_prune_failed');}
- return {status};
+ return {status,...(warm?{maintenanceEvidence:observation.maintenanceEvidence}:{})};
 }
 function createHandler({env=process.env,clock=Date.now,open=openResource,inspect=readObservation,verifyMain=mainCheckout,verifyManual=manual.health,transportFactory=createPrivateTransport}={}){
  const requestProbe=createRequestProbe({clock,verifyMain,inspect});
@@ -253,4 +283,4 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
    }catch{return json(503,{ok:false,stage:'auto_router'});}
  };
 }
-module.exports={handler:createHandler(),createHandler,runObservationCycle,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE,WARM_PAYLOAD,WARM_PROFILE};
+module.exports={handler:createHandler(),createHandler,runObservationCycle,maintenanceCode,readMaintenance,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE,WARM_PAYLOAD,WARM_PROFILE};
