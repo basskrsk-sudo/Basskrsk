@@ -9,15 +9,36 @@ function gitBlob(data){
   const bytes=Buffer.isBuffer(data)?data:Buffer.from(data);
   return crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
 }
+
+function undoFullStock(work,telegram){
+  function exact(after,before){
+    assert.equal(work.split(after).length,2,'Exactly one reviewed stock change: '+after.slice(0,80));
+    work=work.replace(after,()=>before);
+  }
+  const block=/  \/\/ BEGIN full stock on-demand staff panel \(2026-12-15\)\.\n[\s\S]*?  \/\/ END full stock on-demand staff panel \(2026-12-15\)\.\n/;
+  const found=work.match(block);assert.ok(found,'Full stock panel must be present');
+  exact(found[0],telegram?'':"  // One shared, read-only key assortment view for Telegram and MAX.\n  // Load on demand, using the current role's authenticated session only.\n  function keyStockSurface(role) {\n    return surface('📦 Ключевые лакомства',\n      '<button type=\"button\" class=\"work-primary\" data-work-action=\"key-stock-open\">Открыть остатки →</button>' +\n      '<p class=\"work-note\">6 фасовок · что закончилось, сколько довезти до 5 упаковок. ' +\n      (role==='manager'?'Ваши точки.':'Все активные точки сети.')+'</p>');\n  }\n  async function openKeyStock() {\n    var role=activeRole,token=getToken(role);\n    if(!['manager','admin'].includes(role)||!token||!currentUser||\n      !phoneStatus().verified||!phoneRoleAvailable(role)||!workStillVisible())return;\n    var request=serial;\n    root.innerHTML=dashboardHeader(role)+\n      '<button type=\"button\" class=\"work-back\" data-work-action=\"key-stock-back\">← В кабинет</button>'+\n      '<div id=\"workKeyStock\" aria-live=\"polite\"></div>';\n    var node=document.getElementById('workKeyStock');\n    function current(){\n      return request===serial&&activeRole===role&&!!currentUser&&\n        phoneStatus().verified&&phoneRoleAvailable(role)&&getToken(role)===token&&workStillVisible()&&\n        root.innerHTML.includes('id=\"workKeyStock\"')&&document.getElementById('workKeyStock')===node;\n    }\n    function failed(error){\n      if(!current())return;\n      if(error.status===401||error.status===403){\n        clearToken(role);currentUser=null;serial++;\n        renderLogin('Сессия истекла. Войдите ещё раз.');\n        return;\n      }\n      node.innerHTML=problem(error.message||'Не удалось получить остатки.')+\n        '<button type=\"button\" class=\"work-secondary\" data-work-action=\"key-stock-open\">↻ Повторить</button>';\n    }\n    async function refresh(){\n      if(!current())return;\n      try{\n        // The server returns only the six requested pack types and authorized\n        // live points, with the same shared replenishment calculation.\n        var summary=await fetchJSON('/api/staff/key-treat-stock',token);\n        if(!current())return;\n        if(!Array.isArray(summary.rows)||!Array.isArray(summary.missing)||\n          !['need','needsPoints','outPoints'].every(function(key){return Number.isFinite(summary[key])&&summary[key]>=0;}))\n          throw new Error('Данные остатков пока недоступны. Обновите приложение.');\n        if(current())window.HvostKeyStock.mount(node,summary,refresh);\n      }catch(error){failed(error);}\n    }\n    node.innerHTML=note('Загружаем ключевые остатки…');\n    try{\n      await ensureWorkModule('key-stock','HvostKeyStock');\n      if(current())await refresh();\n    }catch(error){failed(error);}\n  }\n");
+  if(telegram){
+    const loader=/  \/\/ BEGIN Telegram-only stock lazy loader \(2026-12-15\)\.\n[\s\S]*?  \/\/ END Telegram-only stock lazy loader \(2026-12-15\)\.\n/;
+    const foundLoader=work.match(loader);assert.ok(foundLoader);exact(foundLoader[0],'');
+    exact("    html += keyStockSurface('manager');\n",'');exact("    html += keyStockSurface('admin');\n",'');exact("    if (action === 'key-stock-open' && (activeRole === 'manager' || activeRole === 'admin')) return openKeyStock();\n    if (action === 'key-stock-back' && (activeRole === 'manager' || activeRole === 'admin')) return chooseRole(activeRole);\n",'');
+  }
+  exact("      manager: ['/api/managers/me/orders?days=30&limit=200', '/api/managers/me/compensation?days=30'],","      manager: ['/api/managers/me/orders?days=30&limit=200', '/api/managers/me/stock', '/api/managers/me/compensation?days=30'],");
+  exact("    var compensation = data[1] || null;","    var stockPoints = data[1] && data[1].points || [];\n    var compensation = data[2] || null;");
+  exact("    var compensation = data[2] || null;\n    var paid = orders.filter(function(o) { return netPaidAmount(o) > 0; });\n    var revenue = paid.reduce(function(s, o) { return s + netPaidAmount(o); }, 0);\n","    var compensation = data[2] || null;\n    var paid = orders.filter(function(o) { return netPaidAmount(o) > 0; });\n    var revenue = paid.reduce(function(s, o) { return s + netPaidAmount(o); }, 0);\n"+"    var low = stockPoints.reduce(function(s, p) {\n      return s + (p.items || []).filter(function(i) { return Number(i.qty) <= 2; }).length;\n    }, 0);\n");
+  exact("    return html;\n  }\n  function ownerDashboard","    if (data[1]) {\n      html += surface('📦 Контроль остатков', '<p class=\"work-note\">' + (low ? 'Позиций с остатком 2 шт. и меньше: ' + low + '. Проверьте пополнение.' : 'Критически низких остатков среди учтённых позиций нет.') + '</p>' +\n        rows(stockPoints.slice(0, 12).map(function(p) {\n          var items = p.items || [];\n          return line(p.point_name, 'Низкие остатки: ' + items.filter(function(i) { return Number(i.qty) <= 2; }).length, number(items.length) + ' поз.');\n        })));\n    }\n"+"    return html;\n  }\n  function ownerDashboard");
+  return work;
+}
+
 test('Telegram uses November 27 pre-optimization shell with isolated scripts and the manual bonus addition',()=>{
   const html=fs.readFileSync(path.join(root,'miniapp.html'),'utf8');
-  assert.match(html,/src="\/telegram-20261127\/miniapp-work\.js\?v=manual-bonus-20261205"/);
+  assert.match(html,/src="\/telegram-20261127\/miniapp-work\.js\?v=manual-bonus-20261205-stock-20261215"/);
   assert.match(html,/src="\/telegram-20261127\/partner-network-map\.js\?v=10"/);
   assert.match(html,/src="\/telegram-20261127\/miniapp-network-map\.js\?v=1"/);
   assert.doesNotMatch(html,/data-hm-lazy=|miniapp-module-loader\.js/);
   assert.match(html,/src="\/manual-bonus-admin\.js\?v=20261205"/);
   // Allow only the four exact checkout changes; preserve every other byte.
-  let vpnBaseline=html;
+  let vpnBaseline=html.replace('manual-bonus-20261205-stock-20261215','manual-bonus-20261205');
   for(const [after,before] of [["/android-payment.js?v=20261214-hosted","/android-payment.js?v=20261124-5"],["<details class=\"hint\" style=\"margin-top:8px\"><summary style=\"cursor:pointer;min-height:44px;padding:12px 0\">Экстренная оплата при сбое</summary><p>Только если прежний платёж не начат или точно отменён. Скидки и бонусы могут не учитываться.</p><a href=\"https://pay.хвостмаркет.рф/\" rel=\"noreferrer\" onclick=\"return allowMiniEmergency(event)\" style=\"display:block;width:fit-content;margin:10px auto 0;padding:10px 8px;min-height:44px;font-size:13px;font-weight:500;color:#76511f;text-decoration:underline;text-align:center\">Открыть резервный магазин</a></details>",""],["function allowMiniEmergency(event){if(miniPayRunning||state.paymentUncertain){event.preventDefault();return false;}return window.HvostAndroidPayment?.allowEmergency(event,false)!==false;}\n",""],["<a class=\"btn btn-light\" style=\"width:88%;margin:10px auto;font-size:14px;padding:11px\" href=\"'+esc(window.HvostAndroidPayment.url(code))+'\">Открыть здесь, если браузер не открылся</a>","<a class=\"btn btn-light\" href=\"'+esc(window.HvostAndroidPayment.url(code))+'\">Открыть здесь, если браузер не открылся</a>"]]){
     assert.equal(vpnBaseline.split(after).length,2,'Exactly one reviewed checkout change expected');
     vpnBaseline=vpnBaseline.replace(after,()=>before);
@@ -50,7 +71,10 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
     'miniapp-work.js':'a5aedc2179e7d7b26c06c8d376a41d0d330f1994',
     'miniapp-network-map.js':'b39d05c2a75f207c2e73a0d658cd9ff0e49018c5',
     'partner-network-map.js':'dc91d09e8d7aff95c5548affaba56d10e5620b77'
-  }))assert.equal(gitBlob(fs.readFileSync(path.join(root,'telegram-20261127',name))),sha);
+  })){
+    const bytes=fs.readFileSync(path.join(root,'telegram-20261127',name));
+    assert.equal(gitBlob(name==='miniapp-work.js'?undoFullStock(bytes.toString('utf8'),true):bytes),sha);
+  }
 });
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
   const html=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
@@ -62,7 +86,7 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
   // Only explicitly tested MAX optimizations may differ from the baseline.
-  const work=fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8');
+  const work=undoFullStock(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),false);
   const guard="      // A verified referrer has no salon or sales commission. Their dashboard\n      // already uses currentUser.referrals from the authenticated profile.\n      var urls=role==='partner'&&currentUser&&currentUser.partner_type==='referrer'?[]:endpoints[role];\n      var normalCalls=urls.map(function(url) { return fetchJSON(url, token); });";
   assert.ok(work.includes(guard));
   const stockNew="        // The server returns only the six requested pack types and authorized\n        // live points, with the same shared replenishment calculation.\n        var summary=await fetchJSON('/api/staff/key-treat-stock',token);\n        if(!current())return;\n        if(!Array.isArray(summary.rows)||!Array.isArray(summary.missing)||\n          !['need','needsPoints','outPoints'].every(function(key){return Number.isFinite(summary[key])&&summary[key]>=0;}))\n          throw new Error('Данные остатков пока недоступны. Обновите приложение.');\n";

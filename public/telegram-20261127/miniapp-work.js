@@ -775,7 +775,7 @@
     renderLoading('Получаем актуальную статистику…');
     var endpoints = {
       partner: ['/api/partners/me/orders?days=30', '/api/partners/me/payouts?limit=10', '/api/partners/me/stock'],
-      manager: ['/api/managers/me/orders?days=30&limit=200', '/api/managers/me/stock', '/api/managers/me/compensation?days=30'],
+      manager: ['/api/managers/me/orders?days=30&limit=200', '/api/managers/me/compensation?days=30'],
       owner: ['/api/owner/dashboard'],
       founder: ['/api/business-founder/dashboard?period=' + (window.HvostBusinessFounder ? window.HvostBusinessFounder.getPeriod() : '30d')],
       admin: ['/api/points', '/api/orders?limit=100'].concat(currentUser && currentUser.role === 'super' ? ['/api/business-founders'] : []),
@@ -1249,18 +1249,105 @@
       } : undefined
     });
   }
+  // BEGIN Telegram-only stock lazy loader (2026-12-15).
+  // Keep the November 27 Telegram shell intact: only this optional panel
+  // requests these two local assets, after authorization and a user tap.
+  var pointStockFlight=null,pointStockStylesReady=false;
+  function loadTelegramPointStock(){
+    if(pointStockFlight)return pointStockFlight;
+    function asset(isStyle){
+      return new Promise(function(resolve,reject){
+        var node=document.createElement(isStyle?'link':'script');
+        if(isStyle){node.rel='stylesheet';node.href='/key-treat-stock.css?v=20261215-full';}
+        else{node.async=true;node.src='/key-treat-stock.js?v=20261215-full';}
+        function fail(){
+          node.onload=null;node.onerror=null;
+          if(node.parentNode)node.parentNode.removeChild(node);
+          reject(new Error('Не удалось загрузить остатки. Повторите попытку.'));
+        }
+        node.onload=function(){
+          if(!isStyle&&(!window.HvostKeyStock||typeof window.HvostKeyStock.mountCatalog!=='function'))return fail();
+          if(isStyle)pointStockStylesReady=true;
+          node.onload=null;node.onerror=null;resolve();
+        };
+        node.onerror=fail;
+        try{document.head.appendChild(node);}catch(_){fail();}
+      });
+    }
+    var jobs=[];
+    if(!window.HvostKeyStock||typeof window.HvostKeyStock.mountCatalog!=='function')jobs.push(asset(false));
+    if(!pointStockStylesReady)jobs.push(asset(true));
+    var flight=Promise.all(jobs);
+    pointStockFlight=flight;
+    function done(){if(pointStockFlight===flight)pointStockFlight=null;}
+    flight.then(done,done);
+    return flight;
+  }
+  // END Telegram-only stock lazy loader (2026-12-15).
+  // BEGIN full stock on-demand staff panel (2026-12-15).
+  function keyStockSurface(role) {
+    return surface('📦 Остатки и довоз',
+      '<button type="button" class="work-primary" data-work-action="key-stock-open">Все остатки и довоз →</button>' +
+      '<p class="work-note">Все фасовки, нулевые остатки, список довоза и поиск. ' +
+      (role==='manager'?'Ваши точки.':'Все активные точки сети.')+'</p>');
+  }
+  async function openKeyStock() {
+    var role=activeRole,token=getToken(role);
+    function visible(){return typeof root.closest!=='function'||!root.closest('[hidden],.hide');}
+    if(!['manager','admin'].includes(role)||!token||!currentUser||
+      !phoneStatus().verified||!phoneRoleAvailable(role)||!visible())return;
+    var request=++serial;
+    root.innerHTML=dashboardHeader(role)+
+      '<button type="button" class="work-back" data-work-action="key-stock-back">← В кабинет</button>'+
+      '<div id="workKeyStock"></div>';
+    var node=document.getElementById('workKeyStock'),mounted=false;
+    function current(){
+      return request===serial&&activeRole===role&&!!currentUser&&
+        phoneStatus().verified&&phoneRoleAvailable(role)&&getToken(role)===token&&visible()&&
+        root.innerHTML.includes('id="workKeyStock"')&&document.getElementById('workKeyStock')===node;
+    }
+    function failed(error){
+      if(!current())return;
+      if(error.status===401||error.status===403){
+        clearToken(role);currentUser=null;serial++;
+        renderLogin('Сессия истекла. Войдите ещё раз.');
+        return;
+      }
+      node.innerHTML=problem(error.message||'Не удалось получить остатки.')+
+        '<button type="button" class="work-secondary" data-work-action="key-stock-open">↻ Повторить</button>';
+    }
+    async function refresh(){
+      if(!current())return;
+      try{
+        var data=await fetchJSON('/api/staff/point-stock',token);
+        if(!current())return;
+        if(!Array.isArray(data.points)||!Array.isArray(data.stock_catalog))
+          throw new Error('Данные остатков пока недоступны. Обновите приложение.');
+        var summary=window.HvostKeyStock.fromManagerCatalog(data);
+        if(current()){window.HvostKeyStock.mountCatalog(node,summary,refresh);mounted=true;}
+      }catch(error){
+        if(!current())return;
+        if(mounted&&error.status!==401&&error.status!==403)throw error;
+        failed(error);
+      }
+    }
+    node.innerHTML=note('Загружаем все остатки…');
+    try{
+      await loadTelegramPointStock();
+      if(!window.HvostKeyStock||typeof window.HvostKeyStock.mountCatalog!=='function'||typeof window.HvostKeyStock.fromManagerCatalog!=='function')
+        throw new Error('Версия раздела устарела. Обновите мини-приложение.');
+      if(current())await refresh();
+    }catch(error){failed(error);}
+  }
+  // END full stock on-demand staff panel (2026-12-15).
   function managerDashboard(data) {
     // manager.points is a legacy payout/referral ledger, not the live network.
     // Only the server-verified canonical points directory may drive this panel.
     var points = currentUser.current_points || [];
     var orders = data[0] && data[0].orders || [];
-    var stockPoints = data[1] && data[1].points || [];
-    var compensation = data[2] || null;
+    var compensation = data[1] || null;
     var paid = orders.filter(function(o) { return netPaidAmount(o) > 0; });
     var revenue = paid.reduce(function(s, o) { return s + netPaidAmount(o); }, 0);
-    var low = stockPoints.reduce(function(s, p) {
-      return s + (p.items || []).filter(function(i) { return Number(i.qty) <= 2; }).length;
-    }, 0);
     var html = '<div class="work-stats">' +
       stat('Мои точки', number(points.length), 'Закреплены за менеджером') +
       stat('Продажи за 30 дней', rub(revenue), number(paid.length) + ' оплаченных заказов') +
@@ -1268,6 +1355,7 @@
       stat('Бонусы к выплате', compensation ? rub(compensation.launch_bonus_unpaid) : '—', 'Начислены, но не перечислены') +
       stat('Начислено за 30 дней', compensation ? rub(compensation.period_residual) : '—',
         'За период, включая уже оплаченные начисления') + '</div>';
+    html += keyStockSurface('manager');
     html += surface('📍 Новые минимаркеты',
       '<button type="button" class="work-primary" data-work-action="manager-point-new">➕ Добавить минимаркет</button>' +
       '<p class="work-note">Точка автоматически закрепится за вами, появится на карте и будет доступна для регистрации сотрудников.</p>');
@@ -1288,13 +1376,6 @@
     html += surface('Последние продажи', rows(orders.slice(0, 6).map(function(o) {
       return line(o.point_name || o.pickup_point || 'Минимаркет', date(o.created_at) + ' · ' + (o.partner_name || 'Без выбора грумера'), rub(o.total));
     })));
-    if (data[1]) {
-      html += surface('📦 Контроль остатков', '<p class="work-note">' + (low ? 'Позиций с остатком 2 шт. и меньше: ' + low + '. Проверьте пополнение.' : 'Критически низких остатков среди учтённых позиций нет.') + '</p>' +
-        rows(stockPoints.slice(0, 12).map(function(p) {
-          var items = p.items || [];
-          return line(p.point_name, 'Низкие остатки: ' + items.filter(function(i) { return Number(i.qty) <= 2; }).length, number(items.length) + ' поз.');
-        })));
-    }
     return html;
   }
   function ownerDashboard(data) {
@@ -1731,6 +1812,7 @@
     if(isMaxMiniApp&&adminRegisterAuthorized())html += surface('💸 Отчёты вознаграждений',
       '<button class="work-primary" type="button" data-work-action="max-reward-reports">📄 Получить PDF в MAX</button>'+
       '<p class="work-note">Только в ваш личный чат с ботом. Пересылку партнёру выполняете самостоятельно.</p>');
+    html += keyStockSurface('admin');
     html += surface('🏷️ Каталог товаров',
       '<button class="work-primary" type="button" data-work-action="admin-product-create">' +
       '➕ Создать новый товар</button>' +
@@ -1949,6 +2031,8 @@
     if (action === 'admin-reg-retry' && activeRole === 'admin' && adminRegistrationKind)
       return openAdminRegistration(adminRegistrationKind);
     if (action === 'admin-reg-back' && activeRole === 'admin') return closeAdminRegistration();
+    if (action === 'key-stock-open' && (activeRole === 'manager' || activeRole === 'admin')) return openKeyStock();
+    if (action === 'key-stock-back' && (activeRole === 'manager' || activeRole === 'admin')) return chooseRole(activeRole);
     if (action === 'network-map-open' && (activeRole === 'manager' || activeRole === 'admin')) return openNetworkMap();
     if (action === 'network-map-back' && (activeRole === 'manager' || activeRole === 'admin')) return chooseRole(activeRole);
     if (action === 'manager-leads-open' && activeRole === 'manager') return openManagerLeads();
