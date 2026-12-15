@@ -57,10 +57,16 @@ async function main(){
      assert.equal(await phone.evaluate(el=>el.checkValidity()),false);
      await phone.fill('+7 900 000-00-00');
      const email=page.locator('#receipt-email');
+     const submit=page.getByRole('button',{name:'Перейти к оплате через ЮKassa',exact:true});
+     const checkbox=page.locator('#receipt-by-email');
+     const positions=await Promise.all([phone,submit,checkbox].map(el=>el.boundingBox()));
+     assert.ok(positions.every(Boolean)&&positions[0].y<positions[1].y&&positions[1].y+positions[1].height<=positions[2].y);
+     assert.equal(await checkbox.evaluate(el=>el.form?.id),'reserve-checkout-form');
+     assert.equal(await email.evaluate(el=>el.form?.id),'reserve-checkout-form');
      assert.equal(await email.isVisible(),false);
      if(checked){await page.locator('#receipt-by-email').check();await email.fill('buyer@example.com');}
      const response=page.waitForResponse(r=>r.url()===origin+'/pay'&&r.request().method()==='POST');
-     await page.locator('form[action="/pay"] button').last().click();
+     await submit.click();
      const post=await response;
      assert.equal(post.status(),303,'Native POST must reach synthetic payment handoff');
      await page.waitForURL(origin+'/synthetic-handoff');

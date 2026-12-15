@@ -140,7 +140,12 @@ class Tests(unittest.TestCase):
         status["heartbeat"]["contactWorker"]=CONTACT_WORKER
         self.assertTrue(worker_status_ok(status,CONTACT_TAG,at,since=at))
         self.assertFalse(worker_status_ok(status,CONTACT_TAG,at,since=at+1))
-        common='Резервная оплата <form action="/pay"><select name="point"></select><button id="reserve-qr-open"></button><button id="reserve-cart-add"></button><fieldset data-reserve-cart-row="0"></fieldset><script src="/?hm_asset=qr-scanner-v2"></script><input name="a" value="signed"><input name="receipt_mode" value="manual-v1"><input name="send_receipt_email" type="checkbox"><input name="email">'
-        with self.assertRaises(SystemExit):page_check(common,CONTACT_TAG)
-        page_check(common+'<input name="contact_phone" type="tel" required>',CONTACT_TAG)
+        common='Резервная оплата <form action="/pay"><select name="point"></select><button id="reserve-qr-open"></button><button id="reserve-cart-add"></button><fieldset data-reserve-cart-row="0"></fieldset><script src="/?hm_asset=qr-scanner-v2"></script><input name="a" value="signed">'
+        phone='<input name="contact_phone" type="tel" required>'
+        submit='<button>Перейти к оплате через ЮKassa</button>'
+        receipt='<fieldset><legend>Кассовый чек</legend><input name="receipt_mode" value="manual-v1"><input name="send_receipt_email" type="checkbox"><input name="email"></fieldset>'
+        with self.assertRaises(SystemExit):page_check(common+submit+receipt+'</form>',CONTACT_TAG)
+        with self.assertRaises(SystemExit):page_check(common+phone+receipt+submit+'</form>',CONTACT_TAG)
+        with self.assertRaises(SystemExit):page_check(common+phone+submit+'</form>'+receipt,CONTACT_TAG)
+        page_check(common+phone+submit+receipt+'</form>',CONTACT_TAG)
         browser_headers({"Referrer-Policy":"strict-origin"},CONTACT_TAG)

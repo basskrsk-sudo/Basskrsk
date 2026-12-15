@@ -110,6 +110,8 @@ def page_check(html,tag,preview=False):
     if tag in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) and preview:
         need('name="a" value="scanner-preview"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="email"' not in html and 'name="phone"' not in html and 'type="button" disabled>Тестирование без оплаты' in html,"Optional receipt preview is not read-only")
     elif tag in MANUAL_CHECKOUT_TAGS:
+        if tag==CONTACT_TAG:
+            need(re.search(r'<button>Перейти к оплате через ЮKassa</button>\s*<fieldset><legend>Кассовый чек</legend>[^<]*(?:<input[^>]*>)*',html) and html.index('name="contact_phone"')<html.index('<button>Перейти к оплате через ЮKassa</button>')<html.index('name="send_receipt_email"')<html.index('</form>'),"Optional receipt must follow the payment button inside the form")
         need(bool(re.search(r'name="contact_phone" type="tel"[^>]*\brequired\b',html))==(tag==CONTACT_TAG),"Support phone field differs")
         need('name="receipt_mode" value="manual-v1"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="phone"' not in html and not re.search(r'name="email"[^>]*\brequired\b',html) and 'name="a" value="scanner-preview"' not in html and COMPANY_EMAIL not in html,"Optional receipt form not verified")
     elif tag==PREVIEW_TAG and preview:

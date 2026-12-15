@@ -194,6 +194,7 @@ test('foreign, opaque or ambiguous POST without verified same-origin navigation 
 test('support phone is required for new signed attempts, independently of optional email',async()=>{
  const f=fixture(false,false,'merchant@example.com',true),{r,token}=await f.get();
  assert.match(r.body,/name="contact_phone" type="tel"[^>]*required/);
+ assert.match(r.body,/<form[^>]*action="\/pay"[^>]*>[\s\S]*name="contact_phone"[\s\S]*<button>Перейти к оплате через ЮKassa<\/button>[\s\S]*<fieldset><legend>Кассовый чек<\/legend>[\s\S]*name="send_receipt_email"[\s\S]*name="email"[\s\S]*<\/form>/);
  assert.doesNotMatch(r.body,/name="email"[^>]*required/);
  for(const contact_phone of ['', 'bad', '+7 900', '1234567', '+7 99999999999999']){
    const p=await f.post(token,{receipt_mode:'manual-v1',contact_phone});
