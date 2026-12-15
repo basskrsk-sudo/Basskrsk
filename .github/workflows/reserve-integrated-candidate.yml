@@ -106,7 +106,11 @@ jobs:
                       raise ValueError("Unexpected response")
                   return result
               except urllib.error.HTTPError as e:
-                  raise SystemExit(f"{label}: HTTP {e.code}") from None
+                  reason=""
+                  if e.code==429 and label=="Create isolated disabled integrated version":
+                      from reserve_integrated_deploy import quota_reason
+                      reason="; quota="+quota_reason(e.read(65537))
+                  raise SystemExit(f"{label}: HTTP {e.code}{reason}") from None
               except Exception as e:
                   raise SystemExit(f"{label}: {type(e).__name__}") from None
 

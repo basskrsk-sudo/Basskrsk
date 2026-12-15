@@ -13,10 +13,11 @@ const need=ok=>{if(!ok)throw Error('candidate check failed');};
 const allKeys=k=>{const x=noticeKeys(k,true);return [x.event,x.pending,x.sent,...x.claims];};
 function guard(env,now){
  const expires=Number(env.RESERVE_INTEGRATED_EXPIRES);
+ const run=env.RESERVE_INTEGRATED_RUN;
  return env.RESERVE_INTEGRATED_CANDIDATE==='1'&&env.RESERVE_STAGE_ONLY==='1'&&env.EMERGENCY_ENABLED==='0'&&env.EMERGENCY_EXPECT_TEST==='1'&&
    env.RESERVE_NOTIFICATION_OUTBOX==='1'&&env.RESERVE_CATALOG_BUCKET===CATALOG_BUCKET&&
    env.RESERVE_YDB_ENDPOINT==='grpcs://ydb.serverless.yandexcloud.net:2135'&&/^\/ru-central1\/[a-z0-9]{20}\/etn61avdo771bma82st2$/.test(env.RESERVE_YDB_DATABASE||'')&&
-   !FORBIDDEN.some(k=>env[k]!==undefined)&&Number.isSafeInteger(expires)&&expires>now&&expires-now<=3600000&&
+   !FORBIDDEN.some(k=>env[k]!==undefined)&&typeof run==='string'&&/^integrated-[a-f0-9]{12}-[1-9]\d{0,19}-[1-9]\d{0,8}$/.test(run)&&Number.isSafeInteger(expires)&&expires>now&&expires-now<=3600000&&
    !!maxNotificationConfig(env)?.privateIdentity;
 }
 async function openResource(){
@@ -43,9 +44,9 @@ function createCandidateHandler({env=process.env,loadCatalog=resolveCatalog,open
      if(Buffer.byteLength(input)>1024)return json(400,{ok:false,stage:'request',paymentsEnabled:false});
      try{input=JSON.parse(input);}catch{return json(400,{ok:false,stage:'request',paymentsEnabled:false});}
    }
-   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).join(',')!=='action'||input.action!=='reserve-integrated-checkout')return json(400,{ok:false,stage:'request',paymentsEnabled:false});
+   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).sort().join(',')!=='action,run'||input.action!=='reserve-integrated-checkout'||input.run!==env.RESERVE_INTEGRATED_RUN)return json(400,{ok:false,stage:'request',paymentsEnabled:false});
    let stage='catalog',resource,keys,owned=false;
-   const report={ok:false,test:true,paymentsEnabled:false,realPayments:0,realMessages:0,catalog:false,maxIdentity:false,qr:false,priceAndAdvisor:false,idempotent:false,callback:false,returnPage:false,journal:false,outboxRetry:false,receiptTask:false,receiptRetry:false,cleanup:false};
+   const report={ok:false,run:env.RESERVE_INTEGRATED_RUN,test:true,paymentsEnabled:false,realPayments:0,realMessages:0,catalog:false,maxIdentity:false,qr:false,priceAndAdvisor:false,idempotent:false,callback:false,returnPage:false,journal:false,outboxRetry:false,receiptTask:false,receiptRetry:false,cleanup:false};
    try{
      const cat=validateRemoteCatalog(await loadCatalog(context,true),now());
      const point=cat.points.find(p=>p.defaultPartner&&p.partners.some(a=>a.id===p.defaultPartner));
