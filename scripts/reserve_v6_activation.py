@@ -26,6 +26,11 @@ RUN58_SOURCE="7985645b592f0cda2d5cdc196773897419f5182b"
 RUN58_SHA="807693c542b6b3477b9198d2fbac50682e83931fe39a53b231a23095e33620e0"
 RUN58_START=1797345900000
 RUN58_DURATIONS=(1835,2074,1538,2179,2057,1897)
+# Run 63 completed all six real slots; run 64 reused this exact version
+# and rolled back before promotion. Source identity belongs to the deployed
+# runtime, not a later orchestration-only commit.
+RUN63_ID="d4eddd4i3v55afkejmjk"
+RUN63_SOURCE="ebfe98c3e815f993b56b1cee20aa11e4eb5842f7"
 # Exact Git blob identities of the successful full-cycle runtime. The live
 # entrypoint is the same router used by that trial; the wrapper is not live.
 RUNTIME_BLOBS={
@@ -44,7 +49,8 @@ RUNTIME_BLOBS={
     "reserve-manual-router.cjs":"0879e185c2f9a457f22d3ff33f5348ad5c63a091",
 }
 TAIL_ALLOWANCE_MS=500
-POLL_OFFSET_MS=140000
+SLOT_READ_OFFSETS_MS=(95000,120000,145000)
+SLOT_READ_FINISH_MS=175000
 
 def verify_bundle(bundle):
     require(bundle is not None and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"V6 release bundle missing")
@@ -60,6 +66,14 @@ def verify_bundle(bundle):
         lock=json.loads(z.read("package-lock.json"))
         require(manifest.get("dependencies")=={"ydb-sdk":"5.11.1"} and lock.get("packages",{}).get("node_modules/ydb-sdk",{}).get("version")=="5.11.1","Unexpected SDK version")
     return hashlib.sha256(bundle.read_bytes()).hexdigest()
+
+def verified_source(candidate,env,workflow_source):
+    source=r.warm_source(candidate,env)
+    require(source is not None,"Verified v6 runtime required")
+    if source==workflow_source:return source
+    require(candidate.get("id")==RUN63_ID and source==RUN63_SOURCE,
+            "Only the exact previously tested run63 v6 version may be reused across orchestration changes")
+    return source
 
 def finite_schedule(now):
     require(now.tzinfo is not None,"UTC clock required")
@@ -87,6 +101,45 @@ def sample_status(status,revision,source,slot):
     require(isinstance(flags,dict) and set(flags)=={"form","catalog","maintenance"} and all(v is True for v in flags.values()),"Incomplete real timer readiness")
     require(type(status.get("observationMs")) is int and 0<=status["observationMs"]<=60000-TAIL_ALLOWANCE_MS,"Invalid timer observation duration")
     return {"slot":slot//60000,"sampleAt":status["sampleAt"],"durationBeforeStateWriteMs":status["observationMs"],"main":"healthy","reserveReady":True,"readiness":flags}
+
+def read_expected_slot(request,guard,revision,source,slot,save):
+    # Reads only. Never invoke the timer manually, reuse a previous sample as
+    # current, skip a missed slot, or extend the acceptance window.
+    deadline=slot+SLOT_READ_FINISH_MS
+    for attempt,offset in enumerate(SLOT_READ_OFFSETS_MS,1):
+        wait_until(slot+offset)
+        if int(time.time()*1000)>=deadline:break
+        guard()
+        if int(time.time()*1000)>=deadline:break
+        try:
+            state=r.read_status(request)
+        except r.TransientPrivateStatus as error:
+            save("v6_slot_read",slotRead={"expectedAt":slot,"attempt":attempt,
+                 "result":"transient_status","reason":error.reason,
+                 "readbackOffsetMs":int(time.time()*1000)-slot})
+            continue
+        guard()
+        elapsed=int(time.time()*1000)-slot
+        require(r.main_mode(state,revision) and state.get("cadenceMinutes")==3
+                and state.get("probeProfile")==r.WARM_PROFILE and state.get("sourceSha")==source,
+                "Unexpected v6 runtime or owner mode during slot read")
+        at=state.get("sampleAt")
+        result=("not_observed" if at is None else "previous_slot" if at//60000<slot//60000
+                else "future_slot" if at//60000>slot//60000 else "expected_slot")
+        save("v6_slot_read",slotRead={"expectedAt":slot,"attempt":attempt,"result":result,
+             "observedAt":at,"telemetryFresh":state.get("telemetryFresh"),
+             "sampleMain":state.get("sampleMain"),"sampleReserveReady":state.get("sampleReserveReady"),
+             "readiness":state.get("readiness"),"healthy":state.get("healthy"),
+             "failures":state.get("failures"),"readbackOffsetMs":elapsed})
+        require(elapsed<SLOT_READ_FINISH_MS,"Slot readback exceeded its finite inspection window")
+        require(result!="future_slot","Unexpected future timer slot")
+        if result=="expected_slot":
+            row=sample_status(state,revision,source,slot)
+            return state,row
+        # A previous or missing sample is not evidence that the site is down.
+        # Retry the read only while still inside the same expected slot.
+    save("v6_slot_unconfirmed",unconfirmedSlotAt=slot,realTimerDeliveryVerified=False)
+    raise SystemExit("Expected real timer slot missing after bounded readback")
 
 def budget(samples):
     full=ten_minute_candidate_projection(list(RUN58_DURATIONS))
@@ -134,11 +187,13 @@ def stage(request,get,settings,bundle,env,binding,revision,save):
     previous=current["id"];guard(previous)
     fixed=pins()
     def verify_pins():require(pins()==fixed,"Other named pins changed")
-    if r.warm_source(current,env)==source:
+    if r.warm_source(current,env) is not None:
+        runtime_source=verified_source(current,env,source)
         status=r.consistent_status(request,get,previous,revision,consecutive=2)
         require(status.get("sampleAt") is None,"Wait for previous v6 observations to expire before reviewed retry")
         verify_pins()
-        save("v6_candidate_reused",candidateVersion=previous,releaseBundleSha256=bundle_sha)
+        save("v6_candidate_reused",candidateVersion=previous,releaseBundleSha256=bundle_sha,
+             runtimeSourceSha=runtime_source,workflowSourceSha=source)
         return current
     require(previous==WARM_BASE_ID and r.combined_source(current,env)==WARM_BASE_SOURCE,"Only exact run58 v5 predecessor may be upgraded")
     require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed before publication")
@@ -197,8 +252,9 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
     revision=manual["revision"]
     require(r.main_mode(manual,revision) and manual["mainHealthy"] and manual["reserveReady"],"Healthy forced main and reserve required")
     v=stage(request,get,settings,bundle,env,binding,revision,save)
-    active_id=v["id"];source=r.warm_source(v,env)
-    require(source==settings.get("GITHUB_SHA"),"Verified v6 source required")
+    active_id=v["id"];source=verified_source(v,env,settings.get("GITHUB_SHA"))
+    save("v6_runtime_identity_confirmed",candidateVersion=active_id,runtimeSourceSha=source,
+         workflowSourceSha=settings.get("GITHUB_SHA"))
     path=TRIGGERS+"/"+r.LIVE_TRIGGER
     rows={};attempted=False
     def verify(kind,status="ACTIVE",cron=None,route_kind="manual"):
@@ -209,14 +265,8 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
         if cron is not None:require(r.finite_warm_slots(t["rule"]["timer"]["cronExpression"])==r.finite_warm_slots(cron),"Finite slots changed")
         return t
     def read_slot(slot,kind,cron=None):
-        wait_until(slot+POLL_OFFSET_MS)
-        require(int(time.time()*1000)<slot+STEP,"Slot inspection delayed beyond next slot")
         guard=lambda:verify(kind,cron=cron)
-        guard()
-        state=r.read_status_retry(request,verify_retry=guard,deadline=time.monotonic()+max(1,(slot+STEP-int(time.time()*1000))/1000))
-        guard()
-        require(int(time.time()*1000)<slot+STEP,"Slot readback exceeded its finite inspection window")
-        row=sample_status(state,revision,source,slot)
+        state,row=read_expected_slot(request,guard,revision,source,slot,save)
         remember(rows,row)
         measured=budget(list(rows.values()))
         save("v6_actual_timer_observation",timerSamples=list(rows.values()),timerBudget=measured,realTimerDeliveryVerified=kind=="live3v6")
