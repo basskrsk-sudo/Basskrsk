@@ -106,3 +106,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(calls),1)
         self.assertEqual(calls[0][1],{"updateMask":"rule","rule":new["rule"]})
         self.assertEqual(calls[0][3],"PATCH")
+
+    def test_browser_fix_preserves_worker_and_fiscal_settings(self):
+        base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}
+        old=release_env(base,MANUAL_TAG,"a"*64)
+        new=release_env(base,BROWSER_TAG,"c"*64)
+        self.assertEqual({k:v for k,v in old.items() if k!="RESERVE_RUNTIME_DIGEST"},{k:v for k,v in new.items() if k!="RESERVE_RUNTIME_DIGEST"})
+        self.assertEqual(destination("browser_fix",MANUAL_TAG),BROWSER_TAG)
+        self.assertEqual(destination("browser_fix",BROWSER_TAG),BROWSER_TAG)
+        self.assertEqual(destination("rollback_receipt",BROWSER_TAG),COMPACT_TAG)
+        with self.assertRaises(SystemExit):destination("browser_fix",COMPACT_TAG)
+        browser_headers({"Referrer-Policy":"strict-origin"},BROWSER_TAG)
+        browser_headers({"referrer-policy":"strict-origin"},BROWSER_TAG)
+        browser_headers({"Referrer-Policy":"no-referrer"},MANUAL_TAG)
+        for headers in ({},{"Referrer-Policy":"no-referrer"},None):
+            with self.assertRaises(SystemExit):browser_headers(headers,BROWSER_TAG)

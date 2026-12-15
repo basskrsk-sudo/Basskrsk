@@ -251,7 +251,7 @@ const SOURCE="hvostmarket_emergency_v2";
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const hidden=(name,value)=>'<input type="hidden" name="'+esc(name)+'" value="'+esc(value)+'">';
 const html=(title,body)=>'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>ХвостМаркет — '+esc(title)+'</title><style>body{font:16px system-ui;max-width:560px;margin:24px auto;padding:0 16px;color:#18392c;background:#fafbf8}label{display:block;margin:12px 0 4px}select,input,button{box-sizing:border-box;font:inherit;width:100%;padding:12px;border:1px solid #80968b;border-radius:8px;background:white}button{background:#1c3a2f;color:white;margin-top:16px}fieldset{border:1px solid #cbd8cf;border-radius:10px;margin:12px 0}a{color:#1c3a2f}small{display:block;margin:12px 0}#receipt-by-email{width:auto;height:20px;vertical-align:middle;margin:12px 8px 12px 0;accent-color:#1c3a2f}label[for="receipt-by-email"]{display:inline;cursor:pointer}[hidden]{display:none!important}.reserve-cart-total{font-weight:700;font-size:1.3rem;margin:16px 0}.reserve-cart-action{margin-top:8px;background:transparent;color:#1c3a2f}.reserve-cart-qty{display:grid;grid-template-columns:1fr 112px;align-items:center;gap:12px}.reserve-cart-qty label{margin:0}.reserve-cart-qty input{margin:0}#receipt-by-email:not(:checked)~.receipt-email,#receipt-by-email:checked~.receipt-phone{display:none}</style></head><body><h1>ХвостМаркет</h1><h2>'+esc(title)+'</h2>'+body+'</body></html>';
-const respond=(statusCode,body,extra={})=>({statusCode,isBase64Encoded:false,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, private","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://yookassa.ru https://*.yookassa.ru https://yoomoney.ru https://*.yoomoney.ru; base-uri 'none'; frame-ancestors 'none'",...extra},body});
+const respond=(statusCode,body,extra={})=>({statusCode,isBase64Encoded:false,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, private","X-Content-Type-Options":"nosniff","Referrer-Policy":"strict-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://yookassa.ru https://*.yookassa.ru https://yoomoney.ru https://*.yoomoney.ru; base-uri 'none'; frame-ancestors 'none'",...extra},body});
 function paymentCredentials(env=process.env){
   function read(names){
     const values=[...new Set(names.map(k=>env[k]).filter(v=>v!==undefined&&v!==""))];
@@ -357,6 +357,19 @@ const cookieName=n=>"ep_"+n;
 const codeFor=n=>"EM-"+n;
 function header(event,name){
   return Object.entries(event.headers||{}).find(([k])=>k.toLowerCase()===name.toLowerCase())?.[1]||"";
+}
+// A native same-origin form is permitted. Some in-app browsers and old
+// cached forms omit Origin or serialize it as null. In that case require
+// browser-controlled same-origin navigation metadata. Never accept a foreign
+// Origin, even if other headers claim same-origin. The signed attempt,
+// exact media type, catalog and provider idempotency checks remain mandatory.
+function checkoutPostAllowed(event,c){
+  if(header(event,"content-type").split(";")[0].trim().toLowerCase()!=="application/x-www-form-urlencoded")return false;
+  const origin=header(event,"origin"),site=header(event,"sec-fetch-site");
+  if(site&&site!=="same-origin")return false;
+  if(origin===c.origin)return true;
+  return (origin===""||origin==="null")&&site==="same-origin"&&
+    header(event,"sec-fetch-mode")==="navigate"&&header(event,"sec-fetch-dest")==="document";
 }
 function cookie(event,name){
   for(const pair of header(event,"cookie").split(";")){
@@ -619,7 +632,7 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
   if(method!=="POST"||path!=="/pay")return respond(405,html("Метод не поддерживается",""));
   let params,a,payload,cart,receiptRequest;
   try{
-    if(header(event,"origin")!==c.origin||!header(event,"content-type").toLowerCase().startsWith("application/x-www-form-urlencoded"))fail("Недопустимый запрос.");
+    if(!checkoutPostAllowed(event,c))fail("Недопустимый запрос.");
     const body=event.isBase64Encoded?Buffer.from(event.body||"","base64").toString("utf8"):event.body||"";
     if(typeof body!=="string"||Buffer.byteLength(body)>8192)fail("Слишком большой запрос.");
     params=new URLSearchParams(body);

@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 from reserve_rollout_preflight import (FOLDER,FUNCTIONS,GATEWAYS,MAIN_HOSTS,PAY_HOST,QR_ID,
     cloud_list,by_name,checkout_gateway,domains,spec,route_info,private_access,public_state,valid_id)
 from reserve_live_activation import REPAIR_TAG,TRIGGER_ID,CALLER_ID,TRIGGERS,timer_matches,timer_rule,timer_result
-from reserve_scanner_release import TAGS,MANUAL_TAG,compatible,worker_tag,worker_status_ok
+from reserve_scanner_release import TAGS,MANUAL_TAG,MANUAL_CHECKOUT_TAGS,compatible,worker_tag,worker_status_ok
 
 DNS="https://dns.api.cloud.yandex.net/dns/v1/zones"
 CERT="https://certificate-manager.api.cloud.yandex.net/certificate-manager/v1/certificates"
@@ -202,7 +202,7 @@ def reserve(request,get,public,now):
     need(len(q)==1 and q[0].get("status")=="ACTIVE")
     timer=get(TRIGGERS+"/"+TRIGGER_ID)
     actual_worker=worker_tag(timer,fid,CALLER_ID)
-    need(tag!=MANUAL_TAG or actual_worker==MANUAL_TAG)
+    need(tag not in MANUAL_CHECKOUT_TAGS or actual_worker==MANUAL_TAG)
     if actual_worker==MANUAL_TAG:
         from reserve_rollout_preflight import version
         original=version(get,fid,REPAIR_TAG)

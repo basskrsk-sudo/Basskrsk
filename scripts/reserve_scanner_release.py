@@ -20,9 +20,11 @@ PREVIEW_TAG="live-qr-preview-v1"
 SCANNER_TAG="live-qr-scanner-v1"
 COMPACT_TAG="live-qr-compact-v1"
 MANUAL_TAG="live-qr-manual-receipt-v1"
+BROWSER_TAG="live-qr-manual-receipt-r2"
+MANUAL_CHECKOUT_TAGS=(MANUAL_TAG,BROWSER_TAG)
 COMPANY_EMAIL="XBOCTMAPKET@yandex.ru"
 RECEIPT_WORKER="receipt-worker-v1"
-TAGS=(REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,MANUAL_TAG)
+TAGS=(REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,*MANUAL_CHECKOUT_TAGS)
 ASSETS={"qr-scanner-v1":"reserve-qr-scanner.cjs","qr-decoder-v1":"jsQR-1.4.0.js"}
 FILES={"index.js","build-emergency-payment.cjs","reserve-cloud-entry.cjs","reserve-flow.cjs","reserve-event-journal.cjs","reserve-ydb-store.cjs",
        "reserve-notification-outbox.cjs","reserve-notice-worker.cjs","reserve-qr-scanner.cjs","jsQR-1.4.0.js","jsQR-LICENSE.txt","package.json","package-lock.json"}
@@ -42,11 +44,11 @@ def digest(bundle):
 
 
 def release_env(base,tag,source):
-    need(tag in (PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,MANUAL_TAG) and re.fullmatch(r"[a-f0-9]{64}",source),"Unexpected scanner release")
+    need(tag in (PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) and re.fullmatch(r"[a-f0-9]{64}",source),"Unexpected scanner release")
     need(not any(k in base for k in ("RESERVE_RECEIPT_PHONE_ENABLED","RESERVE_RECEIPT_CLEANUP_ENABLED","RESERVE_QR_SCANNER_ENABLED","RESERVE_QR_SCANNER_PREVIEW","RESERVE_QR_COMPACT_PREVIEW","RESERVE_RECEIPT_MANUAL_ENABLED","RESERVE_RECEIPT_ARCHIVE_EMAIL")),"Unexpected existing feature settings")
     result={**base,"RESERVE_RUNTIME_DIGEST":source,"RESERVE_QR_SCANNER_ENABLED":"1","RESERVE_QR_SCANNER_PREVIEW":"1" if tag==PREVIEW_TAG else "0"}
-    if tag in (COMPACT_TAG,MANUAL_TAG):result["RESERVE_QR_COMPACT_PREVIEW"]="1"
-    if tag==MANUAL_TAG:result.update({"RESERVE_RECEIPT_MANUAL_ENABLED":"1","RESERVE_RECEIPT_ARCHIVE_EMAIL":COMPANY_EMAIL})
+    if tag in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS):result["RESERVE_QR_COMPACT_PREVIEW"]="1"
+    if tag in MANUAL_CHECKOUT_TAGS:result.update({"RESERVE_RECEIPT_MANUAL_ENABLED":"1","RESERVE_RECEIPT_ARCHIVE_EMAIL":COMPANY_EMAIL})
     return result
 
 
@@ -75,8 +77,11 @@ def destination(action,serving):
     if action=="manual_receipt":
         need(serving in (COMPACT_TAG,MANUAL_TAG),"Compact checkout required")
         return MANUAL_TAG
+    if action=="browser_fix":
+        need(serving in MANUAL_CHECKOUT_TAGS,"Verified manual receipt checkout required")
+        return BROWSER_TAG
     if action=="rollback_receipt":
-        need(serving in (COMPACT_TAG,MANUAL_TAG),"Unexpected manual receipt rollback source")
+        need(serving in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS),"Unexpected manual receipt rollback source")
         return COMPACT_TAG
     if action=="rollback_compact":
         need(serving in (SCANNER_TAG,COMPACT_TAG),"Unexpected compact rollback source")
@@ -88,18 +93,23 @@ def destination(action,serving):
 
 def page_check(html,tag,preview=False):
     need(isinstance(html,str) and "Резервная оплата" in html and 'action="/pay"' in html and 'name="point"' in html and "ТЕСТОВЫЙ МАГАЗИН" not in html,"Reserve form unavailable")
-    scan=tag in (SCANNER_TAG,COMPACT_TAG,MANUAL_TAG) or tag==PREVIEW_TAG and preview
+    scan=tag in (SCANNER_TAG,COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) or tag==PREVIEW_TAG and preview
     need(('id="reserve-qr-open"' in html)==scan,"Unexpected scanner form")
-    if tag in (COMPACT_TAG,MANUAL_TAG):
+    if tag in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS):
         need('id="reserve-cart-add"' in html and 'data-reserve-cart-row=' in html and '/?hm_asset=qr-scanner-v2' in html,"Compact cart not present")
-    if tag in (COMPACT_TAG,MANUAL_TAG) and preview:
+    if tag in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) and preview:
         need('name="a" value="scanner-preview"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="email"' not in html and 'name="phone"' not in html and 'type="button" disabled>Тестирование без оплаты' in html,"Optional receipt preview is not read-only")
-    elif tag==MANUAL_TAG:
+    elif tag in MANUAL_CHECKOUT_TAGS:
         need('name="receipt_mode" value="manual-v1"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="phone"' not in html and not re.search(r'name="email"[^>]*\brequired\b',html) and 'name="a" value="scanner-preview"' not in html and COMPANY_EMAIL not in html,"Optional receipt form not verified")
     elif tag==PREVIEW_TAG and preview:
         need('name="a" value="scanner-preview"' in html and "Проверка сканера — оплата недоступна" in html and 'name="email"' not in html and 'name="phone"' not in html and 'type="button" disabled>Тестирование без оплаты' in html,"Preview is not read-only")
     else:
         need('name="a" value="scanner-preview"' not in html and re.search(r'name="email"[^>]*\brequired\b',html) and 'name="send_receipt_email"' not in html,"Live fiscal contact changed")
+
+
+def browser_headers(headers,tag):
+    if tag==BROWSER_TAG:
+        need(isinstance(headers,dict) and next((v for k,v in headers.items() if k.lower()=="referrer-policy"),None)=="strict-origin","Browser form referrer policy not verified")
 
 
 def worker_tag(timer,fid,caller):
@@ -204,11 +214,12 @@ def release(request,provider,public,storage,bundle,settings,action):
     def verify_public(tag):
         smoke(public,storage)
         for q,preview in [("",False),("?scanner=1",True)]:
-            code,_,raw=public("https://"+PAY_HOST+"/"+q)
+            code,headers,raw=public("https://"+PAY_HOST+"/"+q)
             need(code==200,"Public scanner form unavailable")
             page_check(raw.decode("utf-8","replace"),tag,preview)
+            browser_headers(headers,tag)
         if tag!=REPAIR_TAG:
-            for name in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if tag in (COMPACT_TAG,MANUAL_TAG) else ASSETS):
+            for name in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if tag in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) else ASSETS):
                 code,headers,raw=public("https://"+PAY_HOST+"/?hm_asset="+name)
                 need(code==200 and "javascript" in next((v for k,v in headers.items() if k.lower()=="content-type"),"") and 1000<len(raw)<400000,"Public scanner asset unavailable")
 
@@ -218,7 +229,7 @@ def release(request,provider,public,storage,bundle,settings,action):
         # Restore only the known old gateway spec; never revert to a broken
         # scanner because the post-rollback read-only checks fail.
         _,worker=maintenance(fresh=False)
-        need(serving!=MANUAL_TAG or worker==MANUAL_TAG,"Receipt worker must remain active for pending tasks")
+        need(serving not in MANUAL_CHECKOUT_TAGS or worker==MANUAL_TAG,"Receipt worker must remain active for pending tasks")
         prior=version(get,fid,target);compatible(prior,base,target)
         if serving!=target:
             need(spec(get,g)==before and version(get,fid,target)["id"]==prior["id"],"Rollback version or gateway changed")
@@ -229,18 +240,22 @@ def release(request,provider,public,storage,bundle,settings,action):
         return
 
     _,active_worker=maintenance()
-    need(serving!=MANUAL_TAG or active_worker==MANUAL_TAG,"Receipt checkout without receipt worker")
+    need(serving not in MANUAL_CHECKOUT_TAGS or active_worker==MANUAL_TAG,"Receipt checkout without receipt worker")
     catalog=catalog_state(storage,dt.datetime.now(dt.timezone.utc))
     need(catalog.get("bucket")=="private" and catalog.get("object")=="fresh" and catalog.get("ageHours",999)<=12,"Fresh private catalog not confirmed")
     verify_public(serving)
     if target==serving:
         print("Requested checkout mode already verified; maintenance unchanged",flush=True)
         return
-    pending()
+    if action!="browser_fix":pending()
     source=digest(bundle)
     if action=="enable":
         need(previous["environment"].get("RESERVE_RUNTIME_DIGEST")==source,"Preview source differs; re-test exact bundle before enabling")
     env=release_env(base,target,source)
+    if action=="browser_fix":
+        # Header-only fix: keep all old signed attempts, fiscal fields, pending
+        # payments and receipt tasks valid. No provider creation/list gate.
+        need(active_worker==MANUAL_TAG and {k:v for k,v in env.items() if k!="RESERVE_RUNTIME_DIGEST"}=={k:v for k,v in previous["environment"].items() if k!="RESERVE_RUNTIME_DIGEST"},"Browser fix changed payment protocol")
     existing=owner(versions(get,fid),target)
     if existing:
         new=version(get,fid,target);need(new["id"]==existing,"Existing scanner tag changed")
@@ -252,18 +267,21 @@ def release(request,provider,public,storage,bundle,settings,action):
     need(new["environment"]==env and private_access(get,fid),"Scanner source or access differs")
     ready=body(invoke(target,{"action":"reserve-live-readiness"}),"New checkout read-only readiness")
     need(ready.get("release")==REPAIR_TAG and all(ready.get(k) is True for k in ("catalog","ydb","maxIdentity","providerRead")),"Scanner dependencies not ready")
-    if target==MANUAL_TAG:need(ready.get("receiptWorker")==RECEIPT_WORKER,"Receipt worker source not verified")
+    if target in MANUAL_CHECKOUT_TAGS:need(ready.get("receiptWorker")==RECEIPT_WORKER,"Receipt worker source not verified")
     for q,preview in [({},False),({"scanner":"1"},True)]:
         page=invoke(target,{"httpMethod":"GET","path":"/","queryStringParameters":q})
         need(page.get("statusCode")==200,"Private scanner form unavailable")
         page_check(page.get("body"),target,preview)
+        browser_headers(page.get("headers"),target)
     with zipfile.ZipFile(bundle) as z:
-        for name,filename in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if target in (COMPACT_TAG,MANUAL_TAG) else ASSETS).items():
+        for name,filename in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if target in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) else ASSETS).items():
             asset=invoke(target,{"httpMethod":"GET","path":"/","queryStringParameters":{"hm_asset":name}})
             need(asset.get("statusCode")==200 and isinstance(asset.get("body"),str) and asset["body"].encode()==z.read(filename),"Private scanner asset differs from bundle")
 
     if target==MANUAL_TAG:upgrade_worker(new)
-    maintenance();pending()
+    _,current_worker=maintenance()
+    if action=="browser_fix":need(current_worker==MANUAL_TAG,"Receipt worker changed during browser fix")
+    else:pending()
     need(spec(get,g)==before and version(get,fid,serving)["id"]==previous["id"] and version(get,fid,target)["id"]==new["id"],"Pinned releases or gateway changed")
     after=tagged(before,target)
     try:
