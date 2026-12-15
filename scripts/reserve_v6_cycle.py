@@ -19,6 +19,14 @@ PREFIX="Isolated full v6 cycle "
 PROFILE="warm-first-v6"
 PREDECESSOR_ID="d4eulv2jemvm3i5f0khq"
 PREDECESSOR_SHA="319d1c502cf36f4d1fc5436a1121555422990b8efd4cca3efbdff7ecea999050"
+# Run 56 published one version and verified cleanup after six slots.
+# Only one successor after readback of its expired empty namespace.
+RUN56_ID="d4el1u9q4m5sirm11tnl"
+RUN56_SHA="43002d91b6c508a36d88b5989a73f0b794e166f91f487052325edb1329356d98"
+RUN56_SOURCE="7202249ff243396d897776db42fa369810ceddb4"
+RUN56_START=1797342840000
+RUN56_DURATIONS=(1876,2150,2234,6964,1831,2458)
+MAINTENANCE_CODES={"ready","missing","invalid","stale","in_progress","pair_transition","read_error","invalid_event","heartbeat_failed","poll_failed","outbox_failed","incomplete","unconfirmed"}
 COUNT=6
 STEP=180000
 AGE=75000
@@ -64,7 +72,15 @@ def sample(body,env,sha,slot,start):
         require(isinstance(scan,dict) and set(scan)==set(PROBE_NAMES) and all(isinstance(v,str) and v in PROBE_CODES for v in scan.values()),"Invalid probe code")
     if body["main"]=="healthy":
         require(not body["warmFallback"] and codes["second"] is None and all(codes["first"][k]=="ok" for k in ("live","health","checkout")),"Unconfirmed healthy slot")
-    return {k:body[k] for k in ("slot","at","durationMs","main","reserveReady","readiness","warmFallback","probeCodes")}
+    out={k:body[k] for k in ("slot","at","durationMs","main","reserveReady","readiness","warmFallback","probeCodes")}
+    m=body.get("maintenanceEvidence")
+    if m is not None:
+        require(isinstance(m,dict) and set(m)=={"first","final","retried","ready"} and
+                isinstance(m["first"],str) and m["first"] in MAINTENANCE_CODES and isinstance(m["final"],str) and m["final"] in MAINTENANCE_CODES and
+                type(m["retried"]) is bool and type(m["ready"]) is bool and m["ready"]==(m["final"]=="ready")==flags["maintenance"] and
+                (m["retried"] and m["first"] in {"in_progress","pair_transition","read_error"} or not m["retried"] and m["first"]==m["final"]),"Invalid maintenance evidence")
+        out["maintenanceEvidence"]=m
+    return out
 
 def wait_until(target,clock=time.time,sleep=time.sleep):
     while True:
@@ -129,13 +145,25 @@ def run(request,settings,bundle,report_path):
         require(exact_trial(latest,env,sha),"Existing full-cycle version differs")
         require(int(time.time()*1000)<start-15000,"Existing trial window started or expired; inspect rather than repeat")
     else:
-        require(latest.get("id")==PREDECESSOR_ID and exact_diagnostic(latest,PREDECESSOR_SHA,TAG,True),"Unexpected latest predecessor; inspect before publication")
-        require(not any(str(v.get("description","")).startswith(PREFIX) for v in rows),"Prior full-cycle publication exists; inspect before creating another")
+        prior_id=latest.get("id")
+        prior_trials=[v for v in rows if str(v.get("description","")).startswith(PREFIX)]
+        if prior_id==RUN56_ID:
+            previous=latest.get("environment",{})
+            previous_env=trial_env(db,RUN56_SOURCE,RUN56_SHA,previous.get("RESERVE_V6_TRIAL_ID"),RUN56_START)
+            require(exact_trial(latest,previous_env,RUN56_SHA) and len(prior_trials)==1 and prior_trials[0]["id"]==RUN56_ID,"Run 56 predecessor differs")
+            require(int(time.time()*1000)>=RUN56_START+COUNT*STEP+AGE+60000,"Previous trial is not expired")
+            previous_status=object_body(invoke(request,FID,TAG,{"action":"v6-status","testId":previous_env["RESERVE_V6_TRIAL_ID"]}))
+            identity(previous_status,previous_env,RUN56_SHA)
+            require(previous_status.get("samples")==[],"Previous isolated namespace not empty")
+            save("v6_trial_previous_cleanup_verified",priorTrialVersion=RUN56_ID,priorTimingProjection=ten_minute_candidate_projection(list(RUN56_DURATIONS)))
+        else:
+            require(prior_id==PREDECESSOR_ID and exact_diagnostic(latest,PREDECESSOR_SHA,TAG,True),"Unexpected latest predecessor; inspect before publication")
+            require(not prior_trials,"Prior full-cycle publication exists; inspect before creating another")
         now=int(time.time()*1000)
         start=((now+300000+STEP-1)//STEP)*STEP
         env=trial_env(db,source,sha,secrets.token_hex(16),start)
         verify_base()
-        require(owner(verify_pins(),TAG)==PREDECESSOR_ID and version(get,FID,TAG)["id"]==PREDECESSOR_ID,"Latest changed before publication")
+        require(owner(verify_pins(),TAG)==prior_id and version(get,FID,TAG)["id"]==prior_id,"Latest changed before publication")
         save("v6_trial_publication_requested",publicationOutcome="unconfirmed",startAt=start)
         result=wait(get,request(FUNCTIONS+"/versions",{"functionId":FID,"runtime":"nodejs22","entrypoint":"index.handler","description":PREFIX+sha,"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,"content":base64.b64encode(raw).decode(),"environment":env,"logOptions":{"disabled":True}},label="Publish one isolated v6 full cycle"))
         latest=version(get,FID,TAG)
@@ -163,10 +191,12 @@ def run(request,settings,bundle,report_path):
     def probe(slot):
         nonlocal cleanup_needed
         cleanup_needed=True
-        return sample(action("v6-cycle",slot),env,sha,slot,start)
+        row=sample(action("v6-cycle",slot),env,sha,slot,start)
+        require("maintenanceEvidence" in row,"New diagnostic evidence missing")
+        return row
     def record(data):
         observed[:]=data
-        save("v6_trial_observing",observations=list(data),invocations=len(data))
+        save("v6_trial_observing",observations=list(data),invocations=len(data),partialTimingProjection=ten_minute_candidate_projection([r["durationMs"] for r in data]))
     try:
         collect(start,verify_slot,probe,record)
         verify()
