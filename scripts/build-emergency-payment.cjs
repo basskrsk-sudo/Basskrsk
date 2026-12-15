@@ -241,6 +241,7 @@ function coreTests(){
 
 const crypto=require("node:crypto");
 const fs=require("node:fs");
+const pathModule=require("node:path");
 const API="https://api.yookassa.ru/v3";
 const SOURCE="hvostmarket_emergency_v2";
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -259,7 +260,7 @@ function config(env=process.env){
   const origin=new URL(env.EMERGENCY_BASE_URL||"");
   const credentials=paymentCredentials(env);
   if(origin.protocol!=="https:"||origin.username||origin.password||origin.pathname!=="/"||origin.search||origin.hash||!/^[0-9a-f]{64,}$/i.test(env.EMERGENCY_SIGNING_KEY||"")||!["0","1"].includes(env.EMERGENCY_EXPECT_TEST))fail("Incomplete deployment configuration");
-  return {origin:origin.origin,key:env.EMERGENCY_SIGNING_KEY,...credentials,test:env.EMERGENCY_EXPECT_TEST==="1",enabled:env.EMERGENCY_ENABLED==="1",phoneReceiptEnabled:env.RESERVE_RECEIPT_PHONE_ENABLED==="1"};
+  return {origin:origin.origin,key:env.EMERGENCY_SIGNING_KEY,...credentials,test:env.EMERGENCY_EXPECT_TEST==="1",enabled:env.EMERGENCY_ENABLED==="1",phoneReceiptEnabled:env.RESERVE_RECEIPT_PHONE_ENABLED==="1",qrScannerEnabled:env.RESERVE_QR_SCANNER_ENABLED==="1"};
 }
 function sign(c,obj){
   const data=Buffer.from(JSON.stringify(obj)).toString("base64url");
@@ -480,14 +481,38 @@ function receiptContact(params,c){
   params.set("phone",digits);
   return {phone:digits};
 }
-function form(cat,c,point,product){
+// Optional scanner assets are served by the existing root GET route. Nothing
+// is fetched from Amvera, a CDN, or a scanned URL. Old bundles retain manual UI.
+const SCANNER_ASSETS={"qr-scanner-v1":"reserve-qr-scanner.cjs","qr-decoder-v1":"jsQR-1.4.0.js"};
+const scannerAssetCache=new Map();
+function scannerAsset(name){
+  if(!Object.hasOwn(SCANNER_ASSETS,name))return null;
+  if(scannerAssetCache.has(name))return scannerAssetCache.get(name);
+  try{
+    const file=SCANNER_ASSETS[name];
+    const candidates=[pathModule.join(__dirname,file)];
+    if(name==="qr-decoder-v1")candidates.push(pathModule.join(__dirname,"../public/vendor",file));
+    for(const candidate of candidates)if(fs.existsSync(candidate)){
+      const raw=fs.readFileSync(candidate);
+      if(raw.length>0&&raw.length<=400000){const text=raw.toString("utf8");scannerAssetCache.set(name,text);return text;}
+    }
+  }catch{}
+  scannerAssetCache.set(name,null);
+  return null;
+}
+function scannerReady(c){return c.qrScannerEnabled===true&&!!scannerAsset("qr-scanner-v1")&&!!scannerAsset("qr-decoder-v1");}
+const SCANNER_CSP="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src blob:; form-action 'self' https://yookassa.ru https://*.yookassa.ru https://yoomoney.ru https://*.yoomoney.ru; base-uri 'none'; frame-ancestors 'none'";
+function scannerPanel(){
+  return '<section id="reserve-qr-panel" hidden><button type="button" id="reserve-qr-open">Сканировать QR на упаковке</button><div id="reserve-qr-camera" hidden><video id="reserve-qr-video" playsinline muted autoplay style="display:block;width:100%;max-height:45vh;background:#15352a;border-radius:8px"></video><button type="button" id="reserve-qr-close">Закрыть камеру</button></div><p id="reserve-qr-status" role="status" aria-live="polite">Сканируйте упаковку или выберите товар вручную.</p><details><summary>Вставить ссылку QR вручную</summary><label for="reserve-qr-link">Ссылка с упаковки</label><input id="reserve-qr-link" type="text" inputmode="url" maxlength="2048" autocomplete="off"><button type="button" id="reserve-qr-paste">Добавить по ссылке</button></details><div id="reserve-qr-choices" hidden><label for="reserve-qr-choice">Фасовка на упаковке</label><select id="reserve-qr-choice"></select><button type="button" id="reserve-qr-add-choice">Добавить выбранную фасовку</button></div></section>';
+}
+function form(cat,c,point,product,scan=false){
   const a=sign(c,{kind:"attempt",nonce:crypto.randomBytes(16).toString("hex"),iat:Date.now(),version:catalogVersion(cat)});
-  const points='<option value="">Выберите салон</option>'+cat.points.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===point?" selected":"")+'>'+esc(p.name+(p.address?" — "+p.address:""))+'</option>').join("");
+  const points='<option value="">Выберите салон</option>'+cat.points.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===point?" selected":"")+(scan?' data-default="'+esc(p.defaultPartner||"")+'" data-partners="'+esc(JSON.stringify(p.partners||[]))+'"':"")+'>'+esc(p.name+(p.address?" — "+p.address:""))+'</option>').join("");
   const selectedPoint=cat.points.find(p=>p.id===point);
   const advisorOptions='<option value="auto">Автоматически</option><option value="self">Выбрал всё сам</option>'+ (selectedPoint?.partners||[]).map(p=>'<option value="'+esc(p.id)+'"'+(p.id===selectedPoint.defaultPartner?' selected':'')+'>'+esc(p.name)+'</option>').join("");
   const pick=cat.variants.filter(v=>v.productId===product||v.slug===product);
-  const rows=Array.from({length:5},(_,i)=>'<fieldset><legend>Товар '+(i+1)+(i?" (необязательно)":"")+'</legend><select name="item" aria-label="Товар '+(i+1)+'"><option value="">Выберите товар</option>'+cat.variants.map(v=>'<option value="'+esc(v.id)+'"'+(i===0&&pick.length===1&&v.id===pick[0].id?" selected":"")+'>'+esc(v.name+" — "+rub(v.price)+" ₽")+'</option>').join("")+'</select><label>Количество</label><input name="qty" type="number" min="1" max="20" value="1" required></fieldset>').join("");
-  return html("Резервная оплата", (c.test?"<p><strong>ТЕСТОВЫЙ МАГАЗИН — не оплачивайте реальные покупки.</strong></p>":"")+'<p>Используйте только при недоступности основной оплаты. Если уже начали платёж на основном сайте, сначала уточните его статус.</p><form method="post" action="/pay">'+hidden("a",a)+'<label>Салон</label><select required name="point">'+points+'</select><label>Грумер</label><select name="advisor">'+advisorOptions+'</select>'+rows+'<p>Стоимость рассчитывается автоматически по выбранным товарам.</p>'+hidden("amount","")+receiptFields(c)+'<small>Сумма рассчитывается по резервному каталогу. Скидки, бонусы и остатки не рассчитываются; уточните наличие у сотрудника.</small><small>Если ЮKassa не открывается, проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.</small><button>Перейти к оплате через ЮKassa</button></form>');
+  const rows=Array.from({length:5},(_,i)=>'<fieldset><legend>Товар '+(i+1)+(i?" (необязательно)":"")+'</legend><select name="item" aria-label="Товар '+(i+1)+'"><option value="">Выберите товар</option>'+cat.variants.map(v=>'<option value="'+esc(v.id)+'"'+(i===0&&pick.length===1&&v.id===pick[0].id?" selected":"")+(scan?' data-product="'+esc(v.productId)+'" data-slug="'+esc(v.slug)+'" data-cents="'+esc(v.price)+'"':"")+'>'+esc(v.name+" — "+rub(v.price)+" ₽")+'</option>').join("")+'</select><label>Количество</label><input name="qty" type="number" min="1" max="20" value="1" required></fieldset>').join("");
+  return html("Резервная оплата", (c.test?"<p><strong>ТЕСТОВЫЙ МАГАЗИН — не оплачивайте реальные покупки.</strong></p>":"")+'<p>Используйте только при недоступности основной оплаты. Если уже начали платёж на основном сайте, сначала уточните его статус.</p><form id="reserve-checkout-form" method="post" action="/pay">'+hidden("a",a)+(scan?scannerPanel():"")+'<label>Салон</label><select required name="point">'+points+'</select><label>Грумер</label><select name="advisor">'+advisorOptions+'</select>'+rows+(scan?'<p id="reserve-qr-total" role="status" aria-live="polite"></p>':"")+'<p>Стоимость рассчитывается автоматически по выбранным товарам.</p>'+hidden("amount","")+receiptFields(c)+'<small>Сумма рассчитывается по резервному каталогу. Скидки, бонусы и остатки не рассчитываются; уточните наличие у сотрудника.</small><small>Если ЮKassa не открывается, проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.</small><button>Перейти к оплате через ЮKassa</button></form>'+(scan?'<script defer src="/?hm_asset=qr-scanner-v1"></script>':""));
 }
 function retryPage(params,code,message){
   return html("Проверка оплаты",'<p>'+esc(message)+'</p><p>Номер: '+esc(code)+'</p><p>Не создавайте новый заказ и не меняйте параметры, пока не проверен предыдущий.</p><p>Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.</p><form method="post" action="/pay">'+Array.from(params,([k,v])=>hidden(k,v)).join("")+'<button>Повторить запрос того же платежа</button></form>');
@@ -509,6 +534,17 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
   try{c=loadConfig();}catch{return respond(503,html("Оплата недоступна","<p>Резервная система ещё не настроена.</p>"));}
   const method=event.httpMethod||event.requestContext?.http?.method;
   const path=event.path||event.rawPath||"/";
+  // Assets must never create journal connections, orders or provider requests.
+  if(method==="GET"&&path==="/"&&event.queryStringParameters&&Object.hasOwn(event.queryStringParameters,"hm_asset")){
+    const query=event.queryStringParameters,name=query.hm_asset;
+    const multi=event.multiValueQueryStringParameters;
+    if(!c.enabled||c.qrScannerEnabled!==true||Object.keys(query).length!==1||typeof name!=="string"||
+       (multi&&(Object.keys(multi).length!==1||!Array.isArray(multi.hm_asset)||multi.hm_asset.length!==1||multi.hm_asset[0]!==name)))
+      return respond(404,"");
+    const content=scannerAsset(name);
+    if(!content)return respond(404,"");
+    return respond(200,content,{"Content-Type":"application/javascript; charset=utf-8","Cache-Control":"public, max-age=3600"});
+  }
   try{if(flowFactory)flow=await flowFactory(c);}catch{console.warn("reserve_journal_unavailable");}
   if(method==="POST"&&path==="/payment-notify"){
     if(!flow)return respond(503,"");
@@ -550,7 +586,8 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
       else if(parts.length) return respond(404,html("Страница не найдена",'<p><a href="/">Выбрать точку и товар</a></p>'));
       if(point&&!cat.points.some(p=>p.id===point))return respond(404,html("Точка не найдена",'<p><a href="/">Выбрать точку вручную</a></p>'));
       if(product&&!cat.variants.some(v=>v.productId===product||v.slug===product))return respond(404,html("Товар не найден",'<p><a href="/">Выбрать товар вручную</a></p>'));
-      return respond(200,form(cat,c,point,product));
+      const scan=scannerReady(c);
+      return respond(200,form(cat,c,point,product,scan),scan?{"Content-Security-Policy":SCANNER_CSP,"Permissions-Policy":"camera=(self), microphone=()"}:{});
     }catch{return respond(503,html("Каталог недоступен","<p>Обратитесь к сотруднику; не оплачивайте товар через неизвестные ссылки.</p>"));}
   }
   if(method!=="POST"||path!=="/pay")return respond(405,html("Метод не поддерживается",""));

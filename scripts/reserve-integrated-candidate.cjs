@@ -5,6 +5,7 @@ const {randomBytes}=require('node:crypto');
 const {createHandler,resolveCatalog,validateRemoteCatalog,CATALOG_BUCKET,catalogVersion,maxNotificationConfig,verifyPrivateMaxIdentity}=require('./build-emergency-payment.cjs');
 const {createCheckoutFlow,getDriver}=require('./reserve-cloud-entry.cjs');
 const {noticeKeys}=require('./reserve-notification-outbox.cjs');
+const {parseCode,planScan}=require('./reserve-qr-scanner.cjs');
 const ORIGIN=new URL('https://pay.хвостмаркет.рф').origin;
 const FORBIDDEN=['YOOKASSA_SHOP_ID','YUKASSA_SHOP_ID','EMERGENCY_SHOP_ID','YOOKASSA_SECRET_KEY','YUKASSA_SECRET_KEY','EMERGENCY_SECRET_KEY','EMERGENCY_SIGNING_KEY','RESERVE_RECONCILE_SHOP','RESERVE_RECONCILE_SECRET','EMERGENCY_TELEGRAM_BOT_TOKEN','EMERGENCY_TELEGRAM_CHAT_ID'];
 const json=(statusCode,body)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(body)});
@@ -57,7 +58,7 @@ function createCandidateHandler({env=process.env,loadCatalog=resolveCatalog,open
      stage='ydb';
      resource=await open();
      need(resource?.pool&&resource?.typed&&typeof resource.decode==='function');
-     const c={origin:ORIGIN,key:randomBytes(32).toString('hex'),shop:'synthetic-only',secret:'synthetic-only',test:true,enabled:true};
+     const c={origin:ORIGIN,key:randomBytes(32).toString('hex'),shop:'synthetic-only',secret:'synthetic-only',test:true,enabled:true,qrScannerEnabled:true};
      const paymentId='probe-'+randomBytes(16).toString('hex');
      let order,params,providerPayload,providerKey,providerCreates=0,settled=false,clock=now();
      const calls=[];
@@ -83,8 +84,21 @@ function createCandidateHandler({env=process.env,loadCatalog=resolveCatalog,open
      const checkout=createHandler(async cfg=>createCheckoutFlow({...resource,c:cfg,outboxEnabled:true,callProvider:fakeProvider,notify,now:()=>clock,reportError:()=>{}}),
        {loadConfig:()=>c,loadCatalog,callProvider:fakeProvider,requireDurableAttempt:true});
      stage='qr';
-     const get=path=>checkout({httpMethod:'GET',path},context);
-     need((await get('/')).statusCode===200);
+     const get=(path,queryStringParameters)=>checkout({httpMethod:'GET',path,queryStringParameters},context);
+     const home=await get('/');
+     need(home.statusCode===200&&home.body.includes('id="reserve-qr-open"')&&home.body.includes('/?hm_asset=qr-scanner-v1')&&home.headers['Content-Security-Policy'].includes("script-src 'self'"));
+     // Exercise the exact packaged same-origin decoder and controller. The
+     // test-only adapter cannot create a payment or send a real message.
+     for(const name of ['qr-scanner-v1','qr-decoder-v1']){
+       const asset=await get('/',{hm_asset:name});
+       need(asset.statusCode===200&&asset.headers['Content-Type'].startsWith('application/javascript')&&typeof asset.body==='string'&&asset.body.length>1000&&asset.body.length<400000);
+     }
+     need((await get('/',{hm_asset:'../catalog.json'})).statusCode===404);
+     need(providerCreates===0&&calls.length===0);
+     const code=parseCode('https://qr.хвостмаркет.рф/q/p/'+encodeURIComponent(point.id)+'/'+encodeURIComponent(variant.productId));
+     need(code?.point===point.id&&code?.product===variant.productId);
+     const planned=planScan({code,points:cat.points,variants:cat.variants,rows:Array.from({length:5},()=>({id:'',qty:1})),variantId:variant.id});
+     need(planned.ok===true&&planned.id===variant.id&&planned.point===point.id&&planned.qty===1);
      need((await get('/point/'+encodeURIComponent(point.id))).statusCode===200);
      const page=await get('/p/'+encodeURIComponent(point.id)+'/'+encodeURIComponent(variant.slug));
      need(page.statusCode===200&&page.body.includes('value="'+point.id+'" selected')&&page.body.includes('value="'+point.defaultPartner+'" selected'));

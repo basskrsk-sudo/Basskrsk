@@ -15,6 +15,9 @@ on:
       - 'scripts/test_reserve_integrated_deploy.py'
       - 'scripts/build-emergency-payment.cjs'
       - 'scripts/reserve-cloud-entry.cjs'
+      - 'scripts/reserve-qr-scanner*.cjs'
+      - 'public/vendor/jsQR-1.4.0.js'
+      - 'public/vendor/jsQR-LICENSE.txt'
 permissions: {}
 concurrency:
   group: reserve-checkout-bootstrap
@@ -58,11 +61,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/reserve-candidate"
           cp scripts/reserve-integrated-candidate.cjs "$RUNNER_TEMP/reserve-candidate/index.js"
           cp scripts/{build-emergency-payment,reserve-cloud-entry,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox}.cjs "$RUNNER_TEMP/reserve-candidate/"
+          cp scripts/reserve-qr-scanner.cjs public/vendor/jsQR-1.4.0.js public/vendor/jsQR-LICENSE.txt "$RUNNER_TEMP/reserve-candidate/"
           cd "$RUNNER_TEMP/reserve-candidate"
           npm init -y >/dev/null
           npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
-          zip -q "$RUNNER_TEMP/reserve-candidate.zip" index.js *.cjs package.json package-lock.json
+          zip -q "$RUNNER_TEMP/reserve-candidate.zip" index.js *.cjs jsQR-1.4.0.js jsQR-LICENSE.txt package.json package-lock.json
       - name: Deploy exact private staging version and exercise integrated checkout
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
