@@ -4,7 +4,9 @@
 const DELAYS=[0,120000,600000];
 const KEY=/^(attempt:EM-[a-f0-9]{32}|(?:paid|receipt):[a-zA-Z0-9-]{10,100})$/;
 const PROOF=/^[a-f0-9]{64}$/;
-const emailValid=v=>typeof v==='string'&&v.length<=254&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v);
+const emailValid=v=>typeof v==='string'&&v.length<=254&&!/[\u0000-\u001f\u007f]/.test(v)&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v);
+const RECEIPT_RETENTION_MS=30*86400000;
+const RECEIPT_CLEANUP_INTERVAL_MS=3600000;
 const amountValid=v=>typeof v==='string'&&/^\d{1,8}\.\d{2}$/.test(v)&&Number(v)>0;
 function receiptRequestValid(r){return r&&Object.keys(r).sort().join(',')==='email,proof'&&emailValid(r.email)&&typeof r.proof==='string'&&PROOF.test(r.proof);}
 const ORDER=/^EM-[a-f0-9]{32}$/;
@@ -19,7 +21,7 @@ function validate(job,key,test){
    const m=job?.message;
    if(job?.v!==1||job.key!==key||job.kind!=='receipt'||m?.test!==test||
       Object.keys(m).sort().join(',')!=='amount,code,email,paymentId,point,receiptRegistration,test'||
-      !ORDER.test(m.code||'')||key!=='receipt:'+m.paymentId||!emailValid(m.email)||!amountValid(m.amount)||
+      !ORDER.test(m.code||'')||key!=='receipt:'+m.paymentId||(m.email!==null&&!emailValid(m.email))||!amountValid(m.amount)||
       typeof m.point!=='string'||m.point.length>300||![null,'succeeded','pending','canceled'].includes(m.receiptRegistration))throw Error('Invalid private receipt envelope');
    time(job.queuedAt);return;
  }
@@ -42,13 +44,15 @@ function createNotificationRepository(pool,typed,decode,{testNamespace=false}={}
  const keys=k=>noticeKeys(k,testNamespace);
  const scope=testNamespace?'test:':'';
  const prefix=scope+'notice:pending:';
- const requestKey=order=>{if(!ORDER.test(order||''))throw Error('Invalid receipt order');return scope+'receipt-request:'+order;};
+ const requestPrefix=scope+'receipt-request:',receiptPendingPrefix=prefix+'receipt:';
+ const cleanupKey=scope+'receipt-cleanup:cursor';
+ const requestKey=order=>{if(!ORDER.test(order||''))throw Error('Invalid receipt order');return requestPrefix+order;};
  const cursorKey=(testNamespace?'test:':'')+'notice:worker:cursor';
  function cursor(value){if(value!==null&&(typeof value!=='string'||!KEY.test(value)))throw Error('Invalid notice cursor');return value;}
  const query=(sql,values)=>pool.withSessionRetry(session=>session.executeQuery(sql,Object.fromEntries(Object.entries(values).map(([k,v])=>[k,typed.utf8(v)]))));
  function payload(v){const s=JSON.stringify(v);if(Buffer.byteLength(s)>32768)throw Error('Notice payload too large');return s;}
  function duplicate(e){return [e?.constructor?.status,e?.code,e?.status].includes(400120);}
- async function readRows(expected){
+ async function readRows(expected,{ignoreInvalidPayload=false}={}){
    const names=expected.map((_,i)=>'$k'+i);
    const result=await query(names.map(n=>'DECLARE '+n+' AS Utf8;').join(' ')+' SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key IN ('+names.join(',')+');',Object.fromEntries(names.map((n,i)=>[n,expected[i]])));
    const set=result?.resultSets?.[0];
@@ -57,7 +61,7 @@ function createNotificationRepository(pool,typed,decode,{testNamespace=false}={}
    if(!Array.isArray(rows)||rows.length!==set.rows.length)throw Error('Invalid notice decode');
    for(const row of rows){
      if(!expected.includes(row.k)||map.has(row.k)||typeof row.v!=='string'||Buffer.byteLength(row.v)>32768)throw Error('Invalid notice row');
-     map.set(row.k,JSON.parse(row.v));
+     try{map.set(row.k,JSON.parse(row.v));}catch(e){if(!ignoreInvalidPayload)throw e;map.set(row.k,null);}
    }
    return map;
  }
@@ -68,7 +72,61 @@ function createNotificationRepository(pool,typed,decode,{testNamespace=false}={}
    }catch(e){if(!duplicate(e)||!(await readRows([k])).has(k))throw e;return false;}
  }
  const removePending=key=>query('DECLARE $key AS Utf8; DELETE FROM reserve_events WHERE event_key=$key;',{'$key':keys(key).pending});
- return {testNamespace,removePending,
+ async function cleanupReceiptContacts(at){
+   time(at);
+   // One small indexed page per invocation; complete cycles are throttled.
+   // Redact only the email, never the proof, sale, delivery marker or task.
+   const old=(await readRows([cleanupKey])).get(cleanupKey);
+   let state=old??{v:1,phase:'requests',after:null,nextAt:0};
+   const phasePrefix=state.phase==='requests'?requestPrefix:state.phase==='pending'?receiptPendingPrefix:null;
+   const validKey=k=>typeof k==='string'&&!!phasePrefix&&k.startsWith(phasePrefix)&&
+     (state.phase==='requests'?ORDER.test(k.slice(phasePrefix.length)):/^[a-zA-Z0-9-]{10,100}$/.test(k.slice(phasePrefix.length)));
+   if(state.v!==1||!phasePrefix||!Number.isSafeInteger(state.nextAt)||state.nextAt<0||
+      (state.after!==null&&!validKey(state.after)))throw Error('Invalid receipt cleanup cursor');
+   if(state.nextAt>at)return {processed:0,redacted:0,invalid:0,skipped:true};
+   const end=phasePrefix.slice(0,-1)+';',boundary=state.after??phasePrefix;
+   const result=await query('DECLARE $start AS Utf8; DECLARE $end AS Utf8; DECLARE $after AS Utf8; SELECT event_key AS k FROM reserve_events WHERE event_key >= $start AND event_key < $end AND event_key > $after ORDER BY event_key LIMIT 11;',
+       {'$start':phasePrefix,'$end':end,'$after':boundary});
+   const set=result?.resultSets?.[0];
+   if(!Array.isArray(set?.rows)||set.rows.length>11||set.truncated)throw Error('Invalid receipt cleanup page');
+   const rows=decode(set);
+   if(!Array.isArray(rows)||rows.length!==set.rows.length||rows.some((r,i)=>!validKey(r.k)||r.k<=(i?rows[i-1].k:boundary)||r.k>=end))throw Error('Invalid receipt cleanup keys');
+   const batch=rows.slice(0,10).map(r=>r.k);
+   const values=batch.length?await readRows(batch,{ignoreInvalidPayload:true}):new Map();
+   let redacted=0,invalid=0;
+   for(const key of batch){
+     const row=values.get(key);
+     if(!values.has(key))continue; // Consumed by a concurrent verified payment.
+     if(!row){invalid++;continue;}
+     let updated;
+     try{
+       if(state.phase==='requests'){
+         if(row.v!==1||row.order!==key.slice(requestPrefix.length)||typeof row.proof!=='string'||!PROOF.test(row.proof)||
+            !amountValid(row.amount)||(row.email!==null&&!emailValid(row.email)))throw Error('Invalid receipt request row');
+         time(row.queuedAt);
+         if(row.email!==null&&row.queuedAt<=at-RECEIPT_RETENTION_MS)updated={...row,email:null};
+       }else{
+         const noticeKey='receipt:'+key.slice(receiptPendingPrefix.length);
+         validate(row,noticeKey,testNamespace);
+         if(row.message.email!==null&&row.queuedAt<=at-RECEIPT_RETENTION_MS)updated={...row,message:{...row.message,email:null}};
+       }
+     }catch{invalid++;continue;}
+     if(updated){
+       // Compare-and-update protects a changed row; UPDATE cannot resurrect a
+       // deleted request or a job already delivered by another instance.
+       await query('DECLARE $key AS Utf8; DECLARE $old AS Utf8; DECLARE $value AS Utf8; UPDATE reserve_events SET payload=$value WHERE event_key=$key AND payload=$old;',
+         {'$key':key,'$old':payload(row),'$value':payload(updated)});
+       redacted++; // Count eligible updates attempted, not an asserted row count.
+     }
+   }
+   const next=rows.length>10?{v:1,phase:state.phase,after:batch.at(-1),nextAt:0}:
+     state.phase==='requests'?{v:1,phase:'pending',after:null,nextAt:0}:
+     {v:1,phase:'requests',after:null,nextAt:at+RECEIPT_CLEANUP_INTERVAL_MS};
+   await query('DECLARE $key AS Utf8; DECLARE $value AS Utf8; UPSERT INTO reserve_events (event_key,payload) VALUES ($key,$value);',
+     {'$key':cleanupKey,'$value':payload(next)});
+   return {processed:batch.length,redactionAttempts:redacted,invalid,skipped:false};
+ }
+ return {testNamespace,removePending,cleanupReceiptContacts,
    async listPending(after=null,limit=10){
      cursor(after);
      if(!Number.isInteger(limit)||limit<1||limit>10)throw Error('Invalid notice page size');
@@ -123,24 +181,30 @@ function createNotificationRepository(pool,typed,decode,{testNamespace=false}={}
        const receiptKey='receipt:'+event.paymentId;
        receiptKeys=keys(receiptKey);
        if(event.key!=='paid:'+event.paymentId)throw Error('Invalid receipt payment');
-       const requestRow=(await readRows([rk])).get(rk);
+       const requestRow=(await readRows([rk],{ignoreInvalidPayload:true})).get(rk);
        if(!requestRow){
-         // The paid transaction consumes the request. Repeated confirmations
-         // must find both committed markers rather than creating new tasks.
+         // A prior successful transaction consumed this request. Do not replay.
          const found=await readRows([k.event,receiptKeys.event]);
          if(found.has(k.event)&&found.has(receiptKeys.event))return false;
-         throw Error('Receipt request not available');
        }
-       if(requestRow.v!==1||requestRow.order!==event.order||requestRow.proof!==proof||
-          requestRow.amount!==job.message.amount||!emailValid(requestRow.email))throw Error('Receipt request mismatch');
-       const receiptJob={v:1,key:receiptKey,kind:'receipt',queuedAt:job.queuedAt,message:{code:event.order,paymentId:event.paymentId,point:job.message.point,amount:job.message.amount,email:requestRow.email,receiptRegistration,test:testNamespace}};
+       const matched=!!requestRow&&requestRow.v===1&&requestRow.order===event.order&&requestRow.proof===proof&&
+          requestRow.amount===job.message.amount&&Number.isSafeInteger(requestRow.queuedAt)&&requestRow.queuedAt>0&&
+          (requestRow.email===null||emailValid(requestRow.email));
+       // A missing, mismatched or expired contact must never block recording
+       // verified money. Create a private task without a guessed address.
+       const email=matched&&requestRow.queuedAt>job.queuedAt-RECEIPT_RETENTION_MS?requestRow.email:null;
+       const receiptJob={v:1,key:receiptKey,kind:'receipt',queuedAt:job.queuedAt,message:{code:event.order,paymentId:event.paymentId,point:job.message.point,amount:job.message.amount,email,receiptRegistration,test:testNamespace}};
        validate(receiptJob,receiptKey,testNamespace);
-       declarations+=' DECLARE $receipt AS Utf8; DECLARE $receiptValue AS Utf8; DECLARE $receiptPending AS Utf8; DECLARE $receiptPendingValue AS Utf8; DECLARE $request AS Utf8;';
+       declarations+=' DECLARE $receipt AS Utf8; DECLARE $receiptValue AS Utf8; DECLARE $receiptPending AS Utf8; DECLARE $receiptPendingValue AS Utf8;';
        values+=',($receipt,$receiptValue),($receiptPending,$receiptPendingValue)';
-       Object.assign(params,{'$receipt':receiptKeys.event,'$receiptValue':payload({v:1,order:event.order,paymentId:event.paymentId}),'$receiptPending':receiptKeys.pending,'$receiptPendingValue':payload(receiptJob),'$request':rk});
+       Object.assign(params,{'$receipt':receiptKeys.event,'$receiptValue':payload({v:1,order:event.order,paymentId:event.paymentId}),'$receiptPending':receiptKeys.pending,'$receiptPendingValue':payload(receiptJob)});
        // Same YDB data query: the paid event and two jobs are committed
        // together, and the original private request is consumed.
-       tail=' DELETE FROM reserve_events WHERE event_key=$request;';
+       if(matched){
+         declarations+=' DECLARE $request AS Utf8;';
+         params.$request=rk;
+         tail=' DELETE FROM reserve_events WHERE event_key=$request;';
+       }
      }
      try{
        await query(declarations+' INSERT INTO reserve_events (event_key,payload) VALUES '+values+';'+tail,params);
@@ -210,7 +274,10 @@ function createNotificationOutbox({repository,notify,now=Date.now,reportError=()
    if(!fresh.job)return result('not_queued');
    validate(fresh.job,key,repository.testNamespace);
    let delivered=false;
-   try{delivered=await notify(fresh.job.kind,{...fresh.job.message,retry:ordinal>0})===true;}
+   try{
+     const message=fresh.job.kind==='receipt'&&fresh.job.queuedAt<=time(now())-RECEIPT_RETENTION_MS?{...fresh.job.message,email:null}:fresh.job.message;
+     delivered=await notify(fresh.job.kind,{...message,retry:ordinal>0})===true;
+   }
    catch{reportError('notification_failed');}
    if(!delivered){reportError('notification_not_delivered');return result('failed');}
    await repository.complete(key,ordinal,time(now()));

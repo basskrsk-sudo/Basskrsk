@@ -184,7 +184,7 @@ function priceCart(catalog,pointId,lines,amount,email,selection,phone){
   if(amount!=null&&amount!==""&&money(amount)!==total)fail("Сумма не совпадает с резервным каталогом. Проверьте цену и количество; при расхождении обратитесь к сотруднику.");
   if(phone!==undefined){
     if(email!==undefined||typeof phone!=="string"||!/^79\d{9}$/.test(phone))fail("Укажите действующий российский мобильный телефон для кассового чека.");
-  }else if(typeof email!=="string"||email.length>254||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email))fail("Укажите email для кассового чека.");
+  }else if(typeof email!=="string"||email.length>254||/[\u0000-\u001f\u007f]/.test(email)||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email))fail("Укажите email для кассового чека.");
   return {point,items,total,email,...(phone===undefined?{}:{phone}),advisor:resolveAdvisor(point,selection)};
 }
 
@@ -361,7 +361,7 @@ function cookie(event,name){
 function notificationText(kind,order){
   if(kind==="receipt"){
     const state={succeeded:"зарегистрирован",pending:"ожидает регистрации",canceled:"ошибка регистрации"}[order.receiptRegistration]||"проверьте в ЮKassa";
-    return [(order.test===true?"ТЕСТ — ":"")+"📩 Клиент запросил чек | Резерв","Заказ: "+order.code,"ID платежа ЮKassa: "+order.paymentId,"Точка: "+order.point,"Сумма: "+order.amount+" ₽","Email клиента: "+order.email,"Кассовый чек: "+state,"Откройте платёж в ЮKassa, проверьте актуальный статус и отправьте зарегистрированный чек на этот адрес с почты ХвостМаркет. Не формируйте повторный чек.",order.retry===true?"Повторная доставка задачи: проверьте, не отправляли ли уже чек.":"",order.test===true?"Тестовая задача — не отправляйте письмо.":""].filter(Boolean).join("\n").slice(0,3900);
+    return [(order.test===true?"ТЕСТ — ":"")+"📩 Клиент запросил чек | Резерв","Заказ: "+order.code,"ID платежа ЮKassa: "+order.paymentId,"Точка: "+order.point,"Сумма: "+order.amount+" ₽","Email клиента: "+(order.email||"не сохранён — проверьте контакт в ЮKassa"),"Кассовый чек: "+state,order.email?"Откройте платёж в ЮKassa, проверьте актуальный статус и отправьте зарегистрированный чек на этот адрес с почты ХвостМаркет. Не формируйте повторный чек.":"Откройте платёж в ЮKassa, проверьте регистрацию чека и подтверждённый контакт покупателя. Не отправляйте чек на непроверенный адрес и не формируйте повторный чек.",order.retry===true?"Повторная доставка задачи: проверьте, не отправляли ли уже чек.":"",order.test===true?"Тестовая задача — не отправляйте письмо.":""].filter(Boolean).join("\n").slice(0,3900);
   }
   const title=kind==="paid"?"🟢 Успешная продажа | Резерв":"🟡 Попытка покупки | Резерв";
   return [(order.test===true?"ТЕСТ — ":"")+title,"Точка: "+order.point,"Грумер: "+(order.advisor||"Не назначен"),"Товары: "+order.items,"Сумма: "+order.amount+" ₽","Заказ: "+order.code,"Yandex Cloud",order.retry===true?"Повторное уведомление: статус на момент события; проверьте актуальные данные.":"",order.test===true?"Проверка уведомлений. Не является реальной продажей.":kind==="paid"?"Ожидает восстановления учёта":""].filter(Boolean).join("\n").slice(0,3900);

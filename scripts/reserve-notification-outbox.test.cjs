@@ -15,6 +15,7 @@ function fake(){
      return {resultSets:[{rows:[...rows.keys()].filter(k=>k>=p.$start&&k<p.$end&&k>p.$after).sort().slice(0,limit).map(k=>({k}))}]};
    }
    if(q.includes('UPSERT')){rows.set(p.$key,p.$value);return {};}
+   if(q.includes('UPDATE reserve_events')){if(rows.get(p.$key)===p.$old)rows.set(p.$key,p.$value);return {};}
    if(q.includes('INSERT')){
      const pairs=p.$event?[[p.$event,p.$eventValue],[p.$pending,p.$pendingValue]]:[[p.$key,p.$value]];
      if(p.$requestValue)pairs.push([p.$request,p.$requestValue]);
@@ -202,5 +203,43 @@ test('receipt notification refuses group destinations and cannot fall back to Te
    assert.equal(await sendReserveNotification('receipt',m,pinned,transport),type==='dialog');
    assert.equal(sent.length,type==='dialog'?1:0);
    if(sent.length){assert.match(sent[0],/private@example\.com/);assert.match(sent[0],/payment-receipt-123456/);assert.match(sent[0],/с почты ХвостМаркет/);}
+ }
+});
+
+test('receipt retention redacts only old addresses, leaves active requests, payment journal and test namespace intact',async()=>{
+ const f=fake(),repo=f.repo(),now=40*86400000,old=now-31*86400000;
+ const proof='b'.repeat(64),other='EM-'+'b'.repeat(32),id='payment-retention-123456';
+ const request=(code,at)=>({v:1,order:code,email:'private@example.com',proof,amount:'90.00',queuedAt:at});
+ f.rows.set('receipt-request:'+order,JSON.stringify(request(order,old)));
+ f.rows.set('receipt-request:'+other,JSON.stringify(request(other,now)));
+ f.rows.set('receipt-request:EM-'+'c'.repeat(32),'{broken');
+ f.rows.set('test:receipt-request:'+order,JSON.stringify(request(order,old)));
+ f.rows.set('paid:'+id,JSON.stringify({order,amount:'90.00'}));
+ const pending=noticeKeys('receipt:'+id,false).pending;
+ f.rows.set(pending,JSON.stringify({v:1,key:'receipt:'+id,kind:'receipt',queuedAt:old,message:{amount:'90.00',code:order,email:'private@example.com',paymentId:id,point:'p1',receiptRegistration:'succeeded',test:false}}));
+ const a=await repo.cleanupReceiptContacts(now);
+ assert.equal(a.redactionAttempts,1);assert.equal(a.invalid,1);
+ assert.equal(JSON.parse(f.rows.get('receipt-request:'+order)).email,null);
+ assert.equal(JSON.parse(f.rows.get('receipt-request:'+other)).email,'private@example.com');
+ assert.equal(JSON.parse(f.rows.get('test:receipt-request:'+order)).email,'private@example.com');
+ const b=await repo.cleanupReceiptContacts(now);
+ assert.equal(b.redactionAttempts,1);assert.equal(JSON.parse(f.rows.get(pending)).message.email,null);
+ assert.deepEqual(JSON.parse(f.rows.get('paid:'+id)),{order,amount:'90.00'});
+ assert.equal((await repo.cleanupReceiptContacts(now+1000)).skipped,true);
+ assert.equal(f.rows.get('receipt-request:EM-'+'c'.repeat(32)),'{broken');
+});
+test('confirmed sale remains durable even if opted-in receipt contact is missing, corrupt, expired or mismatched',async()=>{
+ const now=40*86400000,proof='b'.repeat(64),id='payment-missing-123456';
+ for(const request of [undefined,'{broken',JSON.stringify({v:1,order,email:'wrong@example.com',proof:'c'.repeat(64),amount:'90.00',queuedAt:now}),JSON.stringify({v:1,order,email:'old@example.com',proof,amount:'90.00',queuedAt:now-31*86400000})]){
+   const f=fake(),calls=[];
+   if(request!==undefined)f.rows.set('receipt-request:'+order,request);
+   const p={id,test:false,status:'succeeded',paid:true,amount:{currency:'RUB',value:'90.00'},metadata:{source:'hvostmarket_emergency_v2',emergency_order:order,point_id:'p1',items:'[]',receipt_request:proof}};
+   const flow=createReserveFlow({expectedTest:false,outbox:createNotificationOutbox({repository:f.repo(),now:()=>now,notify:async(kind,m)=>{calls.push({kind,...m});return true;}}),fetchPayment:async()=>p});
+   assert.equal((await flow.confirm(id)).recorded,true);
+   assert.deepEqual(calls.map(x=>x.kind),['paid','receipt']);
+   assert.equal(calls[1].email,null);
+   assert.equal(f.rows.has('paid:'+id),true);
+   assert.equal((await flow.confirm(id)).duplicate,true);
+   assert.equal(calls.length,2);
  }
 });

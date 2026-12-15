@@ -6,7 +6,7 @@ const {sendReserveNotification,maxNotificationConfig}=require('./build-emergency
 const PAGE_SIZE=10,MAX_RETRIES=3,BUDGET_MS=20000;
 const KEY=/^(attempt:EM-[a-f0-9]{32}|(?:paid|receipt):[a-zA-Z0-9-]{10,100})$/;
 const STATUSES=['due','deferred','sent','not_queued','exhausted','busy','failed','uncertain','error'];
-function createWorker({repository,notify,now=Date.now,reportError=()=>{}}){
+function createWorker({repository,notify,now=Date.now,reportError=()=>{},cleanupReceiptContacts=false}){
  const outbox=createNotificationOutbox({repository,notify,now,reportError});
  async function run(after,send){
    const started=now();
@@ -36,7 +36,14 @@ function createWorker({repository,notify,now=Date.now,reportError=()=>{}}){
    if(send&&nextAfter!==after)await repository.saveCursor(nextAfter);
    return {readOnly:!send,processed,retries,counts,more,nextAfter,partial:counts.error>0};
  }
- return {audit:after=>run(after,false),async drain(){return run(await repository.readCursor(),true);}};
+ return {audit:after=>run(after,false),async drain(){
+   const result=await run(await repository.readCursor(),true);
+   if(cleanupReceiptContacts&&typeof repository.cleanupReceiptContacts==='function'){
+     try{result.receiptCleanup=await repository.cleanupReceiptContacts(now());}
+     catch{reportError('receipt_cleanup_failed');result.receiptCleanup={failed:true};}
+   }
+   return result;
+ }};
 }
 async function openRepository(env){
  if(env.RESERVE_YDB_ENDPOINT!=='grpcs://ydb.serverless.yandexcloud.net:2135'||
