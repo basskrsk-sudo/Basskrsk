@@ -10,6 +10,9 @@ from reserve_rollout_preflight import FOLDER,FUNCTIONS,GATEWAYS,YDB,YDB_ID,BUCKE
 FID="d4eesbfsplp8u8vm2s2h"
 RUNTIME="aje72hustortsrgjrk88"
 NAME="hvostmarket-reserve-checkout-staging"
+TRIGGERS="https://serverless-triggers.api.cloud.yandex.net/triggers/v1/triggers"
+LATEST="$latest"
+QUOTA_NAMES=("serverless.functionTags.count","serverless.concurrentFunctionOperations.count","serverless.concurrentFolderOperations.count","serverless.concurrentCloudOperations.count","serverless.functions.count")
 FLAGS=("ok","test","catalog","maxIdentity","qr","priceAndAdvisor","idempotent","callback","returnPage","journal","outboxRetry","receiptTask","receiptRetry","cleanup")
 STAGES={"disabled_guard","request","catalog","max_identity","ydb","qr","attempt","callback","return","journal","cleanup"}
 
@@ -47,6 +50,10 @@ def target(get):
     for g in gateways:
         require(g.get("folderId")==FOLDER and re.fullmatch(r"[a-z0-9]{20}",g.get("id","")),"Unexpected gateway identity")
         require(FID not in json.dumps(g) and FID not in json.dumps(spec(get,g)),"A gateway references staging; no version created")
+    # No gateway or timer may call the isolated staging function, including
+    # indirectly through its default $latest version.
+    triggers=cloud_list(get,TRIGGERS,"triggers")
+    require(all(t.get("folderId")==FOLDER and FID not in json.dumps(t) for t in triggers),"A trigger references staging or inventory differs; no version created")
     rows=object_list(get(FUNCTIONS+"/versions?"+urlencode({"functionId":FID,"pageSize":"100"})),"versions")
     require(bool(rows) and all(v.get("functionId")==FID and str(v.get("description","")).startswith("Disabled checkout staging ") and v.get("environment",{}).get("EMERGENCY_ENABLED")=="0" and v.get("environment",{}).get("EMERGENCY_EXPECT_TEST")=="1" for v in rows),"Unexpected existing staging version")
     return rows
@@ -61,7 +68,7 @@ def environment(get,settings,now):
     return {"RESERVE_INTEGRATED_CANDIDATE":"1","RESERVE_STAGE_ONLY":"1","EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1","RESERVE_NOTIFICATION_OUTBOX":"1","RESERVE_CATALOG_BUCKET":BUCKET,"RESERVE_INTEGRATED_EXPIRES":str(int(now*1000)+45*60*1000),"RESERVE_YDB_ENDPOINT":"grpcs://"+ep.netloc,"RESERVE_YDB_DATABASE":db[0],**max_environment(settings)}
 
 
-def unique_tag(settings):
+def run_identity(settings):
     sha=settings.get("GITHUB_SHA","")
     run=settings.get("GITHUB_RUN_ID","")
     attempt=settings.get("GITHUB_RUN_ATTEMPT","")
@@ -79,13 +86,24 @@ def wait(get,op):
     return op.get("response",{})
 
 
-def check_report(envelope):
+def quota_reason(raw):
+    # The API error body can contain confidential material. Emit only a fixed
+    # allowlisted quota name, never raw text, headers or a provider response.
+    if not isinstance(raw,bytes) or len(raw)>65536:
+        return "unclassified"
+    text=raw.decode("utf-8","replace")
+    found=[name for name in QUOTA_NAMES if name in text]
+    return found[0] if len(found)==1 else "unclassified"
+
+
+def check_report(envelope,expected_run):
     try:
         report=json.loads(envelope["body"])
         require(isinstance(report,dict),"Invalid candidate result")
     except (Exception,SystemExit):
         raise SystemExit("Invalid candidate response envelope") from None
     safe={k:report.get(k) is True for k in FLAGS}
+    safe["runIdentity"]=report.get("run")==expected_run
     safe["paymentsDisabled"]=report.get("paymentsEnabled") is False
     safe["noRealPayments"]=type(report.get("realPayments")) is int and report["realPayments"]==0
     safe["noRealMessages"]=type(report.get("realMessages")) is int and report["realMessages"]==0
@@ -93,21 +111,35 @@ def check_report(envelope):
         if type(report.get(k)) is int and 0<report[k]<=10000:safe[k]=report[k]
     if report.get("stage") in STAGES:safe["stage"]=report["stage"]
     print("Integrated checkout candidate: "+json.dumps(safe,sort_keys=True),flush=True)
-    require(envelope.get("statusCode")==200 and all(safe[k] is True for k in (*FLAGS,"paymentsDisabled","noRealPayments","noRealMessages")),"Integrated candidate acceptance failed")
+    require(envelope.get("statusCode")==200 and all(safe[k] is True for k in (*FLAGS,"runIdentity","paymentsDisabled","noRealPayments","noRealMessages")),"Integrated candidate acceptance failed")
 
 
 def deploy(request,bundle,settings):
     get=lambda url:request(url,label="Read-only candidate resource inspection")
     rows=target(get)
-    tag=unique_tag(settings)
-    require(not any(tag in v.get("tags",[]) for v in rows),"Candidate tag already exists; use a new run")
+    run=run_identity(settings)
     env=environment(get,settings,time.time())
+    env["RESERVE_INTEGRATED_RUN"]=run
     require(bundle.is_file() and 0<bundle.stat().st_size<=5000000,"Candidate bundle missing or oversized")
-    print("Private disabled staging and absence from gateway specs verified",flush=True)
-    v=wait(get,request(FUNCTIONS+"/versions",{"functionId":FID,"runtime":"nodejs22","entrypoint":"index.handler","description":"Disabled checkout staging integrated "+settings["GITHUB_SHA"][:12],"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[tag]},label="Create isolated disabled integrated version"))
+    tags={tag for row in rows for tag in row.get("tags",[]) if isinstance(tag,str)}
+    print("Private disabled staging and absence from gateway/trigger specs verified",flush=True)
+    print("Existing staging tags: "+str(len(tags))+"; creating no additional custom tag",flush=True)
+    description="Disabled checkout staging "+run
+    require(not any(row.get("description")==description for row in rows),"Candidate run already exists; use a new run attempt")
+    # Cloud Functions already assigns $latest to each new version. Creating a
+    # distinct custom tag for every run exhausted the small per-function quota.
+    # This exclusively private function has no gateway/trigger consumers.
+    # Never remove any existing tag or version, and never write live resources.
+    v=wait(get,request(FUNCTIONS+"/versions",{"functionId":FID,"runtime":"nodejs22","entrypoint":"index.handler","description":description,"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True}},label="Create isolated disabled integrated version"))
     require(v.get("functionId")==FID and re.fullmatch(r"[a-z0-9]{20}",v.get("id","")),"Candidate version not confirmed")
-    current=version(get,FID,tag)
-    require(current.get("id")==v["id"] and current.get("environment")==env and current.get("serviceAccountId")==RUNTIME and current.get("entrypoint")=="index.handler" and not current.get("secrets") and current.get("runtime")=="nodejs22","Candidate configuration mismatch")
-    require(private_access(get,FID),"Staging access changed; no invocation")
+    def verify():
+        current=version(get,FID,LATEST)
+        require(current.get("id")==v["id"] and current.get("description")==description and current.get("environment")==env and current.get("serviceAccountId")==RUNTIME and current.get("entrypoint")=="index.handler" and not current.get("secrets") and current.get("runtime")=="nodejs22","Candidate configuration or latest version changed")
+        require(private_access(get,FID),"Staging access changed; no invocation")
+    verify()
+    target(get)  # Reconfirm no external consumers before the private invocation.
+    verify()
     print("Exact new private version verified; live checkout untouched",flush=True)
-    check_report(request("https://functions.yandexcloud.net/"+FID+"?"+urlencode({"tag":tag,"integration":"raw"}),{"action":"reserve-integrated-checkout"},label="Integrated private acceptance"))
+    envelope=request("https://functions.yandexcloud.net/"+FID+"?"+urlencode({"tag":LATEST,"integration":"raw"}),{"action":"reserve-integrated-checkout","run":run},label="Integrated private acceptance")
+    verify()
+    check_report(envelope,run)
