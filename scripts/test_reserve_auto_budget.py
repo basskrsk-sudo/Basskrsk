@@ -1,5 +1,5 @@
 import unittest
-from reserve_auto_budget import estimate,economy_projection,metric_summary,read_metrics,FID,TRIAL_VERSION,DURATIONS
+from reserve_auto_budget import estimate,economy_projection,metric_summary,read_metrics,FID,TRIAL_VERSION,DURATIONS,ten_minute_candidate_projection,V5_FAILED_ACCEPTANCE_MS
 
 def row(metric,values):
     return {"type":"DGAUGE","labels":{"name":metric,"service":"serverless-functions","resource_id":FID,"version_id":TRIAL_VERSION},
@@ -54,3 +54,23 @@ class TestReserveBudget(unittest.TestCase):
             self.assertTrue(report["withinTarget"])
             self.assertLess(report["conservative"]["roundedHandlerGiBHours"],3)
         self.assertFalse(economy_projection([20000]*6,10)["withinTarget"])
+
+    def test_ten_minute_candidate_uses_all_real_slots_and_half_shared_budget(self):
+        for interval,expected in [(3,12.384),(4,9.288),(5,7.430),(10,3.715)]:
+            p=ten_minute_candidate_projection(V5_FAILED_ACCEPTANCE_MS,interval)
+            self.assertEqual(p["withAllowanceGiBHours"],expected)
+            self.assertEqual(p["sampleCount"],13)
+            self.assertEqual(p["withinComputeTarget"],interval==10)
+            self.assertEqual(p["withinTenMinutesIfDelivered"],interval==3)
+            self.assertFalse(p["activationAuthorized"])
+            self.assertFalse(p["billingVerified"])
+        p=ten_minute_candidate_projection([1800]*6)
+        self.assertEqual(p["calls"],14880)
+        self.assertEqual(p["nominalWorstCaseSeconds"],495)
+        self.assertEqual(p["meanHandlerTargetMs"],2800)
+        self.assertTrue(p["withinComputeTarget"])
+        self.assertTrue(p["enoughSamplesForInitialEstimate"])
+        self.assertTrue(ten_minute_candidate_projection([1800]*6,memory_mib=128)["requiresActualMemoryValidation"])
+        self.assertFalse(ten_minute_candidate_projection([1800])["enoughSamplesForInitialEstimate"])
+        with self.assertRaises(SystemExit):ten_minute_candidate_projection([])
+        with self.assertRaises(SystemExit):ten_minute_candidate_projection([1000],2)

@@ -142,7 +142,35 @@ async function observeCombined({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promi
  const [live,pair,reserve]=await Promise.all([
   probe(PROBES[0],options),probeCombined({fetchImpl,now}),probe(PROBES[3],options)
  ]);
- const first={live,...pair,reserve};
+ return finishCombined({live,...pair,reserve},options,sleep,now);
+}
+
+// Unpublished alternative: let the inexpensive liveness request finish
+// before starting the SQLite-backed combined request to the same origin.
+// The reserve form is checked independently in parallel. Do not spend a
+// combined request at all when liveness is already unconfirmed.
+// A positive shortcut has the same evidence as v5. Negative evidence still
+// requires the unchanged independent serial observer, never an inferred outage.
+async function observeWarmFirst({fetchImpl=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ const options={fetchImpl,now,serialReads:true};
+ const reservePromise=probe(PROBES[3],options);
+ const live=await probe(PROBES[0],options);
+ if(live.state!=='ok'){
+  const reserve=await reservePromise;
+  const checked=await observe({...options,sleep});
+  if(checked.decision==='keep_main'||reserve.state!=='ok'){
+   return {...checked,decision:'hold',main_classification:'uncertain',
+    first:{...checked.first,reserve:reserve.state==='ok'?checked.first.reserve:reserve},
+    combinedFallback:true,warmFirst:true,combinedSkipped:true};
+  }
+  return {...checked,combinedFallback:true,warmFirst:true,combinedSkipped:true};
+ }
+ const [pair,reserve]=await Promise.all([probeCombined({fetchImpl,now}),reservePromise]);
+ const checked=await finishCombined({live,...pair,reserve},options,sleep,now);
+ return {...checked,warmFirst:true,combinedSkipped:false};
+}
+
+async function finishCombined(first,options,sleep,now){
  if(['live','health','checkout'].every(k=>first[k].state==='ok')){
   return {mode:'observe_only',at:new Date(now()).toISOString(),decision:'keep_main',
    main_classification:'healthy',confirmation:null,reserve_form_only:true,first,second:null,
@@ -172,4 +200,4 @@ async function handler(){
  console.log(JSON.stringify(result));
  return {statusCode:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(result)};
 }
-module.exports={handler,observe,probe,classify,PROBES,probeCombined,COMBINED_ROUTE,observeCombined};
+module.exports={handler,observe,probe,classify,PROBES,probeCombined,COMBINED_ROUTE,observeCombined,observeWarmFirst};

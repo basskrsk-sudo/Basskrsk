@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {observe,PROBES,probe,probeCombined,COMBINED_ROUTE,observeCombined}=require('./reserve-health-observer.cjs');
+const {observe,PROBES,probe,probeCombined,COMBINED_ROUTE,observeCombined,observeWarmFirst}=require('./reserve-health-observer.cjs');
 const form='<html><h1>Резервная оплата</h1><form action="/pay"><select name="point"></select></form></html>';
 const healthy={live:{status:'ok'},health:{status:'ok',checks:{database:'ok',storage:'ok'}},checkout:{status:'ok',code:'ok'},reserve:form};
 function fixture(rounds){
@@ -185,4 +185,42 @@ test('a negative reserve observation cannot disappear after the independent fall
  const h=await observeCombined({...healthyMain,sleep:async()=>{}});
  assert.equal(h.decision,'keep_main');assert.equal(h.first.reserve.state,'down');
  assert.equal(healthyMain.calls.length,3);
+});
+
+test('warm-first candidate finishes liveness before combined readiness, keeps three GET healthy path',async()=>{
+ const f=combinedFixture();let liveComplete=false;
+ const r=await observeWarmFirst({fetchImpl:async(url,options)=>{
+  if(url===COMBINED_ROUTE)assert.equal(liveComplete,true);
+  const response=await f.fetchImpl(url,options);
+  if(url===PROBES[0][1]){
+   await new Promise(resolve=>setImmediate(resolve));liveComplete=true;
+  }
+  return response;
+ },sleep:async()=>assert.fail('unnecessary second scan')});
+ assert.equal(r.decision,'keep_main');assert.equal(r.warmFirst,true);
+ assert.equal(r.combinedSkipped,false);assert.equal(r.combinedFallback,false);
+ assert.equal(f.calls.length,3);assert.ok(f.calls.indexOf('live')<f.calls.indexOf('combined'));
+});
+test('warm-first liveness failure skips combined, requires two independent matching outage scans',async()=>{
+ for(const [independent,wanted] of [[[outage,outage],'candidate_reserve'],[[outage,healthy],'hold'],[[healthy],'hold']]){
+  const f=combinedFixture({firstLive:timeout,independent});
+  const r=await observeWarmFirst({...f,sleep:async()=>{}});
+  assert.equal(r.decision,wanted);assert.equal(r.combinedSkipped,true);
+  assert.equal(f.calls.includes('combined'),false);assert.ok(f.calls.length<=10);
+ }
+});
+test('warm-first cannot erase a failed initial reserve form or switch on recovered combined timeout',async()=>{
+ const blocked=combinedFixture({firstLive:timeout,firstReserve:[503,'unavailable'],independent:[outage,outage]});
+ const a=await observeWarmFirst({...blocked,sleep:async()=>{}});
+ assert.equal(a.decision,'hold');assert.notEqual(a.first.reserve.state,'ok');
+ const recovered=combinedFixture({pairBody:timeout,independent:[healthy]});
+ const b=await observeWarmFirst({...recovered,sleep:async()=>{}});
+ assert.equal(b.decision,'hold');assert.equal(b.combinedFallback,true);
+ assert.equal(b.confirmation,'healthy');assert.equal(b.first.health.code,'timeout');
+});
+test('warm-first still requires independent storage and checkout evidence',async()=>{
+ const f=combinedFixture({pairBody:timeout,independent:[broken,broken]});
+ const r=await observeWarmFirst({...f,sleep:async()=>{}});
+ assert.equal(r.decision,'candidate_reserve');assert.equal(r.confirmation,'main_storage_failure');
+ assert.equal(f.calls.length,11);
 });
