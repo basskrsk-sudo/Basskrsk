@@ -15,6 +15,13 @@ BASE=1800000000000
 def state(at=BASE,**fields):
     return {"mode":"force_main","revision":8,"target":"main","main":"healthy","mainHealthy":True,"reserveReady":True,"telemetryFresh":True,"healthy":6,"failures":0,"cadenceMinutes":3,"probeProfile":r.WARM_PROFILE,"sourceSha":SOURCE,"sampleAt":at,"observationMs":1400,"sampleProfile":r.WARM_PROFILE,"sampleMain":"healthy","sampleReserveReady":True,"warmFallback":False,"readiness":{"form":True,"catalog":True,"maintenance":True},"probeCodes":{"first":{"live":"ok","health":"ok","checkout":"ok","reserve":"form_available"},"second":None},**fields}
 
+def manual_state(**fields):
+    value={"mode":"force_main","revision":8,"target":"main","main":"healthy","mainHealthy":True,
+           "reserveReady":True,"catalog":True,"maintenance":True,
+           "checks":{"live":"ok","health":"ok","checkout":"ok","reserve":"ok"},
+           "probeCodes":{"live":"ok","health":"ok","checkout":"ok","reserve":"form_available"}}
+    return {**value,**fields}
+
 def timer(rule,status="PAUSED"):
     return {"id":r.LIVE_TRIGGER,"name":r.STAGE_NAME,"folderId":FOLDER,"labels":{"project":"hvostmarket","purpose":STAGE_PURPOSE},"status":status,"rule":rule}
 
@@ -54,7 +61,7 @@ class TestV6Activation(unittest.TestCase):
         settings={"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"verify-v6-timer","AUTO_QR_CONFIRM":r.WARM_FINITE_CONFIRM,"GITHUB_SHA":SOURCE}
         checked=[state(at) for at in slots]+[state(slots[-1])]
         with ExitStack() as stack:
-            for name,value in (("inventory",inventory),("candidate",lambda _:candidate),("gateway_binding",lambda _:None),("warm_source",lambda *a:SOURCE),("patch_timer",patch_timer),("restore_timer",restore),("wait_timer",lambda *a,**k:live["timer"]),("manual_status",lambda _:state()),("consistent_status",lambda *a,**k:state(None)),("verify_attached_activation",lambda *a:None)):
+            for name,value in (("inventory",inventory),("candidate",lambda _:candidate),("gateway_binding",lambda _:None),("warm_source",lambda *a:SOURCE),("patch_timer",patch_timer),("restore_timer",restore),("wait_timer",lambda *a,**k:live["timer"]),("manual_status",lambda _:manual_state()),("consistent_status",lambda *a,**k:state(None)),("verify_attached_activation",lambda *a:None)):
                 stack.enter_context(patch.object(r,name,side_effect=value))
             stack.enter_context(patch.object(r,"read_status",side_effect=checked[:-1]))
             stack.enter_context(patch.object(r,"read_status_retry",return_value=checked[-1]))
@@ -64,6 +71,7 @@ class TestV6Activation(unittest.TestCase):
             stack.enter_context(patch.object(v,"stage",return_value=candidate))
             stack.enter_context(patch.object(v,"finite_schedule",return_value=(cron,slots)))
             stack.enter_context(patch.object(v,"wait_until"))
+            stack.enter_context(patch.object(v.time,"sleep"))
             stack.enter_context(patch.object(v,"wait"))
             stack.enter_context(patch.object(v.time,"time",return_value=slots[0]/1000-40))
             v.activate(request,lambda _:live["timer"],settings,None,{},None,lambda:{"verified":True,"withinAutoCatalogLimit":True,"ageMinutes":1},save,{})
@@ -108,6 +116,37 @@ class TestV6Activation(unittest.TestCase):
         for patch_fields in ({"sourceSha":"bad"},{"sampleProfile":"combined-v5"},{"probeCodes":{"first":{},"second":None}},{"sampleReserveReady":False},{"warmFallback":True},{"failures":3}):
             with patch.object(r,"invoke",return_value={"statusCode":200,"body":json.dumps({"ok":True,"status":state(**patch_fields)})}):
                 with self.assertRaises(SystemExit):r.read_status(None)
+
+    def test_readiness_preflight_recovers_only_after_two_clean_checks(self):
+        bad=manual_state(main="down",mainHealthy=False,checks={"live":"ok","health":"down","checkout":"down","reserve":"ok"})
+        good=manual_state()
+        reports=[]
+        with patch.object(r,"manual_status",side_effect=[bad,good,good]) as read,patch.object(v.time,"sleep") as sleep:
+            result=v.confirm_manual_readiness(None,lambda:None,lambda stage,**fields:reports.append((stage,fields)))
+            self.assertEqual(read.call_count,3)
+            self.assertEqual(sleep.call_count,2)
+        self.assertEqual(result,good)
+        self.assertEqual(reports[-1][0],"v6_manual_readiness_confirmed")
+        self.assertEqual(reports[-1][1]["manualReadinessAttempts"][0]["status"],bad)
+
+    def test_readiness_preflight_fails_closed_for_persistent_or_inconsistent_results(self):
+        bad=manual_state(reserveReady=False,maintenance=False)
+        good=manual_state()
+        # Once two consecutive clean checks are impossible within three
+        # attempts, fail immediately instead of consuming another invocation.
+        for sequence,expected_reads in (([bad,bad],2),([good,bad,bad],2),
+            ([bad,good,bad],3),([good,manual_state(revision=9)],2),
+            ([manual_state(mode="force_reserve",target="reserve")],1)):
+            reports=[]
+            with patch.object(r,"manual_status",side_effect=sequence) as read,patch.object(v.time,"sleep"):
+                with self.assertRaises(SystemExit):
+                    v.confirm_manual_readiness(None,lambda:None,lambda stage,**fields:reports.append((stage,fields)))
+            self.assertEqual(read.call_count,expected_reads)
+            self.assertNotIn("v6_manual_readiness_confirmed",[stage for stage,_ in reports])
+        with patch.object(r,"manual_status",side_effect=SystemExit("Invalid manual status")) as read,patch.object(v.time,"sleep") as sleep:
+            with self.assertRaises(SystemExit):v.confirm_manual_readiness(None,lambda:None,lambda *a,**k:None)
+            self.assertEqual(read.call_count,1)
+            sleep.assert_not_called()
 
     def test_exact_run63_runtime_reuse_only(self):
         with patch.object(r,"warm_source",return_value=v.RUN63_SOURCE):

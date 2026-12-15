@@ -233,6 +233,35 @@ def stage(request,get,settings,bundle,env,binding,revision,save):
     save("v6_private_candidate_ready",candidateVersion=current["id"],candidateCadenceMinutes=3,permanentMonitorEnabled=False,releaseBundleSha256=bundle_sha)
     return current
 
+def confirm_manual_readiness(request,guard,save):
+    # Run 67 stopped before the timer was touched, but did not retain the
+    # failed manual status. Record only its already validated diagnostics.
+    # An intermittent recovery is not sufficient until two consecutive
+    # independent checks succeed. No retry on invalid response or owner change.
+    revision=None
+    evidence=[]
+    streak=0
+    for attempt in range(1,4):
+        guard()
+        manual=r.manual_status(request)
+        evidence.append({"attempt":attempt,"status":manual})
+        save("v6_manual_readiness_preflight",manualReadinessAttempts=list(evidence))
+        if revision is None:revision=manual["revision"]
+        require(r.main_mode(manual,revision),"Owner mode or revision changed during readiness preflight")
+        ready=(manual["main"]=="healthy" and manual["mainHealthy"] is True
+               and manual["reserveReady"] is True and manual["catalog"] is True
+               and manual["maintenance"] is True
+               and set(manual["checks"])=={"live","health","checkout","reserve"}
+               and all(code=="ok" for code in manual["checks"].values()))
+        streak=streak+1 if ready else 0
+        if streak==2:
+            guard()
+            save("v6_manual_readiness_confirmed",manualReadinessAttempts=list(evidence),manualHealthDiagnostic={"available":True,**manual})
+            return manual
+        if streak+(3-attempt)<2:break
+        time.sleep(15)
+    raise SystemExit("Healthy forced main and reserve required: two consecutive clean manual checks not confirmed")
+
 def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,report):
     action=r.authorize(settings)
     require(action in ("activate-v6","verify-v6-timer"),"Explicit finite verification or reviewed activation required")
@@ -248,9 +277,13 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
     catalog=catalog_preflight()
     require(catalog.get("verified") is True and catalog.get("withinAutoCatalogLimit") is True and type(catalog.get("ageMinutes")) is int and 0<=catalog["ageMinutes"]<240,"Recent catalog not confirmed")
     save("v6_catalog_preflight",catalogPreflight=catalog)
-    manual=r.manual_status(request)
+    def readiness_guard():
+        actual,_,_,actual_caller,actual_route,current=r.inventory(get)
+        require(r.gateway_binding(actual)==binding and actual_caller==caller and actual_route=="manual"
+                and r.timer_kind(current,caller)=="staged" and current.get("status")=="PAUSED",
+                "Manual gateway or stopped timer changed during readiness preflight")
+    manual=confirm_manual_readiness(request,readiness_guard,save)
     revision=manual["revision"]
-    require(r.main_mode(manual,revision) and manual["mainHealthy"] and manual["reserveReady"],"Healthy forced main and reserve required")
     v=stage(request,get,settings,bundle,env,binding,revision,save)
     active_id=v["id"];source=verified_source(v,env,settings.get("GITHUB_SHA"))
     save("v6_runtime_identity_confirmed",candidateVersion=active_id,runtimeSourceSha=source,
