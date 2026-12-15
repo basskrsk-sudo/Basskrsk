@@ -17,11 +17,15 @@ function createHarness(fixtures = {}, initialStorage = {}, phoneIdentity = null,
   const events = {};
   const calls = [];
   const navigation = [];
+  const assets = [];
   const root = {
     innerHTML: '',
     addEventListener(name, handler) { events[name] = handler; },
   };
   const document = {
+    createElement(tag){return {tagName:tag.toUpperCase()};},
+    head:{appendChild(node){assets.push(node);node.parentNode=this;if(extras.testAssetLoad)extras.testAssetLoad(node,window);},
+      removeChild(node){node.parentNode=null;}},
     getElementById(id) {
       if (id === 'workPage') return root;
       if (!elements[id]) elements[id] = {
@@ -56,7 +60,7 @@ function createHarness(fixtures = {}, initialStorage = {}, phoneIdentity = null,
   const context = vm.createContext({ document, window, localStorage, sessionStorage, fetch });
   vm.runInContext(extras.HvostMiniAppPlatform==='max'?maxSource:telegramSource, context, { filename: 'miniapp-work.js', timeout: 3000 });
   return {
-    root, document, elements, events, values, calls, navigation, window,
+    root, document, elements, events, values, calls, navigation, assets, window,
     submit(id) { return events.submit({ target: { id }, preventDefault() {} }); },
     click(action, role) {
       return events.click({
@@ -1323,50 +1327,54 @@ test('admin optional warehouse script loads only on request, and cannot open aft
 });
 
 
-test('key treat stock is lazy, role scoped and refreshable in MAX',async()=>{
+test('full point stock is lazy, role scoped and refreshable in both MAX and Telegram',async()=>{
   const api=require('../public/key-treat-stock');
   const key=api.KEYS[0];
-  const catalog=[{variant_id:1,slug:key.slug,name:key.name,weight:key.weight}];
-  for(const platform of ['max']){
+  const catalog=[{variant_id:1,slug:key.slug,name:key.name,weight:key.weight,category:'treats'},
+    {variant_id:2,name:'Игрушка',weight:'1 шт.',category:'toys'}];
+  for(const platform of ['max','telegram']){
     for(const role of ['manager','admin']){
       const mounts=[],loads=[];
       const fixtures={
         '/api/managers/me':{manager:{id:5,active:1,full_name:'Manager',current_points:[]}},
         '/api/managers/me/orders?days=30&limit=200':{orders:[]},
-        '/api/managers/me/compensation?days=30':{},
-        '/api/managers/me/stock':{key_catalog:catalog,points:[
-          {point_id:'mine',point_name:'Моя точка',active:1,items:[{variant_id:1,qty:2}]},
-          {point_id:'off',point_name:'Старая точка',active:0,items:[]}
-        ]},
+        '/api/managers/me/compensation?days=30':{commission_unpaid:123},
         '/api/admin/me':{admin:{id:1,active:1,role:'admin',full_name:'Admin'}},
         '/api/admin/miniapp-summary':{active_points_count:2,paid_orders_count:0,revenue:0,orders:[]},
-        '/api/staff/key-treat-stock':api.buildSummary([
-          {id:'mine',name:'Моя точка',stock:{1:2}},
-          ...(role==='admin'?[{id:'other',name:'Другая точка',city:'Красноярск',stock:{}}]:[])
-        ],catalog)
+        '/api/points':{points:[]},'/api/orders?limit=100':{orders:[]},
+        '/api/staff/point-stock':{stock_catalog:catalog,points:[
+          {point_id:'mine',point_name:'Моя точка',active:1,items:[{variant_id:1,qty:2}]},
+          ...(role==='admin'?[{point_id:'other',point_name:'Другая точка',active:1,items:[]}]:[])
+        ]}
       };
       const token='session-'+platform+'-'+role;
       const keyName=(platform==='max'?'hm_max_':'')+'taiga_'+role+'_token';
       let h;
-      const mod={...api,mount(node,summary,refresh){mounts.push({node,summary,refresh});}};
+      const mod={...api,mountCatalog(node,summary,refresh){mounts.push({node,summary,refresh});}};
       h=createHarness(fixtures,{[keyName]:token},null,{
         HvostMiniAppPlatform:platform,
-        HvostMiniAppModules:{has(){return false;},async load(name){loads.push(name);h.window.HvostKeyStock=mod;return mod;}}
+        ...(platform==='max'?{HvostMiniAppModules:{has(){return false;},async load(name){loads.push(name);h.window.HvostKeyStock=mod;return mod;}}}:
+          {testAssetLoad(node,win){if(node.tagName==='SCRIPT')win.HvostKeyStock=mod;node.onload();}})
       });
       await h.window.HvostMiniAppWork.chooseRole(role);
       assert.match(h.root.innerHTML,/data-work-action="key-stock-open"/);
-      assert.equal(loads.length,0);
-      assert.equal(h.calls.some(c=>c.url==='/api/staff/key-treat-stock'),false);
+      assert.equal(loads.length,0);assert.equal(h.assets.length,0);
+      assert.equal(h.calls.some(c=>/\/api\/staff\/(?:point-stock|key-treat-stock)|\/api\/managers\/me\/stock/.test(c.url)),false);
+      if(role==='manager')assert.match(h.root.innerHTML,/123 ₽/);
       const before=h.calls.length;
       await h.click('key-stock-open');
-      assert.deepEqual(loads,['key-stock']);
+      if(platform==='max')assert.deepEqual(loads,['key-stock']);
+      else assert.deepEqual(h.assets.map(a=>a.src||a.href),['/key-treat-stock.js?v=20261215-full','/key-treat-stock.css?v=20261215-full']);
       assert.equal(mounts.length,1);
       const requests=h.calls.slice(before);
-      assert.deepEqual(requests.map(c=>c.url),['/api/staff/key-treat-stock']);
+      assert.deepEqual(requests.map(c=>c.url),['/api/staff/point-stock']);
       for(const call of requests)assert.equal(call.opts.headers.Authorization,'Bearer '+token);
       const summary=mounts[0].summary;
       assert.equal(summary.rows.length,role==='manager'?1:2);
-      assert.equal(summary.rows.find(r=>r.id==='mine').cells[0].need,3);
+      assert.equal(summary.columns.length,2);
+      const mine=summary.rows.find(r=>r.id==='mine');
+      assert.equal(mine.cells[0].need,3);assert.equal(mine.cells[1].qty,0);
+      assert.equal(mine.cells[1].need,null);
       if(role==='admin')assert.equal(summary.rows[0].id,'other');
       await mounts[0].refresh();
       assert.equal(mounts.length,2);
@@ -1375,6 +1383,7 @@ test('key treat stock is lazy, role scoped and refreshable in MAX',async()=>{
       const backCount=h.calls.length;
       await mounts[0].refresh();
       assert.equal(h.calls.length,backCount,'detached panel cannot make requests after navigating back');
+      if(platform==='telegram'){await h.click('key-stock-open');assert.equal(h.assets.length,2,'assets reused');}
     }
   }
 });
@@ -1393,20 +1402,26 @@ test('groomer cannot open key stock network panel',async()=>{
   assert.equal(h.calls.length,count);
 });
 
-test('restored Telegram staff dashboards do not expose the new key stock module',async()=>{
-  for(const role of ['manager','admin']){
-    const h=createHarness({
-      '/api/managers/me':{manager:{id:5,active:1,full_name:'Manager',current_points:[]}},
-      '/api/managers/me/orders?days=30&limit=200':{orders:[]},
-      '/api/managers/me/compensation?days=30':{},
-      '/api/managers/me/stock':{key_catalog:[],points:[]},
-      '/api/admin/me':{admin:{id:1,active:1,role:'admin',full_name:'Admin'}},
-      '/api/points':{points:[]},
-      '/api/orders?limit=100':{orders:[]}
-    },{['taiga_'+role+'_token']:'telegram-old-session'});
-    await h.window.HvostMiniAppWork.chooseRole(role);
-    assert.doesNotMatch(h.root.innerHTML,/data-work-action="key-stock-open"/);
-  }
+test('Telegram stock module retries a failed asset and only fetches data after both assets load',async()=>{
+  const api=require('../public/key-treat-stock');
+  let failed=false,mounts=0;
+  const h=createHarness({
+    '/api/managers/me':{manager:{id:5,active:1,full_name:'Manager',current_points:[]}},
+    '/api/managers/me/orders?days=30&limit=200':{orders:[]},
+    '/api/managers/me/compensation?days=30':{},
+    '/api/staff/point-stock':{stock_catalog:[],points:[]}
+  },{taiga_manager_token:'session'},null,{testAssetLoad(node,win){
+    if(node.tagName==='SCRIPT'&&!failed){failed=true;node.onerror();return;}
+    if(node.tagName==='SCRIPT')win.HvostKeyStock={...api,mountCatalog(){mounts++;}};
+    node.onload();
+  }});
+  await h.window.HvostMiniAppWork.chooseRole('manager');
+  await h.click('key-stock-open');
+  assert.match(h.elements.workKeyStock.innerHTML,/Не удалось загрузить остатки/);
+  assert.equal(h.calls.some(c=>c.url==='/api/staff/point-stock'),false);
+  await h.click('key-stock-open');
+  assert.equal(mounts,1);
+  assert.equal(h.assets.length,3,'retry script only; successful stylesheet reused');
 });
 
 test('MAX referral-only dashboard uses the verified profile and skips salon-only API reads',async()=>{

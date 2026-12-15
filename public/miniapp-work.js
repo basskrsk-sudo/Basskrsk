@@ -818,7 +818,7 @@
     }
     var endpoints = {
       partner: ['/api/partners/me/orders?days=30', '/api/partners/me/payouts?limit=10', '/api/partners/me/stock'],
-      manager: ['/api/managers/me/orders?days=30&limit=200', '/api/managers/me/stock', '/api/managers/me/compensation?days=30'],
+      manager: ['/api/managers/me/orders?days=30&limit=200', '/api/managers/me/compensation?days=30'],
       owner: ['/api/owner/dashboard'],
       founder: ['/api/business-founder/dashboard?period=' + (window.HvostBusinessFounder ? window.HvostBusinessFounder.getPeriod() : '30d')],
       admin: ['/api/admin/miniapp-summary'].concat(currentUser && currentUser.role === 'super' ? ['/api/business-founders'] : []),
@@ -1301,26 +1301,26 @@
         '<button type="button" class="work-secondary" data-work-action="network-map-open">↻ Повторить</button>';
     }
   }
-  // One shared, read-only key assortment view for Telegram and MAX.
-  // Load on demand, using the current role's authenticated session only.
+  // BEGIN full stock on-demand staff panel (2026-12-15).
   function keyStockSurface(role) {
-    return surface('📦 Ключевые лакомства',
-      '<button type="button" class="work-primary" data-work-action="key-stock-open">Открыть остатки →</button>' +
-      '<p class="work-note">6 фасовок · что закончилось, сколько довезти до 5 упаковок. ' +
+    return surface('📦 Остатки и довоз',
+      '<button type="button" class="work-primary" data-work-action="key-stock-open">Все остатки и довоз →</button>' +
+      '<p class="work-note">Все фасовки, нулевые остатки, список довоза и поиск. ' +
       (role==='manager'?'Ваши точки.':'Все активные точки сети.')+'</p>');
   }
   async function openKeyStock() {
     var role=activeRole,token=getToken(role);
+    function visible(){return typeof root.closest!=='function'||!root.closest('[hidden],.hide');}
     if(!['manager','admin'].includes(role)||!token||!currentUser||
-      !phoneStatus().verified||!phoneRoleAvailable(role)||!workStillVisible())return;
-    var request=serial;
+      !phoneStatus().verified||!phoneRoleAvailable(role)||!visible())return;
+    var request=++serial;
     root.innerHTML=dashboardHeader(role)+
       '<button type="button" class="work-back" data-work-action="key-stock-back">← В кабинет</button>'+
-      '<div id="workKeyStock" aria-live="polite"></div>';
-    var node=document.getElementById('workKeyStock');
+      '<div id="workKeyStock"></div>';
+    var node=document.getElementById('workKeyStock'),mounted=false;
     function current(){
       return request===serial&&activeRole===role&&!!currentUser&&
-        phoneStatus().verified&&phoneRoleAvailable(role)&&getToken(role)===token&&workStillVisible()&&
+        phoneStatus().verified&&phoneRoleAvailable(role)&&getToken(role)===token&&visible()&&
         root.innerHTML.includes('id="workKeyStock"')&&document.getElementById('workKeyStock')===node;
     }
     function failed(error){
@@ -1336,34 +1336,35 @@
     async function refresh(){
       if(!current())return;
       try{
-        // The server returns only the six requested pack types and authorized
-        // live points, with the same shared replenishment calculation.
-        var summary=await fetchJSON('/api/staff/key-treat-stock',token);
+        var data=await fetchJSON('/api/staff/point-stock',token);
         if(!current())return;
-        if(!Array.isArray(summary.rows)||!Array.isArray(summary.missing)||
-          !['need','needsPoints','outPoints'].every(function(key){return Number.isFinite(summary[key])&&summary[key]>=0;}))
+        if(!Array.isArray(data.points)||!Array.isArray(data.stock_catalog))
           throw new Error('Данные остатков пока недоступны. Обновите приложение.');
-        if(current())window.HvostKeyStock.mount(node,summary,refresh);
-      }catch(error){failed(error);}
+        var summary=window.HvostKeyStock.fromManagerCatalog(data);
+        if(current()){window.HvostKeyStock.mountCatalog(node,summary,refresh);mounted=true;}
+      }catch(error){
+        if(!current())return;
+        if(mounted&&error.status!==401&&error.status!==403)throw error;
+        failed(error);
+      }
     }
-    node.innerHTML=note('Загружаем ключевые остатки…');
+    node.innerHTML=note('Загружаем все остатки…');
     try{
       await ensureWorkModule('key-stock','HvostKeyStock');
+      if(!window.HvostKeyStock||typeof window.HvostKeyStock.mountCatalog!=='function'||typeof window.HvostKeyStock.fromManagerCatalog!=='function')
+        throw new Error('Версия раздела устарела. Обновите мини-приложение.');
       if(current())await refresh();
     }catch(error){failed(error);}
   }
+  // END full stock on-demand staff panel (2026-12-15).
   function managerDashboard(data) {
     // manager.points is a legacy payout/referral ledger, not the live network.
     // Only the server-verified canonical points directory may drive this panel.
     var points = currentUser.current_points || [];
     var orders = data[0] && data[0].orders || [];
-    var stockPoints = data[1] && data[1].points || [];
-    var compensation = data[2] || null;
+    var compensation = data[1] || null;
     var paid = orders.filter(function(o) { return netPaidAmount(o) > 0; });
     var revenue = paid.reduce(function(s, o) { return s + netPaidAmount(o); }, 0);
-    var low = stockPoints.reduce(function(s, p) {
-      return s + (p.items || []).filter(function(i) { return Number(i.qty) <= 2; }).length;
-    }, 0);
     var html = '<div class="work-stats">' +
       stat('Мои точки', number(points.length), 'Закреплены за менеджером') +
       stat('Продажи за 30 дней', rub(revenue), number(paid.length) + ' оплаченных заказов') +
@@ -1392,13 +1393,6 @@
     html += surface('Последние продажи', rows(orders.slice(0, 6).map(function(o) {
       return line(o.point_name || o.pickup_point || 'Минимаркет', date(o.created_at) + ' · ' + (o.partner_name || 'Без выбора грумера'), rub(o.total));
     })));
-    if (data[1]) {
-      html += surface('📦 Контроль остатков', '<p class="work-note">' + (low ? 'Позиций с остатком 2 шт. и меньше: ' + low + '. Проверьте пополнение.' : 'Критически низких остатков среди учтённых позиций нет.') + '</p>' +
-        rows(stockPoints.slice(0, 12).map(function(p) {
-          var items = p.items || [];
-          return line(p.point_name, 'Низкие остатки: ' + items.filter(function(i) { return Number(i.qty) <= 2; }).length, number(items.length) + ' поз.');
-        })));
-    }
     return html;
   }
   function ownerDashboard(data) {

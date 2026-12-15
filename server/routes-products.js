@@ -10,7 +10,7 @@ const { sendJson } = require('./http-utils');
 const { requireAuth, requireActiveAdmin, requireSuperAdmin, tryAuth } = require('./routes-auth');
 const { reverseAndDeleteOrdersBy } = require('./order-reversal');
 const { buildCatalog, buildProductDirectory } = require('./product-catalog');
-const { loadKeyTreatSummary } = require('./key-treat-stock-data');
+const { loadKeyTreatSummary, loadFullPointStock } = require('./key-treat-stock-data');
 const { loadQrPreview, loadQrCartPreview } = require('./qr-fast-preview');
 const { createSalesCountCache } = require('./product-sales-cache');
 const { sendTelegram } = require('./telegram');
@@ -166,6 +166,19 @@ function registerProductRoutes(router) {
     if(!active)return sendJson(res,401,{error:'Учётная запись отключена'});
     res.setHeader('Cache-Control','private, no-store');
     return sendJson(res,200,loadKeyTreatSummary(db,{managerId:actor.role==='manager'?actor.id:null}));
+  });
+
+
+  // Full assortment is requested only when the staff stock screen opens.
+  router.get('/api/staff/point-stock', (req,res,ctx)=>{
+    const actor=requireAuth(['admin','manager'])(req,res,ctx);
+    if(!actor)return;
+    const active=actor.role==='admin'
+      ?db.prepare('SELECT id FROM admins WHERE id=? AND active=1').get(actor.id)
+      :db.prepare('SELECT id FROM managers WHERE id=? AND active=1').get(actor.id);
+    if(!active)return sendJson(res,401,{error:'Учётная запись отключена'});
+    res.setHeader('Cache-Control','private, no-store');
+    return sendJson(res,200,loadFullPointStock(db,{managerId:actor.role==='manager'?actor.id:null}));
   });
 
   // GET /api/products — полный публичный каталог, включая актуальные остатки.

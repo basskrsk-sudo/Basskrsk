@@ -156,3 +156,52 @@ test('full stock dashboard is mounted in both cabinets; server preserves manager
   assert.match(route,/strizhka-so-vkusom-gift-lung-30g/);
   const css=read('public/key-treat-stock.css');assert.match(css,/@media\(max-width:760px\)/);assert.match(css,/position:sticky/);
 });
+
+
+test('full staff stock is sparse, fixed-read, includes gifts, and excludes foreign, closed, hub and archived inventory',()=>{
+  const {DatabaseSync}=require('node:sqlite');
+  const {loadFullPointStock}=require('./key-treat-stock-data');
+  const {fromManagerCatalog}=require('../public/key-treat-stock');
+  const db=new DatabaseSync(':memory:');
+  try{
+    db.exec(
+      "CREATE TABLE products(id INTEGER PRIMARY KEY,slug TEXT,name TEXT,category TEXT,active INT,archived_at TEXT);"+
+      "CREATE TABLE product_variants(id INTEGER PRIMARY KEY,product_id INT,weight TEXT,active INT,price INT,sort_order INT);"+
+      "CREATE TABLE cities(id TEXT PRIMARY KEY,name TEXT,active INT);"+
+      "CREATE TABLE points(id TEXT PRIMARY KEY,name TEXT,city_id TEXT,manager_id INT,active INT,is_hub INT);"+
+      "CREATE TABLE stock(variant_id INT,point_id TEXT,qty INT,PRIMARY KEY(variant_id,point_id));"+
+      "INSERT INTO cities VALUES('krsk','Красноярск',1);"+
+      "INSERT INTO points VALUES('mine','Моя','krsk',7,1,0),('empty','Пустая','krsk',7,1,0),('foreign','Чужая','krsk',8,1,0),('off','Закрыта','krsk',7,0,0),('hub','Склад','krsk',7,1,1);"+
+      "INSERT INTO products VALUES(1,'legkoe-melkoe','Лёгкое говяжье (мелкое)','treats',1,NULL),(2,'ball','Мяч','toys',1,NULL),(3,'strizhka-so-vkusom-gift-lung-30g','Подарок','treats',0,NULL),(4,'archived','Архив','toys',1,'2026-01-01'),(5,'inactive','Выключен','toys',0,NULL);"+
+      "INSERT INTO product_variants VALUES(1,1,'50 г',1,250,0),(2,2,'1 шт.',1,200,0),(3,3,'30 г',0,0,0),(4,4,'1 шт.',1,200,0),(5,5,'1 шт.',1,100,0),(6,2,'2 шт.',0,200,1),(7,1,'20 г',1,150,1);"
+    );
+    const put=db.prepare('INSERT INTO stock VALUES(?,?,?)');
+    for(const p of ['mine','foreign','off','hub'])for(let i=1;i<=7;i++)put.run(i,p,i===2?0:i===3?4:2);
+    let reads=0;
+    const connection={prepare(sql){reads++;return db.prepare(sql);}};
+    const mgr=loadFullPointStock(connection,{managerId:7});
+    assert.equal(reads,3);
+    assert.deepEqual(mgr.points.map(p=>p.point_id).sort(),['empty','mine']);
+    assert.deepEqual(mgr.stock_catalog.map(v=>v.variant_id).sort((a,b)=>a-b),[1,2,3,7]);
+    assert.deepEqual(mgr.points.find(p=>p.point_id==='mine').items.map(x=>x.variant_id).sort((a,b)=>a-b),[1,3,7]);
+    assert.ok(mgr.points.every(p=>p.city_name==='Красноярск'));
+    assert.equal(mgr.stock_catalog.find(v=>v.variant_id===3).category,'gifts');
+    const data=fromManagerCatalog(mgr);
+    assert.equal(data.columns.length,4);assert.equal(data.rows.length,2);
+    const mine=data.rows.find(r=>r.id==='mine');
+    const i=data.columns.findIndex(v=>v.variant_id==='2');
+    assert.equal(mine.cells[i].qty,0);assert.equal(mine.cells[i].need,null);assert.equal(mine.need,6);
+    reads=0;
+    const admin=loadFullPointStock(connection);
+    assert.equal(reads,3);
+    assert.deepEqual(admin.points.map(p=>p.point_id).sort(),['empty','foreign','mine']);
+    const nobody=loadFullPointStock(db,{managerId:999});
+    assert.deepEqual(nobody.points,[]);
+    const route=fs.readFileSync(path.join(__dirname,'routes-products.js'),'utf8').split("router.get('/api/staff/point-stock'")[1].split('router.get(')[0];
+    assert.match(route,/requireAuth\(\['admin','manager'\]\)/);
+    assert.match(route,/active=1/);
+    assert.match(route,/managerId:actor.role==='manager'\?actor.id:null/);
+    assert.match(route,/private, no-store/);
+    assert.doesNotMatch(route,/ctx\.query/);
+  }finally{db.close();}
+});
