@@ -50,12 +50,16 @@ def target(get):
     for g in gateways:
         require(g.get("folderId")==FOLDER and re.fullmatch(r"[a-z0-9]{20}",g.get("id","")),"Unexpected gateway identity")
         require(FID not in json.dumps(g) and FID not in json.dumps(spec(get,g)),"A gateway references staging; no version created")
-    # No gateway or timer may call the isolated staging function, including
-    # indirectly through its default $latest version.
-    triggers=cloud_list(get,TRIGGERS,"triggers")
-    require(all(t.get("folderId")==FOLDER and FID not in json.dumps(t) for t in triggers),"A trigger references staging or inventory differs; no version created")
     rows=object_list(get(FUNCTIONS+"/versions?"+urlencode({"functionId":FID,"pageSize":"100"})),"versions")
     require(bool(rows) and all(v.get("functionId")==FID and str(v.get("description","")).startswith("Disabled checkout staging ") and v.get("environment",{}).get("EMERGENCY_ENABLED")=="0" and v.get("environment",{}).get("EMERGENCY_EXPECT_TEST")=="1" for v in rows),"Unexpected existing staging version")
+    return rows
+
+
+def isolated_target(get):
+    """Stronger inventory guard exclusively for this untagged candidate."""
+    rows=target(get)
+    triggers=cloud_list(get,TRIGGERS,"triggers")
+    require(all(t.get("folderId")==FOLDER and FID not in json.dumps(t) for t in triggers),"A trigger references staging or inventory differs; no version created")
     return rows
 
 
@@ -74,6 +78,11 @@ def run_identity(settings):
     attempt=settings.get("GITHUB_RUN_ATTEMPT","")
     require(re.fullmatch(r"[a-f0-9]{40}",sha) and re.fullmatch(r"[1-9]\d{0,19}",run) and re.fullmatch(r"[1-9]\d{0,8}",attempt),"Unexpected workflow identity")
     return "integrated-"+sha[:12]+"-"+run+"-"+attempt
+
+
+def unique_tag(settings):
+    """Preserve the shared tag-name API for existing isolated trial tools."""
+    return run_identity(settings)
 
 
 def wait(get,op):
@@ -116,7 +125,7 @@ def check_report(envelope,expected_run):
 
 def deploy(request,bundle,settings):
     get=lambda url:request(url,label="Read-only candidate resource inspection")
-    rows=target(get)
+    rows=isolated_target(get)
     run=run_identity(settings)
     env=environment(get,settings,time.time())
     env["RESERVE_INTEGRATED_RUN"]=run
@@ -127,7 +136,7 @@ def deploy(request,bundle,settings):
     description="Disabled checkout staging "+run
     require(not any(row.get("description")==description for row in rows),"Candidate run already exists; use a new run attempt")
     # Cloud Functions already assigns $latest to each new version. Creating a
-    # distinct custom tag for every run exhausted the small per-function quota.
+    # distinct custom tag for every run can exhaust the per-function quota.
     # This exclusively private function has no gateway/trigger consumers.
     # Never remove any existing tag or version, and never write live resources.
     v=wait(get,request(FUNCTIONS+"/versions",{"functionId":FID,"runtime":"nodejs22","entrypoint":"index.handler","description":description,"resources":{"memory":"268435456"},"executionTimeout":"60s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True}},label="Create isolated disabled integrated version"))
@@ -137,7 +146,7 @@ def deploy(request,bundle,settings):
         require(current.get("id")==v["id"] and current.get("description")==description and current.get("environment")==env and current.get("serviceAccountId")==RUNTIME and current.get("entrypoint")=="index.handler" and not current.get("secrets") and current.get("runtime")=="nodejs22","Candidate configuration or latest version changed")
         require(private_access(get,FID),"Staging access changed; no invocation")
     verify()
-    target(get)  # Reconfirm no external consumers before the private invocation.
+    isolated_target(get)  # Reconfirm no external consumers before the private invocation.
     verify()
     print("Exact new private version verified; live checkout untouched",flush=True)
     envelope=request("https://functions.yandexcloud.net/"+FID+"?"+urlencode({"tag":LATEST,"integration":"raw"}),{"action":"reserve-integrated-checkout","run":run},label="Integrated private acceptance")
