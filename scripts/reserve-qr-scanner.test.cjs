@@ -141,3 +141,23 @@ test('camera only opens on request and scan loop always stops when leaving or su
  assert.match(source,/form\.addEventListener\('submit'/);
  assert.doesNotMatch(source,/\bfetch\s*\(|XMLHttpRequest|location\.href\s*=/);
 });
+
+test('phone preview uses the actual catalog but no usable payment attempt or contact fields',async()=>{
+ const cat=makeSnapshot([{id:'salon',name:'Salon',active:1}],[{id:1,slug:'lung',name:'Treat',variants:[{id:10,weight:'50g',price:250}]}],new Date().toISOString());
+ let calls=0;
+ const c={origin:'https://pay.хвостмаркет.рф',key:'a'.repeat(64),enabled:true,test:false,qrScannerEnabled:true,qrScannerPreview:true};
+ const handler=createHandler(async()=>null,{loadConfig:()=>c,loadCatalog:async()=>cat,callProvider:async()=>{calls++;throw Error('must not call provider');}});
+ const get=(q,multi)=>handler({httpMethod:'GET',path:'/',queryStringParameters:q,multiValueQueryStringParameters:multi},{});
+ const normal=await get();
+ assert.equal(normal.statusCode,200);assert.doesNotMatch(normal.body,/reserve-qr-open|scanner-preview|Проверка сканера/);assert.match(normal.body,/name="email"[^>]*required/);
+ const preview=await get({scanner:'1'});
+ assert.equal(preview.statusCode,200);assert.match(preview.body,/reserve-qr-open/);assert.match(preview.body,/name="a" value="scanner-preview"/);
+ assert.match(preview.body,/Проверка сканера — оплата недоступна/);assert.match(preview.body,/type="button" disabled>Тестирование без оплаты/);
+ assert.doesNotMatch(preview.body,/name="email"|name="phone"|Перейти к оплате через ЮKassa/);
+ const invalid=await get({scanner:'1',other:'1'});assert.doesNotMatch(invalid.body,/reserve-qr-open/);
+ const duplicate=await get({scanner:'1'},{scanner:['1','1']});assert.doesNotMatch(duplicate.body,/reserve-qr-open/);
+ const post=await handler({httpMethod:'POST',path:'/pay',headers:{origin:c.origin,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({a:'scanner-preview',point:'salon',item:'10',qty:'1',amount:'',advisor:'auto',email:'reserve-test@example.com'}).toString()},{});
+ assert.equal(post.statusCode,400);assert.equal(calls,0);
+ c.qrScannerPreview=false;
+ const enabled=await get();assert.match(enabled.body,/reserve-qr-open/);assert.doesNotMatch(enabled.body,/scanner-preview/);assert.match(enabled.body,/name="email"[^>]*required/);
+});
