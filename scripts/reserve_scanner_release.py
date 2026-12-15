@@ -14,7 +14,7 @@ from reserve_live_activation import (REPAIR_TAG,REPAIR_DESCRIPTION,TRIGGER_ID,CA
     operations,tagged,versions,owner,gateway_update,live_env,timers,timer_rule,timer_matches,timer_result,smoke,need,body)
 from reserve_integrated_deploy import wait
 from reserve_rollout_preflight import (FUNCTIONS,GATEWAYS,PAY_HOST,ROUTES,cloud_list,by_name,private_access,spec,version,
-    checkout_gateway,domains,creds,rollback_state,provider_pending,catalog_state,valid_id)
+    checkout_gateway,domains,creds,rollback_state,provider_pending,catalog_state,valid_id,object_list)
 
 PREVIEW_TAG="live-qr-preview-v1"
 SCANNER_TAG="live-qr-scanner-v1"
@@ -170,6 +170,78 @@ def move_worker(request,get,current,fid,caller,target):
         time.sleep(3)
 
 
+class VersionCreateThrottled(SystemExit):
+    """Sanitized HTTP 429; the raw response is never logged."""
+    def __init__(self,reason):
+        self.reason=reason
+        super().__init__("Create scanner checkout version: HTTP 429 ("+reason+")")
+
+
+def tag_inventory(rows,fid):
+    tags={}
+    for row in rows:
+        need(row.get("functionId")==fid and valid_id(row.get("id")),"Unexpected version inventory")
+        labels=row.get("tags",[])
+        need(isinstance(labels,list),"Invalid version tag inventory")
+        for tag in labels:
+            need(isinstance(tag,str) and re.fullmatch(r"\$latest|[a-z][-_0-9a-z]{0,62}",tag) and tag not in tags,"Ambiguous version tag inventory")
+            tags[tag]=row["id"]
+    need("$latest" in tags,"Latest version not confirmed")
+    return tags
+
+
+def free_retired_preview(request,get,fid,base,reason,verify_consumers):
+    """One narrowly scoped quota repair for the support-phone release.
+
+    Caller checks the current browser/receipt worker and every gateway/trigger.
+    Retire the unused camera preview label only; keep every runnable version.
+    Never change an active label or remove scaling policy.
+    """
+    before=tag_inventory(versions(get,fid),fid)
+    print("Scanner version tag inventory: "+str(len(before)-1)+" custom tags; quota reason: "+reason,flush=True)
+    # A specific concurrency/other quota must never trigger tag retirement.
+    # An unclassified 429 is eligible only with an inventory already at the
+    # documented default of ten custom labels. The retired label is restored
+    # if publication subsequently fails without creating the target.
+    need(reason=="serverless.functionTags.count" or reason=="unclassified" and len(before)-1>=10,
+         "Tag quota not established; no tag removed")
+    need(PREVIEW_TAG in before and CONTACT_TAG not in before,"Retired preview or target state differs; no tag removed")
+    need(all(tag in before for tag in (REPAIR_TAG,SCANNER_TAG,COMPACT_TAG,MANUAL_TAG,BROWSER_TAG)),"Required rollback tag missing; no tag removed")
+    preview=version(get,fid,PREVIEW_TAG)
+    compatible(preview,base,PREVIEW_TAG)
+    need(preview["id"]==before[PREVIEW_TAG] and preview["id"] not in [before[tag] for tag in ("$latest",REPAIR_TAG,SCANNER_TAG,COMPACT_TAG,MANUAL_TAG,BROWSER_TAG)],
+         "Preview version is active or shared; no tag removed")
+    verify_consumers()
+    raw=get(FUNCTIONS+"/functions/"+fid+"/scalingPolicies?pageSize=100")
+    need(isinstance(raw,dict) and set(raw)<={"scalingPolicies","nextPageToken"},"Scaling policy inventory unavailable")
+    policies=object_list({"scalingPolicies":raw.get("scalingPolicies",[]),"nextPageToken":raw.get("nextPageToken")},"scalingPolicies")
+    need(all(p.get("functionId")==fid and isinstance(p.get("tag"),str) and p["tag"]!=PREVIEW_TAG for p in policies),"Preview has a scaling policy; no tag removed")
+    need(tag_inventory(versions(get,fid),fid)==before,"Version inventory changed; no tag removed")
+    verify_consumers()
+    response=wait(get,request(FUNCTIONS+"/versions/"+preview["id"]+":removeTag",{"tag":PREVIEW_TAG},label="Remove only retired scanner preview tag"))
+    # Check the immutable version still exists, with every other tag unchanged.
+    after=tag_inventory(versions(get,fid),fid)
+    need(after=={k:v for k,v in before.items() if k!=PREVIEW_TAG},"Retired tag removal not confirmed; inspect cloud")
+    retained=get(FUNCTIONS+"/versions/"+preview["id"])
+    need(retained.get("id")==preview["id"] and retained.get("functionId")==fid and retained.get("status")=="ACTIVE" and PREVIEW_TAG not in retained.get("tags",[]),
+         "Retired preview version retention not confirmed")
+    verify_consumers()
+    print("Retired scanner preview tag removed; version and all rollback tags retained",flush=True)
+    return before
+
+
+def restore_retired_preview(request,get,fid,before,verify_consumers):
+    """Restore only the exact old label when failed creation made no changes."""
+    after=tag_inventory(versions(get,fid),fid)
+    if after!={k:v for k,v in before.items() if k!=PREVIEW_TAG}:
+        print("Version inventory changed; no automatic tag restoration",flush=True)
+        return
+    verify_consumers()
+    wait(get,request(FUNCTIONS+"/versions/"+before[PREVIEW_TAG]+":setTag",{"tag":PREVIEW_TAG},label="Restore retired preview tag after unsuccessful publication"))
+    need(tag_inventory(versions(get,fid),fid)==before,"Preview tag restoration not confirmed")
+    print("Restored retired preview tag; live checkout unchanged",flush=True)
+
+
 def release(request,provider,public,storage,bundle,settings,action):
     get=lambda url:request(url,label="Read-only scanner release inspection")
     need(settings.get("GITHUB_REPOSITORY")=="basskrsk-sudo/Basskrsk" and settings.get("GITHUB_REF")=="refs/heads/main","Unexpected scanner release caller")
@@ -288,7 +360,26 @@ def release(request,provider,public,storage,bundle,settings,action):
         new=version(get,fid,target);need(new["id"]==existing,"Existing scanner tag changed")
     else:
         need(spec(get,g)==before and private_access(get,fid),"Gateway or access changed before publication")
-        result=wait(get,request(FUNCTIONS+"/versions",{"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Integrated live reserve "+target,"resources":{"memory":"268435456"},"executionTimeout":"90s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[target]},label="Create one immutable scanner checkout version"))
+        definition={"functionId":fid,"runtime":"nodejs22","entrypoint":"index.handler","description":"Integrated live reserve "+target,"resources":{"memory":"268435456"},"executionTimeout":"90s","serviceAccountId":RUNTIME,"content":base64.b64encode(bundle.read_bytes()).decode(),"environment":env,"logOptions":{"disabled":True},"tag":[target]}
+        def create():
+            return wait(get,request(FUNCTIONS+"/versions",definition,label="Create one immutable scanner checkout version"))
+        try:
+            result=create()
+        except VersionCreateThrottled as exc:
+            need(action=="contact_phone" and serving==BROWSER_TAG and active_worker==MANUAL_TAG,"No approved retired tag recovery for this release")
+            def verify_consumers():
+                current=checkout_gateway(cloud_list(get,GATEWAYS,"apiGateways"))
+                need(current and current["id"]==g["id"] and spec(get,current)==before and private_access(get,fid),"Live gateway or access changed; no tag removed")
+                for other in cloud_list(get,GATEWAYS,"apiGateways"):
+                    if other["id"]!=g["id"]:need(fid not in json.dumps(spec(get,other)),"Another gateway references checkout; no tag removed")
+                _,worker=maintenance()
+                need(worker==active_worker and version(get,fid,serving)["id"]==previous["id"] and version(get,fid,REPAIR_TAG)["id"]==old["id"],"Live or rollback identity changed; no tag removed")
+            retired=free_retired_preview(request,get,fid,base,exc.reason,verify_consumers)
+            try:
+                result=create()
+            except (Exception,SystemExit):
+                restore_retired_preview(request,get,fid,retired,verify_consumers)
+                raise
         new=version(get,fid,target);need(new["id"]==result.get("id"),"Scanner version identity not confirmed")
     compatible(new,base,target)
     need(new["environment"]==env and private_access(get,fid),"Scanner source or access differs")

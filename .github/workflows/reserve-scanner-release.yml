@@ -75,7 +75,7 @@ jobs:
           npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           zip -q "${RUNNER_TEMP}/reserve-scanner.zip" index.js *.cjs jsQR-1.4.0.js jsQR-LICENSE.txt package.json package-lock.json
-      - name: Verify private support contact worker before checkout switch
+      - name: Verify private support contact worker and recover retired preview quota if needed
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
@@ -117,6 +117,12 @@ jobs:
                       raise ValueError("Unexpected response")
                   return result
               except urllib.error.HTTPError as e:
+                  if e.code==429 and label=="Create one immutable scanner checkout version":
+                      from reserve_integrated_deploy import quota_reason
+                      from reserve_scanner_release import VersionCreateThrottled
+                      try: reason=quota_reason(e.read(65537))
+                      except Exception: reason="unclassified"
+                      raise VersionCreateThrottled(reason) from None
                   raise SystemExit(f"{label}: HTTP {e.code}") from None
               except Exception as e:
                   raise SystemExit(f"{label}: {type(e).__name__}") from None
