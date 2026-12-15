@@ -174,3 +174,58 @@ test('v5 shares owner revision but isolates scheduled data and refuses stale or 
  assert.equal((await v5.getSample()).probeProfile,COMBINED_PROFILE);
  await assert.rejects(v5.cleanup());
 });
+
+test('v6 requires two contiguous confirmed down slots, six healthy recovery slots, and never enables auto from initial state',async()=>{
+ const {WARM_PROFILE,WARM_STEP,WARM_MAX_AGE}=require('./reserve-failover-control.cjs');
+ const f=model(),c=createController(f.repo,{now:()=>f.now,cadenceMinutes:WARM_STEP,verifyManual:async()=>({main:'healthy',reserveReady:true})});
+ const clean={live:'ok',health:'ok',checkout:'ok',reserve:'form_available'};
+ const failed={live:'timeout',health:'timeout',checkout:'timeout',reserve:'form_available'};
+ const ready={catalog:true,form:true,maintenance:true};
+ function input(main,patch={}){
+  return {at:f.now,main,reserveReady:true,durationMs:1200,probeProfile:WARM_PROFILE,readiness:ready,
+   probeCodes:main==='healthy'?{first:clean,second:null}:{first:failed,second:main==='down'?failed:clean},
+   warmFallback:main!=='healthy',...(main==='down'?{outageClass:'main_unreachable'}:{}),...patch};
+ }
+ async function step(main,patch){const s=await c.observe(input(main,patch));f.now+=3*MINUTE;return s;}
+ await assert.rejects(c.observe(input('down',{outageClass:undefined})));
+ await assert.rejects(c.observe(input('down',{probeCodes:{first:failed,second:null}})));
+ await assert.rejects(c.observe(input('healthy',{warmFallback:true})));
+ assert.equal((await step('down')).failures,1);
+ assert.equal((await step('down')).target,'main'); // initial revision cannot route to reserve
+ await c.setMode('force_main',0);
+ for(let i=0;i<6;i++)await step('healthy');
+ assert.equal((await c.setMode('auto',1)).changed,true);
+ assert.equal((await step('down')).target,'main');
+ assert.equal((await step('uncertain')).failures,0);
+ assert.equal((await step('down')).failures,1);
+ f.now+=3*MINUTE;
+ assert.equal((await step('down')).failures,1); // missed slot
+ assert.equal((await step('down')).target,'reserve');
+ assert.equal((await c.status()).target,'reserve');
+ const last=await f.repo.getSample();
+ assert.equal(decision({rev:2,mode:'auto',at:base,actor:'owner'},last,last.at+WARM_MAX_AGE+1,WARM_STEP).target,'hold');
+ assert.equal((await step('down',{reserveReady:false,readiness:{...ready,catalog:false}})).target,'hold');
+ for(let i=0;i<6;i++)assert.equal((await step('healthy')).target,i===5?'main':'reserve');
+ await c.setMode('force_main',2);
+ await step('down');assert.equal((await step('down')).target,'main');
+ assert.equal((await c.setMode('auto',3)).reason,'unverified');
+});
+
+test('v6 sample keys are isolated from v5 and legacy owner revisions',async()=>{
+ const {createRepository,WARM_PROFILE,COMBINED_PROFILE}=require('./reserve-failover-control.cjs');
+ const rows=new Map();
+ const pool={withSessionRetry:async fn=>fn({executeQuery:async(sql,p)=>{
+  if(sql.includes('INSERT INTO')){rows.set(p.$key,p.$value);return {};}
+  const keys=[...rows.keys()].filter(k=>k>=p.$start&&k<p.$end).sort().reverse().slice(0,1);
+  return {resultSets:[{rows:keys.map(k=>({k,v:rows.get(k)}))}]};
+ }})};
+ const v5=createRepository(pool,{utf8:v=>v},s=>s.rows,{live:true,sampleProfile:COMBINED_PROFILE});
+ const v6=createRepository(pool,{utf8:v=>v},s=>s.rows,{live:true,sampleProfile:WARM_PROFILE});
+ await v5.insertMode({rev:8,mode:'force_main',at:base,actor:'owner'});
+ const ready={catalog:true,form:true,maintenance:true},probeCodes={first:{live:'ok',health:'ok',checkout:'ok',reserve:'form_available'},second:null};
+ const s5=observation(null,{at:base,main:'healthy',reserveReady:true,durationMs:1000,probeProfile:COMBINED_PROFILE,probeCodes,readiness:ready,recovered:false},10);
+ const s6=observation(null,{at:base,main:'healthy',reserveReady:true,durationMs:1000,probeProfile:WARM_PROFILE,probeCodes,readiness:ready,warmFallback:false},3);
+ await v5.insertSample(s5);assert.equal(await v6.getSample(),null);
+ await assert.rejects(v6.insertSample(s5));await v6.insertSample(s6);
+ assert.deepEqual(await v5.getSample(),s5);assert.deepEqual(await v6.getSample(),s6);assert.equal((await v6.getMode()).rev,8);
+});
