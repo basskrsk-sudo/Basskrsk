@@ -56,7 +56,8 @@ class TestV6Activation(unittest.TestCase):
         with ExitStack() as stack:
             for name,value in (("inventory",inventory),("candidate",lambda _:candidate),("gateway_binding",lambda _:None),("warm_source",lambda *a:SOURCE),("patch_timer",patch_timer),("restore_timer",restore),("wait_timer",lambda *a,**k:live["timer"]),("manual_status",lambda _:state()),("consistent_status",lambda *a,**k:state(None)),("verify_attached_activation",lambda *a:None)):
                 stack.enter_context(patch.object(r,name,side_effect=value))
-            stack.enter_context(patch.object(r,"read_status_retry",side_effect=checked))
+            stack.enter_context(patch.object(r,"read_status",side_effect=checked[:-1]))
+            stack.enter_context(patch.object(r,"read_status_retry",return_value=checked[-1]))
             promote=stack.enter_context(patch.object(r,"change_gateway"))
             smoke=stack.enter_context(patch.object(r,"public_smoke"))
             stack.enter_context(patch.object(v,"verify_bundle",return_value="a"*64))
@@ -107,6 +108,48 @@ class TestV6Activation(unittest.TestCase):
         for patch_fields in ({"sourceSha":"bad"},{"sampleProfile":"combined-v5"},{"probeCodes":{"first":{},"second":None}},{"sampleReserveReady":False},{"warmFallback":True},{"failures":3}):
             with patch.object(r,"invoke",return_value={"statusCode":200,"body":json.dumps({"ok":True,"status":state(**patch_fields)})}):
                 with self.assertRaises(SystemExit):r.read_status(None)
+
+    def test_exact_run63_runtime_reuse_only(self):
+        with patch.object(r,"warm_source",return_value=v.RUN63_SOURCE):
+            self.assertEqual(v.verified_source({"id":v.RUN63_ID},{},SOURCE),v.RUN63_SOURCE)
+            with self.assertRaises(SystemExit):v.verified_source({"id":"f"*20},{},SOURCE)
+        with patch.object(r,"warm_source",return_value=None):
+            with self.assertRaises(SystemExit):v.verified_source({"id":v.RUN63_ID},{},SOURCE)
+
+    def test_missing_and_previous_slot_retry_without_fabricating_evidence(self):
+        reports=[]
+        def save(stage,**fields):reports.append({"stage":stage,**fields})
+        def guard():pass
+        stale=state(None,telemetryFresh=False)
+        old=state(BASE-180000)
+        with patch.object(v,"wait_until"),patch.object(v.time,"time",return_value=(BASE+150000)/1000),patch.object(r,"read_status",side_effect=[stale,old,state(BASE+15000)]) as read:
+            found,row=v.read_expected_slot(None,guard,8,SOURCE,BASE,save)
+        self.assertEqual(read.call_count,3)
+        self.assertEqual([x["slotRead"]["result"] for x in reports],["not_observed","previous_slot","expected_slot"])
+        self.assertEqual(row["sampleAt"],BASE+15000)
+        self.assertEqual(found["sourceSha"],SOURCE)
+
+    def test_transient_read_retry_but_not_unready_wrong_source_or_future_slot(self):
+        reports=[]
+        def save(stage,**fields):reports.append({"stage":stage,**fields})
+        with patch.object(v,"wait_until"),patch.object(v.time,"time",return_value=(BASE+150000)/1000),patch.object(r,"read_status",side_effect=[r.TransientPrivateStatus("http_503"),state(BASE)]) as read:
+            v.read_expected_slot(None,lambda:None,8,SOURCE,BASE,save)
+            self.assertEqual(read.call_count,2)
+        for bad in (state(BASE,sampleReserveReady=False),state(BASE,sourceSha="c"*40),state(BASE+180000),state(BASE,revision=9)):
+            with patch.object(v,"wait_until"),patch.object(v.time,"time",return_value=(BASE+150000)/1000),patch.object(r,"read_status",return_value=bad) as read:
+                with self.assertRaises(SystemExit):v.read_expected_slot(None,lambda:None,8,SOURCE,BASE,save)
+                self.assertEqual(read.call_count,1)
+
+    def test_missing_slot_fails_and_reports_expected_timestamp(self):
+        reports=[]
+        with patch.object(v,"wait_until"),patch.object(v.time,"time",return_value=(BASE+150000)/1000),patch.object(r,"read_status",return_value=state(None,telemetryFresh=False)) as read:
+            with self.assertRaisesRegex(SystemExit,"Expected real timer slot missing"):
+                v.read_expected_slot(None,lambda:None,8,SOURCE,BASE,lambda stage,**fields:reports.append((stage,fields)))
+            self.assertEqual(read.call_count,3)
+        self.assertEqual(reports[-1],("v6_slot_unconfirmed",{"unconfirmedSlotAt":BASE,"realTimerDeliveryVerified":False}))
+        with patch.object(v,"wait_until"),patch.object(v.time,"time",return_value=(BASE+176000)/1000),patch.object(r,"read_status") as read:
+            with self.assertRaises(SystemExit):v.read_expected_slot(None,lambda:None,8,SOURCE,BASE,lambda *a,**k:None)
+            read.assert_not_called()
 
     def test_bundle_missing_stops_before_publish(self):
         with self.assertRaises(SystemExit):v.verify_bundle(None)
