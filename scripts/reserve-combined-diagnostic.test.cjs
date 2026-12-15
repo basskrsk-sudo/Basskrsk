@@ -32,3 +32,13 @@ test('exceptions and overlong observations fail closed without leaking error tex
  const slow=createHandler({env,clock:()=>t,inspect:async()=>{t=60001;return {};}});
  assert.equal((await slow({action:ACTION})).statusCode,503);
 });
+
+test('warm-first diagnostic has explicit runtime profile and rejects unknown profiles',async()=>{
+ const profile='warm-first-v1';
+ const h=createHandler({env:{...env,RESERVE_COMBINED_DIAGNOSTIC_PROFILE:profile},clock:()=>0,inspect:async()=>({decision:'keep_main',warmFirst:true,combinedSkipped:false})});
+ const r=await h({action:ACTION});
+ assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).profile,profile);
+ assert.equal(JSON.parse(r.body).observation.warmFirst,true);
+ const wrong=createHandler({env:{...env,RESERVE_COMBINED_DIAGNOSTIC_PROFILE:'unknown'},inspect:async()=>assert.fail('unexpected observation')});
+ assert.equal((await wrong({action:ACTION})).statusCode,503);
+});

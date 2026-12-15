@@ -3,12 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'Inspect, activate v5, legacy activation, roll back, or six isolated diagnostic probes'
+        description: 'Inspect, activate v5, legacy activation, roll back, or six isolated diagnostic probes (diagnostic-warm for the new candidate)'
         type: choice
         default: inspect
-        options: [inspect, activate-v5, activate, rollback, diagnostic]
+        options: [inspect, activate-v5, activate, rollback, diagnostic, diagnostic-warm]
       confirmation:
-        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first)'
+        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first)'
         type: string
         required: false
   push:
@@ -95,7 +95,7 @@ jobs:
             exit 1
           fi
       - name: Verify explicit finite diagnostic confirmation before cloud authentication
-        if: github.event_name == 'workflow_dispatch' && inputs.action == 'diagnostic'
+        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'diagnostic' || inputs.action == 'diagnostic-warm')
         env:
           AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
         run: |
@@ -188,7 +188,7 @@ jobs:
           from reserve_auto_recovery import ensure_fresh_catalog
           tmp=Path(os.environ["RUNNER_TEMP"])
           cloud=lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method)
-          if os.environ.get("AUTO_QR_ACTION")=="diagnostic":
+          if os.environ.get("AUTO_QR_ACTION") in ("diagnostic","diagnostic-warm"):
               from reserve_combined_diagnostic import run
               run(cloud,os.environ,Path(os.environ["GITHUB_WORKSPACE"]),tmp/"auto-prepare-report.json")
           else:

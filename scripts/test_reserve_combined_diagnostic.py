@@ -141,3 +141,75 @@ class Tests(unittest.TestCase):
             reused=d.run(request,settings,Path("."),Path("unused"))
             self.assertEqual(reused["newCloudVersionsCreated"],0)
             self.assertEqual(len(calls),1)
+
+    def test_warm_diagnostic_requires_review_and_exact_profile(self):
+        good={"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_CONFIRM":d.CONFIRM,"AUTO_QR_ACTION":d.WARM_ACTION}
+        d.authorize(good)
+        with self.assertRaises(SystemExit):d.authorize({**good,"AUTO_QR_CONFIRM":""})
+        sha,tag=d.identity(b"warm")
+        v={"functionId":d.FID,"id":"a"*20,"status":"ACTIVE","tags":[tag],
+           "description":d.WARM_PREFIX+sha,"runtime":"nodejs22","entrypoint":"index.handler",
+           "resources":{"memory":"268435456"},"executionTimeout":"60s","environment":d.env_for(sha,True)}
+        self.assertTrue(d.exact_version(v,sha,tag,True))
+        self.assertFalse(d.exact_version(v,sha,tag))
+        self.assertFalse(d.exact_version({**v,"tags":[tag,"auto-qr-live-v1"]},sha,tag,True))
+        self.assertFalse(d.exact_version({**v,"environment":d.env_for(sha)},sha,tag,True))
+
+    def test_warm_summary_rejects_old_runtime_and_keeps_fallback_duration(self):
+        sha="a"*64
+        first={name:{"state":"ok","code":"form_available" if name=="reserve" else "ok","ms":100}
+               for name in d.PROBE_NAMES}
+        observation={"decision":"hold","main_classification":"uncertain","confirmation":"healthy",
+                     "combinedFallback":True,"dns_changed":False,"reserve_form_only":True,
+                     "mode":"observe_only","first":first,"second":first,"warmFirst":True,"combinedSkipped":True}
+        body={"diagnosticOnly":True,"readOnly":True,"paymentsCreated":0,"bundleSha256":sha,
+              "profile":d.WARM_PROFILE,"durationMs":12000,"observation":observation}
+        good=d.summarize(body,sha,True)
+        self.assertEqual(good["durationMs"],12000)
+        self.assertTrue(good["combinedSkipped"])
+        self.assertFalse(good["mainHealthy"])
+        with self.assertRaises(SystemExit):d.summarize({**body,"profile":"old"},sha,True)
+        with self.assertRaises(SystemExit):d.summarize({**body,"observation":{**observation,"warmFirst":False}},sha,True)
+
+    def test_warm_run_only_publishes_from_exact_v5_and_reuses_version(self):
+        settings={"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_CONFIRM":d.CONFIRM,"AUTO_QR_ACTION":d.WARM_ACTION}
+        raw=b"warm fixture";sha,tag=d.identity(raw)
+        current={"id":d.WARM_BASE_ID,"functionId":d.FID,"tags":["$latest","auto-qr-live-v1"],
+                 "environment":{"RESERVE_AUTO_SOURCE_SHA":d.WARM_BASE_SOURCE}}
+        diag={"id":"b"*20,"functionId":d.FID,"status":"ACTIVE","tags":["$latest"],
+              "description":d.WARM_PREFIX+sha,"runtime":"nodejs22","entrypoint":"index.handler",
+              "resources":{"memory":"268435456"},"executionTimeout":"60s","environment":d.env_for(sha,True)}
+        state={"mode":"force_main","revision":8,"target":"main","mainHealthy":True,"reserveReady":True}
+        published=False
+        calls=[]
+        def rows(*_):
+            return ([{**current,"tags":current["tags"][1:]},diag] if published else [current])
+        def request(url,payload=None,**kwargs):
+            nonlocal published
+            self.assertEqual(url,d.FUNCTIONS+"/versions")
+            self.assertNotIn("tag",payload)
+            self.assertNotIn("serviceAccountId",payload)
+            self.assertEqual(payload["environment"],d.env_for(sha,True))
+            self.assertFalse(published)
+            published=True;calls.append(url)
+            return {"id":diag["id"]}
+        observation={"mainHealthy":True,"reserveFormReady":True,"combinedFallback":False,"durationMs":1800}
+        with patch.object(d,"inventory",return_value=({}, {}, {}, "caller","manual",{"status":"PAUSED"})), \
+             patch.object(d,"digest",return_value=d.OLD_SPEC),patch.object(d,"timer_kind",return_value="staged"), \
+             patch.object(d,"candidate",return_value=current),patch.object(d,"combined_source",return_value=d.WARM_BASE_SOURCE), \
+             patch.object(d,"gateway_binding",return_value=None),patch.object(d,"consistent_status",return_value=state), \
+             patch.object(d,"manual_status",return_value=state),patch.object(d,"bundle",return_value=raw), \
+             patch.object(d,"versions",side_effect=rows),patch.object(d,"version",side_effect=lambda *_:diag if published else current), \
+             patch.object(d,"wait",side_effect=lambda _,result:result),patch.object(d,"write_report"), \
+             patch.object(d,"invoke",return_value={}),patch.object(d,"object_body",return_value={}), \
+             patch.object(d,"summarize",return_value=observation), \
+             patch.object(d,"collect",side_effect=lambda probe,save:[probe() for _ in range(6)]):
+            report=d.run(request,settings,Path("."),Path("unused"))
+            self.assertEqual(report["stage"],"diagnostic_complete")
+            self.assertEqual(report["newCloudVersionsCreated"],1)
+            self.assertTrue(report["projectionExcludesSdkAndState"])
+            self.assertFalse(report["budgetAcceptanceVerified"])
+            self.assertEqual(d.run(request,settings,Path("."),Path("unused"))["newCloudVersionsCreated"],0)
+            self.assertEqual(len(calls),1)
+            with patch.object(d,"combined_source",return_value=None):
+                with self.assertRaises(SystemExit):d.run(request,settings,Path("."),Path("unused"))
