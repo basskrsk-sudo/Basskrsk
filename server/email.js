@@ -12,7 +12,10 @@ const SMTP_PORT = parseInt(process.env.SMTP_PORT || '465', 10);
 const SMTP_SECURE = process.env.SMTP_SECURE !== 'false'; // по умолчанию TLS сразу (порт 465)
 const SMTP_USER = process.env.SMTP_USER || '';
 const SMTP_PASSWORD = process.env.SMTP_PASSWORD || '';
-const BUSINESS_COPY_EMAIL = process.env.BUSINESS_COPY_EMAIL || '';
+const OFFICIAL_EMAIL = 'XBOCTMAPKET@yandex.ru';
+// Migrate the two former official aliases without changing SMTP credentials.
+const configuredCopy = (process.env.BUSINESS_COPY_EMAIL || '').trim();
+const BUSINESS_COPY_EMAIL = !configuredCopy || /^(taiga-feed@yandex\.com|XBOCTMAPKET@ya\.ru)$/i.test(configuredCopy) ? OFFICIAL_EMAIL : configuredCopy;
 
 function isConfigured() {
   return Boolean(SMTP_HOST && SMTP_USER && SMTP_PASSWORD);

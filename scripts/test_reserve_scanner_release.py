@@ -60,3 +60,49 @@ class Tests(unittest.TestCase):
         with self.assertRaises(SystemExit):page_check(demo,COMPACT_TAG)
         with self.assertRaises(SystemExit):page_check(normal,COMPACT_TAG,True)
         with self.assertRaises(SystemExit):page_check(demo+'<input name="email">',COMPACT_TAG,True)
+
+    def test_manual_release_and_rollback_preserve_payment_and_router_identity(self):
+        base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}
+        env=release_env(base,MANUAL_TAG,"a"*64)
+        self.assertEqual(env["RESERVE_RECEIPT_ARCHIVE_EMAIL"],"XBOCTMAPKET@yandex.ru")
+        self.assertEqual(env["RESERVE_RECEIPT_MANUAL_ENABLED"],"1")
+        self.assertEqual(env["RESERVE_MAINTENANCE_RELEASE"],REPAIR_TAG)
+        self.assertNotIn("RESERVE_RECEIPT_PHONE_ENABLED",env)
+        self.assertEqual(destination("manual_receipt",COMPACT_TAG),MANUAL_TAG)
+        self.assertEqual(destination("rollback_receipt",MANUAL_TAG),COMPACT_TAG)
+        with self.assertRaises(SystemExit):destination("manual_receipt",REPAIR_TAG)
+        v={"environment":env,"description":"Integrated live reserve "+MANUAL_TAG,"runtime":"nodejs22","entrypoint":"index.handler","serviceAccountId":RUNTIME}
+        compatible(v,base,MANUAL_TAG)
+        with self.assertRaises(SystemExit):compatible({**v,"environment":{**env,"RESERVE_RECEIPT_ARCHIVE_EMAIL":"wrong@example.com"}},base,MANUAL_TAG)
+
+    def test_manual_form_accepts_optional_email_but_not_required_or_phone(self):
+        common='Резервная оплата <form action="/pay"><select name="point"></select><button id="reserve-qr-open"></button><button id="reserve-cart-add"></button><fieldset data-reserve-cart-row="0"></fieldset><script src="/?hm_asset=qr-scanner-v2"></script>'
+        normal=common+'<input name="a" value="signed"><input name="receipt_mode" value="manual-v1"><input name="send_receipt_email" type="checkbox"><input name="email">'
+        page_check(normal,MANUAL_TAG)
+        with self.assertRaises(SystemExit):page_check(normal.replace('name="email"','name="email" required'),MANUAL_TAG)
+        with self.assertRaises(SystemExit):page_check(normal+'<input name="phone">',MANUAL_TAG)
+
+    def test_worker_must_write_new_fresh_heartbeat_before_cutover(self):
+        at=1234567
+        status={"release":REPAIR_TAG,"heartbeat":{"at":at,"release":REPAIR_TAG,"triggerId":TRIGGER_ID,"stage":"done","ok":True,"complete":True},
+                "trace":{"at":at,"release":REPAIR_TAG,"stage":"done","shape":{k:True for k in ("object","hasMessages","bounded","type","folder","trigger","payload","fresh","noOperatorAction")}}}
+        self.assertTrue(worker_status_ok(status,REPAIR_TAG,at))
+        self.assertFalse(worker_status_ok(status,MANUAL_TAG,at))
+        status["heartbeat"]["receiptWorker"]=RECEIPT_WORKER
+        self.assertTrue(worker_status_ok(status,MANUAL_TAG,at,since=at))
+        self.assertFalse(worker_status_ok(status,MANUAL_TAG,at,since=at+1))
+
+    def test_worker_retarget_changes_only_the_existing_rule(self):
+        fid="a"*20
+        old={"id":TRIGGER_ID,"status":"ACTIVE","rule":timer_rule(fid,REPAIR_TAG,CALLER_ID)}
+        new={**old,"rule":timer_rule(fid,MANUAL_TAG,CALLER_ID)}
+        calls=[]
+        def get(url):return old if not calls else new
+        def request(url,data,label,method):
+            calls.append((url,data,label,method))
+            return {"done":True,"response":{}}
+        with patch("reserve_scanner_release.timer_matches",side_effect=lambda t,rule:t["rule"]==rule):
+            self.assertEqual(move_worker(request,get,old,fid,CALLER_ID,MANUAL_TAG),new)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(calls[0][1],{"updateMask":"rule","rule":new["rule"]})
+        self.assertEqual(calls[0][3],"PATCH")

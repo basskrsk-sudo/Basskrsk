@@ -55,3 +55,11 @@ test('site-wide footer shows the same two support bot destinations',()=>{
   assert.ok(footer.includes('href="'+supportLinks.max+'"'));
   assert.doesNotMatch(footer, /\?start=support/);
 });
+
+test('all official public contact links use the supplied full yandex.ru address',()=>{
+ const privacy=fs.readFileSync(path.join(__dirname,'../public/privacy-policy.html'),'utf8');
+ for(const page of [html,privacy]){
+   assert.match(page,/mailto:XBOCTMAPKET@yandex\.ru/);
+   assert.doesNotMatch(page,/taiga-feed@yandex\.com|XBOCTMAPKET@ya\.ru/i);
+ }
+});
