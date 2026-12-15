@@ -6,9 +6,9 @@ on:
         description: 'Inspect, activate v5, legacy activation, roll back, or six isolated diagnostic probes (diagnostic-warm for the new candidate)'
         type: choice
         default: inspect
-        options: [inspect, activate-v5, activate, rollback, diagnostic, diagnostic-warm]
+        options: [inspect, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
       confirmation:
-        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first)'
+        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES'
         type: string
         required: false
   push:
@@ -39,6 +39,9 @@ on:
       - 'scripts/reserve_combined_diagnostic.py'
       - 'scripts/test_reserve_combined_diagnostic.py'
       - 'scripts/reserve-combined-diagnostic*.cjs'
+      - 'scripts/reserve-v6-cycle*.cjs'
+      - 'scripts/reserve_v6_cycle.py'
+      - 'scripts/test_reserve_v6_cycle.py'
 permissions: {}
 jobs:
   validate:
@@ -59,7 +62,8 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_budget.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_combined_diagnostic.py'
-          node --test scripts/reserve-combined-diagnostic.test.cjs
+          node --test scripts/reserve-combined-diagnostic.test.cjs scripts/reserve-v6-cycle.test.cjs
+          python3 -m unittest discover -s scripts -p 'test_reserve_v6_cycle.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_recovery.py'
           node --test scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-health-observer.test.cjs
@@ -103,6 +107,28 @@ jobs:
             echo "::error::Review actual billing before finite diagnostic. No cloud changes."
             exit 1
           fi
+      - name: Verify explicit finite v6 confirmation before cloud authentication
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'trial-v6'
+        env:
+          AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
+        run: |
+          if [ "$AUTO_QR_CONFIRM" != "REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES" ]; then
+            echo "::error::Review actual billing before isolated v6 cycles. No cloud changes."
+            exit 1
+          fi
+      - name: Assemble one bounded v6 cycle bundle
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'trial-v6'
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/v6-cycle"
+          cp scripts/reserve-v6-cycle.cjs "$RUNNER_TEMP/v6-cycle/index.js"
+          cp scripts/{reserve-auto-router,build-emergency-payment,reserve-cloud-entry,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox,reserve-failover-control,reserve-failover-max,reserve-qr-redirect,reserve-health-observer,reserve-club-max-ingress,reserve-manual-router}.cjs "$RUNNER_TEMP/v6-cycle/"
+          cd "$RUNNER_TEMP/v6-cycle"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          python3 -c 'from pathlib import Path; import zipfile; files=sorted(list(Path(".").glob("*.cjs"))+[Path("index.js"),Path("package.json"),Path("package-lock.json")]); z=zipfile.ZipFile("../v6-cycle.zip","w",compression=zipfile.ZIP_DEFLATED); [(lambda i,p:(setattr(i,"compress_type",zipfile.ZIP_DEFLATED),z.writestr(i,p.read_bytes())))(zipfile.ZipInfo(p.name,(2026,1,1,0,0,0)),p) for p in files]; z.close()'
       - name: Assemble one v5 candidate after explicit review
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'activate-v5'
         run: |
@@ -188,7 +214,10 @@ jobs:
           from reserve_auto_recovery import ensure_fresh_catalog
           tmp=Path(os.environ["RUNNER_TEMP"])
           cloud=lambda url,data=None,label="Auto QR",method=None:request(url,iam,data,label=label,method=method)
-          if os.environ.get("AUTO_QR_ACTION") in ("diagnostic","diagnostic-warm"):
+          if os.environ.get("AUTO_QR_ACTION")=="trial-v6":
+              from reserve_v6_cycle import run
+              run(cloud,os.environ,tmp/"v6-cycle.zip",tmp/"auto-prepare-report.json")
+          elif os.environ.get("AUTO_QR_ACTION") in ("diagnostic","diagnostic-warm"):
               from reserve_combined_diagnostic import run
               run(cloud,os.environ,Path(os.environ["GITHUB_WORKSPACE"]),tmp/"auto-prepare-report.json")
           else:
