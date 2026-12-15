@@ -10,6 +10,8 @@ import json
 import re
 import time
 import zipfile
+import math
+from urllib.parse import urlencode
 
 import reserve_auto_release as r
 from reserve_auto_budget import ten_minute_candidate_projection
@@ -17,8 +19,8 @@ from reserve_auto_prepare import digest,invoke,object_body,tag_capacity
 from reserve_auto_stage import publish_request,staged_matches
 from reserve_combined_diagnostic import WARM_BASE_ID,WARM_BASE_SOURCE
 from reserve_integrated_deploy import require,wait
-from reserve_live_activation import TRIGGERS,versions,owner
-from reserve_rollout_preflight import FUNCTIONS,version,valid_id,spec
+from reserve_live_activation import TRIGGERS,MONITORING,versions,owner
+from reserve_rollout_preflight import FOLDER,FUNCTIONS,version,valid_id,spec
 from reserve_v6_cycle import db_env,trial_env,exact_trial,identity,COUNT,STEP,AGE
 
 RUN58_ID="d4eaqja5navugp6b320j"
@@ -45,6 +47,98 @@ RUNTIME_BLOBS={
 }
 TAIL_ALLOWANCE_MS=500
 POLL_OFFSET_MS=140000
+# Historical evidence, copied from the successful run 49582938943, job
+# 152679199206, final stage v6_finite_verified_stopped. This is NOT a fresh
+# observation or a substitute for checking the recurring timer.
+RUN63_ID="d4eddd4i3v55afkejmjk"
+RUN63_SOURCE="ebfe98c3e815f993b56b1cee20aa11e4eb5842f7"
+RUN63_REVISION=8
+RUN63_BUNDLE="43038d061f3e67be62945186dc4c87d3cab19626810cb3cb6b5f4a93cfc690b0"
+RUN63_EVIDENCE=(
+    (1797350940000,1797350945787,1882),
+    (1797351120000,1797351133321,2344),
+    (1797351300000,1797351309557,2984),
+    (1797351480000,1797351499510,2301),
+    (1797351660000,1797351689378,1745),
+    (1797351840000,1797351865150,1460),
+)
+RECURRING_STARTUP_MS=300000
+RECURRING_CONFIRMATIONS=3
+
+def proven_delivery(candidate,env,revision):
+    require(candidate.get("id")==RUN63_ID and r.warm_source(candidate,env)==RUN63_SOURCE
+            and revision==RUN63_REVISION,"Exact successful run63 version and owner revision required")
+    require(len(RUN63_EVIDENCE)==COUNT,"Incomplete historical timer evidence")
+    rows=[]
+    for i,(slot,at,ms) in enumerate(RUN63_EVIDENCE):
+        require(slot==RUN63_EVIDENCE[0][0]+i*STEP and slot%STEP==0 and slot<=at<slot+60000
+                and type(ms) is int and 0<=ms<=60000-TAIL_ALLOWANCE_MS,"Invalid run63 historical evidence")
+        rows.append({"slot":slot//60000,"sampleAt":at,"durationBeforeStateWriteMs":ms,
+            "main":"healthy","reserveReady":True,"readiness":{"catalog":True,"form":True,"maintenance":True}})
+    measured=budget(rows)
+    require(measured["withinTarget"] and measured["projectedMonitorGiBHours"]==4.822,"Run63 measured budget changed")
+    return rows
+
+def recurring_slots(active_at):
+    # Startup grace is only for acceptance of a newly resumed timer.
+    # The gateway remains manual; grace does NOT extend the live outage
+    # confirmation interval or turn a missing sample into a success.
+    require(type(active_at) is int and active_at>=0,"Invalid recurring startup clock")
+    first=((active_at+RECURRING_STARTUP_MS+STEP-1)//STEP)*STEP
+    return tuple(first+i*STEP for i in range(RECURRING_CONFIRMATIONS))
+
+def activation_budget(historical,fresh):
+    old=budget(historical)
+    current=budget(fresh)
+    return {**current,"historicalTimerBudget":old,"freshRecurringSampleCount":len(fresh),
+            "projectedMonitorGiBHours":max(old["projectedMonitorGiBHours"],current["projectedMonitorGiBHours"]),
+            "withinTarget":old["withinTarget"] and current["withinTarget"]}
+
+# Fixed, read-only metrics for the missing first slot in run64.
+# See Yandex Cloud Functions metrics reference; absent data is NOT zero.
+RUN64_METRICS={
+    "readEvents":("serverless.triggers.read_events_per_second","incoming"),
+    "accessErrors":("serverless.triggers.access_error_per_second","request"),
+    "callErrors":("serverless.triggers.error_per_second","request"),
+}
+def run64_metric_summary(response,name,kind):
+    rows=response.get("metrics")
+    require(isinstance(rows,list) and len(rows)<=10,"Unexpected run64 metric response")
+    if len(rows)!=1:return {"available":False,"series":len(rows)}
+    row=rows[0];labels=row.get("labels",{})
+    require(row.get("type")=="DGAUGE" and labels.get("service")=="serverless-functions" and
+            labels.get("trigger")==r.LIVE_TRIGGER and labels.get("type")==kind and
+            labels.get("name",row.get("name"))==name,"Unexpected run64 metric identity")
+    ts=row.get("timeseries",{})
+    values=ts.get("doubleValues",ts.get("int64Values",[]));stamps=ts.get("timestamps",[])
+    require(isinstance(values,list) and isinstance(stamps,list) and len(values)==len(stamps)<=120 and
+            len(set(stamps))==len(stamps),"Unexpected run64 metric points")
+    observed=[]
+    for value in values:
+        if value is None or value in ("NaN","Infinity","-Infinity"):continue
+        require(type(value) in (str,int,float),"Unexpected run64 metric value")
+        n=float(value)
+        require(math.isfinite(n) and n>=0,"Invalid run64 metric value")
+        observed.append(n)
+    if not observed:return {"available":False,"series":1,"samples":0}
+    return {"available":True,"series":1,"samples":len(observed),
+            "positiveSamples":sum(x>0 for x in observed),"maximumRatePerSecond":max(observed)}
+
+def inspect_run64_metrics(request):
+    report={"runId":49619613633,"fromUtc":"2026-12-15T18:59:00Z",
+            "toUtc":"2026-12-15T19:02:50Z","readOnly":True,"rootCauseProven":False}
+    for key,(metric,kind) in RUN64_METRICS.items():
+        try:
+            selector='{service="serverless-functions",name="'+metric+'",trigger="'+r.LIVE_TRIGGER+'",type="'+kind+'"}'
+            response=request(MONITORING+"?"+urlencode({"folderId":FOLDER}),{
+                "query":selector,"fromTime":report["fromUtc"],"toTime":report["toUtc"],
+                "downsampling":{"gridAggregation":"MAX","gapFilling":"NONE","maxPoints":"30"}},
+                label="Read-only run64 timer metric")
+            report[key]=run64_metric_summary(response,metric,kind)
+        except (Exception,SystemExit) as exc:
+            match=re.fullmatch(r"Read-only run64 timer metric: HTTP (401|403|404|429|5[0-9]{2})",str(exc))
+            report[key]={"available":False,"reason":"http_"+match.group(1) if match else "unavailable_or_unexpected"}
+    return report
 
 def verify_bundle(bundle):
     require(bundle is not None and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"V6 release bundle missing")
@@ -134,6 +228,19 @@ def stage(request,get,settings,bundle,env,binding,revision,save):
     previous=current["id"];guard(previous)
     fixed=pins()
     def verify_pins():require(pins()==fixed,"Other named pins changed")
+    if settings.get("AUTO_QR_ACTION")=="activate-v6" and previous==RUN63_ID:
+        # A controller-only change must not force republishing the immutable
+        # version that actually passed all six real events in run63.
+        proven_delivery(current,env,revision)
+        require(version(get,r.FID,"$latest")["id"]==RUN63_ID,"Latest changed since exact run63 candidate")
+        status=r.consistent_status(request,get,previous,revision,consecutive=2)
+        require(r.main_mode(status,revision) and status.get("sampleAt") is None
+                and status.get("sourceSha")==RUN63_SOURCE,"Wait for old observations to expire; exact run63 identity required")
+        guard(previous);verify_pins()
+        save("v6_candidate_reused_run63",candidateVersion=previous,candidateSourceSha=RUN63_SOURCE,
+             priorPublishedBundleSha256=RUN63_BUNDLE,checkedLocalRuntimeBundleSha256=bundle_sha,
+             newCloudVersionsCreated=0)
+        return current
     if r.warm_source(current,env)==source:
         status=r.consistent_status(request,get,previous,revision,consecutive=2)
         require(status.get("sampleAt") is None,"Wait for previous v6 observations to expire before reviewed retry")
@@ -198,9 +305,11 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
     require(r.main_mode(manual,revision) and manual["mainHealthy"] and manual["reserveReady"],"Healthy forced main and reserve required")
     v=stage(request,get,settings,bundle,env,binding,revision,save)
     active_id=v["id"];source=r.warm_source(v,env)
-    require(source==settings.get("GITHUB_SHA"),"Verified v6 source required")
+    reuse_run63=not finite_only and active_id==RUN63_ID and source==RUN63_SOURCE
+    require(reuse_run63 or source==settings.get("GITHUB_SHA"),"Verified v6 source required")
+    historical=proven_delivery(v,env,revision) if reuse_run63 else None
     path=TRIGGERS+"/"+r.LIVE_TRIGGER
-    rows={};attempted=False
+    rows={};recurring_rows={};attempted=False
     def verify(kind,status="ACTIVE",cron=None,route_kind="manual"):
         actual,_,_,actual_caller,actual_route,t=r.inventory(get)
         require(r.gateway_binding(actual)==binding and actual_caller==caller and actual_route==route_kind,"Gateway or invoker changed")
@@ -216,10 +325,20 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
         state=r.read_status_retry(request,verify_retry=guard,deadline=time.monotonic()+max(1,(slot+STEP-int(time.time()*1000))/1000))
         guard()
         require(int(time.time()*1000)<slot+STEP,"Slot readback exceeded its finite inspection window")
-        row=sample_status(state,revision,source,slot)
+        try:
+            row=sample_status(state,revision,source,slot)
+        except SystemExit:
+            # Previously run64 reported only a generic missing slot. Record
+            # the already validated private status, never raw event data.
+            save("v6_timer_slot_rejected",expectedSlot=slot,observedStatus=state,
+                 realTimerDeliveryVerified=False)
+            raise
         remember(rows,row)
-        measured=budget(list(rows.values()))
-        save("v6_actual_timer_observation",timerSamples=list(rows.values()),timerBudget=measured,realTimerDeliveryVerified=kind=="live3v6")
+        if kind=="live3v6":
+            remember(recurring_rows,row)
+        measured=activation_budget(historical,list(recurring_rows.values())) if kind=="live3v6" and historical else budget(list(rows.values()))
+        save("v6_actual_timer_observation",timerSamples=list(rows.values()),timerBudget=measured,
+             freshRecurringSamples=list(recurring_rows.values()),realTimerDeliveryVerified=False)
         return state
     def resume(kind,cron=None):
         actual=get(path)
@@ -232,45 +351,59 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
         verify("staged","PAUSED")
         state=r.consistent_status(request,get,active_id,revision)
         require(state.get("sampleAt") is None,"Unexpected previous v6 telemetry")
-        cron,slots=finite_schedule(dt.datetime.now(dt.timezone.utc))
-        save("v6_finite_timer_requested",finiteCron=cron,finiteSlots=list(slots),permanentMonitorEnabled=False,realTimerDeliveryVerified=False)
-        attempted=True
-        r.patch_timer(request,get,caller,finite_rule(caller,cron),"finite3v6")
-        resume("finite3v6",cron)
-        require(int(time.time()*1000)<slots[0]-30000,"Finite start window missed")
-        save("v6_finite_timer_active",timerKind="finite3v6",timerStatus="ACTIVE")
-        for slot in slots:
-            state=read_slot(slot,"finite3v6",cron)
-        require(set(rows)=={s//60000 for s in slots} and state.get("healthy")==6,"Six contiguous genuine clean slots not confirmed")
-        measured=budget(list(rows.values()))
-        require(measured["withinTarget"],"Real timer projection exceeds 50% compute target")
-        save("v6_finite_delivery_verified",timerSamples=list(rows.values()),timerBudget=measured,realTimerDeliveryVerified=True)
-        verify("finite3v6",cron=cron)
-        wait(get,request(path+":pause",{},label="Pause exact completed finite v6 timer"))
-        r.wait_timer(get,caller,lambda t:r.timer_kind(t,caller)=="finite3v6" and t.get("status")=="PAUSED")
-        verify("finite3v6","PAUSED",cron)
-        require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed after finite verification")
-        if finite_only:
-            # This action must never enable recurring calls or promote a
-            # serving gateway. Restore and verify the original stopped rule.
-            r.restore_timer(request,get,caller)
-            verify("staged","PAUSED")
-            save("v6_finite_verified_stopped",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False,realTimerDeliveryVerified=True,publicStatusVerified=False,automaticModeEnabled=False,realPurchaseVerified=False,wholeAccountBillingVerified=False,timerSamples=list(rows.values()),timerBudget=measured)
-            return report
+        if reuse_run63:
+            require(historical is not None and len(historical)==COUNT,"Historical delivery not confirmed")
+            for row in historical:remember(rows,row)
+            save("v6_run63_delivery_reused",historicalRunId=49582938943,historicalCandidateSourceSha=RUN63_SOURCE,
+                 historicalTimerSamples=historical,timerSamples=list(rows.values()),timerBudget=budget(historical),
+                 priorFiniteDeliveryVerified=True,realTimerDeliveryVerified=False,permanentMonitorEnabled=False)
+        else:
+            cron,slots=finite_schedule(dt.datetime.now(dt.timezone.utc))
+            save("v6_finite_timer_requested",finiteCron=cron,finiteSlots=list(slots),permanentMonitorEnabled=False,realTimerDeliveryVerified=False)
+            attempted=True
+            r.patch_timer(request,get,caller,finite_rule(caller,cron),"finite3v6")
+            resume("finite3v6",cron)
+            require(int(time.time()*1000)<slots[0]-30000,"Finite start window missed")
+            save("v6_finite_timer_active",timerKind="finite3v6",timerStatus="ACTIVE")
+            for slot in slots:
+                state=read_slot(slot,"finite3v6",cron)
+            require(set(rows)=={s//60000 for s in slots} and state.get("healthy")==6,"Six contiguous genuine clean slots not confirmed")
+            measured=budget(list(rows.values()))
+            require(measured["withinTarget"],"Real timer projection exceeds 50% compute target")
+            save("v6_finite_delivery_verified",timerSamples=list(rows.values()),timerBudget=measured,realTimerDeliveryVerified=True)
+            verify("finite3v6",cron=cron)
+            wait(get,request(path+":pause",{},label="Pause exact completed finite v6 timer"))
+            r.wait_timer(get,caller,lambda t:r.timer_kind(t,caller)=="finite3v6" and t.get("status")=="PAUSED")
+            verify("finite3v6","PAUSED",cron)
+            require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed after finite verification")
+            if finite_only:
+                # This action must never enable recurring calls or promote a
+                # serving gateway. Restore and verify the original stopped rule.
+                r.restore_timer(request,get,caller)
+                verify("staged","PAUSED")
+                save("v6_finite_verified_stopped",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False,realTimerDeliveryVerified=True,publicStatusVerified=False,automaticModeEnabled=False,realPurchaseVerified=False,wholeAccountBillingVerified=False,timerSamples=list(rows.values()),timerBudget=measured)
+                return report
+            historical=list(rows.values())
         require(action=="activate-v6" and settings.get("AUTO_QR_CONFIRM")==r.WARM_CONFIRM,"Recurring activation requires the unchanged whole-account billing review gate")
-        # No recurring resource can be started before the finite evidence and
-        # explicit whole-account review. No new resource or route at this step.
+        # Prior exact finite evidence plus fresh real recurring evidence are
+        # required. Explicit whole-account review is unchanged. No new resource.
         save("v6_recurring_requested",permanentMonitorEnabled=False)
+        attempted=True
         r.patch_timer(request,get,caller,r.live_rule(caller,3,r.WARM_PROFILE),"live3v6")
         resume("live3v6")
         save("v6_recurring_forced_main",timerKind="live3v6",timerStatus="ACTIVE",permanentMonitorEnabled=True)
-        first=((int(time.time()*1000)//STEP)+1)*STEP
-        last=None
-        for slot in (first,first+STEP):
+        slots=recurring_slots(int(time.time()*1000))
+        save("v6_recurring_acceptance_window",expectedRecurringSlots=list(slots),startupGraceMs=RECURRING_STARTUP_MS,
+             realTimerDeliveryVerified=False)
+        for slot in slots:
             state=read_slot(slot,"live3v6")
-            last=slot
-            require(budget(list(rows.values()))["withinTarget"],"Recurring v6 observation exceeds compute target")
-        require(last==first+STEP and state.get("healthy",0)>=2,"Recurring timer did not establish two clean observations")
+        last=slots[-1]
+        require(set(recurring_rows)=={slot//60000 for slot in slots} and
+                state.get("healthy",0)>=RECURRING_CONFIRMATIONS,"Recurring timer did not establish three contiguous clean observations")
+        measured=activation_budget(historical,list(recurring_rows.values()))
+        require(measured["withinTarget"],"Fresh recurring v6 observations exceed compute target")
+        save("v6_recurring_delivery_verified",freshRecurringSamples=list(recurring_rows.values()),
+             timerBudget=measured,realTimerDeliveryVerified=True)
         verify("live3v6")
         require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed before QR cutover")
         save("v6_promoting_independent_routes")
@@ -283,8 +416,9 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
         require(type(at) is int and at//60000 in (last//60000,(last+STEP)//60000),"Final v6 slot changed unexpectedly")
         final=sample_status(status,revision,source,(at//60000)*60000)
         remember(rows,final)
-        measured=budget(list(rows.values()))
-        require(measured["withinTarget"] and status["healthy"]>=2,"Readiness or budget changed during public smoke")
+        remember(recurring_rows,final)
+        measured=activation_budget(historical,list(recurring_rows.values()))
+        require(measured["withinTarget"] and status["healthy"]>=RECURRING_CONFIRMATIONS,"Readiness or budget changed during public smoke")
         save("v6_promoted_force_main",gateway="automatic",timerKind="live3v6",timerStatus="ACTIVE",permanentMonitorEnabled=True,realTimerDeliveryVerified=True,publicStatusVerified=True,automaticModeEnabled=False,realPurchaseVerified=False,wholeAccountBillingVerified=False,timerSamples=list(rows.values()),timerBudget=measured)
         return report
     except (Exception,SystemExit):
