@@ -6,9 +6,9 @@ on:
         description: 'Inspect, activate v5, legacy activation, roll back, or six isolated diagnostic probes (diagnostic-warm for the new candidate)'
         type: choice
         default: inspect
-        options: [inspect, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
+        options: [inspect, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
       confirmation:
-        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION'
+        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS'
         type: string
         required: false
   push:
@@ -91,7 +91,7 @@ jobs:
         with:
           node-version: '22'
       - name: Prepare read-only DNS lookup
-        if: github.event_name == 'push' || inputs.action == 'inspect' || inputs.action == 'activate' || inputs.action == 'activate-v5' || inputs.action == 'activate-v6'
+        if: github.event_name == 'push' || inputs.action == 'inspect' || inputs.action == 'activate' || inputs.action == 'activate-v5' || inputs.action == 'activate-v6' || inputs.action == 'verify-v6-timer'
         run: command -v dig || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends dnsutils; }
       - name: Verify explicit activation confirmation before cloud authentication
         if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate' || inputs.action == 'activate-v5')
@@ -142,8 +142,17 @@ jobs:
             echo "::error::Review whole-account billing and v6 activation. No cloud changes."
             exit 1
           fi
+      - name: Verify explicit finite real timer test confirmation before cloud authentication
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'verify-v6-timer'
+        env:
+          AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
+        run: |
+          if [ "$AUTO_QR_CONFIRM" != "RUN_SIX_FINITE_V6_TIMER_EVENTS" ]; then
+            echo "::error::Approve six finite timer events only. No cloud changes."
+            exit 1
+          fi
       - name: Assemble one private live candidate after explicit review
-        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate-v5' || inputs.action == 'activate-v6')
+        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate-v5' || inputs.action == 'activate-v6' || inputs.action == 'verify-v6-timer')
         run: |
           set -euo pipefail
           umask 077
@@ -234,7 +243,7 @@ jobs:
               from reserve_combined_diagnostic import run
               run(cloud,os.environ,Path(os.environ["GITHUB_WORKSPACE"]),tmp/"auto-prepare-report.json")
           else:
-              release(cloud,os.environ,tmp/"auto-prepare-report.json",bundle=tmp/"auto-v5.zip" if os.environ.get("AUTO_QR_ACTION") in ("activate-v5","activate-v6") else None,catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
+              release(cloud,os.environ,tmp/"auto-prepare-report.json",bundle=tmp/"auto-v5.zip" if os.environ.get("AUTO_QR_ACTION") in ("activate-v5","activate-v6","verify-v6-timer") else None,catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
           # auto-prepare-end
           PY
       - uses: actions/upload-artifact@v4

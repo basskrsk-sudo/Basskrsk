@@ -179,13 +179,15 @@ def stage(request,get,settings,bundle,env,binding,revision,save):
     return current
 
 def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,report):
-    require(r.authorize(settings)=="activate-v6","Explicit account billing and activation review required")
+    action=r.authorize(settings)
+    require(action in ("activate-v6","verify-v6-timer"),"Explicit finite verification or reviewed activation required")
+    finite_only=action=="verify-v6-timer"
     g,before,after,caller,route,t=r.inventory(get)
     require(r.gateway_binding(g)==binding and route=="manual" and r.timer_kind(t,caller)=="staged" and t.get("status")=="PAUSED","Manual gateway and exact paused timer required")
     verify_bundle(bundle)
     full=ten_minute_candidate_projection(list(RUN58_DURATIONS))
     require(full["withinComputeTarget"] and full["withinTenMinutesIfDelivered"],"Full cycle run58 did not meet candidate budget")
-    save("v6_measured_preflight",fullCycleRun58=full,wholeAccountBillingVerified=False,activationRequiresOwnerMode=True)
+    save("v6_measured_preflight",fullCycleRun58=full,wholeAccountBillingVerified=False,activationRequiresOwnerMode=True,finiteVerificationOnly=finite_only)
     r.verify_attached_activation(get,binding)
     require(callable(catalog_preflight),"Catalog preflight unavailable")
     catalog=catalog_preflight()
@@ -247,7 +249,15 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
         wait(get,request(path+":pause",{},label="Pause exact completed finite v6 timer"))
         r.wait_timer(get,caller,lambda t:r.timer_kind(t,caller)=="finite3v6" and t.get("status")=="PAUSED")
         verify("finite3v6","PAUSED",cron)
-        require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed before recurring monitor")
+        require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed after finite verification")
+        if finite_only:
+            # This action must never enable recurring calls or promote a
+            # serving gateway. Restore and verify the original stopped rule.
+            r.restore_timer(request,get,caller)
+            verify("staged","PAUSED")
+            save("v6_finite_verified_stopped",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False,realTimerDeliveryVerified=True,publicStatusVerified=False,automaticModeEnabled=False,realPurchaseVerified=False,wholeAccountBillingVerified=False,timerSamples=list(rows.values()),timerBudget=measured)
+            return report
+        require(action=="activate-v6" and settings.get("AUTO_QR_CONFIRM")==r.WARM_CONFIRM,"Recurring activation requires the unchanged whole-account billing review gate")
         # No recurring resource can be started before the finite evidence and
         # explicit whole-account review. No new resource or route at this step.
         save("v6_recurring_requested",permanentMonitorEnabled=False)
