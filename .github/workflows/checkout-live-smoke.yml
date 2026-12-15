@@ -90,11 +90,14 @@ jobs:
           host = 'хвостмаркет.рф'.encode('idna').decode('ascii')
           base = 'https://' + host
           version = '20261215-full'
+          # Production rewrites v= to the first 20 hex characters of SHA256.
+          js_version = hashlib.sha256(Path('public/key-treat-stock.js').read_bytes()).hexdigest()[:20]
+          css_version = hashlib.sha256(Path('public/key-treat-stock.css').read_bytes()).hexdigest()[:20]
           targets = [
               ('/key-treat-stock.js?v='+version, 'key-treat-stock.js', ['mountCatalog','fromManagerCatalog','fromAdminCatalog','Скопировать весь довоз']),
               ('/key-treat-stock.css?v='+version, 'key-treat-stock.css', ['.ks-matrix-scroll','@media(max-width:760px)','.ks-compact-table']),
-              ('/taiga-manager.html', 'taiga-manager.html', ['key-treat-stock.js?v='+version,'key-treat-stock.css?v='+version,'HvostKeyStock.mountCatalog']),
-              ('/taiga-admin.html', 'taiga-admin.html', ['key-treat-stock.js?v='+version,'key-treat-stock.css?v='+version,'HvostKeyStock.mountCatalog']),
+              ('/taiga-manager.html', 'taiga-manager.html', ['key-treat-stock.js?v='+js_version,'key-treat-stock.css?v='+css_version,'HvostKeyStock.mountCatalog']),
+              ('/taiga-admin.html', 'taiga-admin.html', ['key-treat-stock.js?v='+js_version,'key-treat-stock.css?v='+css_version,'HvostKeyStock.mountCatalog']),
           ]
           failed = False
           for route, local, markers in targets:
