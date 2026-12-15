@@ -129,6 +129,29 @@ def browser_headers(headers,tag):
         need(isinstance(headers,dict) and next((v for k,v in headers.items() if k.lower()=="referrer-policy"),None)=="strict-origin","Browser form referrer policy not verified")
 
 
+def verify_pinned_public(verify,check_pin,tag,*,attempts=4,pause=time.sleep):
+    """Bounded GET-only propagation check after an exact gateway update.
+
+    Never retry a gateway write, weaken a form check, or proceed after a
+    concurrent pin change. A persistent mismatch still triggers rollback.
+    """
+    need(type(attempts) is int and 1<=attempts<=4,"Invalid public verification limit")
+    for attempt in range(1,attempts+1):
+        check_pin()
+        try:
+            verify(tag)
+        except (Exception,SystemExit):
+            check_pin()
+            print("Public scanner verification attempt "+str(attempt)+" not confirmed",flush=True)
+            if attempt==attempts:
+                raise
+            pause(8)
+        else:
+            check_pin()
+            print("Public scanner form, headers and assets verified",flush=True)
+            return
+
+
 def worker_tag(timer,fid,caller):
     matches=[tag for tag in WORKER_TAGS if timer_matches(timer,timer_rule(fid,tag,caller))]
     need(len(matches)==1,"Unexpected existing maintenance timer")
@@ -313,10 +336,13 @@ def release(request,provider,public,storage,bundle,settings,action):
         for q,preview in [("",False),("?scanner=1",True)]:
             code,headers,raw=public("https://"+PAY_HOST+"/"+q)
             need(code==200,"Public scanner form unavailable")
+            print("Public scanner page check: "+("preview" if preview else "checkout"),flush=True)
             page_check(raw.decode("utf-8","replace"),tag,preview)
+            print("Public scanner header check: "+("preview" if preview else "checkout"),flush=True)
             browser_headers(headers,tag)
         if tag!=REPAIR_TAG:
             for name in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if tag in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) else ASSETS):
+                print("Public scanner asset check: "+name,flush=True)
                 code,headers,raw=public("https://"+PAY_HOST+"/?hm_asset="+name)
                 need(code==200 and "javascript" in next((v for k,v in headers.items() if k.lower()=="content-type"),"") and 1000<len(raw)<400000,"Public scanner asset unavailable")
 
@@ -403,15 +429,20 @@ def release(request,provider,public,storage,bundle,settings,action):
     if action not in ("browser_fix","contact_phone"):pending()
     need(spec(get,g)==before and version(get,fid,serving)["id"]==previous["id"] and version(get,fid,target)["id"]==new["id"],"Pinned releases or gateway changed")
     after=tagged(before,target)
+    def check_pin(expected,tag,version_id):
+        need(spec(get,g)==expected and version(get,fid,tag)["id"]==version_id,
+             "Gateway or pinned version changed during public verification")
     try:
         gateway_update(request,get,g,before,after)
-        verify_public(target)
+        print("Exact gateway update confirmed; verifying public propagation",flush=True)
+        verify_pinned_public(verify_public,lambda:check_pin(after,target,new["id"]),target)
+        print("Public verification complete; checking private maintenance worker",flush=True)
         maintenance()
     except (Exception,SystemExit):
         observed=spec(get,g)
         if observed==after:
             gateway_update(request,get,g,after,before)
-            verify_public(serving)
+            verify_pinned_public(verify_public,lambda:check_pin(before,serving,previous["id"]),serving)
             maintenance()
             print("Restored prior pinned checkout; timer untouched",flush=True)
         raise SystemExit("Scanner checkout switch not confirmed; inspect gateway before retry") from None
