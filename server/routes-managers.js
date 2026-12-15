@@ -521,17 +521,27 @@ function registerManagerRoutes(router) {
       const { point_id, ...item } = row;
       byPoint.get(point_id)?.push(item);
     }
-    const keyCatalog = db.prepare(`
-      SELECT v.id AS variant_id, v.weight, p.slug, p.name
+    // One catalog read for every active SKU, plus the deliberately inactive
+    // free haircut gift (physically stocked, never sold). No per-point queries.
+    const stockCatalog = db.prepare(`
+      SELECT v.id AS variant_id, v.weight, p.slug, p.name,
+        CASE WHEN p.slug = 'strizhka-so-vkusom-gift-lung-30g'
+          THEN 'gifts' ELSE p.category END AS category
       FROM product_variants v JOIN products p ON p.id = v.product_id
-      WHERE p.category = 'treats' AND p.active = 1 AND p.archived_at IS NULL AND v.active = 1
+      WHERE p.archived_at IS NULL AND (
+        (p.slug <> 'strizhka-so-vkusom-gift-lung-30g' AND p.active = 1 AND v.active = 1)
+        OR (p.slug = 'strizhka-so-vkusom-gift-lung-30g' AND v.weight = '30 г' AND v.price = 0)
+      )
+      ORDER BY p.category, p.name, v.sort_order, v.id
     `).all();
+    const keyCatalog = stockCatalog.filter(v => v.category === 'treats')
+      .map(({category,...v}) => v);
     const result = points.map(point => ({
       point_id: point.id, point_name: point.name, point_icon: point.icon,
       first_purchase_promo_code: point.first_purchase_promo_code, active: point.active, is_hub: point.is_hub,
       items: byPoint.get(point.id)
     }));
-    sendJson(res, 200, { points: result, key_catalog: keyCatalog });
+    sendJson(res, 200, { points: result, key_catalog: keyCatalog, stock_catalog: stockCatalog });
   });
   // GET /api/managers/me/partners — партнёры на ВСЕХ точках менеджера, с
   // реальными результатами продаж за период. Показывает менеджеру, кто

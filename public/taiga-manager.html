@@ -920,8 +920,8 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 <script src="salon-photo-gallery.js?v=70"></script>
 <script src="manager-leads.js?v=2"></script>
 <script src="manager-network-map.js?v=1"></script>
-<link rel="stylesheet" href="/key-treat-stock.css?v=1">
-<script src="/key-treat-stock.js?v=1"></script>
+<link rel="stylesheet" href="/key-treat-stock.css?v=20261215-full">
+<script src="/key-treat-stock.js?v=20261215-full"></script>
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
 <script>
 // ── DATA ─────────────────────────────────────────────────────────────
@@ -2169,22 +2169,23 @@ async function onMovementPointChange() {
 // ── ОСТАТКИ НА ТОЧКАХ ────────────────────────────────────────────────
 // Показывает реальный остаток по каждому товару на каждой из точек
 // менеджера — что закончилось, что скоро закончится, куда везти пополнение.
-async function renderStockSection() {
+async function renderStockSection(options={}) {
   const container = document.getElementById('stock-sec-content');
-  container.innerHTML = '<div class="card"><p style="color:var(--muted);">Загрузка…</p></div>';
+  if (!options.keepCurrent) container.innerHTML = '<div class="card"><p style="color:var(--muted);">Загрузка…</p></div>';
   let data;
   try {
     const res = await authFetch('/api/managers/me/stock');
     if (!res.ok) throw new Error('Stock request failed');
     data = await res.json();
   } catch (e) {
+    if (options.keepCurrent) throw e;
     container.innerHTML = '<div class="card"><p style="color:#9B2335;">Не удалось загрузить остатки.</p></div>';
     return;
   }
   const points = data.points || [];
   if (points.length === 0) {
     container.innerHTML = '<div id="manager-key-stock"></div>';
-    window.HvostKeyStock.mount(document.getElementById('manager-key-stock'), window.HvostKeyStock.fromManager(data), renderStockSection);
+    window.HvostKeyStock.mountCatalog(document.getElementById('manager-key-stock'), window.HvostKeyStock.fromManagerCatalog(data), ()=>renderStockSection({keepCurrent:true}));
     return;
   }
   const promoListHtml = '<div class="card" style="margin-bottom:1rem;">' +
@@ -2198,7 +2199,7 @@ async function renderStockSection() {
         '<button type="button" class="copy-btn" data-promo="' + escapeManagerPayoutCell(code) + '" onclick="copyPartnerPromoCode(this.dataset.promo,this)"' +
         (!code ? ' disabled' : '') + '>' + escapeManagerPayoutCell(code || '—') + '</button></div>';
     }).join('') + '</div></div>';
-  container.innerHTML = '<div id="manager-key-stock"></div><details><summary class="ks-detail-toggle">Все товары и промокоды точек</summary>' + promoListHtml + points.map(function(pt) {
+  container.innerHTML = '<div id="manager-key-stock"></div><details><summary class="ks-detail-toggle">Промокоды и прежний подробный список остатков</summary>' + promoListHtml + points.map(function(pt) {
     const outCount = pt.items.filter(function(i) { return i.qty === 0; }).length;
     const rows = pt.items.map(function(i) {
       const color = i.qty === 0 ? '#9B2335' : i.qty <= 3 ? '#7A4A00' : 'var(--text)';
@@ -2216,7 +2217,7 @@ async function renderStockSection() {
       '<table class="tbl"><tbody>' + rows + '</tbody></table>' +
       '</div>';
   }).join('') + '</details>';
-  window.HvostKeyStock.mount(document.getElementById('manager-key-stock'), window.HvostKeyStock.fromManager(data), renderStockSection);
+  window.HvostKeyStock.mountCatalog(document.getElementById('manager-key-stock'), window.HvostKeyStock.fromManagerCatalog(data), ()=>renderStockSection({keepCurrent:true}));
 }
 
 // ── ПАРТНЁРЫ НА ТОЧКАХ ───────────────────────────────────────────────

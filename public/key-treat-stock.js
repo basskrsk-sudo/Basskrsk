@@ -82,5 +82,205 @@
       finally{button.disabled=false;}
     });
   }
-  return {KEYS,TARGET,matchingVariantIds,buildSummary,fromManager,fromAdmin,visibleRows,mount};
+
+  // Full catalog dashboard. The legacy six-key summary remains unchanged for
+  // bot reports and existing callers. Only established targets are used.
+  const GIFT_SLUG='strizhka-so-vkusom-gift-lung-30g';
+  const CATEGORY_NAMES={treats:'Лакомства',toys:'Игрушки',accessories:'Аксессуары',care:'Уход',grooming:'Уход',gifts:'Бесплатные подарки и пробники',other:'Другие товары'};
+  const CATEGORY_ORDER=['treats','toys','accessories','care','grooming','gifts','other'];
+  const categoryLabel=c=>Object.prototype.hasOwnProperty.call(CATEGORY_NAMES,c)?CATEGORY_NAMES[c]:String(c||'Другие товары');
+  const numberQty=v=>Number.isFinite(Number(v))?Number(v):0;
+  const catOrder=c=>CATEGORY_ORDER.includes(c)?CATEGORY_ORDER.indexOf(c):CATEGORY_ORDER.length;
+  const titleOf=v=>[v.name,v.weight].filter(Boolean).join(' · ');
+  function buildCatalogSummary(points,catalog,complete=true){
+    const variants=[...new Map((catalog||[]).filter(v=>v.variant_id!=null).map(v=>[String(v.variant_id),{
+      variant_id:String(v.variant_id),name:String(v.name||v.product_name||'Товар'),slug:v.slug||'',weight:v.weight||'',category:v.category||'other'
+    }])).values()].sort((a,b)=>catOrder(a.category)-catOrder(b.category)||a.category.localeCompare(b.category,'ru')||a.name.localeCompare(b.name,'ru')||String(a.weight).localeCompare(String(b.weight),'ru',{numeric:true})||a.variant_id.localeCompare(b.variant_id,'ru',{numeric:true}));
+    const matches=matchingVariantIds(variants.filter(v=>v.category==='treats'));
+    const groupById=new Map();
+    matches.forEach((ids,i)=>ids.forEach(id=>groupById.set(id,i)));
+    const columns=variants.map(v=>({...v,keyIndex:groupById.has(v.variant_id)?groupById.get(v.variant_id):null}));
+    const rows=(points||[]).map(p=>{
+      const stock=p.stock||{};
+      const groupQty=matches.map(ids=>ids.reduce((sum,id)=>sum+Math.max(0,numberQty(stock[id])),0));
+      const delivery=matches.flatMap((ids,i)=>{
+        const qty=groupQty[i],need=Math.max(0,TARGET-qty);
+        return ids.length&&need?[{label:KEYS[i].label,weight:KEYS[i].weight,qty,need,target:TARGET,aliases:ids.length}]:[];
+      });
+      const cells=columns.map(v=>{
+        const qty=numberQty(stock[v.variant_id]),i=v.keyIndex;
+        const groupNeed=i===null?null:Math.max(0,TARGET-groupQty[i]);
+        const target=i!==null&&matches[i].length===1?TARGET:null;
+        return {qty,target,need:target===null?null:groupNeed,groupNeed,sharedTarget:i!==null&&matches[i].length>1,
+          state:qty<=0?'out':i===null?'unknown':groupNeed?'low':'ok'};
+      });
+      return {id:String(p.id),name:p.name,city:p.city||'',cells,delivery,
+        zero:cells.filter(c=>c.qty<=0).length,
+        unplannedZero:cells.filter(c=>c.qty<=0&&c.groupNeed===null).length,
+        need:delivery.reduce((s,d)=>s+d.need,0),qty:cells.reduce((s,c)=>s+c.qty,0)};
+    }).sort((a,b)=>b.need-a.need||String(a.name).localeCompare(String(b.name),'ru'));
+    return {columns,rows,complete,missing:KEYS.filter((_,i)=>!matches[i].length),
+      needsPoints:rows.filter(r=>r.need>0).length,need:rows.reduce((s,r)=>s+r.need,0),outPoints:rows.filter(r=>r.zero>0).length};
+  }
+  function fromManagerCatalog(data){
+    const complete=Array.isArray(data.stock_catalog);
+    const catalog=complete?data.stock_catalog:[
+      ...(data.points||[]).flatMap(p=>(p.items||[]).map(v=>({...v,name:v.product_name}))),
+      ...(data.key_catalog||[]).map(v=>({...v,category:'treats'}))
+    ];
+    return buildCatalogSummary((data.points||[]).filter(p=>p.active&&!p.is_hub).map(p=>({
+      id:p.point_id,name:p.point_name,city:p.city_name||'',
+      stock:Object.fromEntries((p.items||[]).map(v=>[String(v.variant_id),v.qty]))
+    })),catalog,complete);
+  }
+  function fromAdminCatalog(points,products,cities){
+    const variants=(products||[]).filter(p=>!p.archived&&!p.archived_at&&(p.active||p.slug===GIFT_SLUG))
+      .flatMap(p=>(p.variants||[]).filter(v=>p.slug===GIFT_SLUG?weight(v.weight)==='30г'&&Number(v.price)===0:p.active&&v.active)
+        .map(v=>({variant_id:v.id,name:p.name,slug:p.slug,weight:v.weight,category:p.slug===GIFT_SLUG?'gifts':p.category,stock:v.stock||{}})));
+    return buildCatalogSummary((points||[]).filter(p=>p.active&&!p.is_hub).map(p=>({
+      id:p.id,name:p.name,city:(cities||[]).find(c=>c.id===p.city_id)?.name||p.city_id||'',
+      stock:Object.fromEntries(variants.map(v=>[String(v.variant_id),v.stock[p.id]??0]))
+    })),variants);
+  }
+  function catalogSelection(data,options={}){
+    const pointQuery=norm(options.pointQuery),productQuery=norm(options.productQuery);
+    const matchesCell=c=>options.filter==='out'?c.qty<=0:options.filter==='need'?c.groupNeed>0:true;
+    let indices=data.columns.flatMap((v,i)=>
+      (!options.category||v.category===options.category)&&(!productQuery||norm(titleOf(v)+' '+categoryLabel(v.category)).includes(productQuery))?[i]:[]);
+    let rows=data.rows.filter(r=>!pointQuery||norm(r.name+' '+r.city).includes(pointQuery));
+    if(options.filter&&options.filter!=='all'&&options.mode!=='delivery'){
+      rows=rows.filter(r=>indices.some(i=>matchesCell(r.cells[i])));
+      if(options.mode==='summary')indices=indices.filter(i=>rows.some(r=>matchesCell(r.cells[i])));
+    }
+    if(options.mode==='delivery')rows=rows.filter(r=>r.need>0);
+    return {rows,indices,matchesCell};
+  }
+  function deliveryText(rows){
+    return rows.filter(r=>r.need>0).map(r=>[r.name+(r.city?' · '+r.city:''),
+      ...r.delivery.map(d=>d.label+' '+d.weight+' — довезти '+d.need+' шт. (остаток '+d.qty+')'),
+      'Итого: '+r.need+' шт.'].join('\n')).join('\n\n');
+  }
+  function deliveryCsv(rows){
+    // Quote every field and neutralize spreadsheet formulas in names.
+    const quote=value=>{let s=String(value??'');if(/^[\s]*[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+    return '\uFEFF'+[['Точка','Город','Товар','Фасовка','Остаток','Норма','Довезти'],
+      ...rows.flatMap(r=>r.delivery.map(d=>[r.name,r.city,d.label,d.weight,d.qty,d.target,d.need]))]
+      .map(row=>row.map(quote).join(';')).join('\r\n');
+  }
+  const catalogPreferences=new Map();
+  const PAGE_SIZE=25;
+  function mountCatalog(el,data,refresh){
+    if(!el)return;
+    const mobile=typeof window!=='undefined'&&typeof window.matchMedia==='function'&&window.matchMedia('(max-width: 760px)').matches;
+    const state=catalogPreferences.get(el.id)||{mode:mobile?'point':'summary',pointQuery:'',productQuery:'',category:'',filter:'all',pointId:'',page:0};
+    catalogPreferences.set(el.id,state);
+    const categories=[...new Set(data.columns.map(v=>v.category))];
+    if(state.category&&!categories.includes(state.category))state.category='';
+    el.innerHTML='<section class="ks-panel ks-full" aria-label="Остатки и довоз"><div class="ks-head"><div><h2>Остатки и довоз</h2><p>Все активные фасовки и учтённые подарки. Довоз рассчитывается по норме стартового набора.</p></div><button type="button" class="ks-button" data-ks-refresh>Обновить</button></div>'+
+      '<div class="ks-kpis">'+[[data.rows.length,'Точек'],[data.columns.length,'Позиций каталога'],[data.needsPoints,'Точек к довозу'],[data.need,'Довезти, шт.']].map(([n,label])=>'<div><strong>'+n+'</strong><span>'+label+'</span></div>').join('')+'</div>'+
+      '<div class="ks-modes" role="group" aria-label="Режим просмотра">'+[['summary','Сводная'],['point','По точке'],['delivery','Довоз']].map(([v,label])=>'<button type="button" class="ks-button" data-ks-mode="'+v+'" aria-pressed="false">'+label+'</button>').join('')+'</div>'+
+      '<div class="ks-controls ks-full-controls"><input type="search" data-ks-point-search aria-label="Поиск точки" placeholder="Поиск точки">'+
+      '<div data-ks-product-controls class="ks-product-controls"><input type="search" data-ks-product-search aria-label="Поиск товара" placeholder="Поиск товара или фасовки">'+
+      '<select data-ks-category aria-label="Категория"><option value="">Все категории</option>'+categories.map(c=>'<option value="'+esc(c)+'">'+esc(categoryLabel(c))+'</option>').join('')+'</select>'+
+      '<select data-ks-stock-filter aria-label="Фильтр остатков"><option value="all">Все позиции</option><option value="out">Нет товара</option><option value="need">Ниже нормы</option></select></div></div>'+
+      '<div data-ks-point-controls class="ks-point-controls" hidden><label>Точка<select data-ks-point aria-label="Выбрать точку"></select></label></div>'+
+      '<p class="ks-legend"><span class="ks-out">0 · нет</span><span class="ks-low">Ниже нормы</span><span class="ks-ok">В норме</span><span class="ks-unknown">Без нормы / норма не задана</span></p>'+
+      (!data.complete?'<p class="ks-notice">Получены неполные данные каталога. Обновите страницу после обновления сервера.</p>':'')+
+      (data.missing.length?'<p class="ks-notice">Нет активной фасовки в каталоге: '+data.missing.map(k=>esc(k.label+' '+k.weight)).join(', ')+'. Не включена в довоз.</p>':'')+
+      '<div data-ks-status role="status" class="ks-status"></div><div data-ks-list></div><div data-ks-pages class="ks-pages"></div>'+
+      '<div data-ks-copy-fallback hidden><label>Список для копирования<textarea readonly rows="6" class="ks-copy-text"></textarea></label></div>'+
+      '<p class="ks-foot">По данным учётной системы; отсутствие записи об остатке считается нулём. Норма 5 шт. действует только для шести ключевых фасовок. Для остальных товаров и подарков норма не назначена. Довоз — рекомендация, не списание со склада.</p></section>';
+    const get=sel=>el.querySelector(sel);
+    const pointSearch=get('[data-ks-point-search]'),productSearch=get('[data-ks-product-search]'),category=get('[data-ks-category]'),filter=get('[data-ks-stock-filter]'),pointSelect=get('[data-ks-point]'),list=get('[data-ks-list]'),pages=get('[data-ks-pages]'),status=get('[data-ks-status]');
+    pointSearch.value=state.pointQuery;productSearch.value=state.productQuery;category.value=state.category;filter.value=state.filter;
+    let selection={rows:[]};
+    function empty(message){return '<p class="ks-notice">'+esc(message)+'</p>';}
+    function qtyCell(c){return '<span class="ks-qty ks-'+c.state+'" title="'+esc(c.sharedTarget?'Общая норма группы':c.target===null?'Норма не задана':'Норма '+c.target)+'">'+c.qty+'</span>';}
+    function needCell(c){return c.sharedTarget?'<span title="Общая норма группы; см. Довоз">гр.</span>':c.need===null?'—':c.need?'<strong class="ks-due">+'+c.need+'</strong>':'—';}
+    function pointList(r,indices,match){
+      let last=null;
+      const body=indices.filter(i=>match(r.cells[i])).map(i=>{
+        const v=data.columns[i],c=r.cells[i],heading=last===v.category?'':'<tr class="ks-category-row"><th colspan="3" scope="rowgroup">'+esc(categoryLabel(v.category))+'</th></tr>';last=v.category;
+        return heading+'<tr><th scope="row">'+esc(v.name)+(v.weight?'<small>'+esc(v.weight)+'</small>':'')+'</th><td>'+qtyCell(c)+'</td><td>'+needCell(c)+'</td></tr>';
+      }).join('');
+      return '<div class="ks-point-title"><strong>'+esc(r.name)+'</strong><span>'+r.qty+' шт. · '+r.zero+' без остатка · довоз '+r.need+' шт.</span></div>'+
+        (body?'<table class="ks-compact-table"><thead><tr><th scope="col">Товар</th><th scope="col">Ост.</th><th scope="col">Довоз</th></tr></thead><tbody>'+body+'</tbody></table>':empty('Нет товаров по выбранному фильтру.'))+
+        '<div class="ks-actions">'+(r.need?'<button type="button" class="ks-button" data-ks-copy-point="'+esc(r.id)+'">Скопировать довоз точки</button>':'')+
+        '<button type="button" class="ks-button" data-ks-mode-action="delivery">Все точки к довозу</button></div>';
+    }
+    function draw(){
+      const deliveryMode=state.mode==='delivery',pointMode=state.mode==='point';
+      for(const b of el.querySelectorAll('[data-ks-mode]'))b.setAttribute('aria-pressed',String(b.dataset.ksMode===state.mode));
+      get('[data-ks-product-controls]').hidden=deliveryMode;
+      get('[data-ks-point-controls]').hidden=!pointMode;
+      selection=catalogSelection(data,state);
+      const {rows,indices,matchesCell}=selection;
+      const pageCount=Math.max(1,Math.ceil(rows.length/PAGE_SIZE));
+      state.page=Math.max(0,Math.min(state.page,pageCount-1));
+      const visible=rows.slice(state.page*PAGE_SIZE,(state.page+1)*PAGE_SIZE);
+      pages.innerHTML=pointMode||pageCount===1?'':'<button type="button" class="ks-button" data-ks-page="-1" '+(state.page===0?'disabled':'')+'>Назад</button><span>Страница '+(state.page+1)+' из '+pageCount+' · '+rows.length+' точек</span><button type="button" class="ks-button" data-ks-page="1" '+(state.page+1===pageCount?'disabled':'')+'>Далее</button>';
+      if(pointMode){
+        if(!rows.some(r=>r.id===state.pointId))state.pointId=rows[0]?.id||'';
+        pointSelect.innerHTML=rows.map(r=>'<option value="'+esc(r.id)+'">'+esc(r.name+(r.city?' · '+r.city:''))+'</option>').join('');
+        pointSelect.value=state.pointId;
+        const r=rows.find(r=>r.id===state.pointId);
+        list.innerHTML=r?pointList(r,indices,matchesCell):empty('Нет точек по выбранному фильтру.');
+      }else if(deliveryMode){
+        const allNeed=rows.reduce((s,r)=>s+r.need,0);
+        const unknown=data.rows.filter(r=>!norm(state.pointQuery)||norm(r.name+' '+r.city).includes(norm(state.pointQuery))).reduce((s,r)=>s+r.unplannedZero,0);
+        list.innerHTML='<div class="ks-delivery-summary"><strong>'+allNeed+' шт. · '+rows.length+' точек к довозу</strong><small>Позиции с нулём без установленной нормы: '+unknown+'. Их можно проверить в режиме «По точке».</small></div>'+
+          (rows.length?'<div class="ks-actions"><button type="button" class="ks-button" data-ks-copy-all>Скопировать весь довоз</button><button type="button" class="ks-button" data-ks-export>Скачать CSV для Excel</button></div>':'')+
+          (visible.length?visible.map(r=>'<article class="ks-delivery-point"><div class="ks-point-title"><strong>'+esc(r.name)+'</strong><span>Довезти '+r.need+' шт.</span></div><table class="ks-compact-table"><thead><tr><th scope="col">Товар</th><th scope="col">Ост.</th><th scope="col">Довоз</th></tr></thead><tbody>'+
+            r.delivery.map(d=>'<tr><th scope="row">'+esc(d.label)+'<small>'+esc(d.weight)+(d.aliases>1?' · общая норма':'')+'</small></th><td>'+d.qty+'</td><td><strong class="ks-due">+'+d.need+'</strong></td></tr>').join('')+
+            '</tbody></table><div class="ks-actions"><button type="button" class="ks-button" data-ks-copy-point="'+esc(r.id)+'">Скопировать довоз</button><button type="button" class="ks-button" data-ks-open-point="'+esc(r.id)+'">Все остатки точки</button></div></article>').join(''):empty('Нет довоза по установленным нормам.'));
+      }else{
+        list.innerHTML=visible.length&&indices.length?'<p class="ks-foot">Нажмите название точки для просмотра всех её остатков. Таблица прокручивается по горизонтали.</p><div class="ks-matrix-scroll" tabindex="0" role="region" aria-label="Сводная таблица остатков"><table class="ks-matrix"><thead><tr><th scope="col">Точка</th>'+
+          indices.map(i=>'<th scope="col">'+esc(data.columns[i].name)+'<small>'+esc(data.columns[i].weight)+'</small></th>').join('')+
+          '<th scope="col">Довоз, шт.</th></tr></thead><tbody>'+visible.map(r=>'<tr><th scope="row"><button type="button" class="ks-point-link" data-ks-open-point="'+esc(r.id)+'">'+esc(r.name)+'</button>'+(r.city?'<small>'+esc(r.city)+'</small>':'')+'</th>'+
+          indices.map(i=>'<td>'+qtyCell(r.cells[i])+'</td>').join('')+'<td><strong class="'+(r.need?'ks-due':'')+'">'+r.need+'</strong></td></tr>').join('')+
+          '</tbody></table></div>':empty('Нет точек или товаров по выбранному фильтру.');
+      }
+    }
+    const change=(key,value)=>{state[key]=value;state.page=0;draw();};
+    pointSearch.addEventListener('input',()=>change('pointQuery',pointSearch.value));
+    productSearch.addEventListener('input',()=>change('productQuery',productSearch.value));
+    category.addEventListener('change',()=>change('category',category.value));
+    filter.addEventListener('change',()=>change('filter',filter.value));
+    pointSelect.addEventListener('change',()=>change('pointId',pointSelect.value));
+    async function copy(value){
+      if(!value)return;
+      const fallback=get('[data-ks-copy-fallback]');fallback.hidden=true;
+      try{await navigator.clipboard.writeText(value);status.textContent='Список довоза скопирован.';}
+      catch(e){fallback.hidden=false;const area=fallback.querySelector('textarea');area.value=value;area.focus();area.select();status.textContent='Автокопирование недоступно. Скопируйте выделенный текст.';}
+    }
+    el.querySelector('.ks-full').addEventListener('click',async event=>{
+      const b=event.target.closest('button');
+      if(!b||b.disabled)return;
+      const d=b.dataset;
+      if(d.ksMode||d.ksModeAction){change('mode',d.ksMode||d.ksModeAction);return;}
+      if(d.ksOpenPoint!==undefined){
+        state.pointId=d.ksOpenPoint;state.mode='point';state.filter='all';state.productQuery='';state.category='';state.page=0;
+        productSearch.value='';category.value='';filter.value='all';draw();return;
+      }
+      if(d.ksPage!==undefined){state.page+=Number(d.ksPage);draw();return;}
+      if(d.ksCopyPoint!==undefined){await copy(deliveryText(data.rows.filter(r=>r.id===d.ksCopyPoint)));return;}
+      if(d.ksCopyAll!==undefined){await copy(deliveryText(selection.rows));return;}
+      if(d.ksExport!==undefined){
+        try{
+          const url=URL.createObjectURL(new Blob([deliveryCsv(selection.rows)],{type:'text/csv;charset=utf-8'}));
+          const a=document.createElement('a');a.href=url;a.download='hvostmarket-dovoz.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        }catch(e){await copy(deliveryText(selection.rows));}
+        return;
+      }
+      if(d.ksRefresh!==undefined){
+        b.disabled=true;status.textContent='Обновляем остатки…';
+        try{await refresh();status.textContent='Остатки обновлены.';}
+        catch(e){status.textContent='Не удалось обновить остатки. Повторите попытку.';}
+        finally{b.disabled=false;}
+      }
+    });
+    draw();
+  }
+
+  return {KEYS,TARGET,matchingVariantIds,buildSummary,fromManager,fromAdmin,visibleRows,mount,buildCatalogSummary,fromManagerCatalog,fromAdminCatalog,catalogSelection,deliveryText,deliveryCsv,mountCatalog};
 });

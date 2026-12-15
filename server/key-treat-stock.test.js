@@ -101,3 +101,58 @@ test('targeted stock selects only matching active variants and preserves existin
     assert.equal(missing.rows[0].cells[5].qty,null);
   }finally{db.close();}
 });
+
+
+test('full catalog includes every active SKU even with no stock row, keeps variants separate, and leaves unplanned quantities without a target',()=>{
+  const {fromManagerCatalog,catalogSelection}=require('../public/key-treat-stock');
+  const full=[...catalog.map(v=>({...v,category:'treats'})),
+    {variant_id:8,name:'Мяч',weight:'1 шт.',category:'toys'},
+    {variant_id:9,name:'Лёгкое — подарок',weight:'30 г',category:'gifts'},
+    {variant_id:10,name:'Лёгкое говяжье (мелкое)',slug:'legkoe-melkoe',weight:'100 г',category:'treats'}];
+  const d=fromManagerCatalog({stock_catalog:full,points:[
+    {point_id:'mine',point_name:'Моя',active:1,items:[{variant_id:1,qty:3},{variant_id:8,qty:7},{variant_id:9,qty:2}]},
+    {point_id:'off',active:0,items:[]},{point_id:'hub',active:1,is_hub:1,items:[]}]});
+  assert.equal(d.rows.length,1);assert.equal(d.columns.length,9);assert.equal(d.need,27);
+  const c=id=>d.rows[0].cells[d.columns.findIndex(v=>v.variant_id===String(id))];
+  assert.equal(c(8).qty,7);assert.equal(c(8).need,null);assert.equal(c(9).qty,2);
+  assert.equal(c(10).qty,0);assert.equal(c(10).state,'out');assert.equal(c(10).need,null);
+  assert.equal(c(1).need,2);
+  assert.equal(catalogSelection(d,{mode:'point',category:'toys',filter:'all'}).indices.length,1);
+  assert.equal(catalogSelection(d,{mode:'summary',filter:'out'}).indices.length,6);
+  assert.equal(catalogSelection(d,{mode:'delivery',filter:'out',category:'toys'}).rows.length,1);
+  assert.equal(catalogSelection(d,{pointQuery:'чужая'}).rows.length,0);
+});
+test('full catalog admin includes inactive physical gift but excludes archived and inactive merchandise',()=>{
+  const {fromAdminCatalog}=require('../public/key-treat-stock');
+  const d=fromAdminCatalog([{id:'p',name:'Точка',active:true},{id:'h',active:true,is_hub:true}],
+    [{name:'Мяч',category:'toys',active:true,variants:[{id:1,active:true,stock:{p:4}},{id:2,active:false}]},
+     {name:'Архив',active:true,archived:true,variants:[{id:3,active:true}]},
+     {name:'Выключен',active:false,variants:[{id:4,active:true}]},
+     {name:'Подарок',slug:'strizhka-so-vkusom-gift-lung-30g',active:false,variants:[{id:5,weight:'30 г',price:0,active:false,stock:{p:6}}]}],[]);
+  assert.deepEqual(d.columns.map(c=>c.variant_id),['1','5']);
+  assert.deepEqual(d.rows[0].cells.map(c=>c.qty),[4,6]);
+  assert.equal(d.need,0);assert.equal(d.columns[1].category,'gifts');
+});
+test('legacy aliases have one delivery target and exports do not double count or execute formulas',()=>{
+  const {buildCatalogSummary,deliveryText,deliveryCsv}=require('../public/key-treat-stock');
+  const c=[{variant_id:1,name:'Кроличьи лапки',weight:'5 шт.',category:'treats'},
+    {variant_id:2,name:'Лапки кроличьи',weight:'5шт',category:'treats'}];
+  const d=buildCatalogSummary([{id:'p',name:'=1+1',stock:{1:1,2:2}}],c);
+  assert.equal(d.need,2);assert.equal(d.rows[0].delivery.length,1);
+  assert.ok(d.rows[0].cells.every(c=>c.sharedTarget&&c.need===null));
+  assert.match(deliveryText(d.rows),/довезти 2 шт\./);
+  assert.ok(deliveryCsv(d.rows).includes("\"'=1+1\""));
+  assert.equal(deliveryCsv(d.rows).split('\r\n').length,2);
+});
+test('full stock dashboard is mounted in both cabinets; server preserves manager-scoped stock and uses one complete catalog query',()=>{
+  const read=p=>fs.readFileSync(path.join(__dirname,'..',p),'utf8');
+  for(const p of ['public/taiga-admin.html','public/taiga-manager.html']){
+    const s=read(p);assert.match(s,/HvostKeyStock\.mountCatalog/);assert.match(s,/key-treat-stock\.js\?v=20261215-full/);
+  }
+  const route=read('server/routes-managers.js').split("router.get('/api/managers/me/stock'")[1].split("router.get(")[0];
+  assert.match(route,/WHERE pt\.manager_id = \?/);
+  assert.match(route,/stock_catalog: stockCatalog/);
+  assert.equal((route.match(/db\.prepare\(/g)||[]).length,3);
+  assert.match(route,/strizhka-so-vkusom-gift-lung-30g/);
+  const css=read('public/key-treat-stock.css');assert.match(css,/@media\(max-width:760px\)/);assert.match(css,/position:sticky/);
+});
