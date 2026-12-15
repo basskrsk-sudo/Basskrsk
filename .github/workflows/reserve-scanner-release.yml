@@ -75,7 +75,7 @@ jobs:
           npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           zip -q "${RUNNER_TEMP}/reserve-scanner.zip" index.js *.cjs jsQR-1.4.0.js jsQR-LICENSE.txt package.json package-lock.json
-      - name: Verify private support contact worker and recover retired preview quota if needed
+      - name: Verify support worker and bounded public gateway propagation
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
