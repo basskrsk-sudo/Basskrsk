@@ -4,10 +4,10 @@ const assert=require('node:assert/strict');
 const {createHandler,makeSnapshot}=require('./build-emergency-payment.cjs');
 const origin='https://example.com';
 const cat=makeSnapshot([{id:'salon',name:'Салон',active:1}],[{id:1,name:'Лакомство',variants:[{id:10,weight:'50 г',price:250,active:1}]}],new Date().toISOString());
-function fixture(enabled=true,failProvider=false,archiveEmail){
-  const calls=[],attempts=[],requests=[];
-  const h=createHandler(async()=>({attempt:async(code,data,request)=>{attempts.push({code,data});requests.push(request);return {recorded:true};}}),{
-    loadConfig:()=>({origin,key:'a'.repeat(64),enabled:true,test:true,phoneReceiptEnabled:enabled,manualReceiptEmail:archiveEmail}),
+function fixture(enabled=true,failProvider=false,archiveEmail,contactPhoneRequired=false){
+  const calls=[],attempts=[],requests=[],contacts=[];
+  const h=createHandler(async()=>({attempt:async(code,data,request,contact)=>{attempts.push({code,data});requests.push(request);contacts.push(contact);return {recorded:true};}}),{
+    loadConfig:()=>({origin,key:'a'.repeat(64),enabled:true,test:true,phoneReceiptEnabled:enabled,manualReceiptEmail:archiveEmail,contactPhoneRequired}),
     loadCatalog:async()=>cat,requireDurableAttempt:true,
     callProvider:async(c,path,payload,key)=>{
       assert.equal(path,'/payments');calls.push({payload,key});
@@ -24,7 +24,7 @@ function fixture(enabled=true,failProvider=false,archiveEmail){
     const body=new URLSearchParams({a:token,point:'salon',advisor:'self',item:'10',qty:'1',amount:'',...fields});
     return h({httpMethod:'POST',path:'/pay',headers,body:body.toString()});
   }
-  return {get,post,calls,attempts,requests,h};
+  return {get,post,calls,attempts,requests,contacts,h};
 }
 test('candidate checkbox is unchecked, CSS hides only unselected contact; default deployment keeps old form',async()=>{
   const {r}=await fixture().get();
@@ -189,4 +189,40 @@ test('foreign, opaque or ambiguous POST without verified same-origin navigation 
  const tampered=await f.post('bad',fields,{...type,origin:'null',...same});
  assert.equal(tampered.statusCode,400);
  assert.equal(f.calls.length,0);
+});
+
+test('support phone is required for new signed attempts, independently of optional email',async()=>{
+ const f=fixture(false,false,'merchant@example.com',true),{r,token}=await f.get();
+ assert.match(r.body,/name="contact_phone" type="tel"[^>]*required/);
+ assert.match(r.body,/<form[^>]*action="\/pay"[^>]*>[\s\S]*name="contact_phone"[\s\S]*<button>Перейти к оплате через ЮKassa<\/button>[\s\S]*<fieldset><legend>Кассовый чек<\/legend>[\s\S]*name="send_receipt_email"[\s\S]*name="email"[\s\S]*<\/form>/);
+ assert.doesNotMatch(r.body,/name="email"[^>]*required/);
+ for(const contact_phone of ['', 'bad', '+7 900', '1234567', '+7 99999999999999']){
+   const p=await f.post(token,{receipt_mode:'manual-v1',contact_phone});
+   assert.equal(p.statusCode,400);
+ }
+ assert.equal((await f.post(token,{receipt_mode:'manual-v1'})).statusCode,400);
+ assert.equal(f.calls.length,0);assert.equal(f.attempts.length,0);
+ const fields={receipt_mode:'manual-v1',contact_phone:'8 (900) 000-00-00'};
+ assert.equal((await f.post(token,fields)).statusCode,303);
+ assert.equal(f.contacts[0].phone,'+79000000000');
+ assert.match(f.contacts[0].proof,/^[a-f0-9]{64}$/);
+ assert.equal(f.requests[0],undefined);
+ assert.deepEqual(f.calls[0].payload.receipt.customer,{email:'merchant@example.com'});
+ assert.doesNotMatch(JSON.stringify(f.calls[0]),/79000000000/);
+ assert.doesNotMatch(JSON.stringify(f.attempts),/79000000000/);
+ assert.equal((await f.post(token,{...fields,contact_phone:'+7 900 000-00-00'})).statusCode,303);
+ assert.deepEqual(f.contacts[1],f.contacts[0]);assert.deepEqual(f.calls[1],f.calls[0]);
+ const checked=await f.get();
+ assert.equal((await f.post(checked.token,{...fields,email:'buyer@example.com',send_receipt_email:'1'})).statusCode,303);
+ assert.equal(f.contacts[2].phone,'+79000000000');assert.equal(f.requests[2].email,'buyer@example.com');
+});
+test('support phone survives same-order retry and legacy signed forms do not change',async()=>{
+ const legacy=await fixture(false,false,'merchant@example.com').get();
+ const f=fixture(false,true,'merchant@example.com',true),{token}=await f.get();
+ const first=await f.post(token,{receipt_mode:'manual-v1',contact_phone:'9000000000'});
+ assert.equal(first.statusCode,503);assert.match(first.body,/name="contact_phone" value="\+79000000000"/);
+ assert.equal((await f.post(token,{receipt_mode:'manual-v1',contact_phone:'+79000000000'})).statusCode,503);
+ assert.deepEqual(f.contacts[0],f.contacts[1]);assert.deepEqual(f.calls[0],f.calls[1]);
+ assert.equal((await f.post(legacy.token,{receipt_mode:'manual-v1'})).statusCode,503);
+ assert.equal(f.contacts[2],undefined);
 });

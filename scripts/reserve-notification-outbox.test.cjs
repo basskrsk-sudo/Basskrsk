@@ -243,3 +243,64 @@ test('confirmed sale remains durable even if opted-in receipt contact is missing
    assert.equal(calls.length,2);
  }
 });
+
+test('phone contact is private, atomic, unchanged on retries, never in the sales journal',async()=>{
+ const f=fake(),calls=[],phone='+79000000000',proof='b'.repeat(64),contact={phone,proof};
+ let clock=1000000;
+ const make=()=>createReserveFlow({expectedTest:false,outbox:createNotificationOutbox({repository:f.repo(),now:()=>clock,notify:async(kind,m)=>{calls.push({kind,...m});return calls.length===2;}}),fetchPayment:async()=>null});
+ const a=await make().attempt(order,message,undefined,contact);
+ assert.equal(a.recorded,true);const k=noticeKeys(key,false);
+ assert.doesNotMatch(f.rows.get(k.event),/79000000000/);
+ assert.equal(JSON.parse(f.rows.get(k.event)).supportContactProof,proof);
+ assert.equal(JSON.parse(f.rows.get(k.pending)).message.contactPhone,phone);
+ assert.equal(calls[0].contactPhone,phone);
+ const bad=await make().attempt(order,message,undefined,{phone:'+79000000001',proof:'c'.repeat(64)});
+ assert.equal(bad.recorded,false);assert.equal(bad.duplicate,false);
+ assert.equal((await make().attempt(order,message,undefined,contact)).duplicate,true);
+ clock+=120000;
+ const worker=require('./reserve-notice-worker.cjs').createWorker({repository:f.repo(),now:()=>clock,notify:async(kind,m)=>{calls.push({kind,...m});return true;}});
+ assert.equal((await worker.drain()).counts.sent,1);
+ assert.equal(calls[1].contactPhone,phone);assert.equal(calls[1].retry,true);
+ assert.equal(f.rows.has(k.pending),false);
+ assert.equal([...f.rows.values()].some(v=>v.includes(phone)),false);
+});
+test('phone-bearing attempt cannot leak to Telegram or an unverified MAX group',async()=>{
+ const {sendReserveNotification,sendReserveTelegramNotification}=require('./build-emergency-payment.cjs');
+ const m={...message,contactPhone:'+79000000000',test:false};
+ const env={EMERGENCY_TELEGRAM_BOT_TOKEN:'123:synthetic',EMERGENCY_TELEGRAM_CHAT_ID:'-123',EMERGENCY_MAX_BOT_TOKEN:'fixture-token',EMERGENCY_MAX_CHAT_ID:'-701'};
+ let n=0;const never=async()=>{n++;throw Error('unexpected');};
+ assert.equal(await sendReserveNotification('attempt',m,env,never),false);
+ assert.equal(await sendReserveTelegramNotification('attempt',m,env,never),false);
+ assert.equal(n,0);
+ const pinned={...env,EMERGENCY_MAX_PRIVATE_USER_ID:'702',EMERGENCY_MAX_PRIVATE_BOT_ID:'703'};
+ for(const type of ['group','dialog']){
+   const sent=[];
+   const transport=async(url,opt)=>{
+     assert.match(url,/^https:\/\/platform-api2\.max\.ru/);
+     let value;
+     if(url.endsWith('/me'))value={is_bot:true,user_id:703};
+     else if(url.endsWith('/chats/-701'))value={chat_id:-701,type,status:'active',dialog_with_user:{is_bot:false,user_id:702}};
+     else{assert.equal(opt.method,'POST');sent.push(JSON.parse(opt.body).text);value={message:{body:{mid:'support-task'},recipient:{chat_id:-701,chat_type:'dialog',user_id:702}}};}
+     return {ok:true,json:async()=>value};
+   };
+   assert.equal(await sendReserveNotification('attempt',m,pinned,transport),type==='dialog');
+   assert.equal(sent.length,type==='dialog'?1:0);
+   if(sent.length)assert.match(sent[0],/Телефон для связи: \+79000000000/);
+ }
+});
+test('expired undelivered phone is redacted on worker scan even after retries are exhausted',async()=>{
+ const f=fake(),repo=f.repo(),phone='+79000000000',contact={phone,proof:'b'.repeat(64)};
+ let clock=1000000,n=0;
+ const notify=async()=>{n++;return false;};
+ const box=createNotificationOutbox({repository:repo,now:()=>clock,notify});
+ await box.capture(event,'attempt',message,{contact});
+ clock+=120000;await box.retry(key);
+ clock+=600000;await box.retry(key);
+ clock+=31*86400000;
+ assert.equal((await box.inspect(key)).expiredContact,true);
+ const worker=require('./reserve-notice-worker.cjs').createWorker({repository:repo,now:()=>clock,notify});
+ assert.equal((await worker.drain()).counts.exhausted,1);
+ const pending=JSON.parse(f.rows.get(noticeKeys(key,false).pending));
+ assert.equal(pending.message.contactPhone,null);assert.equal(n,3);
+ assert.equal([...f.rows.values()].some(v=>v.includes(phone)),false);
+});

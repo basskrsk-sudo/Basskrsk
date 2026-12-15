@@ -121,3 +121,31 @@ class Tests(unittest.TestCase):
         browser_headers({"Referrer-Policy":"no-referrer"},MANUAL_TAG)
         for headers in ({},{"Referrer-Policy":"no-referrer"},None):
             with self.assertRaises(SystemExit):browser_headers(headers,BROWSER_TAG)
+
+    def test_support_phone_release_keeps_browser_and_fiscal_settings(self):
+        base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}
+        old=release_env(base,BROWSER_TAG,"a"*64)
+        new=release_env(base,CONTACT_TAG,"c"*64)
+        self.assertEqual(new["RESERVE_CONTACT_PHONE_REQUIRED"],"1")
+        self.assertEqual({k:v for k,v in old.items() if k!="RESERVE_RUNTIME_DIGEST"},{k:v for k,v in new.items() if k not in ("RESERVE_RUNTIME_DIGEST","RESERVE_CONTACT_PHONE_REQUIRED")})
+        self.assertEqual(destination("contact_phone",BROWSER_TAG),CONTACT_TAG)
+        self.assertEqual(destination("rollback_phone",CONTACT_TAG),BROWSER_TAG)
+        self.assertTrue(worker_ready_for(BROWSER_TAG,CONTACT_TAG))
+        self.assertFalse(worker_ready_for(CONTACT_TAG,MANUAL_TAG))
+        self.assertTrue(worker_ready_for(CONTACT_TAG,CONTACT_TAG))
+        at=1234567
+        status={"release":REPAIR_TAG,"heartbeat":{"at":at,"release":REPAIR_TAG,"triggerId":TRIGGER_ID,"stage":"done","ok":True,"complete":True,"receiptWorker":RECEIPT_WORKER},
+                "trace":{"at":at,"release":REPAIR_TAG,"stage":"done","shape":{k:True for k in ("object","hasMessages","bounded","type","folder","trigger","payload","fresh","noOperatorAction")}}}
+        self.assertFalse(worker_status_ok(status,CONTACT_TAG,at))
+        status["heartbeat"]["contactWorker"]=CONTACT_WORKER
+        self.assertTrue(worker_status_ok(status,CONTACT_TAG,at,since=at))
+        self.assertFalse(worker_status_ok(status,CONTACT_TAG,at,since=at+1))
+        common='Резервная оплата <form action="/pay"><select name="point"></select><button id="reserve-qr-open"></button><button id="reserve-cart-add"></button><fieldset data-reserve-cart-row="0"></fieldset><script src="/?hm_asset=qr-scanner-v2"></script><input name="a" value="signed">'
+        phone='<input name="contact_phone" type="tel" required>'
+        submit='<button>Перейти к оплате через ЮKassa</button>'
+        receipt='<fieldset><legend>Кассовый чек</legend><input name="receipt_mode" value="manual-v1"><input name="send_receipt_email" type="checkbox"><input name="email"></fieldset>'
+        with self.assertRaises(SystemExit):page_check(common+submit+receipt+'</form>',CONTACT_TAG)
+        with self.assertRaises(SystemExit):page_check(common+phone+receipt+submit+'</form>',CONTACT_TAG)
+        with self.assertRaises(SystemExit):page_check(common+phone+submit+'</form>'+receipt,CONTACT_TAG)
+        page_check(common+phone+submit+receipt+'</form>',CONTACT_TAG)
+        browser_headers({"Referrer-Policy":"strict-origin"},CONTACT_TAG)

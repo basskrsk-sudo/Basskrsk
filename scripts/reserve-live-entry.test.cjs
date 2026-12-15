@@ -52,6 +52,7 @@ test('documented raw timer, JSON string, bytes and bounded duplicate batch execu
    const s=await status(h);
    assert.equal(s.heartbeat.release,RELEASE);
    assert.equal(s.heartbeat.receiptWorker,"receipt-worker-v1");
+   assert.equal(s.heartbeat.contactWorker,"contact-worker-v1");
    assert.equal(s.heartbeat.triggerId,TRIGGER_ID);
    assert.equal(s.heartbeat.stage,'done');
    assert.equal(s.heartbeat.ok,true);

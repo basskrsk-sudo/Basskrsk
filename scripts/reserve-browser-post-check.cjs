@@ -8,10 +8,10 @@ const {createHandler,makeSnapshot}=require('./build-emergency-payment.cjs');
 
 async function main(){
  const cat=makeSnapshot([{id:'salon',name:'Test salon',active:1}],[{id:1,slug:'lung',name:'Treat',variants:[{id:10,weight:'50g',price:250,active:1}]}],new Date().toISOString());
- const calls=[],requests=[],posts=[];
+ const calls=[],requests=[],posts=[],contacts=[];
  let origin,browser;
- const handler=createHandler(async()=>({attempt:async(_code,_data,request)=>{requests.push(request);return {recorded:true};}}),{
-   loadConfig:()=>({origin,key:'a'.repeat(64),enabled:true,test:true,manualReceiptEmail:'merchant@example.com',qrScannerEnabled:true}),
+ const handler=createHandler(async()=>({attempt:async(_code,_data,request,contact)=>{requests.push(request);contacts.push(contact);return {recorded:true};}}),{
+   loadConfig:()=>({origin,key:'a'.repeat(64),enabled:true,test:true,manualReceiptEmail:'merchant@example.com',contactPhoneRequired:true,qrScannerEnabled:true}),
    loadCatalog:async()=>cat,requireDurableAttempt:true,
    callProvider:async(c,path,payload,key)=>{
      assert.equal(c.origin,origin);assert.equal(path,'/payments');
@@ -52,21 +52,33 @@ async function main(){
      await page.locator('select[name="point"]').selectOption('salon');
      await page.locator('select[name="advisor"]').selectOption('self');
      await page.locator('select[name="item"]').first().selectOption('10');
+     const phone=page.locator('#contact-phone');
+     assert.equal(await phone.getAttribute('required'),'');
+     assert.equal(await phone.evaluate(el=>el.checkValidity()),false);
+     await phone.fill('+7 900 000-00-00');
      const email=page.locator('#receipt-email');
+     const submit=page.getByRole('button',{name:'Перейти к оплате через ЮKassa',exact:true});
+     const checkbox=page.locator('#receipt-by-email');
+     const positions=await Promise.all([phone,submit,checkbox].map(el=>el.boundingBox()));
+     assert.ok(positions.every(Boolean)&&positions[0].y<positions[1].y&&positions[1].y+positions[1].height<=positions[2].y);
+     assert.equal(await checkbox.evaluate(el=>el.form?.id),'reserve-checkout-form');
+     assert.equal(await email.evaluate(el=>el.form?.id),'reserve-checkout-form');
      assert.equal(await email.isVisible(),false);
      if(checked){await page.locator('#receipt-by-email').check();await email.fill('buyer@example.com');}
      const response=page.waitForResponse(r=>r.url()===origin+'/pay'&&r.request().method()==='POST');
-     await page.locator('form[action="/pay"] button').last().click();
+     await submit.click();
      const post=await response;
      assert.equal(post.status(),303,'Native POST must reach synthetic payment handoff');
      await page.waitForURL(origin+'/synthetic-handoff');
      assert.equal(calls.at(-1).payload.receipt.customer.email,'merchant@example.com');
      assert.equal(requests.at(-1)?.email,checked?'buyer@example.com':undefined);
+     assert.equal(contacts.at(-1).phone,'+79000000000');
+     assert.doesNotMatch(JSON.stringify(calls.at(-1)),/79000000000/);
      assert.equal(posts.at(-1).site,'same-origin');
      if(!suffix)assert.equal(posts.at(-1).origin,origin);
    }
    assert.equal(calls.length,3);
-   console.log('Native Chrome checkout passed: unchecked, checked and old no-referrer page; all payments synthetic');
+   console.log('Native Chrome checkout passed: required support phone, unchecked/checked receipt and old no-referrer page; all payments synthetic');
  }finally{
    if(browser)await browser.close();
    await new Promise(resolve=>server.close(resolve));

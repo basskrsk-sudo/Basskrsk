@@ -6,6 +6,9 @@ const KEY=/^(attempt:EM-[a-f0-9]{32}|(?:paid|receipt):[a-zA-Z0-9-]{10,100})$/;
 const PROOF=/^[a-f0-9]{64}$/;
 const emailValid=v=>typeof v==='string'&&v.length<=254&&!/[\u0000-\u001f\u007f]/.test(v)&&/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v);
 const RECEIPT_RETENTION_MS=30*86400000;
+const phoneValid=v=>typeof v==='string'&&/^\+[1-9]\d{7,14}$/.test(v)&&(!v.startsWith('+7')||v.length===12);
+const supportContactValid=r=>r&&Object.keys(r).sort().join(',')==='phone,proof'&&phoneValid(r.phone)&&typeof r.proof==='string'&&PROOF.test(r.proof);
+const contactExpired=(job,at)=>job?.kind==='attempt'&&typeof job.message?.contactPhone==='string'&&job.queuedAt<=at-RECEIPT_RETENTION_MS;
 const RECEIPT_CLEANUP_INTERVAL_MS=3600000;
 const amountValid=v=>typeof v==='string'&&/^\d{1,8}\.\d{2}$/.test(v)&&Number(v)>0;
 function receiptRequestValid(r){return r&&Object.keys(r).sort().join(',')==='email,proof'&&emailValid(r.email)&&typeof r.proof==='string'&&PROOF.test(r.proof);}
@@ -28,14 +31,15 @@ function validate(job,key,test){
  if(job?.v!==1||job.key!==key||job.kind!==key.split(':')[0]||job.message?.test!==test||
     !ORDER.test(job.message.code||'')||(job.kind==='attempt'&&key!=='attempt:'+job.message.code)||
     typeof job.message.amount!=='string'||!/^\d{1,8}\.\d{2}$/.test(job.message.amount)||Number(job.message.amount)<=0||
-    Object.keys(job.message).sort().join(',')!=='advisor,amount,code,items,point,test'||
+    (Object.hasOwn(job.message,'contactPhone')?(job.kind!=='attempt'||Object.keys(job.message).sort().join(',')!=='advisor,amount,code,contactPhone,items,point,test'||(job.message.contactPhone!==null&&!phoneValid(job.message.contactPhone))):Object.keys(job.message).sort().join(',')!=='advisor,amount,code,items,point,test')||
     ['point','advisor','items'].some(k=>typeof job.message[k]!=='string'||job.message[k].length>(k==='items'?2000:300)))throw Error('Invalid notice envelope');
  time(job.queuedAt);
 }
-function jobFor(event,kind,message,test,now){
+function jobFor(event,kind,message,test,now,contact){
+ if(contact!==undefined&&(kind!=='attempt'||!supportContactValid(contact)))throw Error('Invalid private support contact');
  if(!KEY.test(event?.key||'')||event.key.startsWith('receipt:')||!ORDER.test(event.order||'')||event.order!==message?.code||(!test&&event.test===true))throw Error('Invalid notice event');
  const text=(v,n)=>String(v??'').slice(0,n);
- const job={v:1,key:event.key,kind,queuedAt:time(now),message:{point:text(message.point,300),advisor:text(message.advisor,300),items:text(message.items,2000),amount:message.amount,code:message.code,test}};
+ const job={v:1,key:event.key,kind,queuedAt:time(now),message:{point:text(message.point,300),advisor:text(message.advisor,300),items:text(message.items,2000),amount:message.amount,code:message.code,test,...(contact?{contactPhone:contact.phone}:{})}};
  validate(job,event.key,test);
  return job;
 }
@@ -157,13 +161,15 @@ function createNotificationRepository(pool,typed,decode,{testNamespace=false}={}
      await query('DECLARE $key AS Utf8; DECLARE $value AS Utf8; UPSERT INTO reserve_events (event_key,payload) VALUES ($key,$value);',
        {'$key':cursorKey,'$value':payload({v:1,after})});
    },
-   async enqueue(event,job,{request,proof,receiptRegistration=null}={}){
+   async enqueue(event,job,{request,proof,receiptRegistration=null,contact}={}){
      const k=keys(event.key);
      validate(job,event.key,testNamespace);
      if(event.key.startsWith('receipt:')||event.order!==job.message.code||(!testNamespace&&event.test===true)||
         (request!==undefined&&(job.kind!=='attempt'||!receiptRequestValid(request)))||
+        (contact!==undefined&&(job.kind!=='attempt'||!supportContactValid(contact)||job.message.contactPhone!==contact.phone))||
+        (contact===undefined&&Object.hasOwn(job.message,'contactPhone'))||
         (proof!==undefined&&(job.kind!=='paid'||typeof proof!=='string'||!PROOF.test(proof))))throw Error('Invalid notice event');
-     const stored={...event,...(testNamespace?{key:k.event,test:true}:{}),...(request?{receiptRequestProof:request.proof}:{})};
+     const stored={...event,...(testNamespace?{key:k.event,test:true}:{}),...(request?{receiptRequestProof:request.proof}:{}),...(contact?{supportContactProof:contact.proof}:{})};
      let declarations='DECLARE $event AS Utf8; DECLARE $eventValue AS Utf8; DECLARE $pending AS Utf8; DECLARE $pendingValue AS Utf8;';
      let values='($event,$eventValue),($pending,$pendingValue)',tail='';
      const params={'$event':k.event,'$eventValue':payload(stored),'$pending':k.pending,'$pendingValue':payload(job)};
@@ -213,9 +219,17 @@ function createNotificationRepository(pool,typed,decode,{testNamespace=false}={}
        if(!duplicate(e))throw e;
        const found=await readRows(receiptKeys?[k.event,receiptKeys.event]:[k.event]);
        if(!found.has(k.event)||receiptKeys&&!found.has(receiptKeys.event))throw e;
-       if(job.kind==='attempt'&&found.get(k.event)?.receiptRequestProof!==request?.proof)throw Error('Receipt request differs from the original attempt');
+       if(job.kind==='attempt'&&(found.get(k.event)?.receiptRequestProof!==request?.proof||found.get(k.event)?.supportContactProof!==contact?.proof))throw Error('Private contact differs from the original attempt');
        return false;
      }
+   },
+   async redactExpiredContact(key,job,at){
+     const k=keys(key);validate(job,key,testNamespace);
+     if(!contactExpired(job,time(at)))return;
+     const redacted={...job,message:{...job.message,contactPhone:null}};
+     // Conditional UPDATE cannot resurrect a delivered/deleted notice.
+     await query('DECLARE $key AS Utf8; DECLARE $old AS Utf8; DECLARE $value AS Utf8; UPDATE reserve_events SET payload=$value WHERE event_key=$key AND payload=$old;',
+       {'$key':k.pending,'$old':payload(job),'$value':payload(redacted)});
    },
    async read(key){
      const k=keys(key),rows=await readRows([k.pending,k.sent,...k.claims]);
@@ -257,12 +271,16 @@ function createNotificationOutbox({repository,notify,now=Date.now,reportError=()
  }
  async function inspect(key){
    noticeKeys(key,repository.testNamespace);
-   const {status,notified}=classify(await repository.read(key),key);
-   return {status,notified};
+   const state=await repository.read(key),{status,notified}=classify(state,key);
+   return {status,notified,...(contactExpired(state.job,time(now()))?{expiredContact:true}:{})};
  }
  async function retry(key){
    noticeKeys(key,repository.testNamespace);
-   const state=await repository.read(key),decision=classify(state,key);
+   const state=await repository.read(key),atNow=time(now());
+   if(contactExpired(state.job,atNow)){
+     try{await repository.redactExpiredContact(key,state.job,atNow);}catch{reportError('support_contact_cleanup_failed');}
+   }
+   const decision=classify(state,key);
    if(decision.status==='sent'&&state.job){
      try{await repository.removePending(key);}catch{reportError('notice_cleanup_failed');}
    }
@@ -275,7 +293,8 @@ function createNotificationOutbox({repository,notify,now=Date.now,reportError=()
    validate(fresh.job,key,repository.testNamespace);
    let delivered=false;
    try{
-     const message=fresh.job.kind==='receipt'&&fresh.job.queuedAt<=time(now())-RECEIPT_RETENTION_MS?{...fresh.job.message,email:null}:fresh.job.message;
+     const atNow=time(now());
+     const message=fresh.job.kind==='receipt'&&fresh.job.queuedAt<=atNow-RECEIPT_RETENTION_MS?{...fresh.job.message,email:null}:contactExpired(fresh.job,atNow)?{...fresh.job.message,contactPhone:null}:fresh.job.message;
      delivered=await notify(fresh.job.kind,{...message,retry:ordinal>0})===true;
    }
    catch{reportError('notification_failed');}
@@ -284,7 +303,7 @@ function createNotificationOutbox({repository,notify,now=Date.now,reportError=()
    return result('sent',true);
  }
  return {inspect,retry,async capture(event,kind,message,receiptOptions={}){
-   const recorded=await repository.enqueue(event,jobFor(event,kind,message,repository.testNamespace,now()),receiptOptions);
+   const recorded=await repository.enqueue(event,jobFor(event,kind,message,repository.testNamespace,now(),receiptOptions.contact),receiptOptions);
    let delivery;
    try{delivery=await retry(event.key);}
    catch{reportError('notice_delivery_state_failed');delivery=result('uncertain');}
