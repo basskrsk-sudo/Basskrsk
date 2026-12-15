@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'manual_receipt: optional customer email; rollback_receipt: compact checkout (retain worker); other modes: existing releases'
+        description: 'browser_fix: repair native form POST; rollback_receipt: compact checkout (retain worker); other modes: existing releases'
         type: choice
         required: true
-        default: manual_receipt
-        options: [manual_receipt, rollback_receipt, compact, rollback_compact, preview, enable, rollback]
+        default: browser_fix
+        options: [browser_fix, manual_receipt, rollback_receipt, compact, rollback_compact, preview, enable, rollback]
   push:
     branches: [main]
     paths:
@@ -19,14 +19,13 @@ on:
       - 'scripts/test_reserve_scanner_release.py'
       - 'scripts/build-emergency-payment.cjs'
       - 'scripts/reserve-qr-scanner*.cjs'
+      - 'scripts/reserve-browser-post-check.cjs'
 permissions: {}
-concurrency:
-  group: reserve-checkout-bootstrap
-  cancel-in-progress: false
+# Validation must not replace a pending cloud deployment.
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
       contents: read
     steps:
@@ -40,8 +39,16 @@ jobs:
           node --test scripts/reserve-live-entry.test.cjs scripts/reserve-qr-scanner.test.cjs scripts/reserve-integrated-candidate.test.cjs scripts/reserve-receipt-contact.test.cjs scripts/reserve-notification-outbox.test.cjs
           python3 -m unittest discover -s scripts -p 'test_reserve_scanner_release.py'
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-scanner-release.yml").read_text(); compile(textwrap.dedent(s.split("          # reserve-scanner-release-v1\n",1)[1].split("          # reserve-scanner-release-end",1)[0]),"activation.py","exec")'
+      - name: Native Chrome form POST (local synthetic provider only)
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/reserve-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.56.1
+          NODE_PATH="$RUNNER_TEMP/reserve-browser/node_modules" CHROME_BIN="$(command -v google-chrome)" node scripts/reserve-browser-post-check.cjs
   activate:
     needs: validate
+    concurrency:
+      group: reserve-checkout-bootstrap
+      cancel-in-progress: false
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -68,11 +75,11 @@ jobs:
           npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           zip -q "${RUNNER_TEMP}/reserve-scanner.zip" index.js *.cjs jsQR-1.4.0.js jsQR-LICENSE.txt package.json package-lock.json
-      - name: Verify receipt-capable worker before switching reserve checkout
+      - name: Verify browser POST repair and existing receipt worker
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
-          SCANNER_ACTION: ${{ inputs.action || 'manual_receipt' }}
+          SCANNER_ACTION: ${{ inputs.action || 'browser_fix' }}
         run: |
           python3 - <<'PY'
           # reserve-scanner-release-v1
@@ -84,8 +91,8 @@ jobs:
           audience="https://github.com/basskrsk-sudo"
           if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-scanner-release.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch"):
               raise SystemExit("Unexpected live reserve activation caller")
-          if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("SCANNER_ACTION")!="manual_receipt":
-              raise SystemExit("Only manual receipt release can run automatically")
+          if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("SCANNER_ACTION")!="browser_fix":
+              raise SystemExit("Only browser repair can run automatically")
           def valid_id(value):
               return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
           class NoRedirect(urllib.request.HTTPRedirectHandler):

@@ -20,9 +20,9 @@ function fixture(enabled=true,failProvider=false,archiveEmail){
     assert.equal(r.statusCode,200);const token=r.body.match(/name="a" value="([^"]+)"/)[1];
     return {r,token};
   }
-  async function post(token,fields){
+  async function post(token,fields,headers={origin,'content-type':'application/x-www-form-urlencoded'}){
     const body=new URLSearchParams({a:token,point:'salon',advisor:'self',item:'10',qty:'1',amount:'',...fields});
-    return h({httpMethod:'POST',path:'/pay',headers:{origin,'content-type':'application/x-www-form-urlencoded'},body:body.toString()});
+    return h({httpMethod:'POST',path:'/pay',headers,body:body.toString()});
   }
   return {get,post,calls,attempts,requests,h};
 }
@@ -144,4 +144,49 @@ test('manual retry never includes an unselected address',async()=>{
  assert.match(r.body,/name="receipt_mode" value="manual-v1"/);
  assert.equal((await f.post(token,{receipt_mode:'manual-v1',email:''})).statusCode,503);
  assert.deepEqual(f.calls[0],f.calls[1]);
+});
+
+test('native checkout form and retry expose only origin, not signed URL or query; mobile same-origin null Origin is supported',async()=>{
+ const f=fixture(false,false,'merchant@example.com'),{r,token}=await f.get();
+ assert.equal(r.headers['Referrer-Policy'],'strict-origin');
+ const type={'content-type':'application/x-www-form-urlencoded; charset=UTF-8'};
+ const same={'sec-fetch-site':'same-origin','sec-fetch-mode':'navigate','sec-fetch-dest':'document'};
+ const fields={receipt_mode:'manual-v1'};
+ for(const headers of [{...type,origin},{...type,origin,...same},{...type,origin:'null',...same},{...type,...same}]){
+   assert.equal((await f.post(token,fields,headers)).statusCode,303);
+ }
+ assert.equal(f.calls.length,4);
+ assert.ok(f.calls.every(v=>JSON.stringify(v)===JSON.stringify(f.calls[0])));
+ const retry=fixture(false,true,'merchant@example.com'),signed=await retry.get();
+ const response=await retry.post(signed.token,fields,{...type,origin:'null',...same});
+ assert.equal(response.statusCode,503);
+ assert.equal(response.headers['Referrer-Policy'],'strict-origin');
+ assert.match(response.body,/Повторить запрос того же платежа/);
+});
+test('foreign, opaque or ambiguous POST without verified same-origin navigation remains rejected before journal/provider',async()=>{
+ const f=fixture(false,false,'merchant@example.com'),{token}=await f.get();
+ const type={'content-type':'application/x-www-form-urlencoded'};
+ const same={'sec-fetch-site':'same-origin','sec-fetch-mode':'navigate','sec-fetch-dest':'document'};
+ const fields={receipt_mode:'manual-v1'};
+ for(const headers of [
+   {...type,origin:'https://evil.example',...same},
+   {...type,origin:'https://example.com.evil.example'},
+   {...type,origin:'null'},
+   {...type},
+   {...type,origin:'null',...same,'sec-fetch-site':'cross-site'},
+   {...type,origin:'null',...same,'sec-fetch-site':'same-site'},
+   {...type,origin:'null',...same,'sec-fetch-mode':'cors'},
+   {...type,origin:'null',...same,'sec-fetch-dest':'iframe'},
+   {...type,origin,'sec-fetch-site':'cross-site'},
+   {...type,origin,'content-type':'application/x-www-form-urlencoded-evil'},
+   {...type,origin,'content-type':'text/plain'}
+ ]){
+   const response=await f.post(token,fields,headers);
+   assert.equal(response.statusCode,400);
+   assert.match(response.body,/Недопустимый запрос/);
+ }
+ assert.equal(f.calls.length,0);assert.equal(f.attempts.length,0);
+ const tampered=await f.post('bad',fields,{...type,origin:'null',...same});
+ assert.equal(tampered.statusCode,400);
+ assert.equal(f.calls.length,0);
 });
