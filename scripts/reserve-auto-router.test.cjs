@@ -216,3 +216,30 @@ test('bounded wait cannot release the actual in-flight probe or cache a late res
  // A late successful reserve response must not be used by a later request.
  a.equal(await p(status,{},{}),'reserve');a.equal(checks,2);a.equal(scans,2);
 });
+
+
+test('combined v5 keeps recovered timeout uncertain, stores isolated profile and rejects legacy timer',async()=>{
+ const {COMBINED_PROFILE,COMBINED_PAYLOAD}=require('./reserve-auto-router.cjs');
+ const env5={...env,RESERVE_AUTO_CADENCE_MINUTES:'10',RESERVE_AUTO_PROBE_PROFILE:COMBINED_PROFILE};
+ const clean={live:'ok',health:'ok',checkout:'ok',reserve:'form_available'};
+ const recovered={first:{...clean,health:'timeout',checkout:'timeout'},second:clean};
+ const ready={form:true,catalog:true,maintenance:true};
+ let now=t,sample=null,opens=0;
+ const repo={getMode:async()=>({rev:8,mode:'force_main',at:0,actor:'owner'}),getSample:async()=>sample,insertSample:async s=>{sample=s;return true;}};
+ const handler=createHandler({env:env5,clock:()=>now,open:async opts=>{a.equal(opts.profile,COMBINED_PROFILE);opens++;return {repo};},
+  inspect:async(_r,_c,at,opts)=>{a.equal(opts.combinedReads,true);a.equal(opts.serialReads,false);a.equal(opts.includeDiagnostics,true);
+    return {at,main:'uncertain',reserveReady:true,readiness:ready,probeCodes:recovered,recovered:true};}});
+ a.equal((await handler(event(t,trigger,SERIAL_PAYLOAD))).statusCode,503);a.equal(opens,0);
+ a.equal((await handler(event(t,trigger,COMBINED_PAYLOAD))).statusCode,200);
+ const s=JSON.parse((await handler({action:'reserve-auto-status'})).body).status;
+ a.equal(s.probeProfile,COMBINED_PROFILE);a.equal(s.sampleProfile,COMBINED_PROFILE);
+ a.equal(s.sourceSha,env5.RESERVE_AUTO_SOURCE_SHA);
+ a.equal(s.main,'uncertain');a.equal(s.sampleMain,'uncertain');a.equal(s.recovered,true);
+ a.equal(s.healthy,0);a.equal(s.failures,0);a.equal(s.target,'main');a.equal(s.sampleReserveReady,true);
+ a.deepEqual(JSON.parse((await handler({httpMethod:'GET',path:'/q/status',queryStringParameters:{}})).body),{ok:true,target:'main'});
+ const prefix='control:reserve:v5:sample:';
+ a.deepEqual(oldSampleKeys([{k:prefix+'000000000001'}],2,prefix),[prefix+'000000000001']);
+ a.throws(()=>oldSampleKeys([{k:'control:reserve:v1:sample:000000000001'}],2,prefix));
+ const disabled=createHandler({env:{...env5,RESERVE_AUTO_REQUEST_PROBE:'1'},open:async()=>a.fail('request probe not approved for v5')});
+ a.equal((await disabled(event(t,trigger,COMBINED_PAYLOAD))).statusCode,503);
+});

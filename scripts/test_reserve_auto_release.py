@@ -424,3 +424,119 @@ class Tests(unittest.TestCase):
         request=lambda *a,**k:self.fail("Unexpected cloud mutation")
         with patch("reserve_auto_release.inventory",return_value=(g,{}, {},CALLER,"manual",t)),patch("reserve_auto_release.candidate",return_value=v),patch("reserve_auto_release.serial_source",return_value=SERIAL_SOURCE),patch("reserve_auto_release.consistent_status",return_value={"telemetryFresh":False,"probeProfile":SERIAL_PROFILE}):
             self.assertEqual(stage_serial(request,None,{},None,{},None,8,lambda *a,**k:None),v)
+
+
+    def test_v5_activation_requires_explicit_review_and_exact_timer(self):
+        from reserve_auto_release import COMBINED_PROFILE,COMBINED_PAYLOAD
+        for event,confirmation in (("push",CONFIRM),("workflow_dispatch",""),("schedule",CONFIRM)):
+            with self.assertRaises(SystemExit):
+                authorize({"GITHUB_EVENT_NAME":event,"AUTO_QR_ACTION":"activate-v5","AUTO_QR_CONFIRM":confirmation})
+        self.assertEqual(authorize({"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"activate-v5","AUTO_QR_CONFIRM":CONFIRM}),"activate-v5")
+        rule=live_rule(CALLER,10,COMBINED_PROFILE)
+        self.assertEqual(rule["timer"]["payload"],COMBINED_PAYLOAD)
+        self.assertEqual(timer_kind(timer(rule,"ACTIVE"),CALLER),"live10v5")
+        with self.assertRaises(SystemExit):live_rule(CALLER,5,COMBINED_PROFILE)
+
+    def test_v5_acceptance_retains_uncertain_cycles_and_rejects_gaps(self):
+        from reserve_auto_release import COMBINED_PROFILE,combined_acceptance
+        source="a"*40
+        status={"mode":"force_main","revision":8,"target":"main","probeProfile":COMBINED_PROFILE,
+                "sampleProfile":COMBINED_PROFILE,"sourceSha":source,"telemetryFresh":True,
+                "mainHealthy":True,"reserveReady":True,"sampleMain":"healthy",
+                "sampleReserveReady":True,"failures":0,"sampleAt":60*60000}
+        good={"durationMs":1000,"main":"healthy","reserveReady":True,"recovered":False,"sourceSha":source}
+        recovered={**good,"main":"uncertain","recovered":True,"durationMs":10581}
+        rows={i*10:dict(recovered if i in (1,4) else good) for i in range(1,7)}
+        self.assertTrue(combined_acceptance(rows,status,8,0,source))
+        self.assertEqual(runtime_budget(rows,10)["uncertainCount"],2)
+        for replacement in ({**recovered,"recovered":False},{**good,"reserveReady":False},{**good,"main":"down"},{**good,"sourceSha":"b"*40}):
+            self.assertFalse(combined_acceptance({**rows,20:replacement},status,8,0,source))
+        self.assertFalse(combined_acceptance({**rows,20:recovered},status,8,0,source))
+        self.assertFalse(combined_acceptance({**rows,50:recovered},status,8,0,source))
+        self.assertFalse(combined_acceptance({k:v for k,v in rows.items() if k!=30},status,8,0,source))
+        self.assertFalse(combined_acceptance(rows,{**status,"revision":9},8,0,source))
+        self.assertFalse(combined_acceptance(rows,{**status,"sampleMain":"uncertain"},8,0,source))
+
+    def test_v5_status_validates_recovered_timeout_and_uses_scheduled_budget_evidence(self):
+        import json
+        from reserve_auto_release import COMBINED_PROFILE,read_status
+        healthy={"live":"ok","health":"ok","checkout":"ok","reserve":"form_available"}
+        status={"mode":"force_main","revision":8,"target":"main","main":"healthy","mainHealthy":True,
+                "reserveReady":True,"telemetryFresh":True,"healthy":0,"failures":0,"cadenceMinutes":10,
+                "sampleAt":600000,"observationMs":10581,"probeProfile":COMBINED_PROFILE,"sourceSha":"a"*40,
+                "sampleProfile":COMBINED_PROFILE,"sampleMain":"uncertain","sampleReserveReady":True,
+                "recovered":True,"readiness":{"catalog":True,"form":True,"maintenance":True},
+                "probeCodes":{"first":{**healthy,"health":"timeout","checkout":"timeout"},"second":healthy}}
+        def response(s):return {"statusCode":200,"body":json.dumps({"ok":True,"status":s})}
+        with patch("reserve_auto_release.invoke",return_value=response(status)):
+            checked=read_status(None)
+            rows={}
+            self.assertTrue(record_runtime(rows,checked,0,10))
+            self.assertEqual(rows[10]["main"],"uncertain")
+            self.assertTrue(rows[10]["recovered"])
+        for bad in ({**status,"sampleMain":"healthy"},{**status,"probeCodes":{"first":healthy,"second":healthy}},
+                    {**status,"sourceSha":"invalid"},{**status,"sampleReserveReady":False}):
+            with patch("reserve_auto_release.invoke",return_value=response(bad)):
+                with self.assertRaises(SystemExit):read_status(None)
+
+
+    def test_v5_stage_publishes_once_without_new_tag_and_reuses_exact_runtime(self):
+        import tempfile
+        from pathlib import Path
+        import reserve_auto_release as r
+        from reserve_integrated_deploy import RUNTIME
+        from reserve_combined_diagnostic import PREFIX,env_for
+        sha="a"*40
+        env={"RESERVE_MANUAL_ROUTER":"1","EMERGENCY_ENABLED":"0","EMERGENCY_EXPECT_TEST":"1"}
+        state={"mode":"force_main","revision":8,"target":"main","telemetryFresh":False,
+               "probeProfile":r.COMBINED_PROFILE,"sourceSha":sha}
+        common={"functionId":r.FID,"status":"ACTIVE","runtime":"nodejs22","entrypoint":"index.handler",
+                "resources":{"memory":"268435456"},"executionTimeout":"60s"}
+        v4={**common,"id":r.SERIAL_VERSION,"description":r.SERIAL_DESC+r.SERIAL_SOURCE,
+            "serviceAccountId":RUNTIME,"environment":r.serial_env(env,r.SERIAL_SOURCE),"tags":[r.LIVE_TAG]}
+        diag={**common,"id":r.DIAGNOSTIC_VERSION,"description":PREFIX+r.DIAGNOSTIC_SHA,
+              "environment":env_for(r.DIAGNOSTIC_SHA),"tags":["$latest"]}
+        v5={**common,"id":"z"*20,"description":r.COMBINED_DESC+sha,"serviceAccountId":RUNTIME,
+            "environment":r.combined_env(env,sha),"tags":[]}
+        published=False
+        moved=False
+        calls=[]
+        fixed={"id":"y"*20,"tags":["qr-redirect","manual-qr-v4"]}
+        def rows(*_):
+            return [{**v4,"tags":[] if moved else [r.LIVE_TAG]},fixed,
+                    {**diag,"tags":[] if published else ["$latest"]}]+([{**v5,"tags":["$latest"]+([r.LIVE_TAG] if moved else [])}] if published else [])
+        def candidate(*_):return v5 if moved else v4
+        def latest(*_):return {**v5,"tags":["$latest"]} if published else diag
+        def request(url,payload=None,**_):
+            nonlocal published,moved
+            calls.append(url)
+            if url==r.FUNCTIONS+"/versions":
+                self.assertFalse(published)
+                self.assertNotIn("tag",payload)
+                self.assertEqual(payload["environment"],r.combined_env(env,sha))
+                self.assertEqual(payload["description"],r.COMBINED_DESC+sha)
+                published=True
+                return {"id":v5["id"]}
+            self.assertEqual(url,r.FUNCTIONS+"/versions/"+v5["id"]+":setTag")
+            self.assertEqual(payload,{"tag":r.LIVE_TAG})
+            self.assertTrue(published)
+            self.assertFalse(moved)
+            moved=True
+            return {}
+        t=timer(staged_rule(r.FID,CALLER,"0 0 14 12 ? 2026"))
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle=Path(tmp)/"candidate.zip"
+            bundle.write_bytes(b"synthetic bundle")
+            with patch.object(r,"inventory",return_value=({}, {}, {}, CALLER,"manual",t)), \
+                 patch.object(r,"gateway_binding",return_value=None),patch.object(r,"versions",side_effect=rows), \
+                 patch.object(r,"candidate",side_effect=candidate),patch.object(r,"version",side_effect=latest), \
+                 patch.object(r,"wait",side_effect=lambda _,result:result), \
+                 patch.object(r,"read_status_retry",return_value=state),patch.object(r,"consistent_status",return_value=state), \
+                 patch.object(r,"invoke",return_value={"statusCode":401}):
+                self.assertEqual(r.stage_combined(request,None,{"GITHUB_SHA":sha},bundle,env,None,8,lambda *a,**k:None),v5)
+                self.assertEqual(len(calls),2)
+                self.assertEqual(r.stage_combined(request,None,{"GITHUB_SHA":sha},bundle,env,None,8,lambda *a,**k:None),v5)
+                self.assertEqual(len(calls),2)
+                with self.assertRaises(SystemExit):
+                    r.stage_combined(request,None,{"GITHUB_SHA":"b"*40},bundle,env,None,8,lambda *a,**k:None)
+                self.assertEqual(len(calls),2)

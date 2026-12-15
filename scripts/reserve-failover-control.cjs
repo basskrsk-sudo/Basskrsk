@@ -6,6 +6,7 @@ const {route:qrRoute}=require('./reserve-qr-redirect.cjs');
 const MINUTE=60000,MAX_AGE=150000,RECOVERY=6,FAILURES=3;
 const ECONOMY_STEP=5,ECONOMY_MAX_AGE=375000;
 const TEN_STEP=10,TEN_MAX_AGE=675000;
+const COMBINED_PROFILE='combined-v5';
 const validCadence=n=>[1,ECONOMY_STEP,TEN_STEP].includes(n);
 const PROBE_NAMES=['live','health','checkout','reserve'];
 const PROBE_CODES=new Set(['ok','form_available','http_5xx','unexpected_http','unexpected_form','invalid_json','unexpected_live','database_or_storage','unexpected_health','unexpected_checkout','timeout','request_failed','no_stock','sample_changed','invalid_price','pricing_mismatch','receipt_mismatch','db_read_error','payment_not_configured','unknown']);
@@ -13,6 +14,8 @@ const summarizeScan=p=>Object.fromEntries(PROBE_NAMES.map(k=>[k,PROBE_CODES.has(
 function probeSummary(report){return {first:summarizeScan(report?.first),second:report?.second?summarizeScan(report.second):null};}
 const validScan=p=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length===4&&PROBE_NAMES.every(k=>PROBE_CODES.has(p[k]));
 const validSummary=p=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length===2&&validScan(p.first)&&(p.second===null||validScan(p.second));
+// A recovered combined transport timeout is NOT a clean health sample.
+const recoveredTimeout=p=>validSummary(p)&&p.first.live==='ok'&&p.first.health==='timeout'&&p.first.checkout==='timeout'&&p.first.reserve==='form_available'&&!!p.second&&p.second.live==='ok'&&p.second.health==='ok'&&p.second.checkout==='ok'&&p.second.reserve==='form_available';
 const sampleCadence=s=>s?.cadenceMinutes??1;
 const maxAge=n=>n===TEN_STEP?TEN_MAX_AGE:n===ECONOMY_STEP?ECONOMY_MAX_AGE:MAX_AGE;
 const MODES=new Set(['auto','force_reserve','force_main']);
@@ -36,11 +39,14 @@ function validateSample(s){
  if(s.durationMs!==undefined)requireOK(int(s.durationMs)&&s.durationMs<=60000);
  if(s.probeCodes!==undefined)requireOK(sampleCadence(s)===TEN_STEP&&validSummary(s.probeCodes));
  if(s.probeProfile!==undefined){const d=s.readiness;
-   requireOK(s.probeProfile==='serial-v4'&&sampleCadence(s)===TEN_STEP&&validSummary(s.probeCodes)&&d&&typeof d==='object'&&Object.keys(d).sort().join(',')==='catalog,form,maintenance'&&Object.values(d).every(x=>typeof x==='boolean')&&Object.values(d).every(Boolean)===s.reserveReady);
+   requireOK(['serial-v4',COMBINED_PROFILE].includes(s.probeProfile)&&sampleCadence(s)===TEN_STEP&&validSummary(s.probeCodes)&&d&&typeof d==='object'&&Object.keys(d).sort().join(',')==='catalog,form,maintenance'&&Object.values(d).every(x=>typeof x==='boolean')&&Object.values(d).every(Boolean)===s.reserveReady);
  }
+ if(s.probeProfile===COMBINED_PROFILE){
+   requireOK(typeof s.recovered==='boolean'&&(!s.recovered||s.main==='uncertain'&&s.reserveReady&&recoveredTimeout(s.probeCodes)));
+ }else requireOK(s.recovered===undefined);
  return s;
 }
-function observation(previous,{at,main,reserveReady,durationMs,probeCodes,probeProfile,readiness},cadenceMinutes=1){
+function observation(previous,{at,main,reserveReady,durationMs,probeCodes,probeProfile,readiness,recovered},cadenceMinutes=1){
  requireOK(int(at)&&HEALTH.has(main)&&typeof reserveReady==='boolean'&&validCadence(cadenceMinutes));
  if(previous)validateSample(previous);
  const slot=minute(at);
@@ -53,7 +59,7 @@ function observation(previous,{at,main,reserveReady,durationMs,probeCodes,probeP
  let autoTarget=compatible?previous.autoTarget:'main';
  if(failures>=FAILURES)autoTarget='reserve';
  if(healthy>=RECOVERY)autoTarget='main';
- return validateSample({at,slot,main,reserveReady,autoTarget,failures,healthy,...(cadenceMinutes===1?{}:{cadenceMinutes,...(durationMs===undefined?{}:{durationMs}),...(probeCodes===undefined?{}:{probeCodes}),...(probeProfile===undefined?{}:{probeProfile,readiness})})});
+ return validateSample({at,slot,main,reserveReady,autoTarget,failures,healthy,...(cadenceMinutes===1?{}:{cadenceMinutes,...(durationMs===undefined?{}:{durationMs}),...(probeCodes===undefined?{}:{probeCodes}),...(probeProfile===undefined?{}:{probeProfile,readiness}),...(recovered===undefined?{}:{recovered})})});
 }
 function fresh(sample,now,cadenceMinutes=1){return !!sample&&sampleCadence(sample)===cadenceMinutes&&int(now)&&sample.at<=now+5000&&now-sample.at<=maxAge(cadenceMinutes);}
 function decision(mode,sample,now,cadenceMinutes=1){
@@ -71,7 +77,7 @@ function decision(mode,sample,now,cadenceMinutes=1){
  // Default to the existing main ingress if no confirmed failover exists.
  const target=selected==='reserve'?(reserveReady?'reserve':'hold'):'main';
  return {mode:mode.mode,revision:mode.rev,target,main:evidence?.main||'unknown',reserveReady,mainHealthy:healthy,telemetryFresh:!!evidence,failures:current?sample.failures:0,healthy:current?sample.healthy:0,
-   ...(cadenceMinutes!==1?{cadenceMinutes,sampleAt:current?sample.at:null,observationMs:current?(sample.durationMs??null):null,...(cadenceMinutes===TEN_STEP&&current&&sample.probeCodes?{probeCodes:sample.probeCodes}:{}),...(current&&sample.probeProfile==='serial-v4'?{sampleProfile:sample.probeProfile,readiness:sample.readiness}:{})}:{})};
+   ...(cadenceMinutes!==1?{cadenceMinutes,sampleAt:current?sample.at:null,observationMs:current?(sample.durationMs??null):null,...(cadenceMinutes===TEN_STEP&&current&&sample.probeCodes?{probeCodes:sample.probeCodes}:{}),...(current&&['serial-v4',COMBINED_PROFILE].includes(sample.probeProfile)?{sampleProfile:sample.probeProfile,readiness:sample.readiness,...(sample.probeProfile===COMBINED_PROFILE?{recovered:sample.recovered,sampleMain:sample.main,sampleReserveReady:sample.reserveReady}:{})}:{})}:{})};
 }
 function allowedMode(next,sample,now,cadenceMinutes=1){
  if(next==='auto')return true;
@@ -90,10 +96,13 @@ function routePlan(event,status){
  if(result.statusCode===302)return {action:'hold',response:{statusCode:503,headers:{'Cache-Control':'no-store','Content-Type':'text/plain; charset=utf-8','Retry-After':'60'},body:'Резервная оплата временно недоступна. Не повторяйте уже начатый платёж.'}};
  return {action:'main'};
 }
-function createRepository(pool,typed,decode,{testId,live=false}={}){
+function createRepository(pool,typed,decode,{testId,live=false,sampleProfile}={}){
  requireOK(pool&&typeof pool.withSessionRetry==='function'&&typeof typed?.utf8==='function'&&typeof decode==='function');
  requireOK((live===true&&testId===undefined)||(live===false&&typeof testId==='string'&&/^[a-f0-9]{32}$/.test(testId)));
+ requireOK(sampleProfile===undefined||(live===true&&sampleProfile===COMBINED_PROFILE));
  const prefix=live?'control:reserve:v1:':'test:control:reserve:'+testId+':';
+ // Share owner revisions, isolate v5 scheduled samples from pinned v4.
+ const kindPrefix=kind=>kind==='sample'&&sampleProfile===COMBINED_PROFILE?'control:reserve:v5:':prefix;
  const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
  function read(result,max){
    const set=result?.resultSets?.[0];
@@ -102,19 +111,19 @@ function createRepository(pool,typed,decode,{testId,live=false}={}){
    return rows;
  }
  function parse(row,kind){
-   requireOK(typeof row?.k==='string'&&row.k.startsWith(prefix+kind+':')&&typeof row.v==='string'&&row.v.length<=2048);
+   requireOK(typeof row?.k==='string'&&row.k.startsWith(kindPrefix(kind)+kind+':')&&typeof row.v==='string'&&row.v.length<=2048);
    const v=kind==='mode'?validateMode(JSON.parse(row.v)):validateSample(JSON.parse(row.v));
-   requireOK(row.k===prefix+kind+':'+padded(kind==='mode'?v.rev:v.slot));
+   requireOK(row.k===kindPrefix(kind)+kind+':'+padded(kind==='mode'?v.rev:v.slot));
    return v;
  }
  async function latest(kind){
-   const start=prefix+kind+':',end=prefix+kind+';';
+   const start=kindPrefix(kind)+kind+':',end=kindPrefix(kind)+kind+';';
    const rows=read(await query('DECLARE $start AS Utf8; DECLARE $end AS Utf8; SELECT event_key AS k,payload AS v FROM reserve_events WHERE event_key >= $start AND event_key < $end ORDER BY event_key DESC LIMIT 1;',{'$start':start,'$end':end}),1);
    return rows.length?parse(rows[0],kind):null;
  }
  async function insert(kind,value){
    const v=kind==='mode'?validateMode(value):validateSample(value);
-   const key=prefix+kind+':'+padded(kind==='mode'?v.rev:v.slot),payload=JSON.stringify(v);
+   const key=kindPrefix(kind)+kind+':'+padded(kind==='mode'?v.rev:v.slot),payload=JSON.stringify(v);
    try{
      await query('DECLARE $key AS Utf8; DECLARE $value AS Utf8; INSERT INTO reserve_events (event_key,payload) VALUES ($key,$value);',{'$key':key,'$value':payload});
      return true;
@@ -165,6 +174,9 @@ function createController(repository,{now=Date.now,cadenceMinutes=1,verifyManual
        if((await repository.getMode()).rev!==expectedRevision)return {changed:false,reason:'stale',status:await status()};
      }else{
        if(!allowedMode(next,sample,now(),cadenceMinutes)||(verifyManual&&next==='auto'&&!fresh(sample,now(),cadenceMinutes)))return {changed:false,reason:'unverified',status:await status()};
+       // v5 may enter auto only on fresh scheduled main and reserve evidence.
+       // Manual evidence and recovered timeouts cannot authorize auto mode.
+       if(next==='auto'&&sample?.probeProfile===COMBINED_PROFILE&&!(sample.main==='healthy'&&sample.reserveReady&&sample.healthy>=2&&sample.autoTarget==='main'))return {changed:false,reason:'unverified',status:await status()};
        if(current.mode===next)return {changed:false,reason:'already',status:await status()};
      }
      // Unique revision INSERT is the compare-and-set. An explicit fresh check
@@ -182,4 +194,4 @@ function classifyObservation(report,{heartbeat,catalogFresh},now){
  const reserveReady=!!(report?.first?.reserve?.state==='ok'&&(!report.second||report.second.reserve?.state==='ok')&&heartbeat===true&&catalogFresh===true);
  return {at:now,main,reserveReady};
 }
-module.exports={MINUTE,MAX_AGE,ECONOMY_STEP,ECONOMY_MAX_AGE,TEN_STEP,TEN_MAX_AGE,probeSummary,observation,decision,allowedMode,routePlan,createRepository,createController,heartbeatReady,classifyObservation,initial};
+module.exports={MINUTE,MAX_AGE,ECONOMY_STEP,ECONOMY_MAX_AGE,TEN_STEP,TEN_MAX_AGE,COMBINED_PROFILE,recoveredTimeout,probeSummary,observation,decision,allowedMode,routePlan,createRepository,createController,heartbeatReady,classifyObservation,initial};

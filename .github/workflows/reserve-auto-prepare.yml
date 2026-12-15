@@ -3,12 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'Inspect, activate, roll back, or run six isolated diagnostic probes'
+        description: 'Inspect, activate v5, legacy activation, roll back, or six isolated diagnostic probes'
         type: choice
         default: inspect
-        options: [inspect, activate, rollback, diagnostic]
+        options: [inspect, activate-v5, activate, rollback, diagnostic]
       confirmation:
-        description: 'Activate: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first)'
+        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first)'
         type: string
         required: false
   push:
@@ -83,10 +83,10 @@ jobs:
         with:
           node-version: '22'
       - name: Prepare read-only DNS lookup
-        if: github.event_name == 'push' || inputs.action == 'inspect' || inputs.action == 'activate'
+        if: github.event_name == 'push' || inputs.action == 'inspect' || inputs.action == 'activate' || inputs.action == 'activate-v5'
         run: command -v dig || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends dnsutils; }
       - name: Verify explicit activation confirmation before cloud authentication
-        if: github.event_name == 'workflow_dispatch' && inputs.action == 'activate'
+        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate' || inputs.action == 'activate-v5')
         env:
           AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
         run: |
@@ -103,6 +103,19 @@ jobs:
             echo "::error::Review actual billing before finite diagnostic. No cloud changes."
             exit 1
           fi
+      - name: Assemble one v5 candidate after explicit review
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'activate-v5'
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/auto-v5"
+          cp scripts/reserve-auto-router.cjs "$RUNNER_TEMP/auto-v5/index.js"
+          cp scripts/{build-emergency-payment,reserve-cloud-entry,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox,reserve-failover-control,reserve-failover-max,reserve-qr-redirect,reserve-health-observer,reserve-club-max-ingress,reserve-manual-router}.cjs "$RUNNER_TEMP/auto-v5/"
+          cd "$RUNNER_TEMP/auto-v5"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+          node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/auto-v5.zip" index.js *.cjs package.json package-lock.json
       - name: Inspect or operate the exact prepared QR version
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
@@ -179,7 +192,7 @@ jobs:
               from reserve_combined_diagnostic import run
               run(cloud,os.environ,Path(os.environ["GITHUB_WORKSPACE"]),tmp/"auto-prepare-report.json")
           else:
-              release(cloud,os.environ,tmp/"auto-prepare-report.json",catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
+              release(cloud,os.environ,tmp/"auto-prepare-report.json",bundle=tmp/"auto-v5.zip" if os.environ.get("AUTO_QR_ACTION")=="activate-v5" else None,catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
           # auto-prepare-end
           PY
       - uses: actions/upload-artifact@v4
