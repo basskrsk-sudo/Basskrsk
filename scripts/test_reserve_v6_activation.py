@@ -132,12 +132,16 @@ class TestV6Activation(unittest.TestCase):
     def test_readiness_preflight_fails_closed_for_persistent_or_inconsistent_results(self):
         bad=manual_state(reserveReady=False,maintenance=False)
         good=manual_state()
-        for sequence in ([bad,bad],[good,bad,bad],[good,manual_state(revision=9)],[manual_state(mode="force_reserve",target="reserve")]):
+        # Once two consecutive clean checks are impossible within three
+        # attempts, fail immediately instead of consuming another invocation.
+        for sequence,expected_reads in (([bad,bad],2),([good,bad,bad],2),
+            ([bad,good,bad],3),([good,manual_state(revision=9)],2),
+            ([manual_state(mode="force_reserve",target="reserve")],1)):
             reports=[]
             with patch.object(r,"manual_status",side_effect=sequence) as read,patch.object(v.time,"sleep"):
                 with self.assertRaises(SystemExit):
                     v.confirm_manual_readiness(None,lambda:None,lambda stage,**fields:reports.append((stage,fields)))
-            self.assertEqual(read.call_count,len(sequence))
+            self.assertEqual(read.call_count,expected_reads)
             self.assertNotIn("v6_manual_readiness_confirmed",[stage for stage,_ in reports])
         with patch.object(r,"manual_status",side_effect=SystemExit("Invalid manual status")) as read,patch.object(v.time,"sleep") as sleep:
             with self.assertRaises(SystemExit):v.confirm_manual_readiness(None,lambda:None,lambda *a,**k:None)
