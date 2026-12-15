@@ -4,7 +4,7 @@
 const {createNotificationRepository,createNotificationOutbox}=require('./reserve-notification-outbox.cjs');
 const {sendReserveNotification,maxNotificationConfig}=require('./build-emergency-payment.cjs');
 const PAGE_SIZE=10,MAX_RETRIES=3,BUDGET_MS=20000;
-const KEY=/^(attempt:EM-[a-f0-9]{32}|paid:[a-zA-Z0-9-]{10,100})$/;
+const KEY=/^(attempt:EM-[a-f0-9]{32}|(?:paid|receipt):[a-zA-Z0-9-]{10,100})$/;
 const STATUSES=['due','deferred','sent','not_queued','exhausted','busy','failed','uncertain','error'];
 function createWorker({repository,notify,now=Date.now,reportError=()=>{}}){
  const outbox=createNotificationOutbox({repository,notify,now,reportError});

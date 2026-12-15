@@ -5,8 +5,8 @@ const {createHandler,makeSnapshot}=require('./build-emergency-payment.cjs');
 const origin='https://example.com';
 const cat=makeSnapshot([{id:'salon',name:'Салон',active:1}],[{id:1,name:'Лакомство',variants:[{id:10,weight:'50 г',price:250,active:1}]}],new Date().toISOString());
 function fixture(enabled=true,failProvider=false){
-  const calls=[],attempts=[];
-  const h=createHandler(async()=>({attempt:async(code,data)=>{attempts.push({code,data});return {recorded:true};}}),{
+  const calls=[],attempts=[],requests=[];
+  const h=createHandler(async()=>({attempt:async(code,data,request)=>{attempts.push({code,data});requests.push(request);return {recorded:true};}}),{
     loadConfig:()=>({origin,key:'a'.repeat(64),enabled:true,test:true,phoneReceiptEnabled:enabled}),
     loadCatalog:async()=>cat,requireDurableAttempt:true,
     callProvider:async(c,path,payload,key)=>{
@@ -24,7 +24,7 @@ function fixture(enabled=true,failProvider=false){
     const body=new URLSearchParams({a:token,point:'salon',advisor:'self',item:'10',qty:'1',amount:'',...fields});
     return h({httpMethod:'POST',path:'/pay',headers:{origin,'content-type':'application/x-www-form-urlencoded'},body:body.toString()});
   }
-  return {get,post,calls,attempts,h};
+  return {get,post,calls,attempts,requests,h};
 }
 test('candidate checkbox is unchecked, CSS hides only unselected contact; default deployment keeps old form',async()=>{
   const {r}=await fixture().get();
@@ -44,6 +44,7 @@ test('unchecked email is not required, only normalized phone is sent to fiscal p
   assert.equal(r.statusCode,303);
   assert.equal(f.calls.length,1);
   assert.deepEqual(f.calls[0].payload.receipt.customer,{phone:'79000000000'});
+  assert.equal(f.requests[0],undefined);assert.equal(f.calls[0].payload.metadata.receipt_request,undefined);
   assert.equal(f.calls[0].payload.receipt.items.length,1);
   assert.equal(f.calls[0].payload.amount.value,'250.00');
   assert.doesNotMatch(JSON.stringify(f.calls[0].payload.metadata),/79000000000/);
@@ -67,6 +68,10 @@ test('checked email sends only valid email; empty or invalid selected contact fa
   const ok=await f.post(token,{email:'buyer@example.com',phone:'bad hidden value',send_receipt_email:'1'});
   assert.equal(ok.statusCode,303);
   assert.deepEqual(f.calls[0].payload.receipt.customer,{email:'buyer@example.com'});
+  assert.equal(f.requests.length,1);assert.equal(f.requests[0].email,'buyer@example.com');
+  assert.match(f.requests[0].proof,/^[a-f0-9]{64}$/);
+  assert.equal(f.calls[0].payload.metadata.receipt_request,f.requests[0].proof);
+  assert.doesNotMatch(JSON.stringify(f.calls[0].payload.metadata),/buyer@example.com/);
   assert.doesNotMatch(JSON.stringify(f.attempts),/buyer@example.com/);
 });
 test('flag off rejects phone-only and old forms continue with identical email payload under either flag',async()=>{

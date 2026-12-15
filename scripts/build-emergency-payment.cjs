@@ -359,10 +359,15 @@ function cookie(event,name){
 }
 // Notification transport only. Durable deduplication belongs to the reserve outbox.
 function notificationText(kind,order){
+  if(kind==="receipt"){
+    const state={succeeded:"зарегистрирован",pending:"ожидает регистрации",canceled:"ошибка регистрации"}[order.receiptRegistration]||"проверьте в ЮKassa";
+    return [(order.test===true?"ТЕСТ — ":"")+"📩 Клиент запросил чек | Резерв","Заказ: "+order.code,"ID платежа ЮKassa: "+order.paymentId,"Точка: "+order.point,"Сумма: "+order.amount+" ₽","Email клиента: "+order.email,"Кассовый чек: "+state,"Откройте платёж в ЮKassa, проверьте актуальный статус и отправьте зарегистрированный чек на этот адрес с почты ХвостМаркет. Не формируйте повторный чек.",order.retry===true?"Повторная доставка задачи: проверьте, не отправляли ли уже чек.":"",order.test===true?"Тестовая задача — не отправляйте письмо.":""].filter(Boolean).join("\n").slice(0,3900);
+  }
   const title=kind==="paid"?"🟢 Успешная продажа | Резерв":"🟡 Попытка покупки | Резерв";
   return [(order.test===true?"ТЕСТ — ":"")+title,"Точка: "+order.point,"Грумер: "+(order.advisor||"Не назначен"),"Товары: "+order.items,"Сумма: "+order.amount+" ₽","Заказ: "+order.code,"Yandex Cloud",order.retry===true?"Повторное уведомление: статус на момент события; проверьте актуальные данные.":"",order.test===true?"Проверка уведомлений. Не является реальной продажей.":kind==="paid"?"Ожидает восстановления учёта":""].filter(Boolean).join("\n").slice(0,3900);
 }
 async function sendReserveTelegramNotification(kind,order,env=process.env,transport=fetch){
+  if(kind==="receipt")return false; // Never send customer emails to general channels.
   const token=env.EMERGENCY_TELEGRAM_BOT_TOKEN,chat=env.EMERGENCY_TELEGRAM_CHAT_ID;
   if(!token||!chat)return false;
   if(!/^\d+:[A-Za-z0-9_-]+$/.test(token)||! /^-?\d+$/.test(chat))return false;
@@ -407,7 +412,7 @@ async function verifyPrivateMaxIdentity(c,transport=fetch){
 }
 async function sendReserveMaxNotification(kind,order,env=process.env,transport=fetch){
   const c=maxNotificationConfig(env);
-  if(!c)return false;
+  if(!c||(kind==="receipt"&&!c.privateIdentity))return false;
   try{
     if(c.privateIdentity&&!await verifyPrivateMaxIdentity(c,transport))return false;
     const res=await transport(MAX_RESERVE_API+"/messages?chat_id="+encodeURIComponent(c.chat),
@@ -422,6 +427,7 @@ async function sendReserveMaxNotification(kind,order,env=process.env,transport=f
   }catch{return false;}
 }
 async function sendReserveNotification(kind,order,env=process.env,transport=fetch){
+  if(kind==="receipt")return sendReserveMaxNotification(kind,order,env,transport);
   // At most one send per channel; a timeout may mean Telegram accepted
   // the message, so both channels can contain the same order identifier.
   if(await sendReserveTelegramNotification(kind,order,env,transport))return true;
@@ -451,7 +457,7 @@ function receiptFields(c){
   // CSS-only toggle works with the existing script-free CSP and miniapp browsers.
   // Both inputs are intentionally non-required at the HTML level: an invisible
   // stale field must not block submission. Server validates the selected field.
-  return '<fieldset><legend>Кассовый чек</legend><input id="receipt-by-email" name="send_receipt_email" type="checkbox" value="1"><label for="receipt-by-email">Отправить чек на почту</label><div class="receipt-phone"><label for="receipt-phone">Номер телефона для чека</label><input id="receipt-phone" name="phone" type="tel" inputmode="tel" maxlength="32" autocomplete="tel" placeholder="+7 900 000-00-00"></div><div class="receipt-email"><label for="receipt-email">Электронная почта для чека</label><input id="receipt-email" name="email" type="text" inputmode="email" maxlength="254" autocomplete="email" placeholder="name@example.com"></div></fieldset>';
+  return '<fieldset><legend>Кассовый чек</legend><input id="receipt-by-email" name="send_receipt_email" type="checkbox" value="1"><label for="receipt-by-email">Отправить чек на почту</label><div class="receipt-phone"><label for="receipt-phone">Номер телефона для чека</label><input id="receipt-phone" name="phone" type="tel" inputmode="tel" maxlength="32" autocomplete="tel" placeholder="+7 900 000-00-00"></div><div class="receipt-email"><label for="receipt-email">Электронная почта для чека</label><input id="receipt-email" name="email" type="text" inputmode="email" maxlength="254" autocomplete="email" placeholder="name@example.com"><small>После оплаты администратор получит запрос и отправит зарегистрированный чек с почты ХвостМаркет.</small></div></fieldset>';
 }
 function receiptContact(params,c){
   if(params.getAll("email").length!==1||params.getAll("phone").length>1||params.getAll("send_receipt_email").length>1)fail("Некорректные данные для чека.");
@@ -462,7 +468,7 @@ function receiptContact(params,c){
   if(!c.phoneReceiptEnabled||phone===null||(byEmail!==null&&byEmail!=="1"))fail("Обновите страницу резервной оплаты. Если платёж начат, уточните его статус.");
   if(byEmail==="1"){
     params.set("phone","");
-    return {email};
+    return {email,requestEmail:true};
   }
   if(phone.length>32||!/^[+\d\s()-]+$/.test(phone))fail("Укажите действующий российский мобильный телефон для кассового чека.");
   let digits=phone.replace(/\D/g,"");
@@ -548,7 +554,7 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
     }catch{return respond(503,html("Каталог недоступен","<p>Обратитесь к сотруднику; не оплачивайте товар через неизвестные ссылки.</p>"));}
   }
   if(method!=="POST"||path!=="/pay")return respond(405,html("Метод не поддерживается",""));
-  let params,a,payload,cart;
+  let params,a,payload,cart,receiptRequest;
   try{
     if(header(event,"origin")!==c.origin||!header(event,"content-type").toLowerCase().startsWith("application/x-www-form-urlencoded"))fail("Недопустимый запрос.");
     const body=event.isBase64Encoded?Buffer.from(event.body||"","base64").toString("utf8"):event.body||"";
@@ -565,16 +571,22 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
     const contact=receiptContact(params,c);
     cart=priceCart(cat,params.get("point"),ids.map((id,i)=>({id,qty:qty[i]})).filter(v=>v.id),params.get("amount"),contact.email,params.get("advisor"),contact.phone);
     payload=paymentPayload(cart,codeFor(a.nonce),c.origin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
+    if(contact.requestEmail){
+      // Bind the private request to the exact payment without exposing its email in metadata.
+      const proof=crypto.createHmac("sha256",c.key).update(JSON.stringify([payload.metadata,payload.amount.value,contact.email])).digest("hex");
+      receiptRequest={email:contact.email,proof};
+      payload.metadata.receipt_request=proof;
+    }
   }catch(e){return respond(e.code==="RESERVE_CATALOG_UNAVAILABLE"?503:400,html("Проверьте данные",'<p>'+esc(e.message)+'</p><p>Если ранее нажимали оплату, уточните её статус у сотрудника. Не платите повторно.</p>'));}
   const code=codeFor(a.nonce);
-  const attempt=await observe("attempt",code,notificationOrder(cart,code));
-  if(requireDurableAttempt&&!(attempt?.recorded===true||attempt?.duplicate===true)){
+  const attempt=await observe("attempt",code,notificationOrder(cart,code),receiptRequest);
+  if((requireDurableAttempt||receiptRequest)&&!(attempt?.recorded===true||attempt?.duplicate===true)){
     return respond(503,retryPage(params,code,"Не удалось надёжно записать попытку оплаты. Если ранее начали платёж, уточните его статус."));
   }
   try{
     // SAME nonce -> SAME provider idempotence key. Never generate a new key on retry.
     const p=await callProvider(c,"/payments",payload,crypto.createHash("sha256").update("emergency-v2:"+a.nonce).digest("hex"));
-    if(!/^[a-zA-Z0-9-]{10,100}$/.test(p.id||"")||!isMatchingPayment(p,code,cart.total,c.test)||["point_id","partner_id","advisor_source","items","catalog_version"].some(k=>p.metadata[k]!==payload.metadata[k]))fail("Provider mismatch");
+    if(!/^[a-zA-Z0-9-]{10,100}$/.test(p.id||"")||!isMatchingPayment(p,code,cart.total,c.test)||["point_id","partner_id","advisor_source","items","catalog_version","receipt_request"].some(k=>p.metadata[k]!==payload.metadata[k]))fail("Provider mismatch");
     if(p.status==="succeeded"&&p.paid===true)await observe("confirm",p.id);
     const ref=sign(c,{kind:"payment",nonce:a.nonce,iat:Date.now(),id:p.id,total:cart.total});
     const location=p.status==="pending"?confirmationUrl(p):"/return?a="+encodeURIComponent(params.get("a"));
