@@ -41,3 +41,10 @@ class TestV6Cycle(unittest.TestCase):
         with self.assertRaises(SystemExit):
             v.collect(self.start,lambda:None,probe,lambda _:None,clock=lambda:clock[0],sleep=lambda s:clock.__setitem__(0,clock[0]+s))
         self.assertEqual(calls,[0])
+
+    def test_maintenance_evidence_must_match_real_readiness_and_bounded_retry(self):
+        body={"profile":v.PROFILE,"sourceSha":self.source,"bundleSha256":self.sha,"testId":self.env["RESERVE_V6_TRIAL_ID"],"slot":0,"at":self.start,"durationMs":1700,"main":"healthy","reserveReady":True,"readiness":{"form":True,"catalog":True,"maintenance":True},"warmFallback":False,"probeCodes":{"first":{"live":"ok","health":"ok","checkout":"ok","reserve":"form_available"},"second":None}}
+        good={"first":"in_progress","final":"ready","retried":True,"ready":True}
+        self.assertEqual(v.sample({**body,"maintenanceEvidence":good},self.env,self.sha,0,self.start)["maintenanceEvidence"],good)
+        for changes in ({"first":"poll_failed"},{"ready":False},{"retried":False},{"final":"stale"}):
+            with self.assertRaises(SystemExit):v.sample({**body,"maintenanceEvidence":{**good,**changes}},self.env,self.sha,0,self.start)
