@@ -57,6 +57,7 @@ WARM_PAYLOAD="reserve-auto-three-minute-v6"
 WARM_DESC="Prepared automatic QR warm v6 "
 WARM_CRON="0/3 * * * ? *"
 WARM_CONFIRM="REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION"
+WARM_FINITE_CONFIRM="RUN_SIX_FINITE_V6_TIMER_EVENTS"
 DIAGNOSTIC_VERSION="d4e52nt3ksp7ret3orkb"
 DIAGNOSTIC_SHA="6d946a8b886f4a8cb62f4239da420c079d83b732607138b4d0c46297070eaa69"
 COMBINED_DURATIONS=(10581,810,853,10807,1019,1371)
@@ -73,10 +74,11 @@ STATUS="/q/status"
 def authorize(settings):
     action=settings.get("AUTO_QR_ACTION","inspect")
     event=settings.get("GITHUB_EVENT_NAME")
-    require(action in ("inspect","activate","activate-v5","activate-v6","rollback") and event in ("push","workflow_dispatch"),"Unexpected release operation")
+    require(action in ("inspect","activate","activate-v5","activate-v6","verify-v6-timer","rollback") and event in ("push","workflow_dispatch"),"Unexpected release operation")
     require(action=="inspect" or event=="workflow_dispatch","Live changes require explicit manual workflow")
     require(action not in ("activate","activate-v5") or settings.get("AUTO_QR_CONFIRM")==CONFIRM,"Review actual billing and Amvera metrics before activation")
     require(action!="activate-v6" or settings.get("AUTO_QR_CONFIRM")==WARM_CONFIRM,"Review whole-account billing before v6 activation")
+    require(action!="verify-v6-timer" or settings.get("AUTO_QR_CONFIRM")==WARM_FINITE_CONFIRM,"Explicit approval required for six finite v6 timer events only")
     return action
 
 def every_minute(value):
@@ -926,7 +928,7 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
         save("rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
         return report
     require(route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Use inspect/rollback for an existing activation")
-    if action=="activate-v6":
+    if action in ("activate-v6","verify-v6-timer"):
         from reserve_v6_activation import activate
         return activate(request,get,settings,bundle,env,binding,catalog_preflight,save,report)
     require(not warm_source(v),"Use activate-v6 for prepared three-minute profile")
