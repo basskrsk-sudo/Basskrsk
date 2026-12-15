@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'browser_fix: repair native form POST; rollback_receipt: compact checkout (retain worker); other modes: existing releases'
+        description: 'contact_phone: required support phone; rollback_phone: previous browser checkout (retain worker); other modes: existing releases'
         type: choice
         required: true
-        default: browser_fix
-        options: [browser_fix, manual_receipt, rollback_receipt, compact, rollback_compact, preview, enable, rollback]
+        default: contact_phone
+        options: [contact_phone, rollback_phone, browser_fix, manual_receipt, rollback_receipt, compact, rollback_compact, preview, enable, rollback]
   push:
     branches: [main]
     paths:
@@ -75,11 +75,11 @@ jobs:
           npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           zip -q "${RUNNER_TEMP}/reserve-scanner.zip" index.js *.cjs jsQR-1.4.0.js jsQR-LICENSE.txt package.json package-lock.json
-      - name: Verify browser POST repair and existing receipt worker
+      - name: Verify private support contact worker before checkout switch
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
-          SCANNER_ACTION: ${{ inputs.action || 'browser_fix' }}
+          SCANNER_ACTION: ${{ inputs.action || 'contact_phone' }}
         run: |
           python3 - <<'PY'
           # reserve-scanner-release-v1
@@ -91,8 +91,8 @@ jobs:
           audience="https://github.com/basskrsk-sudo"
           if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-scanner-release.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch"):
               raise SystemExit("Unexpected live reserve activation caller")
-          if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("SCANNER_ACTION")!="browser_fix":
-              raise SystemExit("Only browser repair can run automatically")
+          if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("SCANNER_ACTION")!="contact_phone":
+              raise SystemExit("Only support phone release can run automatically")
           def valid_id(value):
               return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
           class NoRedirect(urllib.request.HTTPRedirectHandler):

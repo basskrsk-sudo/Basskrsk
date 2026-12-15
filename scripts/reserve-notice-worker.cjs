@@ -21,7 +21,7 @@ function createWorker({repository,notify,now=Date.now,reportError=()=>{},cleanup
        let result=await outbox.inspect(key);
        if(send&&result.status==='due'){
          retries++;result=await outbox.retry(key);
-       }else if(send&&result.status==='sent'){
+       }else if(send&&(result.status==='sent'||result.expiredContact===true)){
          result=await outbox.retry(key); // best-effort pending cleanup only
        }
        if(!STATUSES.includes(result.status))throw Error('Unexpected notice status');
