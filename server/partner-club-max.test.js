@@ -66,3 +66,24 @@ test('MAX confirms actual API message IDs and treats ambiguous results conservat
   assert.equal((await bot.postClubMaxMessage('-700001','Тест')).state,'uncertain');
  }finally{global.fetch=original;}
 });
+
+test('locked acknowledgement does not block event loop or permit duplicate publication',async()=>{
+ const db=require('./db');
+ const {DatabaseSync}=require('node:sqlite');
+ const lock=new DatabaseSync(db.DB_PATH);
+ const original=bot.postClubMaxMessage;
+ db.prepare('INSERT OR REPLACE INTO partner_club_max_config(id,chat_id,title) VALUES(1,?,?)').run('-700001','Test');
+ club.queue(900,'Test');
+ let calls=0,ticks=0;
+ bot.postClubMaxMessage=async()=>{calls++;lock.exec('BEGIN IMMEDIATE');return {state:'sent',mid:'locked'};};
+ const timer=setInterval(()=>ticks++,20);
+ try{
+  const result=await club.deliver(900);
+  assert.equal(result.ok,false);
+  assert.ok(ticks>=5,'event loop remains responsive during SQLite lock');
+  lock.exec('ROLLBACK');
+  assert.equal(db.prepare('SELECT state FROM partner_club_max_delivery WHERE event_id=900').get().state,'sending');
+  assert.equal((await club.deliver(900)).ok,false);
+  assert.equal(calls,1);
+ }finally{clearInterval(timer);bot.postClubMaxMessage=original;lock.close();}
+});
