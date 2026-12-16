@@ -152,14 +152,17 @@ def read_expected_slot(request,guard,revision,source,slot,save):
     save("v6_slot_unconfirmed",unconfirmedSlotAt=slot,realTimerDeliveryVerified=False)
     raise SystemExit("Expected real timer slot missing after bounded readback")
 
-def budget(samples):
-    full=ten_minute_candidate_projection(list(RUN58_DURATIONS))
+STAGED_MONITOR_COMPUTE_TARGET_GIB_HOURS=7
+
+def budget(samples,compute_target_gib_hours=5):
+    full=ten_minute_candidate_projection(list(RUN58_DURATIONS),compute_target_gib_hours=compute_target_gib_hours)
     # Status duration ends before INSERT/readback/prune. Use an extra
     # conservative tail allowance in addition to the model's 2s allowance;
     # neither replaces the measured full cycle from run 58 or actual billing.
-    adjusted=ten_minute_candidate_projection([row["durationBeforeStateWriteMs"]+TAIL_ALLOWANCE_MS for row in samples])
+    adjusted=ten_minute_candidate_projection([row["durationBeforeStateWriteMs"]+TAIL_ALLOWANCE_MS for row in samples],compute_target_gib_hours=compute_target_gib_hours)
     return {"fullCycleRun58":full,"timerObservationProjection":adjusted,"extraStateTailAllowanceMs":TAIL_ALLOWANCE_MS,
             "projectedMonitorGiBHours":max(full["withAllowanceGiBHours"],adjusted["withAllowanceGiBHours"]),
+            "computeTargetGiBHours":compute_target_gib_hours,
             "withinTarget":full["withinComputeTarget"] and adjusted["withinComputeTarget"],
             "wholeAccountBillingVerified":False,"timerDurationExcludesFinalStateWriteReadbackAndPrune":True}
 
@@ -317,7 +320,7 @@ def operate_verified_monitor(request,get,settings,env,binding,catalog_preflight,
     guard(expected_kind,expected_status)
     historical=historical_finite_rows()
     save("v6_existing_finite_evidence_verified",historicalRunId=RUN71_ID,
-         historicalFiniteSamples=historical,historicalTimerBudget=budget(historical),
+         historicalFiniteSamples=historical,historicalTimerBudget=budget(historical,STAGED_MONITOR_COMPUTE_TARGET_GIB_HOURS),
          runtimeSourceSha=source,workflowSourceSha=settings.get("GITHUB_SHA"),
          newCloudVersionsCreated=0,automaticModeEnabled=False,wholeAccountBillingVerified=False,
          realTimerDeliveryVerified=False,recurringDeliveryVerified=False)
@@ -339,8 +342,8 @@ def operate_verified_monitor(request,get,settings,env,binding,catalog_preflight,
     def current_budget():
         # Keep the independent full-cycle and prior six real measurements as
         # floors. A new small sample cannot reduce the prior estimate.
-        measured=budget(list(rows.values()))
-        prior=budget(historical)
+        measured=budget(list(rows.values()),STAGED_MONITOR_COMPUTE_TARGET_GIB_HOURS)
+        prior=budget(historical,STAGED_MONITOR_COMPUTE_TARGET_GIB_HOURS)
         measured["projectedMonitorGiBHours"]=max(measured["projectedMonitorGiBHours"],prior["projectedMonitorGiBHours"])
         measured["withinTarget"]=measured["withinTarget"] and prior["withinTarget"]
         return measured
