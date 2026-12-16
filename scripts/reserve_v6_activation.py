@@ -374,7 +374,11 @@ def operate_verified_monitor(request,get,settings,env,binding,catalog_preflight,
             remember(rows,row)
             measured=current_budget()
             save("v6_staged_recurring_observation",timerSamples=list(rows.values()),timerBudget=measured)
-            require(measured["withinTarget"],"Recurring monitoring exceeds reviewed compute target")
+        # Decide from both fresh samples, not one unusually slow invocation.
+        # If the bounded pair exceeds the budget, stop even an existing monitor.
+        if not measured["withinTarget"]:
+            attempted=True
+            raise SystemExit("Recurring monitoring exceeds reviewed compute target")
         require(state.get("healthy",0)>=2,"Two consecutive clean scheduled observations required")
         guard("live3v6","ACTIVE")
         require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed")
