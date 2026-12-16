@@ -20,7 +20,8 @@ async function deliver(id,destination){
  catch{result={};}
  const status=result?.status;
  const state=result?.ok&&result?.data?.ok===true?'sent':result?.skipped||(!result?.ok&&Number.isInteger(status)&&status>=400&&status<500&&status!==408&&result?.data?.ok===false)?'failed':'uncertain';
- db.prepare("UPDATE partner_club_tg_delivery SET state=?,updated_at=CURRENT_TIMESTAMP WHERE event_id=?").run(state,id);
+ try{await require('./partner-club-delivery-finalize').finalize('tg',id,state);}
+ catch{return {ok:false,message:'⚠️ Telegram: результат не сохранён; проверьте группу, повтор заблокирован (#'+id+').'};}
  if(state==='sent')return {ok:true,message:'✅ Telegram: опубликовано.'};
  if(state==='failed')return {ok:false,message:'❌ Telegram: отклонено. Повтор после устранения причины: /clubtg retry '+id};
  return {ok:false,message:'⚠️ Telegram: результат не подтверждён. Проверьте группу (#'+id+'); повтор заблокирован.'};

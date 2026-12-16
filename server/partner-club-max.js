@@ -37,7 +37,8 @@ async function deliver(id){
  try{result=await require('./max-bot').postClubMaxMessage(entry.chat_id,entry.message_html);}
  catch(_){result={state:'uncertain'};}
  const state=result?.state==='sent'&&result.mid?'sent':result?.state==='failed'?'failed':'uncertain';
- db.prepare('UPDATE partner_club_max_delivery SET state=?,mid=?,updated_at=CURRENT_TIMESTAMP WHERE event_id=?').run(state,state==='sent'?result.mid:null,id);
+ try{await require('./partner-club-delivery-finalize').finalize('max',id,state,state==='sent'?result.mid:null);}
+ catch{return {ok:false,message:'⚠️ MAX: результат не сохранён; проверьте группу, повтор заблокирован (#'+id+').'};}
  if(state==='sent')return {ok:true,message:'✅ MAX: опубликовано.'};
  if(state==='failed')return {ok:false,message:'❌ MAX: отправка отклонена. После устранения причины: /clubmax retry '+id+' (Telegram повторно не отправится).'};
  return {ok:false,message:'⚠️ MAX: результат не подтверждён. Проверьте группу; повтор заблокирован (#'+id+').'};
