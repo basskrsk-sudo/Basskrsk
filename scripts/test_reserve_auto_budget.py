@@ -36,6 +36,61 @@ class TestReserveBudget(unittest.TestCase):
         self.assertEqual(len(calls),6)
         self.assertTrue(all(x=={"available":False,"reason":"http_403"} for x in r.values()))
 
+    def test_live_metrics_use_recent_window_and_exact_version(self):
+        import datetime as dt
+        from reserve_auto_budget import read_live_metrics
+        live="v"*20
+        calls=[]
+        def request(url,data,label):
+            calls.append(data)
+            self.assertIn("monitoring.api.cloud.yandex.net/monitoring/v2/data/read",url)
+            self.assertEqual(label,"Read-only live metric")
+            self.assertIn(live,data["query"])
+            self.assertNotIn(TRIAL_VERSION,data["query"])
+            self.assertEqual(data["fromTime"],"2026-12-15T17:30:00Z")
+            self.assertEqual(data["toTime"],"2026-12-16T17:30:00Z")
+            if 'name="functions_finished"' in data["query"]:
+                result=row("functions_finished",[2,3])
+                result["labels"]["version_id"]=live
+                return {"metrics":[result]}
+            if 'name="functions_errors"' in data["query"]:
+                raise SystemExit("Read-only live metric: HTTP 403")
+            return {"metrics":[]}
+        result=read_live_metrics(request,live,dt.datetime(2026,12,16,17,35,42,tzinfo=dt.timezone.utc))
+        self.assertEqual(len(calls),6)
+        self.assertEqual(result["metrics"]["finished"]["value"],5)
+        self.assertEqual(result["metrics"]["errors"],{"available":False,"reason":"http_403"})
+        self.assertFalse(result["metrics"]["throttles"]["available"])
+        self.assertTrue(result["includesAllVersionInvocations"])
+        self.assertFalse(result["timerOnly"])
+        self.assertFalse(result["billingVerified"])
+        with self.assertRaises(SystemExit):metric_summary({"metrics":[row("functions_finished",[7])]},"functions_finished","sum",live)
+
+    def test_audit_recognizes_active_v6_without_invoking_trial(self):
+        from reserve_auto_budget import audit,LIVE_TAG,TRIAL_TAG
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        live="v"*20
+        old={"id":TRIAL_VERSION,"functionId":FID,"tags":[TRIAL_TAG],"resources":{"memory":"268435456"}}
+        current={"id":live,"functionId":FID,"tags":[LIVE_TAG,"$latest"],"resources":{"memory":"268435456"}}
+        request=lambda *args,**kwargs:self.fail("Unexpected direct cloud request")
+        with TemporaryDirectory() as tmp:
+            for status in ("ACTIVE","PAUSED"):
+                with patch("reserve_auto_budget.release_inventory",return_value=({}, {}, {}, "c"*20,"automatic",{"status":status})),patch("reserve_auto_budget.versions",return_value=[old,current]),patch("reserve_auto_budget.version",side_effect=lambda get,fid,tag:old if tag==TRIAL_TAG else current),patch("reserve_auto_budget.timers",return_value=[]),patch("reserve_auto_budget.timer_kind",return_value="live3v6"),patch("reserve_auto_budget.read_metrics") as trial,patch("reserve_auto_budget.read_live_metrics",return_value={"versionId":live,"notAnActualBill":True}) as metrics,patch("builtins.print"):
+                    report=audit(request,Path(tmp)/"budget.json",include_metrics=False)
+                    trial.assert_not_called()
+                    self.assertEqual(report["permanentMonitorEnabled"],status=="ACTIVE")
+                    self.assertFalse(report["billingVerified"])
+                    self.assertEqual(report["amveraRequests"],0)
+                    if status=="ACTIVE":
+                        metrics.assert_called_once_with(request,live)
+                        self.assertEqual(report["liveVersionMetrics"]["allocatedMemoryMiB"],256)
+                        self.assertEqual(report["liveVersionMetrics"]["versionId"],live)
+                    else:
+                        metrics.assert_not_called()
+                        self.assertEqual(report["liveVersionMetrics"]["reason"],"v6_monitor_not_active")
+
     def test_economy_forecast_31_days_includes_allowance_and_rejects_slow_cycles(self):
         p=economy_projection(DURATIONS)
         self.assertEqual(p["base"]["calls"],8928)

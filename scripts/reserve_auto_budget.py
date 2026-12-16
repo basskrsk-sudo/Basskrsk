@@ -3,6 +3,7 @@
 No calls to Amvera, payment provider, function handler or YDB. No IAM, DNS,
 trigger, gateway, tag, billing or resource changes. Monitoring is NOT a bill.
 """
+import datetime as dt
 import json
 import math
 import re
@@ -103,15 +104,15 @@ def ten_minute_candidate_projection(durations,interval_minutes=3,memory_mib=256,
             "requiresActualMemoryValidation":memory_mib!=256,
             "excludesMissedSlotsDnsClientAndOtherCloudServices":True}
 
-def metric_summary(response,metric,operation):
-    require(operation in ("sum","max"),"Unexpected aggregation")
+def metric_summary(response,metric,operation,version_id=TRIAL_VERSION):
+    require(operation in ("sum","max") and valid_id(version_id),"Unexpected aggregation or version")
     rows=response.get("metrics")
     require(isinstance(rows,list) and len(rows)<=20,"Unexpected metric response")
     points=[]
     for row in rows:
         require(isinstance(row,dict) and row.get("type")=="DGAUGE","Unexpected metric type")
         labels=row.get("labels")
-        require(isinstance(labels,dict) and labels.get("service")=="serverless-functions" and labels.get("name",row.get("name"))==metric and labels.get("resource_id")==FID and labels.get("version_id")==TRIAL_VERSION,"Unexpected metric identity")
+        require(isinstance(labels,dict) and labels.get("service")=="serverless-functions" and labels.get("name",row.get("name"))==metric and labels.get("resource_id")==FID and labels.get("version_id")==version_id,"Unexpected metric identity")
         ts=row.get("timeseries")
         require(isinstance(ts,dict),"Missing metric series")
         values=ts.get("doubleValues",ts.get("int64Values",[]))
@@ -130,22 +131,42 @@ def metric_summary(response,metric,operation):
     return {"available":True,"series":1,"samples":len(points),"value":round(sum(points) if operation=="sum" else max(points),3)}
 
 def safe_failure(exc):
-    m=re.fullmatch(r"Read-only trial metric: HTTP (401|403|404|429|5[0-9]{2})",str(exc))
+    m=re.fullmatch(r"Read-only (?:trial|live) metric: HTTP (401|403|404|429|5[0-9]{2})",str(exc))
     return {"available":False,"reason":"http_"+m.group(1) if m else "unavailable_or_unexpected"}
 
-def read_metrics(request):
+def read_version_metrics(request,version_id,from_time,to_time,label):
+    require(valid_id(version_id) and label in ("Read-only trial metric","Read-only live metric"),"Unexpected metric request")
     report={}
     for key,(metric,operation) in METRICS.items():
         try:
-            selector='{service="serverless-functions",name="'+metric+'",resource_id="'+FID+'",version_id="'+TRIAL_VERSION+'"}'
+            selector='{service="serverless-functions",name="'+metric+'",resource_id="'+FID+'",version_id="'+version_id+'"}'
             response=request(MONITORING+"?"+urlencode({"folderId":FOLDER}),{
-              "query":selector,"fromTime":"2026-12-12T04:24:00Z","toTime":"2026-12-12T04:42:00Z",
+              "query":selector,"fromTime":from_time,"toTime":to_time,
               "downsampling":{"gridAggregation":"SUM" if operation=="sum" else "MAX","gapFilling":"NONE","maxPoints":"120"}},
-              label="Read-only trial metric")
-            report[key]=metric_summary(response,metric,operation)
+              label=label)
+            report[key]=metric_summary(response,metric,operation,version_id)
         except (Exception,SystemExit) as exc:
             report[key]=safe_failure(exc)
     return report
+
+def read_metrics(request):
+    return read_version_metrics(request,TRIAL_VERSION,"2026-12-12T04:24:00Z","2026-12-12T04:42:00Z","Read-only trial metric")
+
+
+def read_live_metrics(request,version_id,now=None):
+    # All invocations of the active version, including QR/status traffic and
+    # possibly historical trial runs. Metrics are not actual account billing.
+    now=dt.datetime.now(dt.timezone.utc) if now is None else now
+    require(isinstance(now,dt.datetime) and now.tzinfo is not None,"Timezone required")
+    end=now.astimezone(dt.timezone.utc).replace(second=0,microsecond=0)-dt.timedelta(minutes=5)
+    start=end-dt.timedelta(hours=24)
+    stamp=lambda value:value.isoformat(timespec="seconds").replace("+00:00","Z")
+    first,last=stamp(start),stamp(end)
+    return {"versionId":version_id,"fromTime":first,"toTime":last,
+            "windowHours":24,"includesAllVersionInvocations":True,"timerOnly":False,
+            "mayIncludeEarlierTrials":True,"notAnActualBill":True,"billingVerified":False,
+            "metrics":read_version_metrics(request,version_id,first,last,"Read-only live metric")}
+
 
 def audit(request,report_path,include_metrics=True):
     get=lambda url:request(url,label="Read-only cloud inspection")
@@ -168,8 +189,18 @@ def audit(request,report_path,include_metrics=True):
     report.update({"tagCapacity":tag_capacity(rows,FID,LIVE_TAG),"bootstrapPaused":True,"disposableRemoved":True,
       "servingPinsVerified":True,"trialMemoryVerified":True,"gateway":route,"timerKind":kind,"timerStatus":t["status"],
       "stagedTimerPaused":kind=="staged" and t["status"]=="PAUSED",
-      "permanentMonitorEnabled":kind in ("live","live10","live10v4","live10v5","legacy","mixed") and t["status"]=="ACTIVE"})
+      "permanentMonitorEnabled":kind in ("live","live10","live10v4","live10v5","live3v6","legacy","mixed") and t["status"]=="ACTIVE"})
     save()
     report["trialVersionMetrics"]=read_metrics(request) if include_metrics else {"available":False,"reason":"manual_audit_only"}
+    # Audit is not part of the scheduled catalog job. No new timers or
+    # function invocations: only control-plane metadata and Monitoring API.
+    if kind=="live3v6" and t["status"]=="ACTIVE":
+        live=version(get,FID,LIVE_TAG)
+        live_id=owner(rows,LIVE_TAG)
+        require(valid_id(live_id) and live.get("id")==live_id,"Live version changed during audit")
+        require(str(live.get("resources",{}).get("memory"))=="268435456","Live memory allocation not verified")
+        report["liveVersionMetrics"]={"allocatedMemoryMiB":256,**read_live_metrics(request,live_id)}
+    else:
+        report["liveVersionMetrics"]={"available":False,"reason":"v6_monitor_not_active"}
     save()
     return report
