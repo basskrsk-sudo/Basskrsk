@@ -96,3 +96,19 @@ test('a queued snapshot cancelled while maintenance is active never creates a fi
     assert.equal(fs.existsSync(target),true);
   }finally{release();database.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('snapshot worker does not resolve while its isolate is still alive',async()=>{
+  const {EventEmitter}=require('node:events');
+  const {runWorker}=require('./database-snapshot');
+  let worker,done=false;
+  class FakeWorker extends EventEmitter{
+    constructor(){super();worker=this;}
+    terminate(){return Promise.resolve(0);}
+  }
+  const result=runWorker('source','target',1000,{WorkerClass:FakeWorker}).finally(()=>{done=true;});
+  worker.emit('message',{ok:true});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(done,false);
+  worker.emit('exit',0);
+  assert.equal(await result,'target');
+});

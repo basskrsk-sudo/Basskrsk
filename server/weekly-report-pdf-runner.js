@@ -3,6 +3,7 @@
 // parallel ImageMagick renderers can exhaust the container.
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
+const {waitForWorkerResult}=require('./worker-result-lifecycle');
 
 function createWeeklyPdfRunner({
   WorkerClass = Worker,
@@ -14,38 +15,22 @@ function createWeeklyPdfRunner({
   let running = false;
   const queue = [];
 
-  function runWorker(report, outputPath) {
-    return new Promise((resolve, reject) => {
-      let worker;
-      try {
-        worker = new WorkerClass(workerPath, {
-          workerData: { report, outputPath },
-          resourceLimits: { maxOldGenerationSizeMb: 128 },
-        });
-      } catch (error) { return reject(error); }
-
-      let settled = false;
-      const complete = (error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (error) reject(error);
-        else resolve(outputPath);
-      };
-      const timer = setTimeout(() => {
-        // Wait for worker termination before releasing the single-flight slot.
-        Promise.resolve(worker.terminate()).then(
-          () => complete(new Error('Превышено время формирования PDF')),
-          () => complete(new Error('Не удалось остановить формирование PDF'))
-        );
-      }, timeoutMs);
-      worker.once('message', (msg) =>
-        msg && msg.ok === true ? complete() :
-          complete(new Error(msg?.error || 'PDF не сформирован')));
-      worker.once('error', complete);
-      worker.once('exit', (code) => {
-        if (!settled) complete(new Error('Формирование PDF остановлено (код ' + code + ')'));
+  function runWorker(report,outputPath){
+    let worker;
+    try{
+      worker=new WorkerClass(workerPath,{
+        workerData:{report,outputPath},
+        resourceLimits:{maxOldGenerationSizeMb:128},
       });
+    }catch(error){return Promise.reject(error);}
+    return waitForWorkerResult(worker,{
+      timeoutMs,
+      decode(message){
+        if(message?.ok===true)return outputPath;
+        throw new Error(message?.error||'PDF не сформирован');
+      },
+      timeoutError:()=>new Error('Превышено время формирования PDF'),
+      exitError:code=>new Error('Формирование PDF остановлено (код '+code+')'),
     });
   }
 

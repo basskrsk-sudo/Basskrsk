@@ -76,3 +76,25 @@ test('shared pending-order broker returns earliest active pending expiry and nev
   // Timeout and native worker exit behavior of the shared broker is tested
   // separately in pending-order-snapshot.test.js.
 });
+
+test('cleanup reader waits for actual exit even after a result or rejected termination',async()=>{
+  let worker,terminated=0;
+  class FakeWorker extends EventEmitter{
+    constructor(){super();worker=this;}
+    terminate(){terminated++;return Promise.reject(new Error('termination failed'));}
+  }
+  const read=createReservationCleanupReader({WorkerClass:FakeWorker,timeoutMs:1000});
+  let done=false;
+  const job=read(db.DB_PATH).finally(()=>{done=true;});
+  worker.emit('message',{ok:true,rows:[]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(done,false);
+  worker.emit('exit',0);assert.deepEqual(await job,[]);
+  done=false;
+  const slow=createReservationCleanupReader({WorkerClass:FakeWorker,timeoutMs:5});
+  const pending=slow(db.DB_PATH).finally(()=>{done=true;});
+  const rejected=assert.rejects(pending,/timed out/);
+  await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(terminated,1);assert.equal(done,false);
+  worker.emit('exit',0);await rejected;
+});
