@@ -197,9 +197,18 @@ def gateway_pair(actual):
         require(digest(old)==OLD_SPEC,"Exact old specification cannot be reconstructed")
         kind="automatic"
     caller=integration(old,FID)
-    after=proposal(old,FID,LIVE_TAG)
-    require(digest(after)==AFTER_SPEC,"Proposed automatic gateway changed")
-    require(kind=="manual" or same_spec(actual,after),"Automatic gateway has unexpected changes")
+    baseline=proposal(old,FID,LIVE_TAG)
+    require(digest(baseline)==AFTER_SPEC,"Proposed automatic gateway changed")
+    # Let the immutable runtime enforce its origin allowlist. Override any
+    # gateway-wide CORS rule on this one status path only (YC path extension).
+    after=copy.deepcopy(baseline)
+    after["paths"][STATUS]["x-yc-apigateway-cors"]={"origin":False}
+    if kind=="automatic":
+        if same_spec(actual,baseline):
+            # Recognize the exact old specification for verified rollback.
+            # New promotion always requests and reads back the stricter spec.
+            after=baseline
+        else:require(same_spec(actual,after),"Automatic gateway has unexpected changes")
     return old,after,caller,kind
 
 def gateway_binding(g):
@@ -822,15 +831,23 @@ def status_http(origin,host=QR_HOST):
         raw=r.read(4097)
         require(len(raw)<=4096 and r.status==200,"Public status unavailable")
         body=json.loads(raw)
+        # Never silently collapse duplicate CORS headers into one value.
+        require(len(r.headers.get_all("Access-Control-Allow-Origin",[]))<=1,
+                "Public status CORS duplicate headers")
         return body,dict((k.lower(),v) for k,v in r.headers.items())
 
 def public_smoke(binding=None):
     for origin in (DEPLOYA_ORIGIN,"https://"+NEW_HOST,"https://evil.example"):
         body,h=status_http(origin)
         require(body=={"ok":True,"target":"main"} and "no-store" in h.get("cache-control",""),"Public status invalid or cacheable")
+        value=h.get("access-control-allow-origin")
+        code=("absent" if "access-control-allow-origin" not in h else
+              "wildcard" if value=="*" else "match" if value==origin else
+              "empty" if value=="" else "other")
+        print("Public status CORS "+("untrusted" if origin=="https://evil.example" else "trusted")+": "+code,flush=True)
         if origin=="https://evil.example":
             require("access-control-allow-origin" not in h,"Public status CORS too broad")
-        else:require(h.get("access-control-allow-origin")==origin,"Required status CORS missing")
+        else:require(value==origin,"Required status CORS missing")
     smoke("main")
     if binding:
         body,h=status_http("https://"+NEW_HOST,NEW_HOST)
@@ -871,12 +888,14 @@ def restore_failed_activation(request,get,g,binding,after,before,caller,revision
     same_gateway_binding(get,binding)
     require(candidate(get)["id"]==active_id,"Private alias changed; inspect before rollback")
     actual=spec(get,g)
-    if same_spec(actual,after):
+    if digest(actual)!=OLD_SPEC:
+        # Also recognize the exact legacy automatic spec if the provider did
+        # not preserve the path CORS override. No unknown spec may be changed.
+        old,serving,_,kind=gateway_pair(actual)
+        require(kind=="automatic" and same_spec(old,before),"Unknown gateway state; explicit inspection required")
         status=read_status_retry(request,verify_retry=lambda:require(candidate(get)["id"]==active_id,"Private alias changed during rollback"))
         require(main_mode(status,revision),"Owner mode changed; explicit rollback required")
-        require(digest(change_gateway(request,get,g,after,before))==OLD_SPEC,"Previous gateway restoration not confirmed")
-    else:
-        require(digest(actual)==OLD_SPEC,"Unknown gateway state; explicit inspection required")
+        require(digest(change_gateway(request,get,g,serving,before))==OLD_SPEC,"Previous gateway restoration not confirmed")
     require(digest(spec(get,g))==OLD_SPEC,"Manual gateway not confirmed before timer stop")
     require(candidate(get)["id"]==active_id,"Private alias changed before timer stop")
     restore_timer(request,get,caller)
