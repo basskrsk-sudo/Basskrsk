@@ -273,6 +273,149 @@ def confirm_manual_readiness(request,guard,save):
         time.sleep(15)
     raise SystemExit("Healthy forced main and reserve required: two consecutive clean manual checks not confirmed")
 
+# Run 71 recorded six real scheduled events on the immutable run63 version.
+# Only this precise version/environment may use the staged operations. The
+# record is historical evidence, not fresh telemetry or a billing statement.
+RUN71_ID=49710738158
+RUN71_FINITE_EVIDENCE=(
+    (1797392542483,2092),(1797392718601,1566),(1797392906684,1916),
+    (1797393063256,1511),(1797393269658,1628),(1797393423234,1043),
+)
+
+def historical_finite_rows():
+    rows=[{"slot":at//60000,"sampleAt":at,"durationBeforeStateWriteMs":duration,
+           "main":"healthy","reserveReady":True,
+           "readiness":{"catalog":True,"form":True,"maintenance":True}}
+          for at,duration in RUN71_FINITE_EVIDENCE]
+    require(len(rows)==6 and [x["slot"] for x in rows]==list(range(rows[0]["slot"],rows[0]["slot"]+18,3)),
+            "Historical finite record is incomplete")
+    require(budget(rows)["withinTarget"],"Historical compute evidence exceeds target")
+    return rows
+
+def operate_verified_monitor(request,get,settings,env,binding,catalog_preflight,save,report):
+    action=r.authorize(settings)
+    require(action in r.STAGED_V6_ACTIONS,"Explicit reviewed staged operation required")
+    start=action=="start-v6-monitor"
+    g,before,after,caller,route,t=r.inventory(get)
+    require(route=="manual" and r.gateway_binding(g)==binding,"Exact manual gateway required")
+    expected_kind,expected_status=("staged","PAUSED") if start else ("live3v6","ACTIVE")
+    require(r.timer_kind(t,caller)==expected_kind and t.get("status")==expected_status,
+            "Unexpected monitor phase; inspect before continuing")
+    active_id=RUN63_ID
+    source=RUN63_SOURCE
+    def guard(kind,status,route_kind="manual"):
+        actual,_,_,actual_caller,actual_route,timer=r.inventory(get)
+        require(r.gateway_binding(actual)==binding and actual_caller==caller and actual_route==route_kind,
+                "QR gateway or invoker changed")
+        v=r.candidate(get)
+        require(v["id"]==active_id and r.warm_source(v,env)==source,
+                "Staged operation requires exact tested immutable v6 version")
+        require(r.timer_kind(timer,caller)==kind and timer.get("status")==status,
+                "Unexpected timer configuration")
+        return timer
+
+    guard(expected_kind,expected_status)
+    historical=historical_finite_rows()
+    save("v6_existing_finite_evidence_verified",historicalRunId=RUN71_ID,
+         historicalFiniteSamples=historical,historicalTimerBudget=budget(historical),
+         runtimeSourceSha=source,workflowSourceSha=settings.get("GITHUB_SHA"),
+         newCloudVersionsCreated=0,automaticModeEnabled=False,wholeAccountBillingVerified=False,
+         realTimerDeliveryVerified=False,recurringDeliveryVerified=False)
+    r.verify_attached_activation(get,binding)
+    require(callable(catalog_preflight),"Catalog preflight unavailable")
+    catalog=catalog_preflight()
+    require(catalog.get("verified") is True and catalog.get("withinAutoCatalogLimit") is True
+            and type(catalog.get("ageMinutes")) is int and 0<=catalog["ageMinutes"]<240,
+            "Recent catalog not confirmed")
+    save("v6_catalog_preflight",catalogPreflight=catalog)
+    manual=confirm_manual_readiness(request,lambda:guard(expected_kind,expected_status),save)
+    revision=manual["revision"]
+    status=r.consistent_status(request,get,active_id,revision,consecutive=2)
+    require(r.main_mode(status,revision) and status.get("sourceSha")==source,"Owner or runtime changed")
+    if start:require(status.get("sampleAt") is None,"Unexpected fresh telemetry while stopped")
+    path=TRIGGERS+"/"+r.LIVE_TRIGGER
+    rows={}
+    attempted=False
+    def current_budget():
+        # Keep the independent full-cycle and prior six real measurements as
+        # floors. A new small sample cannot reduce the prior estimate.
+        measured=budget(list(rows.values()))
+        prior=budget(historical)
+        measured["projectedMonitorGiBHours"]=max(measured["projectedMonitorGiBHours"],prior["projectedMonitorGiBHours"])
+        measured["withinTarget"]=measured["withinTarget"] and prior["withinTarget"]
+        return measured
+
+    try:
+        if start:
+            guard("staged","PAUSED")
+            attempted=True
+            save("v6_recurring_requested",permanentMonitorEnabled=False)
+            r.patch_timer(request,get,caller,r.live_rule(caller,3,r.WARM_PROFILE),"live3v6")
+            current=get(path)
+            if current.get("status")=="PAUSED":
+                guard("live3v6","PAUSED")
+                wait(get,request(path+":resume",{},label="Resume exact reviewed v6 monitor"))
+                r.wait_timer(get,caller,lambda t:r.timer_kind(t,caller)=="live3v6" and t.get("status")=="ACTIVE")
+            guard("live3v6","ACTIVE")
+            active_at=int(time.time()*1000)
+            slots=recurring_acceptance_slots(active_at)
+        else:
+            guard("live3v6","ACTIVE")
+            # Promotion is separate. Its two new consecutive slots cannot
+            # be replaced by the historical or startup observations.
+            active_at=int(time.time()*1000)
+            slots=recurring_acceptance_slots(active_at)
+        save("v6_recurring_forced_main",gateway="manual",timerKind="live3v6",timerStatus="ACTIVE",
+             permanentMonitorEnabled=True,recurringAcceptanceSlots=list(slots),
+             recurringPropagationMs=RECURRING_PROPAGATION_MS,automaticModeEnabled=False,
+             recurringDeliveryVerified=False)
+        for slot in slots:
+            state,row=read_expected_slot(request,lambda:guard("live3v6","ACTIVE"),revision,source,slot,save)
+            remember(rows,row)
+            measured=current_budget()
+            save("v6_staged_recurring_observation",timerSamples=list(rows.values()),timerBudget=measured)
+            require(measured["withinTarget"],"Recurring monitoring exceeds reviewed compute target")
+        require(state.get("healthy",0)>=2,"Two consecutive clean scheduled observations required")
+        guard("live3v6","ACTIVE")
+        require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed")
+        measured=current_budget()
+        save("v6_recurring_delivery_verified",realTimerDeliveryVerified=True,
+             recurringDeliveryVerified=True,timerSamples=list(rows.values()),timerBudget=measured)
+        if start:
+            save("v6_monitor_running_manual_gateway",gateway="manual",timerKind="live3v6",
+                 timerStatus="ACTIVE",permanentMonitorEnabled=True,automaticModeEnabled=False,
+                 publicStatusVerified=False,realPurchaseVerified=False)
+            return report
+        # The second operation may change only the existing independent QR
+        # gateway. No automatic owner-mode change or payment call.
+        attempted=True
+        save("v6_promoting_independent_routes")
+        actual=r.change_gateway(request,get,g,before,after)
+        require(r.gateway_pair(actual)[3]=="automatic","QR cutover not reversible")
+        r.public_smoke(binding)
+        guard("live3v6","ACTIVE","automatic")
+        status=r.consistent_status(request,get,active_id,revision)
+        at=status.get("sampleAt")
+        require(type(at) is int and at//60000 in (slots[-1]//60000,(slots[-1]+STEP)//60000),
+                "Fresh recurring sample missing after public smoke")
+        remember(rows,sample_status(status,revision,source,(at//60000)*60000))
+        measured=current_budget()
+        require(measured["withinTarget"] and status["healthy"]>=2,"Readiness or budget changed during public smoke")
+        save("v6_promoted_force_main",gateway="automatic",timerKind="live3v6",timerStatus="ACTIVE",
+             permanentMonitorEnabled=True,realTimerDeliveryVerified=True,recurringDeliveryVerified=True,
+             publicStatusVerified=True,automaticModeEnabled=False,realPurchaseVerified=False,
+             timerSamples=list(rows.values()),timerBudget=measured)
+        return report
+    except (Exception,SystemExit):
+        if attempted:
+            save("v6_activation_failed_rollback_attempt")
+            r.restore_failed_activation(request,get,g,binding,after,before,caller,revision,active_id)
+            save("v6_activation_failed_rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",
+                 permanentMonitorEnabled=False,recurringDeliveryVerified=False)
+        else:
+            save("v6_promotion_not_started",gateway="manual",automaticModeEnabled=False)
+        raise
+
 def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,report):
     action=r.authorize(settings)
     require(action in ("activate-v6","verify-v6-timer"),"Explicit finite verification or reviewed activation required")
