@@ -45,14 +45,54 @@ class Tests(unittest.TestCase):
     def test_gateway_is_reversible_and_incident_paths_untouched(self):
         op={"responses":{"302":{"description":"Redirect"}},EXT:{"type":"cloud_functions","function_id":FID,"tag":"qr-redirect","service_account_id":CALLER,"payload_format_version":"1.0"}}
         old=extend({"openapi":"3.0.0","info":{"title":"QR","version":"1"},"paths":{p:{ANY:copy.deepcopy(op)} for p in OLD}},FID,TAG)
-        after=proposal(old,FID,"auto-qr-live-v1")
-        with patch("reserve_auto_release.OLD_SPEC",digest(old)),patch("reserve_auto_release.AFTER_SPEC",digest(after)):
-            self.assertEqual(gateway_pair(old)[3],"manual")
+        # Include a gateway-wide wildcard to demonstrate that only the
+        # public status path overrides it; existing routes remain unchanged.
+        old["x-yc-apigateway"]={"cors":{"origin":"*"}}
+        baseline=proposal(old,FID,"auto-qr-live-v1")
+        after=copy.deepcopy(baseline)
+        after["paths"]["/q/status"]["x-yc-apigateway-cors"]={"origin":False}
+        with patch("reserve_auto_release.OLD_SPEC",digest(old)),patch("reserve_auto_release.AFTER_SPEC",digest(baseline)):
+            self.assertEqual(gateway_pair(old),(old,after,CALLER,"manual"))
             self.assertEqual(gateway_pair(after),(old,after,CALLER,"automatic"))
+            self.assertEqual(gateway_pair(baseline),(old,baseline,CALLER,"automatic"))
+            self.assertEqual(after["x-yc-apigateway"],old["x-yc-apigateway"])
+            self.assertEqual({p:after["paths"][p] for p in OLD},{p:old["paths"][p] for p in OLD})
+            wrong=copy.deepcopy(after);wrong["paths"]["/q/status"]["x-yc-apigateway-cors"]={"origin":True}
+            with self.assertRaises(SystemExit):gateway_pair(wrong)
             wrong=copy.deepcopy(after);wrong["paths"]["/q/status"]["get"][EXT]["function_id"]="z"*20
             with self.assertRaises(SystemExit):gateway_pair(wrong)
             wrong=copy.deepcopy(after);wrong["paths"]["/q"]["get"][EXT]["tag"]="$latest"
             with self.assertRaises(SystemExit):gateway_pair(wrong)
+    def test_public_status_still_rejects_all_untrusted_cors(self):
+        from reserve_auto_release import public_smoke
+        def reply(origin,host=QR_HOST):
+            headers={"cache-control":"no-store"}
+            if origin!="https://evil.example":headers["access-control-allow-origin"]=origin
+            return {"ok":True,"target":"main"},headers
+        with patch("reserve_auto_release.status_http",side_effect=reply),patch("reserve_auto_release.smoke") as smoke:
+            public_smoke();smoke.assert_called_once_with("main")
+        for value in ("*","https://evil.example","", "https://hvostmarket-qr.deploya.online"):
+            def broad(origin,host=QR_HOST):
+                body,headers=reply(origin,host)
+                if origin=="https://evil.example":headers["access-control-allow-origin"]=value
+                return body,headers
+            with patch("reserve_auto_release.status_http",side_effect=broad),patch("reserve_auto_release.smoke") as smoke:
+                with self.assertRaisesRegex(SystemExit,"CORS too broad"):public_smoke()
+                smoke.assert_not_called()
+
+    def test_public_status_duplicate_origin_headers_fail_closed(self):
+        from email.message import Message
+        from unittest.mock import MagicMock
+        from reserve_auto_release import status_http
+        headers=Message()
+        headers.add_header("Access-Control-Allow-Origin","*")
+        headers.add_header("Access-Control-Allow-Origin","https://evil.example")
+        response=MagicMock();response.status=200;response.headers=headers
+        response.read.return_value=b'{"ok":true,"target":"main"}'
+        opener=MagicMock();opener.open.return_value.__enter__.return_value=response
+        with patch("reserve_auto_release.build_opener",return_value=opener):
+            with self.assertRaisesRegex(SystemExit,"CORS duplicate"):status_http("https://evil.example")
+
     def test_readiness_requires_owner_revision_and_six_contiguous_healthy(self):
         status={"mode":"force_main","revision":8,"target":"main","telemetryFresh":True,"mainHealthy":True,"reserveReady":True,"healthy":6,"failures":0,"cadenceMinutes":5}
         self.assertTrue(observation_ready(status,8))
