@@ -2277,11 +2277,18 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 
     <div id="manager-phones-modal" role="dialog" aria-modal="true" aria-labelledby="manager-phones-title" style="display:none;position:fixed;inset:0;background:rgba(28,58,47,.5);align-items:center;justify-content:center;z-index:100;padding:.7rem;">
       <div style="background:#fff;border-radius:12px;padding:1.2rem;width:100%;max-width:380px;max-height:90vh;overflow-y:auto;">
-        <h3 id="manager-phones-title" style="margin-bottom:.5rem;">Номера Telegram и MAX</h3>
+        <h3 id="manager-phones-title" style="margin-bottom:.5rem;">Редактирование менеджера</h3>
         <p id="manager-phones-person" style="font-size:.86rem;color:var(--muted);margin-bottom:.8rem;"></p>
-        <div class="admin-field"><label for="manager-telegram-phone">Основной номер / Telegram</label><input type="tel" id="manager-telegram-phone" readonly></div>
+        <div class="admin-field"><label for="manager-edit-name">ФИО</label><input type="text" id="manager-edit-name" maxlength="200"></div>
+        <div class="admin-field"><label for="manager-telegram-phone">Основной номер / Telegram</label><input type="tel" id="manager-telegram-phone" inputmode="tel" maxlength="40"></div>
         <div class="admin-field"><label for="manager-max-phone">Дополнительный номер / MAX</label><input type="tel" id="manager-max-phone" inputmode="tel" maxlength="40" placeholder="+7 999 123-45-67"></div>
-        <p style="font-size:.79rem;line-height:1.5;color:var(--muted);">Пустое поле — MAX использует основной номер. При смене номера старая привязка MAX и её сессии сбрасываются. Менеджер подтверждает новый номер своим контактом в MAX. Точки, начисления и Telegram сохраняются.</p>
+        <p style="font-size:.79rem;line-height:1.5;color:var(--muted);">Пустой номер MAX — используется основной. Изменение номера отзывает соответствующую привязку; менеджеру нужно подтвердить новый контакт. Точки и начисления сохраняются.</p>
+        <div class="admin-field"><label for="manager-edit-login">Логин</label><input type="text" id="manager-edit-login"></div>
+        <div class="admin-field"><label for="manager-edit-email">Email</label><input type="email" id="manager-edit-email"></div>
+        <div class="admin-field"><label for="manager-edit-city">Город</label><select id="manager-edit-city" class="pm-select"></select></div>
+        <div class="admin-field"><label for="manager-edit-legal">Статус</label><select id="manager-edit-legal" class="pm-select"><option value="">Не указан</option><option value="npd">Самозанятый (НПД)</option><option value="ip">ИП</option><option value="ooo">ООО</option></select></div>
+        <div class="admin-field"><label for="manager-edit-inn">ИНН</label><input type="text" id="manager-edit-inn" inputmode="numeric" maxlength="12"></div>
+        <div class="admin-field"><label for="manager-edit-bank">Реквизиты для выплат</label><textarea id="manager-edit-bank" rows="3" maxlength="3000" style="width:100%;"></textarea></div>
         <div id="manager-phones-error" role="alert" style="display:none;background:#FDECEA;color:#9B2335;font-size:.8rem;padding:.5rem .7rem;border-radius:6px;margin-top:.7rem;"></div>
         <div style="display:flex;gap:.6rem;margin-top:1rem;">
           <button type="button" class="row-btn" style="flex:1;" onclick="closeManagerPhonesModal()">Отмена</button>
@@ -2884,6 +2891,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           <select id="managers-city-filter" onchange="renderManagers()" class="pm-select" style="max-width:220px;">
             <option value="">Все города</option>
           </select>
+          <label style="display:inline-flex;align-items:center;gap:.4rem;margin:.5rem;"><input type="checkbox" id="managers-show-archived" onchange="renderManagers()"> Показать архивных</label>
         </div>
         <div class="network-registry-search"><input type="search" id="managers-registry-search" aria-label="Поиск менеджера, города или телефона" placeholder="Поиск менеджера, города или телефона" oninput="filterNetworkTable('managers-registry-search','mgr-tbody')"><span id="managers-registry-search-status" role="status"></span></div>
         <table class="tbl network-compact-table" role="table">
@@ -5897,30 +5905,23 @@ async function deletePoint(id) {
 }
 
 async function deleteManager(id, name) {
-  if (!confirm('Удалить менеджера «' + name + '» безвозвратно? Его точки останутся, но лишатся привязки к менеджеру — их можно будет назначить заново.')) return;
-  const res = await authFetch('/api/managers/' + id, { method: 'DELETE' });
-  const data = await res.json();
-  if (res.ok) {
+  if(!confirm('Убрать менеджера «'+name+'» из рабочего списка? Доступ будет отключён. История, выплаты и точки сохранятся, назначенные лиды освободятся. Менеджера можно восстановить из архива.'))return;
+  try{
+    const res=await authFetch('/api/managers/'+encodeURIComponent(id),{method:'DELETE'});
+    const data=await res.json();
+    if(!res.ok)throw new Error(data.error||'Не удалось архивировать менеджера.');
+    if(Number(data.assigned_points)>0)alert('Менеджер в архиве. За ним остаются '+data.assigned_points+' точек. Проверьте начисления и при необходимости переназначьте точки.');
     await renderManagers();
-    return;
-  }
-  if (!data.hasPaidBonuses) {
-    alert(data.error || 'Не удалось удалить менеджера.');
-    return;
-  }
-  const wantsForce = confirm(
-    'Менеджеру «' + name + '» уже выплачено ' + data.paidBonuses + ' бонус(ов) за точки. Удалить его всё равно?\n\n' +
-    'История этих выплат в базе не сохранится.\n\n' +
-    'Используйте ТОЛЬКО для тестовых данных — не для менеджера с настоящими выплатами.'
-  );
-  if (!wantsForce) return;
-  const forceRes = await authFetch('/api/managers/' + id, { method: 'DELETE', body: { force: true } });
-  const forceData = await forceRes.json();
-  if (!forceRes.ok) {
-    alert(forceData.error || 'Не удалось удалить менеджера.');
-    return;
-  }
-  await renderManagers();
+  }catch(error){alert(error.message||'Не удалось архивировать менеджера.');}
+}
+async function restoreManager(id,name){
+  if(!confirm('Восстановить менеджера «'+name+'» и разрешить вход?'))return;
+  try{
+    const res=await authFetch('/api/managers/'+encodeURIComponent(id),{method:'PUT',body:{restore:true}});
+    const data=await res.json();
+    if(!res.ok)throw new Error(data.error||'Не удалось восстановить менеджера.');
+    await renderManagers();
+  }catch(error){alert(error.message||'Не удалось восстановить менеджера.');}
 }
 
 async function deleteSalonOwner(id, name) {
@@ -6312,7 +6313,7 @@ async function renderManagers() {
     filterSel.value = currentFilterValue || '';
   }
   const cityFilter = filterSel ? filterSel.value : '';
-  const url = '/api/managers' + (cityFilter ? '?city=' + encodeURIComponent(cityFilter) : '');
+  const url = '/api/managers?include_archived=1' + (cityFilter ? '&city=' + encodeURIComponent(cityFilter) : '');
   const response = await authFetch(url);
   const data = await response.json();
   const list = data.managers || [];
@@ -6331,7 +6332,8 @@ async function renderManagers() {
   });
   lastMgrData = mgrData;
 
-  const totalMgr = list.length;
+  const visibleManagers=document.getElementById('managers-show-archived')?.checked?mgrData:mgrData.filter(a=>!a.archived_at);
+  const totalMgr = list.filter(a=>!a.archived_at).length;
   const allPts = mgrData.reduce(function(acc, a) { return acc.concat(a.pts); }, []);
   const totalActivePts = allPts.filter(function(p) { return p.active; }).length;
   const totalRes = mgrData.reduce(function(s, a) { return s + Number(a.commission_paid_total || 0); }, 0);
@@ -6345,9 +6347,9 @@ async function renderManagers() {
   document.getElementById('mgr-paid-d').innerHTML = '<span style="color:var(--muted)">по реестру выплат</span>';
   document.getElementById('mgr-bonus').textContent = totalBonus.toLocaleString('ru-RU') + ' ₽';
   document.getElementById('mgr-bonus-d').innerHTML = '<span style="color:var(--muted)">по реестру выплат</span>';
-  document.getElementById('mgr-table-count').textContent = totalMgr + ' чел.';
+  document.getElementById('mgr-table-count').textContent = visibleManagers.length + ' чел.';
 
-  document.getElementById('mgr-tbody').innerHTML = mgrData.length ? mgrData.map(function(a) {
+  document.getElementById('mgr-tbody').innerHTML = visibleManagers.length ? visibleManagers.map(function(a) {
     const name=networkNameButton('manager',a.id,a.full_name)+networkSecondary([cityName(a.city_id),a.phone].filter(Boolean).join(' · '))+
       (a.max_phone?networkSecondary('MAX: +'+a.max_phone):'')+
       networkDetails('Код менеджера: '+escapeOrderCell(a.mgr_code||'—'));
@@ -6355,7 +6357,7 @@ async function renderManagers() {
     const payout=networkAmount(a.commission_unpaid)+networkSecondary('7% · '+Number(a.commission_unpaid_orders||0)+' заказов')+
       networkSecondary('Бонусы: '+Number(a.launch_bonus_unpaid||0).toLocaleString('ru-RU')+' ₽');
     return '<tr><td class="network-main-cell">'+name+'</td>'+networkCell('Точки',points)+networkCell('К выплате',payout)+
-      networkCell('Статус',networkStatus(a.active,'Активен','Приостановлен'))+networkActionButton('manager',a.id)+'</tr>';
+      networkCell('Статус',a.archived_at?networkStatus(false,'Активен','В архиве'):networkStatus(a.active,'Активен','Приостановлен'))+networkActionButton('manager',a.id)+'</tr>';
   }).join('') : '<tr><td colspan="5" class="network-placeholder">Менеджеров пока нет</td></tr>';
 
   filterNetworkTable('managers-registry-search','mgr-tbody');
@@ -7146,12 +7148,13 @@ function getNetworkActions(role,id) {
   if(role==='manager'){
     const a=lastMgrData.find(x=>String(x.id)===String(id));if(!a)return [];
     return [
-      {label:'Номера Telegram и MAX',run:()=>openManagerPhonesModal(a.id)},
+      {label:'Редактировать данные',disabled:!!a.archived_at,run:()=>openManagerPhonesModal(a.id)},
       {label:'Точки менеджера / бонусы',run:()=>filterMgrPoints(a.mgr_code)},
       {label:'Договор',run:()=>openManagerContractModal(a.id)},
       {label:'✓ Выплатить 7%',disabled:Number(a.commission_unpaid||0)<=0,run:()=>openPayoutApproval('manager_commission',a.id)},
-      {label:'Сбросить пароль',run:()=>resetPersonPassword('managers',a.id,a.full_name)},
-      {label:'Удалить менеджера',danger:true,run:()=>deleteManager(a.id,a.full_name)},
+      {label:'Сбросить пароль',disabled:!!a.archived_at,run:()=>resetPersonPassword('managers',a.id,a.full_name)},
+      ...(a.archived_at?[{label:'Восстановить из архива',run:()=>restoreManager(a.id,a.full_name)}]:
+        [{label:'Удалить из списка (в архив)',danger:true,run:()=>deleteManager(a.id,a.full_name)}]),
     ];
   }
   if(role==='partner'){
@@ -7712,11 +7715,18 @@ async function loadCitiesIntoSelect(selectId, selectedValue) {
 }
 
 let editingManagerPhonesId=null;
-function openManagerPhonesModal(id) {
+async function openManagerPhonesModal(id) {
   const manager=lastMgrData.find(a=>String(a.id)===String(id));
-  if(!manager)return;
+  if(!manager||manager.archived_at)return;
   editingManagerPhonesId=manager.id;
   document.getElementById('manager-phones-person').textContent=manager.full_name||manager.login;
+  document.getElementById('manager-edit-name').value=manager.full_name||'';
+  document.getElementById('manager-edit-login').value=manager.login||'';
+  document.getElementById('manager-edit-email').value=manager.email||'';
+  document.getElementById('manager-edit-legal').value=manager.legal_form||'';
+  document.getElementById('manager-edit-inn').value=manager.inn||'';
+  document.getElementById('manager-edit-bank').value=manager.bank_details||'';
+  await loadCitiesIntoSelect('manager-edit-city',manager.city_id);
   document.getElementById('manager-telegram-phone').value=manager.phone||'';
   document.getElementById('manager-max-phone').value=manager.max_phone?'+'+manager.max_phone:'';
   document.getElementById('manager-phones-error').style.display='none';
@@ -7734,12 +7744,17 @@ async function saveManagerPhones() {
   const button=document.getElementById('manager-phones-save');
   if(button.disabled)return;
   const err=document.getElementById('manager-phones-error');
-  const max_phone=document.getElementById('manager-max-phone').value.trim();
+  const read=id=>document.getElementById(id).value.trim();
+  const max_phone=read('manager-max-phone');
+  const body={full_name:read('manager-edit-name'),phone:read('manager-telegram-phone'),
+    max_phone:max_phone||null,login:read('manager-edit-login'),email:read('manager-edit-email')||null,
+    city_id:read('manager-edit-city'),legal_form:read('manager-edit-legal')||null,
+    inn:read('manager-edit-inn')||null,bank_details:read('manager-edit-bank')||null};
   err.style.display='none';button.disabled=true;
   try{
-    const response=await authFetch('/api/managers/'+encodeURIComponent(id),{method:'PUT',body:{max_phone:max_phone||null}});
+    const response=await authFetch('/api/managers/'+encodeURIComponent(id),{method:'PUT',body});
     const data=await response.json();
-    if(!response.ok)throw new Error(data.error||'Не удалось сохранить номер MAX');
+    if(!response.ok)throw new Error(data.error||'Не удалось сохранить данные менеджера');
     button.disabled=false;closeManagerPhonesModal();
     await renderManagers();
   }catch(error){

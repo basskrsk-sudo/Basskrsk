@@ -23,7 +23,7 @@ function managerPhoneError(message,statusCode=400) {
 }
 function otherManagerPhone(phone,id,includePrimary) {
   if(!phone)return false;
-  return db.prepare('SELECT phone,max_phone FROM managers WHERE id<>? AND (max_phone=? OR phone_last10=?)')
+  return db.prepare('SELECT phone,max_phone FROM managers WHERE id<>? AND archived_at IS NULL AND (max_phone=? OR phone_last10=?)')
     .all(id??0,phone,phone.slice(-10)).some(row=>
       row.max_phone===phone || (includePrimary && mobilePhone(row.phone)===phone));
 }
@@ -73,7 +73,7 @@ function nextMgrCode() {
 }
 
 function safeMgr(a) {
-  const { password_hash, telegram_chat_id, max_chat_id, phone_last10, max_manager_auth_version, ...rest } = a;
+  const { password_hash, telegram_chat_id, max_chat_id, phone_last10, max_manager_auth_version, manager_auth_version, ...rest } = a;
   return { ...rest, telegram_connected: !!telegram_chat_id, max_connected: !!max_chat_id };
 }
 
@@ -162,13 +162,14 @@ function registerManagerRoutes(router) {
     // Assignment forms need names and identifiers, not sales or payout data.
     if(ctx.query.view==='options'){
       const rows=cityFilter
-        ?db.prepare('SELECT id,full_name,mgr_code FROM managers WHERE city_id=? ORDER BY id DESC').all(cityFilter)
-        :db.prepare('SELECT id,full_name,mgr_code FROM managers ORDER BY id DESC').all();
+        ?db.prepare('SELECT id,full_name,mgr_code FROM managers WHERE archived_at IS NULL AND city_id=? ORDER BY id DESC').all(cityFilter)
+        :db.prepare('SELECT id,full_name,mgr_code FROM managers WHERE archived_at IS NULL ORDER BY id DESC').all();
       return sendJson(res,200,{managers:rows});
     }
-    const rows = cityFilter
-      ? db.prepare('SELECT * FROM managers WHERE city_id = ? ORDER BY id DESC').all(cityFilter)
-      : db.prepare('SELECT * FROM managers ORDER BY id DESC').all();
+    const where=[],args=[];
+    if(ctx.query.include_archived!=='1')where.push('archived_at IS NULL');
+    if(cityFilter){where.push('city_id=?');args.push(cityFilter);}
+    const rows=db.prepare('SELECT * FROM managers'+(where.length?' WHERE '+where.join(' AND '):'')+' ORDER BY id DESC').all(...args);
     const ids=rows.map(row=>Number(row.id));
     const unpaid=readUnpaidSummaries(db,'manager',ids);
     const details=readManagerRegistryDetails(db,ids);
@@ -283,23 +284,53 @@ function registerManagerRoutes(router) {
     if (!payload) return;
     const existing = db.prepare('SELECT * FROM managers WHERE id = ?').get(ctx.params.id);
     if (!existing) return sendJson(res, 404, { error: 'Менеджер не найден' });
-    const { active, full_name, phone, max_phone, email, legal_form, inn, bank_details } = ctx.body || {};
-    const nextActive=active !== undefined ? (active ? 1 : 0) : existing.active;
-    const nextPhone=phone??existing.phone;
-    let maxPhone;
-    try{maxPhone=managerPhonePlan(existing,nextPhone,max_phone,nextActive);}
-    catch(e){if(!e.statusCode)throw e;return sendJson(res,e.statusCode,{error:e.message});}
-    db.prepare('UPDATE managers SET active=?, full_name=?, phone=?, max_phone=?, email=?, legal_form=?, inn=?, bank_details=? WHERE id=?').run(
-      nextActive,
-      full_name ?? existing.full_name,
-      nextPhone,
-      maxPhone,
-      email !== undefined ? email : existing.email,
-      legal_form !== undefined ? legal_form : existing.legal_form,
-      inn !== undefined ? inn : existing.inn,
-      bank_details !== undefined ? bank_details : existing.bank_details,
-      ctx.params.id
-    );
+    const patch=ctx.body||{};
+    const restoring=patch.restore===true;
+    if(existing.archived_at&&!restoring)return sendJson(res,409,{error:'Сначала восстановите менеджера из архива'});
+    if(restoring&&!existing.archived_at)return sendJson(res,409,{error:'Менеджер уже в рабочем списке'});
+    const nextActive=restoring?1:patch.active!==undefined?(patch.active?1:0):existing.active;
+    const value=(key,optional=false)=>{
+      if(!Object.hasOwn(patch,key))return existing[key]??null;
+      const raw=patch[key];
+      if(raw===null&&optional)return null;
+      if(typeof raw!=='string')throw managerPhoneError('Неверный формат поля '+key);
+      const clean=raw.trim();
+      return optional?(clean||null):clean;
+    };
+    let next;
+    try{
+      next={full_name:value('full_name'),phone:value('phone'),login:value('login'),
+        email:value('email',true),legal_form:value('legal_form',true),
+        inn:value('inn',true),bank_details:value('bank_details',true),city_id:value('city_id')};
+      if(!next.full_name||next.full_name.length>200)throw managerPhoneError('Укажите ФИО (до 200 символов)');
+      if(next.phone!==existing.phone&&(!mobilePhone(next.phone)||next.phone.length>40||
+         !/^[+0-9\s().-]+$/u.test(next.phone)))throw managerPhoneError('Укажите корректный российский мобильный номер');
+      if(next.login!==existing.login&&!/^[\p{L}\p{N}._@-]{3,64}$/u.test(next.login))
+        throw managerPhoneError('Логин: 3–64 символа, без пробелов');
+      if(db.prepare('SELECT id FROM managers WHERE login=? AND id<>?').get(next.login,existing.id))
+        throw managerPhoneError('Такой логин уже занят',409);
+      if(next.email!==existing.email&&next.email&&(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next.email)||next.email.length>254))
+        throw managerPhoneError('Укажите корректный email');
+      if(next.legal_form!==existing.legal_form&&next.legal_form&&!['npd','ip','ooo'].includes(next.legal_form))
+        throw managerPhoneError('Неизвестная форма работы');
+      if(next.inn!==existing.inn&&next.inn&&!/^(?:\d{10}|\d{12})$/.test(next.inn))
+        throw managerPhoneError('ИНН должен содержать 10 или 12 цифр');
+      if(next.bank_details!==existing.bank_details&&(next.bank_details||'').length>3000)
+        throw managerPhoneError('Реквизиты не должны превышать 3000 символов');
+      if(next.city_id!==existing.city_id&&!db.prepare('SELECT id FROM cities WHERE id=?').get(next.city_id))
+        throw managerPhoneError('Выберите существующий город');
+      if((restoring||mobilePhone(next.phone)!==mobilePhone(existing.phone))&&otherManagerPhone(mobilePhone(next.phone),existing.id,true))
+        throw managerPhoneError('Основной номер уже указан у другого менеджера',409);
+      next.max_phone=managerPhonePlan(existing,next.phone,patch.max_phone,nextActive);
+    }catch(error){if(!error.statusCode)throw error;return sendJson(res,error.statusCode,{error:error.message});}
+    db.prepare(`UPDATE managers SET active=?,archived_at=?,full_name=?,phone=?,max_phone=?,
+      login=?,email=?,legal_form=?,inn=?,bank_details=?,city_id=? WHERE id=?`).run(
+      nextActive,restoring?null:existing.archived_at,next.full_name,next.phone,next.max_phone,
+      next.login,next.email,next.legal_form,next.inn,next.bank_details,next.city_id,existing.id);
+    const changed=Object.keys(next).filter(key=>next[key]!==existing[key]);
+    if(restoring||changed.length||nextActive!==existing.active)
+      logManagerAction(existing.id,restoring?'Восстановление из архива администратором':'Корректировка данных администратором',
+        {type:'manager',id:existing.id,name:next.full_name,details:JSON.stringify({admin_id:payload.id,fields:changed})});
     sendJson(res, 200, { ok: true });
   });
 
@@ -453,33 +484,29 @@ function registerManagerRoutes(router) {
     });
   });
 
-  // DELETE /api/managers/:id — админ удаляет менеджера безвозвратно. Точки,
-  // которые он вёл, НЕ удаляются — просто теряют привязку (manager_id
-  // становится NULL), их можно назначить другому менеджеру позже. Если
-  // менеджеру уже выплачивались реальные бонусы за запуск точек — удаление
-  // запрещено, чтобы не потерять эту историю (в этом случае предлагаем
-  // деактивацию вместо удаления).
+  // Removing a manager from the work list is an archive operation, never a
+  // cascade delete. Financial accruals still use the current point assignment,
+  // so keep it until an administrator settles and reassigns it explicitly.
   router.delete('/api/managers/:id', (req, res, ctx) => {
-    const payload = requireAuth(['admin'])(req, res, ctx);
-    if (!payload) return;
-    const id = ctx.params.id;
-    const existing = db.prepare('SELECT id FROM managers WHERE id = ?').get(id);
-    if (!existing) return sendJson(res, 404, { error: 'Менеджер не найден' });
-
-    const { force } = ctx.body || {};
-    const paidBonuses = db.prepare('SELECT COUNT(*) AS c FROM manager_launch_bonus_payouts WHERE manager_id = ?').get(id).c;
-    if (paidBonuses > 0 && !force) {
-      return sendJson(res, 400, {
-        error: 'Менеджеру уже выплачено ' + paidBonuses + ' бонус(ов) за точки — удаление скроет эту историю. Деактивируйте вместо удаления, либо удалите принудительно.',
-        hasPaidBonuses: true,
-        paidBonuses,
-      });
-    }
-
-    db.prepare('UPDATE points SET manager_id = NULL WHERE manager_id = ?').run(id);
-    db.prepare('DELETE FROM manager_points WHERE manager_id = ?').run(id);
-    db.prepare('DELETE FROM managers WHERE id = ?').run(id);
-    sendJson(res, 200, { ok: true });
+    const payload=requireActiveAdmin(req,res,ctx);
+    if(!payload)return;
+    const id=ctx.params.id;
+    const existing=db.prepare('SELECT * FROM managers WHERE id=?').get(id);
+    if(!existing)return sendJson(res,404,{error:'Менеджер не найден'});
+    if(existing.archived_at)return sendJson(res,200,{ok:true,archived:true,already_archived:true});
+    let unassignedLeads=0,assignedPoints=0;
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      assignedPoints=db.prepare('SELECT COUNT(*) AS n FROM points WHERE manager_id=?').get(id).n;
+      // Preserve every lead and note; release responsibility so it is available
+      // to the city team, instead of violating the CRM foreign key.
+      unassignedLeads=db.prepare("UPDATE partner_leads SET assigned_manager_id=NULL,updated_at=datetime('now') WHERE assigned_manager_id=?").run(id).changes;
+      db.prepare("UPDATE managers SET active=0,archived_at=datetime('now') WHERE id=?").run(id);
+      db.exec('COMMIT');
+    }catch(error){db.exec('ROLLBACK');throw error;}
+    logManagerAction(existing.id,'Архивирование менеджера администратором',
+      {type:'manager',id:existing.id,name:existing.full_name,details:JSON.stringify({admin_id:payload.id,unassigned_leads:unassignedLeads,assigned_points:assignedPoints})});
+    sendJson(res,200,{ok:true,archived:true,unassigned_leads:unassignedLeads,assigned_points:assignedPoints});
   });
 
   // GET /api/managers/me/compensation?days=N — одно происхождение цифр

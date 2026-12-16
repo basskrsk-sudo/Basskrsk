@@ -242,7 +242,10 @@ function issueTelegramAccountSession(userId, role, now = Math.floor(Date.now() /
     account.adminRole = current.role;
     adminAuthVersion = Number(current.miniapp_auth_version || 0);
   }
+  const managerAuth=role==='manager'?db.prepare('SELECT manager_auth_version FROM managers WHERE id=? AND active=1 AND archived_at IS NULL').get(account.id):null;
+  if(role==='manager'&&!managerAuth)return null;
   const token = signToken({
+    ...(managerAuth?{managerAuthVersion:Number(managerAuth.manager_auth_version)}:{}),
     role: account.role,
     id: account.id,
     ...(account.login ? { login: account.login } : {}),

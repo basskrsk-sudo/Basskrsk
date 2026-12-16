@@ -106,15 +106,19 @@ function verifyToken(token) {
     return null;
   }
   if (!payload.exp || payload.exp < Date.now()) return null;
-  if (payload.role === 'manager' && payload.managerMaxAuthVersion !== null) {
-    // Lazy import: password hashing and ordinary signed sessions do not open
-    // SQLite. Validate a MAX/legacy token at every verification, not only login.
+  if (payload.role === 'manager') {
+    // Archived/deactivated managers must not retain access via an old token.
+    // MAX and website/Telegram have independent revocation versions.
     const manager = require('./db').prepare(
-      'SELECT active,max_manager_auth_version FROM managers WHERE id=?'
+      'SELECT active,archived_at,max_manager_auth_version,manager_auth_version FROM managers WHERE id=?'
     ).get(payload.id);
-    const version = payload.managerMaxAuthVersion === undefined ? 0 : payload.managerMaxAuthVersion;
-    if (!manager || Number(manager.active)!==1 || !Number.isSafeInteger(version) ||
-        version<0 || version!==Number(manager.max_manager_auth_version)) return null;
+    if (!manager || Number(manager.active)!==1 || manager.archived_at) return null;
+    if(payload.managerMaxAuthVersion===null){
+      if((payload.managerAuthVersion??0)!==Number(manager.manager_auth_version))return null;
+    }else if(payload.managerMaxAuthVersion===undefined){
+      if(Number(manager.max_manager_auth_version)!==0||Number(manager.manager_auth_version)!==0)return null;
+    }else if(!Number.isSafeInteger(payload.managerMaxAuthVersion)||
+      payload.managerMaxAuthVersion!==Number(manager.max_manager_auth_version))return null;
   }
   return payload;
 }

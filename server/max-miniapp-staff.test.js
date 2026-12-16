@@ -359,10 +359,65 @@ test('MAX override has an indexed exact lookup; duplicate direct rows fail close
   assert.equal((await api('/api/max/miniapp/session',{init_data:launch,role:'manager'})).status,403);
 });
 
-test('admin manager registry has a phone editor and preserves the main number on save',()=>{
+test('admin manager registry has a full editor and an archive filter',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../public/taiga-admin.html'),'utf8');
-  assert.match(html,/id="manager-telegram-phone" readonly/);
+  assert.match(html,/id="manager-telegram-phone"/);
   assert.match(html,/id="manager-max-phone"/);
-  assert.match(html,/label:'Номера Telegram и MAX'/);
-  assert.match(html,/method:'PUT',body:\{max_phone:max_phone\|\|null\}/);
+  assert.match(html,/id="manager-edit-login"/);
+  assert.match(html,/id="manager-edit-city"/);
+  assert.match(html,/label:'Редактировать данные'/);
+  assert.match(html,/id="managers-show-archived"/);
+  assert.match(html,/max_phone:max_phone\|\|null/);
+});
+
+test('manager archive preserves CRM, point assignments and finance; editor and restore are admin-only',async()=>{
+  const {recordVerifiedTelegramContact,issueTelegramAccountSession}=require('./miniapp-phone-identity');
+  const id=manager('79135557301','885731'),adminId=admin('79135557309');
+  const token=signToken({role:'admin',id:adminId,adminRole:'super'});
+  const plain=signToken({role:'manager',id});
+  const call=async(method,url,body={},auth=token,query={})=>{
+    const route=router.match(method,url);assert.ok(route,url);
+    const res={status:0,json:null,writeHead(code){this.status=code;},setHeader(){},end(data){this.json=JSON.parse(data);}};
+    await route.handler({headers:{authorization:'Bearer '+auth}},res,{body,query,params:route.params});
+    return res;
+  };
+  const path='/api/managers/'+id;
+  point('manager-archive-point');
+  db.prepare("UPDATE points SET manager_id=? WHERE id='manager-archive-point'").run(id);
+  const lead=db.prepare("INSERT INTO partner_leads(salon_name,assigned_manager_id) VALUES('Archive lead',?)").run(id).lastInsertRowid;
+  db.prepare("INSERT INTO partner_lead_notes(lead_id,author,note) VALUES(?,'Manager','Preserve note')").run(lead);
+  db.prepare("INSERT INTO manager_commission_payouts(manager_id,manager_name,amount) VALUES(?,'Manager',300)").run(id);
+  const mp=db.prepare("INSERT INTO manager_points(manager_id,point_id,point_name,point_type) VALUES(?,'manager-archive-point','Test','Grooming')").run(id).lastInsertRowid;
+  assert.equal((await call('PUT',path,{full_name:'Corrected',login:'corrected-manager',email:'corrected@example.com',max_phone:'79135557302'})).status,200);
+  let row=db.prepare('SELECT * FROM managers WHERE id=?').get(id);
+  assert.equal(row.full_name,'Corrected');assert.equal(row.login,'corrected-manager');assert.equal(row.email,'corrected@example.com');
+  assert.equal(row.phone,'79135557301');assert.equal(row.max_phone,'79135557302');
+  const user=925731;
+  recordVerifiedTelegramContact({from:{id:user},chat:{id:user,type:'private'},contact:{user_id:user,phone_number:row.phone}},NOW);
+  const tg=issueTelegramAccountSession(user,'manager',NOW);assert.ok(tg);
+  assert.equal((await call('PUT',path,{phone:'79135557303'})).status,200);
+  assert.equal(verifyToken(tg.token),null);
+  row=db.prepare('SELECT * FROM managers WHERE id=?').get(id);
+  assert.equal(row.telegram_chat_id,null);assert.equal(row.max_phone,'79135557302');
+  assert.equal(issueTelegramAccountSession(user,'manager',NOW),null);
+  const launch=signedLaunch(825731,'885732');
+  await api('/api/max/miniapp/verify-phone',{init_data:launch,contact:signedContact(825731,'79135557302')});
+  const max=await api('/api/max/miniapp/session',{init_data:launch,role:'manager'});assert.equal(max.status,200);
+  const nonAdmin=await call('DELETE',path,{},max.json.token);assert.equal(nonAdmin.status,401);
+  const archive=await call('DELETE',path,{force:true});assert.equal(archive.status,200);
+  assert.equal(archive.json.archived,true);assert.equal(archive.json.unassigned_leads,1);assert.equal(archive.json.assigned_points,1);
+  row=db.prepare('SELECT * FROM managers WHERE id=?').get(id);
+  assert.ok(row.archived_at);assert.equal(row.active,0);assert.equal(verifyToken(max.json.token),null);assert.equal(verifyToken(plain),null);
+  assert.equal(db.prepare('SELECT assigned_manager_id FROM partner_leads WHERE id=?').get(lead).assigned_manager_id,null);
+  assert.equal(db.prepare('SELECT note FROM partner_lead_notes WHERE lead_id=?').get(lead).note,'Preserve note');
+  assert.equal(db.prepare("SELECT manager_id FROM points WHERE id='manager-archive-point'").get().manager_id,id);
+  assert.equal(db.prepare('SELECT manager_id FROM manager_points WHERE id=?').get(mp).manager_id,id);
+  assert.equal(db.prepare('SELECT amount FROM manager_commission_payouts WHERE manager_id=?').get(id).amount,300);
+  assert.equal((await call('GET','/api/managers')).json.managers.some(x=>x.id===id),false);
+  assert.equal((await call('GET','/api/managers',{},token,{view:'options'})).json.managers.some(x=>x.id===id),false);
+  assert.equal((await call('GET','/api/managers',{},token,{include_archived:'1'})).json.managers.some(x=>x.id===id),true);
+  assert.equal((await call('PUT',path,{active:true})).status,409);
+  assert.equal((await call('PUT',path,{restore:true})).status,200);
+  assert.equal(db.prepare('SELECT active,archived_at FROM managers WHERE id=?').get(id).archived_at,null);
+  assert.equal(verifyToken(max.json.token),null,'restore does not resurrect old sessions');
 });

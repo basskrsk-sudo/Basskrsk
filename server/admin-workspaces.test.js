@@ -257,14 +257,15 @@ test('compact network registries keep all actions and payout guards',()=>{
     openPointCreationDateModal:id=>calls.push(['point-date',id]),
   };
   const get=new Function(...Object.keys(people),source+';return getNetworkActions;')(...Object.values(people));
-  for(const [role,id,count] of [['point',"p'1",8],['owner','2',6],['partner','3',8],['manager','4',5]]){
+  for(const [role,id,count] of [['point',"p'1",8],['owner','2',6],['partner','3',8],['manager','4',6]]){
     const actions=get(role,id);
     assert.equal(actions.length,count,role);
     assert.equal(actions.at(-1).danger,true,role);
   }
   assert.equal(get('owner',2)[1].disabled,true);
   get('partner',3)[1].run();
-  get('manager',4)[2].run();
+  assert.ok(get('manager',4).some(x=>x.label==='Редактировать данные'));
+  get('manager',4).find(x=>x.label==='✓ Выплатить 7%').run();
   get('point',"p'1").find(x=>x.label==='Уточнить дату создания').run();
   assert.deepEqual(calls,[['partner',3],['manager_commission',4],['point-date',"p'1"]]);
   assert.deepEqual(get('unknown',1),[]);

@@ -134,10 +134,11 @@ function registerAuthRoutes(router) {
       // New administrator sessions carry a revocation version. Older tokens
       // without the claim stay compatible until their normal 12h expiry.
       ...(role === 'admin' ? { miniappAuthVersion: Number(user.miniapp_auth_version || 0) } : {}),
+      ...(role === 'manager' ? {managerAuthVersion:Number(user.manager_auth_version)} : {}),
     });
     const { password_hash, telegram_chat_id, max_chat_id, ...safeUser } = user;
     if(role==='manager'||role==='owner')delete safeUser.phone_last10;
-    if(role==='manager')delete safeUser.max_manager_auth_version;
+    if(role==='manager'){delete safeUser.max_manager_auth_version;delete safeUser.manager_auth_version;}
     if (role === 'founder') Object.assign(safeUser, safeFounder(user), { phone: undefined });
     safeUser.telegram_connected = !!telegram_chat_id;
     safeUser.max_connected = !!max_chat_id;
@@ -633,8 +634,8 @@ function registerAuthRoutes(router) {
       bindTelegramAccount('manager',mgr.id,record.chat_id);
       mgr.telegram_chat_id = String(record.chat_id);
     }
-    const authToken = signToken({ role: 'manager', id: mgr.id, login: mgr.login });
-    const { password_hash: ph2, telegram_chat_id: tg2, max_chat_id: mx2, phone_last10, max_manager_auth_version, ...safeMgrUser } = mgr;
+    const authToken = signToken({ role: 'manager', id: mgr.id, login: mgr.login, managerAuthVersion:Number(mgr.manager_auth_version) });
+    const { password_hash: ph2, telegram_chat_id: tg2, max_chat_id: mx2, phone_last10, max_manager_auth_version, manager_auth_version, ...safeMgrUser } = mgr;
     safeMgrUser.telegram_connected = !!tg2;
     safeMgrUser.max_connected = !!mx2;
     sendJson(res, 200, { verified: true, token: authToken, user: safeMgrUser });
@@ -661,8 +662,8 @@ function registerAuthRoutes(router) {
       bindTelegramAccount('manager',mgr.id,record.chat_id);
       mgr.telegram_chat_id = String(record.chat_id);
     }
-    const authToken = signToken({ role: 'manager', id: mgr.id, login: mgr.login });
-    const { password_hash: ph2, telegram_chat_id: tg2, max_chat_id: mx2, phone_last10, max_manager_auth_version, ...safeMgrUser } = mgr;
+    const authToken = signToken({ role: 'manager', id: mgr.id, login: mgr.login, managerAuthVersion:Number(mgr.manager_auth_version) });
+    const { password_hash: ph2, telegram_chat_id: tg2, max_chat_id: mx2, phone_last10, max_manager_auth_version, manager_auth_version, ...safeMgrUser } = mgr;
     safeMgrUser.telegram_connected = !!tg2;
     safeMgrUser.max_connected = !!mx2;
     sendJson(res, 200, { verified: true, token: authToken, user: safeMgrUser });
