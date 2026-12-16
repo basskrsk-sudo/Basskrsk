@@ -167,7 +167,12 @@ async function observeWarmFirst({fetchImpl=fetch,now=Date.now,sleep=ms=>new Prom
   }
   return {...checked,combinedFallback:true,warmFirst:true,combinedSkipped:true};
  }
- const [pair,reserve]=await Promise.all([probeCombined({fetchImpl,now}),reservePromise]);
+ let [pair,reserve]=await Promise.all([probeCombined({fetchImpl,now}),reservePromise]);
+ if(pair.health.state==='ok'&&pair.checkout.state==='ok'&&['timeout','request_failed'].includes(reserve.code)){
+  const initial=reserve;
+  reserve=await probe(PROBES[3],options);
+  reserve={...reserve,initialCode:initial.code};
+ }
  const checked=await finishCombined({live,...pair,reserve},options,sleep,now);
  return {...checked,warmFirst:true,combinedSkipped:false};
 }
