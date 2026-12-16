@@ -65,19 +65,21 @@ def economy_projection(durations,interval_minutes=5):
 # (GitHub Actions run 49456262464). Include slow and recovered cycles.
 V5_FAILED_ACCEPTANCE_MS=(11574,9168,13999,12859,10753,13209,1901,11079,10151,9157,11530,11391,2481)
 
-def ten_minute_candidate_projection(durations,interval_minutes=3,memory_mib=256):
+def ten_minute_candidate_projection(durations,interval_minutes=3,memory_mib=256,compute_target_gib_hours=5):
     """Planning only; never authorizes or updates a live schedule.
 
     Two consecutive independently confirmed down slots. Budget the existing
     accepted trigger age (75s) and bounded handler duration (60s) after the
     second scheduled slot. Delivery is not guaranteed by this calculation:
     missed slots, uncertain health, unready reserve and DNS/client delays
-    invalidate the bound. Keep at least half the shared free compute budget.
+    invalidate the bound. Default to the historical 5 GiB-hour target. The
+    reviewed staged v6 operation may explicitly select 7 GiB-hours.
     """
     require(isinstance(durations,(tuple,list)) and 1<=len(durations)<=60
             and all(type(x) is int and 0<=x<=60000 for x in durations),"Invalid candidate observations")
     require(type(interval_minutes) is int and interval_minutes in (3,4,5,10),"Invalid planning interval")
     require(type(memory_mib) is int and memory_mib in (128,256),"Invalid planning memory")
+    require(type(compute_target_gib_hours) is int and compute_target_gib_hours in (5,7),"Invalid reviewed compute target")
     calls=31*1440//interval_minutes
     allocated=memory_mib/1024
     def rounded(values):
@@ -87,13 +89,13 @@ def ten_minute_candidate_projection(durations,interval_minutes=3,memory_mib=256)
     bound=2*interval_minutes*60+75+60
     # Round down to the provider's 100ms billing quantum before deducting
     # the 2s per-call allowance. This is a conservative mean-duration target.
-    max_mean_with_allowance=math.floor(5*3600000/calls/allocated/100)*100
+    max_mean_with_allowance=math.floor(compute_target_gib_hours*3600000/calls/allocated/100)*100
     return {"days":31,"intervalMinutes":interval_minutes,"allocatedMemoryMiB":memory_mib,
             "calls":calls,"sampleCount":len(durations),"confirmations":2,
             "nominalWorstCaseSeconds":bound,"withinTenMinutesIfDelivered":bound<=600,
             "handlerMeanMs":round(sum(durations)/len(durations),2),
             "baseRoundedGiBHours":round(base,3),"withAllowanceGiBHours":round(conservative,3),
-            "computeTargetGiBHours":5,"withinComputeTarget":conservative<=5,
+            "computeTargetGiBHours":compute_target_gib_hours,"withinComputeTarget":conservative<=compute_target_gib_hours,
             "meanHandlerTargetMs":max(0,max_mean_with_allowance-2000),
             "enoughSamplesForInitialEstimate":len(durations)>=6,
             "notAnActualBill":True,"includesOnlyMonitor":True,

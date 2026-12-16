@@ -190,6 +190,19 @@ class TestV6Activation(unittest.TestCase):
         self.assertEqual([x["slot"] for x in rows],list(range(29956542,29956558,3)))
         self.assertAlmostEqual(v.budget(rows)["projectedMonitorGiBHours"],4.323,places=3)
 
+    def test_run77_accepted_only_under_reviewed_staged_limit(self):
+        rows=[{"durationBeforeStateWriteMs":ms} for ms in (1821,3353)]
+        old=v.budget(rows)
+        reviewed=v.budget(rows,v.STAGED_MONITOR_COMPUTE_TARGET_GIB_HOURS)
+        self.assertAlmostEqual(old["projectedMonitorGiBHours"],5.322,places=3)
+        self.assertFalse(old["withinTarget"])
+        self.assertEqual(reviewed["computeTargetGiBHours"],7)
+        self.assertEqual(reviewed["timerObservationProjection"]["computeTargetGiBHours"],7)
+        self.assertEqual(reviewed["projectedMonitorGiBHours"],old["projectedMonitorGiBHours"])
+        self.assertTrue(reviewed["withinTarget"])
+        self.assertFalse(v.budget([{"durationBeforeStateWriteMs":12000}],7)["withinTarget"])
+        with self.assertRaises(SystemExit):v.budget(rows,8)
+
     def test_read_only_control_plane_transient_retry(self):
         label="Read-only QR release inspection"
         for code in (502,503,504):
@@ -236,7 +249,7 @@ class TestV6Activation(unittest.TestCase):
                     guard()
                     live["reads"].append(slot)
                     if slot==failed:raise SystemExit("Expected real timer slot missing")
-                    s=state(slot,sourceSha=v.RUN63_SOURCE,observationMs=15000 if over_budget else 1400)
+                    s=state(slot,sourceSha=v.RUN63_SOURCE,observationMs=15000 if over_budget else (1821 if slot==expected[0] else 3353))
                     return s,v.sample_status(s,revision,source,slot)
                 def save(stage,**fields):
                     live["reports"].append({"stage":stage,**fields})
@@ -249,7 +262,7 @@ class TestV6Activation(unittest.TestCase):
                     live["route"]="manual"
                 def consistent(*args,**kwargs):
                     return state(expected[1] if live["route"]=="automatic" else None,
-                                 sourceSha=v.RUN63_SOURCE)
+                                 sourceSha=v.RUN63_SOURCE,observationMs=3353 if live["route"]=="automatic" else 1400)
                 settings={"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":action,
                           "AUTO_QR_CONFIRM":r.WARM_CONFIRM,"GITHUB_SHA":SOURCE}
                 with ExitStack() as stack:
