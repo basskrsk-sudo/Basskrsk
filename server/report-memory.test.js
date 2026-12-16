@@ -57,3 +57,34 @@ test('active-only sampling captures memory between page checkpoints',async()=>{
  finally{slot.release();}
  assert.match(logs[0],/sampled_peak_mb":180/);
 });
+
+test('memory breakdown distinguishes native anonymous/file/kernel counters and never guesses missing counters',()=>{
+ const {memoryDetails}=require('./container-memory');
+ const m=readContainerMemory({mem:{...mem,heapTotal:24*MiB,arrayBuffers:2*MiB},env:{},readFile:p=>({
+  '/sys/fs/cgroup/memory.current':113*MiB,'/sys/fs/cgroup/memory.max':130*MiB,
+  '/sys/fs/cgroup/memory.stat':'anon '+80*MiB+'\nfile '+25*MiB+'\nkernel '+8*MiB+'\ninactive_file '+5*MiB
+ }[p]??'')});
+ assert.equal(m.working,108*MiB);
+ assert.deepEqual(memoryDetails(m),{node_heap_total_mb:24,node_array_buffers_mb:2,
+  cgroup_anon_mb:80,cgroup_file_mb:25,cgroup_kernel_mb:8,cgroup_inactive_file_mb:5});
+ const old=sample({'/sys/fs/cgroup/memory/memory.usage_in_bytes':100*MiB,
+  '/sys/fs/cgroup/memory/memory.limit_in_bytes':130*MiB,
+  '/sys/fs/cgroup/memory/memory.stat':'total_rss '+70*MiB+'\ntotal_cache '+20*MiB+'\ntotal_inactive_file '+8*MiB});
+ assert.equal(memoryDetails(old).cgroup_anon_mb,70);
+ assert.equal(memoryDetails(old).cgroup_kernel_mb,null);
+ assert.equal(memoryDetails(sample({})).cgroup_file_mb,null);
+});
+test('startup memory profiler is fixed-size and logs each real phase only once',()=>{
+ const {createStartupMemoryProfile}=require('./container-memory');
+ const lines=[];let reads=0;
+ const m=sample({'/sys/fs/cgroup/memory.current':80*MiB,'/sys/fs/cgroup/memory.max':130*MiB});
+ const profile=createStartupMemoryProfile({read:()=>{reads++;return m;},log:line=>lines.push(line)});
+ assert.equal(profile.capture('before_db'),true);
+ assert.equal(profile.capture('before_db'),false);
+ assert.equal(profile.capture('arbitrary customer data'),false);
+ assert.equal(profile.capture('first_sample',m),true);
+ assert.equal(reads,1);assert.equal(lines.length,2);
+ const rows=profile.snapshot();rows[0].rss_mb=0;
+ assert.equal(profile.snapshot()[0].rss_mb,50);
+ assert.equal(profile.snapshot()[1].container_working_set_mb,80);
+});

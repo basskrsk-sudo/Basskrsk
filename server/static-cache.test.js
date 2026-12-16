@@ -241,3 +241,23 @@ test('large-file metadata obeys an entry bound without changing weak validators'
     assert.equal(cache.stats().entries,3);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('production default static cache retains at most two MiB without changing response bytes',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-static-memory-'));
+  try{
+    const cache=createStaticCache(dir);
+    const req={method:'GET',url:'/asset.js',headers:{}};
+    const body=Buffer.alloc(200*1024,65);
+    const files=[];
+    for(let i=0;i<16;i++){
+      const file=path.join(dir,i+'.js');files.push(file);
+      fs.writeFileSync(file,body);
+      const response=await cache.responseAsync(file,req,'application/javascript');
+      assert.deepEqual(response.body,body);
+    }
+    assert.equal(cache.stats().limit_bytes,2*1024*1024);
+    assert.ok(cache.stats().resident_bytes<=2*1024*1024);
+    assert.ok(cache.stats().resident_bytes<16*body.length);
+    assert.deepEqual((await cache.responseAsync(files[0],req,'application/javascript')).body,body);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
