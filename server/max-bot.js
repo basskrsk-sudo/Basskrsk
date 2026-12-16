@@ -6,8 +6,9 @@
 'use strict';
 
 const db = require('./db');
-const pointStock = require('./max-point-stock');
-const import2gisLead = require('./2gis-lead-bot');
+require('./bot-draft-schema').ensureStockApprovalSchema(db);
+const pointStock=()=>require('./max-point-stock');
+const {mapImport:import2gisLead}=require('./bot-optional-flows');
 const support = require('./bot-support');
 const {
   getTaskInbox,
@@ -300,7 +301,7 @@ function buildMaxHelp(chatId) {
   const hasTasks = !!db.prepare(
     'SELECT 1 FROM task_assignees WHERE active=1 AND max_chat_id=? LIMIT 1'
   ).get(id);
-  const hasStock = !!pointStock.resolveMaxStockAccess(id);
+  const hasStock = !!pointStock().resolveMaxStockAccess(id);
   const lines = [
     '🐾 ХвостМаркет · команды MAX',
     '',
@@ -336,7 +337,7 @@ async function sendMaxHelp(chatId) {
 }
 async function requestMaxStock(chatId, selection) {
   if (!chatId) return;
-  const approval = pointStock.requestStockApproval(chatId, selection);
+  const approval = pointStock().requestStockApproval(chatId, selection);
   await sendMaxMessage(chatId, approval.message, approval.ok ? approval.attachments : undefined);
 }
 
@@ -454,11 +455,11 @@ async function handleContactMessage(message) {
 
 
 async function deliverApprovedStock(chatId, selection) {
-  const access=pointStock.resolveMaxStockAccess(chatId);
+  const access=pointStock().resolveMaxStockAccess(chatId);
   if (!access) throw new Error('Нет доступа к остаткам');
   const pages=selection.kind==='summary'
-    ?[pointStock.formatSummary(pointStock.stockSummary(access,selection.page))]
-    :pointStock.formatDetail(pointStock.stockDetail(access,selection.pointId));
+    ?[pointStock().formatSummary(pointStock().stockSummary(access,selection.page))]
+    :pointStock().formatDetail(pointStock().stockDetail(access,selection.pointId));
   for (const message of pages) {
     const sent=await sendMaxMessage(chatId,message);
     if (sent?.ok===false) throw new Error(sent.error||'MAX не принял сообщение');
@@ -529,7 +530,7 @@ async function processUpdate(update) {
         await answerMaxCallback(callbackId,'⚠️ Не удалось определить диалог. Отправьте /stock ещё раз.');
         return;
       }
-      const decision=pointStock.decideStockApproval(chatId,stockMatch[1],stockMatch[2]);
+      const decision=pointStock().decideStockApproval(chatId,stockMatch[1],stockMatch[2]);
       await answerMaxCallback(callbackId, !decision.ok
         ? '⚠️ '+decision.message
         : decision.cancelled
@@ -547,7 +548,7 @@ async function processUpdate(update) {
         console.warn('[MAX stock] report failed:',error.message);
         await sendMaxMessage(chatId,'⚠️ Остатки получить не удалось. Повторите /stock или обратитесь к администратору.');
       } finally {
-        pointStock.finishStockApproval(decision.id,success);
+        pointStock().finishStockApproval(decision.id,success);
       }
       return;
     }
@@ -722,7 +723,8 @@ async function processUpdate(update) {
       return;
     }
   }
-  const stockCommand=pointStock.parseStockCommand(text);
+  const stockCommand=/^\/stock(?:\s|$)/i.test(String(text||'').trim())
+    ?pointStock().parseStockCommand(text):null;
   if (stockCommand) {
     if (!chatId) return;
     if (stockCommand.error) {

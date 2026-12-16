@@ -123,6 +123,11 @@ test('only active admin can inspect process metrics and in-memory event history'
   assert.ok(r.data.memory.rss_mb>0);
   assert.ok(r.data.memory_profile.node_heap_total_mb>=r.data.memory.heap_used_mb-1);
   assert.ok(Array.isArray(r.data.memory_profile.startup));
+  assert.ok(Array.isArray(r.data.memory_profile.optional_bot_modules_loaded));
+  assert.ok(r.data.memory_profile.optional_bot_modules_loaded.length<=7);
+  assert.deepEqual(r.data.memory_profile.sqlite_config,db.SQLITE_MEMORY_CONFIG);
+  assert.equal(db.SQLITE_MEMORY_CONFIG.cache_size_pragma,db.prepare('PRAGMA cache_size').get().cache_size);
+  assert.equal(db.SQLITE_MEMORY_CONFIG.page_size_bytes,db.prepare('PRAGMA page_size').get().page_size);
   assert.equal(typeof r.data.memory_profile.analytics_cache.entries,'number');
   assert.equal((await call('/api/live')).data.memory_profile,undefined);
   assert.ok(r.data.uptime_seconds>=0);

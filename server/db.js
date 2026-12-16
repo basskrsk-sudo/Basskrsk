@@ -2232,6 +2232,20 @@ runStartupBackfillOnce('owner_referral_threshold_backfill_v1',()=>{
 });
 // Migration-only schema metadata must not remain resident during checkout.
 startupColumnCache.clear();
+// Observe SQLite's configured cache target, not actual allocated bytes.
+// Read once after migration. Keep cache_size, mmap, temp_store and journal
+// mode unchanged until production measurements justify a separate tuning.
+function readMemoryPragma(name){
+  try{const value=db.prepare('PRAGMA '+name).get()?.[name];return Number.isSafeInteger(value)?value:null;}
+  catch(_){return null;}
+}
+const cacheSize=readMemoryPragma('cache_size'),pageSize=readMemoryPragma('page_size');
+const SQLITE_MEMORY_CONFIG=Object.freeze({
+  cache_size_pragma:cacheSize,page_size_bytes:pageSize,
+  cache_target_kib:cacheSize===null?null:cacheSize<0?-cacheSize:pageSize===null?null:cacheSize*pageSize/1024,
+  mmap_size_bytes:readMemoryPragma('mmap_size'),temp_store:readMemoryPragma('temp_store'),
+});
 module.exports = db;
+module.exports.SQLITE_MEMORY_CONFIG=SQLITE_MEMORY_CONFIG;
 module.exports.DB_PATH = DB_PATH;
 module.exports.JOURNAL_MODE = JOURNAL_MODE;
