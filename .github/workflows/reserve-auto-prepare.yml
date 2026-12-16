@@ -6,9 +6,9 @@ on:
         description: 'Inspect, activate v5, legacy activation, roll back, or six isolated diagnostic probes (diagnostic-warm for the new candidate)'
         type: choice
         default: inspect
-        options: [inspect, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
+        options: [inspect, start-v6-monitor, promote-v6-monitor, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
       confirmation:
-        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS'
+        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6 / start-v6-monitor / promote-v6-monitor: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS'
         type: string
         required: false
   push:
@@ -91,7 +91,7 @@ jobs:
         with:
           node-version: '22'
       - name: Prepare read-only DNS lookup
-        if: github.event_name == 'push' || inputs.action == 'inspect' || inputs.action == 'activate' || inputs.action == 'activate-v5' || inputs.action == 'activate-v6' || inputs.action == 'verify-v6-timer'
+        if: github.event_name == 'push' || inputs.action == 'inspect' || inputs.action == 'activate' || inputs.action == 'activate-v5' || inputs.action == 'activate-v6' || inputs.action == 'verify-v6-timer' || inputs.action == 'start-v6-monitor' || inputs.action == 'promote-v6-monitor'
         run: command -v dig || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends dnsutils; }
       - name: Verify explicit activation confirmation before cloud authentication
         if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate' || inputs.action == 'activate-v5')
@@ -134,7 +134,7 @@ jobs:
           node -e 'if(typeof require("./index.js").handler!=="function")process.exit(1)'
           python3 -c 'from pathlib import Path; import zipfile; files=sorted(list(Path(".").glob("*.cjs"))+[Path("index.js"),Path("package.json"),Path("package-lock.json")]); z=zipfile.ZipFile("../v6-cycle.zip","w",compression=zipfile.ZIP_DEFLATED); [(lambda i,p:(setattr(i,"compress_type",zipfile.ZIP_DEFLATED),z.writestr(i,p.read_bytes())))(zipfile.ZipInfo(p.name,(2026,1,1,0,0,0)),p) for p in files]; z.close()'
       - name: Verify explicit recurring v6 budget review before cloud authentication
-        if: github.event_name == 'workflow_dispatch' && inputs.action == 'activate-v6'
+        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate-v6' || inputs.action == 'start-v6-monitor' || inputs.action == 'promote-v6-monitor')
         env:
           AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
         run: |
