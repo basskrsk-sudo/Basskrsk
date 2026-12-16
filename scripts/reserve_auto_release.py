@@ -21,7 +21,7 @@ from reserve_auto_stage import (LIVE_TAG,STAGE_NAME,STAGE_PAYLOAD,LIVE_PAYLOAD,
     DESC_PREFIX,exact_live,check_pins,staged_matches,staged_rule,publish_request)
 from reserve_auto_stage_guard import NAME as BOOTSTRAP_NAME,matches as bootstrap_matches,single_date,finite_single_cron
 from reserve_auto_recovery import FID,TRIGGER_ID,OLD_SPEC
-from reserve_auto_prepare import digest,proposal,invoke,object_body,write_report,dns_inventory,NEW_HOST,DEPLOYA_ORIGIN,NoRedirect,exact_manual
+from reserve_auto_prepare import digest,proposal,invoke,object_body,write_report,dns_inventory,NEW_HOST,DEPLOYA_ORIGIN,NoRedirect,exact_manual,LEGACY,PRODUCT,public_probe
 from reserve_integrated_deploy import require,wait
 from reserve_live_activation import TRIGGERS,timers,versions,owner
 from reserve_manual_deploy import (OLD,NEW,EXT,HOOK,MAIN,TAG as MANUAL_TAG,
@@ -836,6 +836,50 @@ def status_http(origin,host=QR_HOST):
                 "Public status CORS duplicate headers")
         return body,dict((k.lower(),v) for k,v in r.headers.items())
 
+def inspect_public_status(origin=None,opener_factory=lambda:build_opener(NoRedirect())):
+    """One bounded public GET, including non-200 JSON, with no raw response logging."""
+    require(origin in (None,"https://"+LEGACY,DEPLOYA_ORIGIN),"Unexpected diagnostic origin")
+    headers={"Accept":"application/json","Cache-Control":"no-cache"}
+    if origin is not None:headers["Origin"]=origin
+    request=Request("https://"+QR_HOST+STATUS,headers=headers,method="GET")
+    checked=int(time.time()*1000)
+    try:
+        try:
+            with opener_factory().open(request,timeout=10) as response:
+                code=response.status;received=response.headers;raw=response.read(4097)
+        except HTTPError as error:
+            with error:
+                code=error.code;received=error.headers;raw=error.read(4097)
+    except (OSError,URLError,http.client.HTTPException):
+        return {"checkedAtMs":checked,"http":None,"result":"unreachable"}
+    origins=received.get_all("Access-Control-Allow-Origin",[])
+    cors=("duplicate" if len(origins)>1 else "absent" if not origins else
+          "match" if origin is not None and origins[0]==origin else "unexpected")
+    result={"checkedAtMs":checked,"http":code,"cors":cors,
+            "noStore":"no-store" in received.get("Cache-Control","").lower()}
+    if len(raw)>4096:
+        return {**result,"result":"oversized"}
+    try:body=json.loads(raw)
+    except (ValueError,TypeError):return {**result,"result":"invalid_json"}
+    if isinstance(body,dict):
+        if code==200 and body.get("ok") is True and set(body)=={"ok","target"} and body["target"] in ("main","reserve","hold","check"):
+            return {**result,"result":"confirmed","target":body["target"]}
+        if body=={"ok":False}:
+            return {**result,"result":"unconfirmed"}
+        if body=={"ok":False,"target":"hold"}:
+            return {**result,"result":"hold"}
+    return {**result,"result":"unexpected_response"}
+
+
+def inspect_public_qr():
+    # A finite read-only comparison. Do not follow the synthetic product QR
+    # redirect, query the catalogue, start payments, or change monitor cadence.
+    return {"direct":inspect_public_status(),
+            "legacyOrigin":inspect_public_status("https://"+LEGACY),
+            "deployaOrigin":inspect_public_status(DEPLOYA_ORIGIN),
+            "productRoute":public_probe(QR_HOST,PRODUCT)}
+
+
 def public_smoke(binding=None):
     for origin in (DEPLOYA_ORIGIN,"https://"+NEW_HOST,"https://evil.example"):
         body,h=status_http(origin)
@@ -938,6 +982,10 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
         diagnostic=({"available":False,"reason":"monitor_not_staged_and_paused"}
             if route!="manual" or timer_kind(t,caller)!="staged" or t["status"]!="PAUSED"
             else manual_diagnostic(request))
+        # The private control plane can be healthy while the public gateway
+        # returns an unconfirmed response. Inspect both in this same run.
+        if route=="automatic":
+            save("public_route_inspected",publicQrInspection=inspect_public_qr())
         save("inspection_complete",manualHealthDiagnostic=diagnostic,**dns_report(get))
         return report
     # The existing private version is checked against the exact approved
