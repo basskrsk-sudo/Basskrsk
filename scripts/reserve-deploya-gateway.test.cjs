@@ -47,3 +47,7 @@ test('no verified route means no automatic navigation; both direct links retain 
 test('payment return never queries routing health or reserve',async()=>{
  const b=browser('/?payment_return=TEST',async()=>a.fail('fetch'));await run(b.win);a.equal(b.target(),MAIN+'/?payment_return=TEST');
 });
+
+test('unknown controller status delegates exact QR to server',async()=>{
+ const b=browser('/?ref=TEST&product=TEST',async u=>{a.equal(u,GATEWAY+'/q/status');return response({ok:false},false);});await run(b.win);a.equal(b.target(),GATEWAY+'/q/p/TEST/TEST');
+});
