@@ -33,11 +33,15 @@ test('weekly PDFs use a worker instead of blocking Node.js and limit waiting job
   assert.equal(created[0].options.workerData.report.name, 'one');
   let timerFired = false;
   setTimeout(() => { timerFired = true; created[0].instance.emit('message',{ok:true}); }, 5);
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(created.length,1,'result message must not free a live worker slot');
+  created[0].instance.emit('exit',0);
   assert.equal(await first, '/tmp/first.pdf');
   assert.equal(timerFired, true, 'the main event loop keeps handling timers');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(created.length, 2);
   created[1].instance.emit('message',{ok:true});
+  created[1].instance.emit('exit',0);
   assert.equal(await second,'/tmp/second.pdf');
 });
 
@@ -50,10 +54,15 @@ test('PDF worker errors are propagated and the queue continues', async () => {
   const render = createWeeklyPdfRunner({WorkerClass:FakeWorker});
   const fail = render({name:'bad'},'/tmp/bad.pdf');
   const next = render({name:'good'},'/tmp/good.pdf');
+  const rejected=assert.rejects(fail,/Font missing/);
   created[0].emit('message',{ok:false,error:'Font missing'});
-  await assert.rejects(fail,/Font missing/);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(created.length,1,'a failed message must not free a live worker slot');
+  created[0].emit('exit',0);
+  await rejected;
   await new Promise(resolve => setImmediate(resolve));
   created[1].emit('message',{ok:true});
+  created[1].emit('exit',0);
   assert.equal(await next,'/tmp/good.pdf');
 });
 
@@ -91,4 +100,21 @@ test('asynchronous PDF writer removes incomplete files when an image is missing'
   }finally{
     fs.rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test('atomic PDF assembly keeps existing archive on memory pressure and cleans staging',async()=>{
+  const {writePdfFromJpegsAtomic}=require('./weekly-report-pdf');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-pdf-atomic-'));
+  try{
+    const jpeg=path.join(dir,'page.jpg'),output=path.join(dir,'report.pdf');
+    fs.writeFileSync(jpeg,Buffer.from([0xff,0xd8,0xff,0xd9]));
+    fs.writeFileSync(output,'previous archive');
+    await assert.rejects(writePdfFromJpegsAtomic([jpeg],output,{checkpoint:()=>{throw Error('memory pressure');}}),/memory pressure/);
+    assert.equal(fs.readFileSync(output,'utf8'),'previous archive');
+    assert.deepEqual(fs.readdirSync(dir).sort(),['page.jpg','report.pdf']);
+    await writePdfFromJpegsAtomic([jpeg],output);
+    const expected=path.join(dir,'expected.pdf');
+    writePdfFromJpegs([jpeg],expected);
+    assert.deepEqual(fs.readFileSync(output),fs.readFileSync(expected));
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

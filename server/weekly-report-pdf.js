@@ -366,7 +366,7 @@ function writePdfFromJpegs(jpegPaths, outputPath) {
  * or buffering every page in the Node.js heap. Same binary layout as the
  * legacy synchronous builder, which still runs in the weekly-report worker.
  */
-async function writePdfFromJpegsAsync(jpegPaths, outputPath) {
+async function writePdfFromJpegsAsync(jpegPaths, outputPath, {checkpoint=()=>{}}={}) {
   if (!Array.isArray(jpegPaths)) throw new TypeError('JPEG pages must be an array');
   const pageWidth = 595.28;
   const pageHeight = 841.89;
@@ -402,6 +402,7 @@ async function writePdfFromJpegsAsync(jpegPaths, outputPath) {
     ));
 
     for (let index = 0; index < jpegPaths.length; index++) {
+      checkpoint();
       const pageId = 3 + index * 3;
       const contentId = pageId + 1;
       const imageId = pageId + 2;
@@ -448,33 +449,54 @@ async function writePdfFromJpegsAsync(jpegPaths, outputPath) {
   }
 }
 
-function buildPdf(report, outputPath) {
-  const font = findFont();
-  const command = imageMagickCommand();
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiga-weekly-report-'));
-  try {
-    const pageMvgs = buildPdfPages(report, font);
-    const pageJpegs = [];
-    pageMvgs.forEach((content, index) => {
-      const mvgPath = path.join(tempDir, 'page-' + index + '.mvg');
-      const jpegPath = path.join(tempDir, 'page-' + index + '.jpg');
-      fs.writeFileSync(mvgPath, content, 'utf8');
-      execFileSync(command, [
-        'mvg:' + mvgPath, '-background', 'white', '-alpha', 'remove', '-strip', '-quality', '90', jpegPath,
-      ], {
-        stdio: 'pipe',
-        timeout: 60000,
-        env: { ...process.env,
-          MAGICK_MEMORY_LIMIT: '32MiB', MAGICK_MAP_LIMIT: '32MiB',
-          MAGICK_DISK_LIMIT: '512MiB', MAGICK_THREAD_LIMIT: '1' },
-      });
-      pageJpegs.push(jpegPath);
+function renderReportJpegs(report,tempDir,checkpoint=()=>{}){
+  checkpoint();
+  const font=findFont();
+  const command=imageMagickCommand();
+  const pageMvgs=buildPdfPages(report,font);
+  const pageJpegs=[];
+  pageMvgs.forEach((content,index)=>{
+    checkpoint();
+    const mvgPath=path.join(tempDir,'page-'+index+'.mvg');
+    const jpegPath=path.join(tempDir,'page-'+index+'.jpg');
+    fs.writeFileSync(mvgPath,content,'utf8');
+    execFileSync(command,[
+      'mvg:'+mvgPath,'-background','white','-alpha','remove','-strip','-quality','90',jpegPath,
+    ],{
+      stdio:'pipe',
+      timeout:60000,
+      env:{...process.env,MAGICK_MEMORY_LIMIT:'32MiB',MAGICK_MAP_LIMIT:'32MiB',
+        MAGICK_DISK_LIMIT:'512MiB',MAGICK_THREAD_LIMIT:'1'},
     });
-    writePdfFromJpegs(pageJpegs, outputPath);
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
+    checkpoint();
+    pageJpegs.push(jpegPath);
+  });
+  return pageJpegs;
+}
+// Keep the historical synchronous entry point for compatibility. Production
+// weekly reports use the streaming writer below in their own worker.
+function buildPdf(report,outputPath){
+  const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),'taiga-weekly-report-'));
+  try{writePdfFromJpegs(renderReportJpegs(report,tempDir),outputPath);}
+  finally{fs.rmSync(tempDir,{recursive:true,force:true});}
+}
+// Write next to the destination and atomically replace it only on success.
+// A failed memory checkpoint must not truncate an already archived report.
+async function writePdfFromJpegsAtomic(jpegs,outputPath,{checkpoint=()=>{}}={}){
+  const directory=await fs.promises.mkdtemp(path.join(path.dirname(path.resolve(outputPath)),'.hm-weekly-pdf-'));
+  try{
+    const staging=path.join(directory,'report.pdf');
+    await writePdfFromJpegsAsync(jpegs,staging,{checkpoint});
+    checkpoint();
+    await fs.promises.rename(staging,outputPath);
+  }finally{await fs.promises.rm(directory,{recursive:true,force:true});}
+}
+async function buildPdfAsync(report,outputPath,{checkpoint=()=>{}}={}){
+  const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),'taiga-weekly-report-'));
+  try{
+    const jpegs=renderReportJpegs(report,tempDir,checkpoint);
+    await writePdfFromJpegsAtomic(jpegs,outputPath,{checkpoint});
+  }finally{await fs.promises.rm(tempDir,{recursive:true,force:true});}
 }
 
-
-module.exports = { findFont, writePdfFromJpegs, writePdfFromJpegsAsync, buildPdf };
+module.exports={findFont,writePdfFromJpegs,writePdfFromJpegsAsync,writePdfFromJpegsAtomic,buildPdf,buildPdfAsync};

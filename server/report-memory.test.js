@@ -88,3 +88,22 @@ test('startup memory profiler is fixed-size and logs each real phase only once',
  assert.equal(profile.snapshot()[0].rss_mb,50);
  assert.equal(profile.snapshot()[1].container_working_set_mb,80);
 });
+
+test('PDF gate does not overlap backup or strand its maintenance lease after a failure',async()=>{
+ const {createMaintenanceGate}=require('./maintenance-gate');
+ const maintenance=createMaintenanceGate();
+ const gate=createPdfResourceGate({readMemory:()=>sample({
+   '/sys/fs/cgroup/memory.current':70*MiB,'/sys/fs/cgroup/memory.max':256*MiB
+ }),acquireMaintenance:kind=>maintenance.tryAcquireRender(kind),log:()=>{}});
+ const backup=await maintenance.acquireBackup();
+ assert.throws(()=>gate.acquire('weekly-report'),{statusCode:503});
+ backup();
+ const pdf=gate.acquire('weekly-report');
+ const queued=maintenance.acquireBackup();
+ assert.equal(maintenance.snapshot().backup_waiting,true);
+ pdf.release();pdf.release();
+ const done=await queued;
+ assert.equal(maintenance.snapshot().active.name,'backup');
+ done();
+ const again=gate.acquire('weekly-report');again.release();
+});

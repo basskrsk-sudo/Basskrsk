@@ -4,37 +4,26 @@
 // responsive while a backup is being built.
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
+const {waitForWorkerResult}=require('./worker-result-lifecycle');
 const {maintenanceGate}=require('./maintenance-gate');
 const MAX_SNAPSHOT_TIME_MS = 120000;
 let queue = Promise.resolve();
 
-function runWorker(source, destination, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(path.join(__dirname, 'database-snapshot-worker.js'), {
-      workerData: { source, destination },
+function runWorker(source,destination,timeoutMs,{WorkerClass=Worker}={}){
+  let worker;
+  try{
+    worker=new WorkerClass(path.join(__dirname,'database-snapshot-worker.js'),{
+      workerData:{source,destination},
     });
-    let settled = false;
-    const finish = (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      if (error) reject(error);
-      else resolve(destination);
-    };
-    const timeout = setTimeout(() => {
-      void worker.terminate().then(
-        () => finish(new Error('Превышено время создания резервной копии SQLite')),
-        () => finish(new Error('Не удалось остановить создание резервной копии SQLite'))
-      );
-    }, timeoutMs);
-    worker.once('message', (message) => {
-      if (message?.ok === true) finish();
-      else finish(new Error(message?.error || 'Не удалось создать резервную копию SQLite'));
-    });
-    worker.once('error', finish);
-    worker.once('exit', (code) => {
-      if (!settled) finish(new Error('Поток резервного копирования остановился (код ' + code + ')'));
-    });
+  }catch(error){return Promise.reject(error);}
+  return waitForWorkerResult(worker,{
+    timeoutMs,
+    decode(message){
+      if(message?.ok===true)return destination;
+      throw new Error(message?.error||'Не удалось создать резервную копию SQLite');
+    },
+    timeoutError:()=>new Error('Превышено время создания резервной копии SQLite'),
+    exitError:code=>new Error('Поток резервного копирования остановился (код '+code+')'),
   });
 }
 
@@ -58,4 +47,4 @@ function createDatabaseSnapshot(source, destination, { timeoutMs = MAX_SNAPSHOT_
   return job;
 }
 
-module.exports = { createDatabaseSnapshot };
+module.exports = { createDatabaseSnapshot, runWorker };
