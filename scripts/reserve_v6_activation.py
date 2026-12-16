@@ -51,6 +51,9 @@ RUNTIME_BLOBS={
 TAIL_ALLOWANCE_MS=500
 SLOT_READ_OFFSETS_MS=(95000,120000,145000)
 SLOT_READ_FINISH_MS=175000
+# Yandex documents up to five minutes for trigger configuration updates.
+# ACTIVE readback is not proof that the scheduler has applied the new rule.
+RECURRING_PROPAGATION_MS=300000
 
 def verify_bundle(bundle):
     require(bundle is not None and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"V6 release bundle missing")
@@ -86,6 +89,14 @@ def finite_schedule(now):
     slots=r.finite_warm_slots(cron)
     require(slots is not None and len(slots)==COUNT and slots[0]==int(start.timestamp()*1000),"Invalid six-slot finite schedule")
     return cron,slots
+
+def recurring_acceptance_slots(active_at_ms):
+    require(type(active_at_ms) is int and active_at_ms>0,"Invalid recurring activation timestamp")
+    # Select both exact slots once, before inspecting any observations.
+    # Do not slide the window or retry another slot after a failed acceptance.
+    earliest=active_at_ms+RECURRING_PROPAGATION_MS
+    first=((earliest+STEP-1)//STEP)*STEP
+    return first,first+STEP
 
 def finite_rule(caller,cron):
     require(r.finite_warm_slots(cron) is not None,"Invalid finite v6 cron")
@@ -346,14 +357,27 @@ def activate(request,get,settings,bundle,env,binding,catalog_preflight,save,repo
         save("v6_recurring_requested",permanentMonitorEnabled=False)
         r.patch_timer(request,get,caller,r.live_rule(caller,3,r.WARM_PROFILE),"live3v6")
         resume("live3v6")
-        save("v6_recurring_forced_main",timerKind="live3v6",timerStatus="ACTIVE",permanentMonitorEnabled=True)
-        first=((int(time.time()*1000)//STEP)+1)*STEP
+        active_at=int(time.time()*1000)
+        acceptance_slots=recurring_acceptance_slots(active_at)
+        first=acceptance_slots[0]
+        warmup_slots=list(range((active_at//STEP+1)*STEP,first,STEP))
+        save("v6_recurring_forced_main",timerKind="live3v6",timerStatus="ACTIVE",
+             permanentMonitorEnabled=True,recurringActivationAt=active_at,
+             recurringPropagationMs=RECURRING_PROPAGATION_MS,
+             recurringWarmupSlots=warmup_slots,recurringAcceptanceSlots=list(acceptance_slots),
+             recurringDeliveryVerified=False)
+        # Keep the existing manual route and force_main while the update
+        # propagates. Startup slots may or may not arrive and are not
+        # qualification evidence, nor zero-duration budget measurements.
+        # The same strict bounded readback applies to each of the two
+        # predetermined slots after this window; no skipped acceptance slot.
         last=None
-        for slot in (first,first+STEP):
+        for slot in acceptance_slots:
             state=read_slot(slot,"live3v6")
             last=slot
             require(budget(list(rows.values()))["withinTarget"],"Recurring v6 observation exceeds compute target")
         require(last==first+STEP and state.get("healthy",0)>=2,"Recurring timer did not establish two clean observations")
+        save("v6_recurring_delivery_verified",recurringDeliveryVerified=True)
         verify("live3v6")
         require(r.main_mode(r.read_status_retry(request),revision),"Owner mode changed before QR cutover")
         save("v6_promoting_independent_routes")
