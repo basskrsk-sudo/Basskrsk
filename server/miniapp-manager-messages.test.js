@@ -18,7 +18,7 @@ function fixture(){
   const db=new DatabaseSync(':memory:');
   db.exec([
     'PRAGMA foreign_keys=ON;',
-    'CREATE TABLE managers (id INTEGER PRIMARY KEY,full_name TEXT,telegram_chat_id TEXT,active INTEGER DEFAULT 1);',
+    'CREATE TABLE managers (id INTEGER PRIMARY KEY,full_name TEXT,telegram_chat_id TEXT,active INTEGER DEFAULT 1,archived_at TEXT,max_manager_auth_version INTEGER NOT NULL DEFAULT 0,manager_auth_version INTEGER NOT NULL DEFAULT 0);',
     'CREATE TABLE points (id TEXT PRIMARY KEY,name TEXT,manager_id INTEGER REFERENCES managers(id),active INTEGER DEFAULT 1);',
     'CREATE TABLE manager_points (id INTEGER PRIMARY KEY,point_id TEXT,manager_id INTEGER,active INTEGER DEFAULT 1);',
     'CREATE TABLE partners (id INTEGER PRIMARY KEY,full_name TEXT,telegram_chat_id TEXT,point_id TEXT,active INTEGER DEFAULT 1);',
@@ -156,6 +156,9 @@ test('missing manager, inactive accounts, invalid content, and sender impersonat
   db.prepare('UPDATE partners SET active=1 WHERE id=10').run();
   db.prepare('UPDATE managers SET active=0 WHERE id=1').run();
   assert.equal((await call('POST','partner',10,{text:'Менеджер неактивен'})).status,409);
+  assert.equal((await call('GET','manager',1)).status,401,'deactivated manager is denied before thread access');
+  db.prepare("UPDATE managers SET active=1,archived_at=datetime('now') WHERE id=1").run();
+  assert.equal((await call('GET','manager',1)).status,401,'archived manager is denied even with an inconsistent active flag');
   db.close();
 });
 

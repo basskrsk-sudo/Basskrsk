@@ -236,13 +236,13 @@ function registerMiniAppManagerMessageRoutes(router,options={}){
   const send=options.sendToChat||((...args)=>telegram.sendToChat(...args));
   const notifications=options.preference||preference;
   router.get('/api/miniapp/manager-messages',(req,res,ctx)=>{
-    const actor=requireAuth(['partner','owner','manager'])(req,res,ctx);
+    const actor=requireAuth(['partner','owner','manager'],database)(req,res,ctx);
     if(!actor)return;
     const result=getManagerMessages(database,actor.role,actor.id,ctx.query?.thread_id);
     sendJson(res,result.status||200,result.error?{error:result.error}:result);
   });
   router.post('/api/miniapp/manager-messages',async(req,res,ctx)=>{
-    const actor=requireAuth(['partner','owner','manager'])(req,res,ctx);
+    const actor=requireAuth(['partner','owner','manager'],database)(req,res,ctx);
     if(!actor)return;
     const result=await postManagerMessage(database,actor.role,actor.id,ctx.body,
       send,notifications);

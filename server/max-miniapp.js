@@ -173,17 +173,23 @@ function maxRoleMatches(role, verified) {
   } else if (role === 'owner') {
     rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id,point_id,groomer_partner_id FROM salon_owners WHERE active=1 AND phone_last10=?').all(phone.slice(-10));
   } else if (role === 'manager') {
-    rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id FROM managers WHERE active=1 AND phone_last10=?').all(phone.slice(-10));
+    // The main number is a MAX fallback only while no override exists.
+    // Both branches use indexes; the exact canonical phone still proves
+    // identity, and ambiguous same-role accounts never grant a session.
+    const fields='id,login,full_name,phone,max_phone,active,max_chat_id,max_manager_auth_version';
+    rows = db.prepare('SELECT '+fields+' FROM managers WHERE active=1 AND phone_last10=? AND max_phone IS NULL').all(phone.slice(-10));
+    rows.push(...db.prepare('SELECT '+fields+' FROM managers WHERE active=1 AND max_phone=?').all(phone));
   } else if (role === 'admin') {
     rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id,role,miniapp_auth_version FROM admins WHERE active=1 AND phone IS NOT NULL').all();
   } else return {allowed:[],ambiguous:false};
-  const samePhone = rows.filter(row => normalizeVerifiedMaxPhone(row.phone) === phone);
+  const samePhone = rows.filter(row => normalizeVerifiedMaxPhone(role==='manager' ? (row.max_phone??row.phone) : row.phone) === phone);
   if (samePhone.length > 1) return {allowed:[],ambiguous:true};
   const allowed = samePhone.filter(row =>
     !row.max_chat_id || (chatId && String(row.max_chat_id) === chatId)
   ).map(row => ({
     role,id:row.id,login:row.login,name:row.full_name||row.login,
     ...(role === 'admin' ? {adminRole:row.role,miniappAuthVersion:Number(row.miniapp_auth_version || 0)} : {}),
+    ...(role === 'manager' ? {managerMaxAuthVersion:Number(row.max_manager_auth_version)} : {}),
   }));
   return {allowed,ambiguous:false};
 }
@@ -214,6 +220,7 @@ function issueMaxStaffSession(userId, role, now = Math.floor(Date.now() / 1000))
   // Re-evaluate on every request. Admin JWT also carries its revocation version.
   const token=signToken({
     role,id:account.id,login:account.login,
+    ...(role==='manager'?{managerMaxAuthVersion:account.managerMaxAuthVersion}:{}),
     ...(role==='admin'?{
       adminRole:account.adminRole,
       miniappAuthVersion:account.miniappAuthVersion,

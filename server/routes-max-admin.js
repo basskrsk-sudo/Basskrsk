@@ -21,7 +21,7 @@ const SOURCES = Object.freeze([
     name:'a.full_name', login:'a.login', point:"COALESCE(p.name,'')",
     join:' LEFT JOIN points p ON p.id=a.point_id',active:'a.active',phone:'a.phone' },
   { role:'manager', label:'Менеджер', table:'managers',
-    name:'a.full_name', login:'a.login', point:"''", active:'a.active',phone:'a.phone' },
+    name:'a.full_name', login:'a.login', point:"''", active:'a.active',phone:'COALESCE(a.max_phone,a.phone)' },
   { role:'assignee', label:'Исполнитель поручений', table:'task_assignees',
     name:'a.full_name',login:"''",point:"''",active:'a.active',phone:'a.phone' },
 ]);
@@ -150,7 +150,7 @@ function personalMaxChat(admin,database=db) {
   for(const table of ['task_assignees','managers','salon_owners','partners','customers']){
     const condition=table==='customers'?'1=1':'active=1';
     const rows=database.prepare(
-      'SELECT phone,max_chat_id FROM '+table+' WHERE '+condition+
+      'SELECT '+(table==='managers'?'COALESCE(max_phone,phone) AS phone':'phone')+',max_chat_id FROM '+table+' WHERE '+condition+
       " AND TRIM(COALESCE(max_chat_id,''))<>''"
     ).all();
     const own=rows.find(a=>normalizePhone(a.phone)===phone);
@@ -169,7 +169,8 @@ function disconnect(role,accountId,database=db) {
     const error=new Error('Подключение не найдено');
     error.statusCode=404;throw error;
   }
-  const result=database.prepare('UPDATE '+meta.table+" SET max_chat_id=NULL WHERE id=? AND TRIM(COALESCE(max_chat_id,''))<>''").run(id);
+  const reset=role==='manager'?'max_chat_id=NULL,max_manager_auth_version=max_manager_auth_version+1':'max_chat_id=NULL';
+  const result=database.prepare('UPDATE '+meta.table+" SET "+reset+" WHERE id=? AND TRIM(COALESCE(max_chat_id,''))<>''").run(id);
   // Disable pending/verified MAX logins for this exact account where possible.
   const tokenRole=role==='assignee'?'task_assignee':role;
   if(role==='customer'){

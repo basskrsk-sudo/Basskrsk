@@ -78,13 +78,21 @@ function base64url(input) {
 }
 
 function signToken(payload) {
-  const body = { ...payload, exp: Date.now() + TOKEN_TTL_MS };
+  // Explicitly distinguish newly issued website/Telegram manager sessions
+  // from MAX sessions. Legacy unmarked manager tokens cannot be attributed
+  // to a channel and are invalidated only for a changed manager.
+  const body = {
+    ...payload,
+    ...(payload.role === 'manager' && !Object.hasOwn(payload,'managerMaxAuthVersion')
+      ? {managerMaxAuthVersion:null} : {}),
+    exp: Date.now() + TOKEN_TTL_MS,
+  };
   const payloadB64 = base64url(JSON.stringify(body));
   const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payloadB64).digest('base64url');
   return payloadB64 + '.' + sig;
 }
 
-function verifyToken(token) {
+function verifyToken(token, database) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return null;
   const [payloadB64, sig] = token.split('.');
   const expectedSig = crypto.createHmac('sha256', TOKEN_SECRET).update(payloadB64).digest('base64url');
@@ -98,6 +106,20 @@ function verifyToken(token) {
     return null;
   }
   if (!payload.exp || payload.exp < Date.now()) return null;
+  if (payload.role === 'manager') {
+    // Archived/deactivated managers must not retain access via an old token.
+    // MAX and website/Telegram have independent revocation versions.
+    const manager = (database || require('./db')).prepare(
+      'SELECT active,archived_at,max_manager_auth_version,manager_auth_version FROM managers WHERE id=?'
+    ).get(payload.id);
+    if (!manager || Number(manager.active)!==1 || manager.archived_at) return null;
+    if(payload.managerMaxAuthVersion===null){
+      if((payload.managerAuthVersion??0)!==Number(manager.manager_auth_version))return null;
+    }else if(payload.managerMaxAuthVersion===undefined){
+      if(Number(manager.max_manager_auth_version)!==0||Number(manager.manager_auth_version)!==0)return null;
+    }else if(!Number.isSafeInteger(payload.managerMaxAuthVersion)||
+      payload.managerMaxAuthVersion!==Number(manager.max_manager_auth_version))return null;
+  }
   return payload;
 }
 
