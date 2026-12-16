@@ -1227,6 +1227,10 @@ ensureColumn('partners', 'tier_confirmed_month', 'TEXT');
 ensureColumn('partners', 'telegram_chat_id', 'TEXT');
 ensureColumn('partners', 'max_chat_id', 'TEXT');
 ensureColumn('managers', 'max_chat_id', 'TEXT');
+// An optional normalized mobile number exclusively for MAX. Existing profiles
+// keep their main phone and their original Telegram/financial identity.
+ensureColumn('managers', 'max_phone', "TEXT CHECK(max_phone IS NULL OR (length(max_phone)=11 AND substr(max_phone,1,2)='79' AND max_phone NOT GLOB '*[^0-9]*'))");
+ensureColumn('managers', 'max_manager_auth_version', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('managers', 'telegram_chat_id', 'TEXT');
 ensureColumn('salon_owners', 'telegram_chat_id', 'TEXT');
 ensureColumn('salon_owners', 'max_chat_id', 'TEXT');
@@ -2162,6 +2166,31 @@ for(const table of ['managers','salon_owners']){
     }catch(error){db.exec('ROLLBACK');throw error;}
   }
 }
+// Normalize the effective MAX number with the same full digit extraction as
+// the staff candidate lookup. Comparing canonical numbers avoids revoking a
+// link merely because its formatting changed. The trigger covers every
+// writer, including restored/admin data and the manager's own profile.
+const managerMaxPhoneSql = row => `(WITH RECURSIVE d(pos,digits) AS (
+  SELECT 1,''
+  UNION ALL SELECT pos+1,digits || CASE
+    WHEN substr(COALESCE(${row}.max_phone,${row}.phone),pos,1) GLOB '[0-9]'
+    THEN substr(COALESCE(${row}.max_phone,${row}.phone),pos,1) ELSE '' END
+  FROM d WHERE pos<=length(COALESCE(${row}.max_phone,${row}.phone))
+) SELECT CASE
+    WHEN length(digits)=10 AND substr(digits,1,1)='9' THEN '7'||digits
+    WHEN length(digits)=11 AND substr(digits,1,2) IN ('79','89') THEN '7'||substr(digits,2)
+    ELSE NULL END FROM d ORDER BY pos DESC LIMIT 1)`;
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_managers_max_phone_active ON managers(max_phone,active);
+  CREATE TRIGGER IF NOT EXISTS trg_managers_max_phone_revoke
+  AFTER UPDATE OF phone,max_phone,active ON managers
+  WHEN ${managerMaxPhoneSql('NEW')} IS NOT ${managerMaxPhoneSql('OLD')}
+       OR (OLD.active=1 AND NEW.active<>1)
+  BEGIN
+    UPDATE managers SET max_chat_id=NULL,max_manager_auth_version=OLD.max_manager_auth_version+1
+    WHERE id=NEW.id;
+  END;
+`);
 // Payout reports use these paths by recipient or payout, not all paid orders.
 // Create only once via SQLite's idempotent DDL; no maintenance timers or data rewrites.
 db.exec(`

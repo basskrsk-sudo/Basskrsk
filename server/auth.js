@@ -78,7 +78,15 @@ function base64url(input) {
 }
 
 function signToken(payload) {
-  const body = { ...payload, exp: Date.now() + TOKEN_TTL_MS };
+  // Explicitly distinguish newly issued website/Telegram manager sessions
+  // from MAX sessions. Legacy unmarked manager tokens cannot be attributed
+  // to a channel and are invalidated only for a changed manager.
+  const body = {
+    ...payload,
+    ...(payload.role === 'manager' && !Object.hasOwn(payload,'managerMaxAuthVersion')
+      ? {managerMaxAuthVersion:null} : {}),
+    exp: Date.now() + TOKEN_TTL_MS,
+  };
   const payloadB64 = base64url(JSON.stringify(body));
   const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payloadB64).digest('base64url');
   return payloadB64 + '.' + sig;
@@ -98,6 +106,16 @@ function verifyToken(token) {
     return null;
   }
   if (!payload.exp || payload.exp < Date.now()) return null;
+  if (payload.role === 'manager' && payload.managerMaxAuthVersion !== null) {
+    // Lazy import: password hashing and ordinary signed sessions do not open
+    // SQLite. Validate a MAX/legacy token at every verification, not only login.
+    const manager = require('./db').prepare(
+      'SELECT active,max_manager_auth_version FROM managers WHERE id=?'
+    ).get(payload.id);
+    const version = payload.managerMaxAuthVersion === undefined ? 0 : payload.managerMaxAuthVersion;
+    if (!manager || Number(manager.active)!==1 || !Number.isSafeInteger(version) ||
+        version<0 || version!==Number(manager.max_manager_auth_version)) return null;
+  }
   return payload;
 }
 

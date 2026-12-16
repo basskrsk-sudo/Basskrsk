@@ -12,6 +12,46 @@ const { logManagerAction } = require('./audit-log');
 const { listManagerPartnerPayouts } = require('./partner-payouts');
 const {readStaffOrderItems}=require('./staff-order-items');
 const {readUnpaidSummaries}=require('./payout-read-batches');
+const {normalizeRussianPhone}=require('./miniapp-phone-identity');
+
+function mobilePhone(raw) {
+  const phone=normalizeRussianPhone(raw);
+  return phone && /^79\d{9}$/.test(phone) ? phone : null;
+}
+function managerPhoneError(message,statusCode=400) {
+  return Object.assign(new Error(message),{statusCode});
+}
+function otherManagerPhone(phone,id,includePrimary) {
+  if(!phone)return false;
+  return db.prepare('SELECT phone,max_phone FROM managers WHERE id<>? AND (max_phone=? OR phone_last10=?)')
+    .all(id??0,phone,phone.slice(-10)).some(row=>
+      row.max_phone===phone || (includePrimary && mobilePhone(row.phone)===phone));
+}
+function managerPhonePlan(existing,primary,input,active) {
+  let maxPhone=existing?.max_phone??null;
+  if(input!==undefined){
+    if(input===null || (typeof input==='string' && !input.trim()))maxPhone=null;
+    else {
+      if(typeof input!=='string' || input.length>40 || !/^[+0-9\s().-]+$/u.test(input) || !mobilePhone(input))
+        throw managerPhoneError('Укажите корректный российский мобильный номер MAX');
+      maxPhone=mobilePhone(input);
+    }
+  }
+  const main=mobilePhone(primary),oldMain=mobilePhone(existing?.phone);
+  const oldMax=existing?.max_phone??null;
+  const enabling=!!existing && !Number(existing.active) && !!active;
+  // Do not change legacy same-primary behavior. But never allow a new
+  // primary number to overlap another manager's reserved MAX number.
+  if((!existing||main!==oldMain||enabling) && otherManagerPhone(main,existing?.id,false))
+    throw managerPhoneError('Этот номер уже используется другим менеджером для MAX',409);
+  if(maxPhone && (!existing||maxPhone!==oldMax||enabling) &&
+      otherManagerPhone(maxPhone,existing?.id,true))
+    throw managerPhoneError('Этот номер уже указан у другого менеджера',409);
+  // Clearing an override must not introduce an ambiguous effective MAX login.
+  if(existing && oldMax && !maxPhone && otherManagerPhone(main,existing.id,true))
+    throw managerPhoneError('Основной номер совпадает с номером другого менеджера. Укажите отдельный номер MAX.',409);
+  return maxPhone;
+}
 const {
   createManagerCommissionPayout,
   createManagerLaunchBonusPayout,
@@ -33,7 +73,7 @@ function nextMgrCode() {
 }
 
 function safeMgr(a) {
-  const { password_hash, telegram_chat_id, max_chat_id, phone_last10, ...rest } = a;
+  const { password_hash, telegram_chat_id, max_chat_id, phone_last10, max_manager_auth_version, ...rest } = a;
   return { ...rest, telegram_connected: !!telegram_chat_id, max_connected: !!max_chat_id };
 }
 
@@ -79,10 +119,13 @@ function registerManagerRoutes(router) {
   router.post('/api/managers', async (req, res, ctx) => {
     const payload = requireActiveAdmin(req, res, ctx);
     if (!payload) return;
-    const { full_name, phone, email, login, password, legal_form, inn, bank_details, city_id } = ctx.body || {};
+    const { full_name, phone, max_phone, email, login, password, legal_form, inn, bank_details, city_id } = ctx.body || {};
     if (!full_name || !phone || !login || !password) {
       return sendJson(res, 400, { error: 'Заполните ФИО, телефон, логин и пароль' });
     }
+    let maxPhone;
+    try{maxPhone=managerPhonePlan(null,phone,max_phone,1);}
+    catch(e){if(!e.statusCode)throw e;return sendJson(res,e.statusCode,{error:e.message});}
     const existingLogin = db.prepare('SELECT id FROM managers WHERE login = ?').get(login);
     if (existingLogin) return sendJson(res, 409, { error: 'Такой логин уже занят' });
     const cityId = city_id || 'krsk';
@@ -92,9 +135,9 @@ function registerManagerRoutes(router) {
 
     const code = nextMgrCode();
     const info = db.prepare(`
-      INSERT INTO managers (mgr_code, login, password_hash, full_name, phone, email, legal_form, inn, bank_details, city_id, active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-    `).run(code, login, hashPassword(password), full_name, phone, email || null, legal_form || null, inn || null, bank_details || null, cityId);
+      INSERT INTO managers (mgr_code, login, password_hash, full_name, phone, max_phone, email, legal_form, inn, bank_details, city_id, active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    `).run(code, login, hashPassword(password), full_name, phone, maxPhone, email || null, legal_form || null, inn || null, bank_details || null, cityId);
 
     const cityRow = db.prepare('SELECT name FROM cities WHERE id = ?').get(cityId);
     await sendTelegram([
@@ -236,15 +279,21 @@ function registerManagerRoutes(router) {
 
   // PUT /api/managers/:id — админ меняет активность/данные
   router.put('/api/managers/:id', (req, res, ctx) => {
-    const payload = requireAuth(['admin'])(req, res, ctx);
+    const payload = requireActiveAdmin(req, res, ctx);
     if (!payload) return;
     const existing = db.prepare('SELECT * FROM managers WHERE id = ?').get(ctx.params.id);
     if (!existing) return sendJson(res, 404, { error: 'Менеджер не найден' });
-    const { active, full_name, phone, email, legal_form, inn, bank_details } = ctx.body || {};
-    db.prepare('UPDATE managers SET active=?, full_name=?, phone=?, email=?, legal_form=?, inn=?, bank_details=? WHERE id=?').run(
-      active !== undefined ? (active ? 1 : 0) : existing.active,
+    const { active, full_name, phone, max_phone, email, legal_form, inn, bank_details } = ctx.body || {};
+    const nextActive=active !== undefined ? (active ? 1 : 0) : existing.active;
+    const nextPhone=phone??existing.phone;
+    let maxPhone;
+    try{maxPhone=managerPhonePlan(existing,nextPhone,max_phone,nextActive);}
+    catch(e){if(!e.statusCode)throw e;return sendJson(res,e.statusCode,{error:e.message});}
+    db.prepare('UPDATE managers SET active=?, full_name=?, phone=?, max_phone=?, email=?, legal_form=?, inn=?, bank_details=? WHERE id=?').run(
+      nextActive,
       full_name ?? existing.full_name,
-      phone ?? existing.phone,
+      nextPhone,
+      maxPhone,
       email !== undefined ? email : existing.email,
       legal_form !== undefined ? legal_form : existing.legal_form,
       inn !== undefined ? inn : existing.inn,
@@ -340,6 +389,7 @@ function registerManagerRoutes(router) {
     if (!existing) return sendJson(res, 404, { error: 'Менеджер не найден' });
 
     const body = ctx.body || {};
+    if(Object.hasOwn(body,'max_phone'))return sendJson(res,403,{error:'Дополнительный номер MAX меняет только администратор'});
     const fullName = body.full_name !== undefined ? String(body.full_name).trim() : existing.full_name;
     const phone = body.phone !== undefined ? String(body.phone).trim() : existing.phone;
     const email = body.email !== undefined ? String(body.email).trim().toLowerCase() : (existing.email || '');
@@ -349,6 +399,8 @@ function registerManagerRoutes(router) {
 
     if (!fullName) return sendJson(res, 400, { error: 'Укажите ФИО' });
     if (phone.replace(/\D/g, '').length < 10) return sendJson(res, 400, { error: 'Укажите корректный телефон' });
+    try{managerPhonePlan(existing,phone,undefined,existing.active);}
+    catch(e){if(!e.statusCode)throw e;return sendJson(res,e.statusCode,{error:e.message});}
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return sendJson(res, 400, { error: 'Укажите корректный email' });
     }

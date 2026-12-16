@@ -2245,11 +2245,13 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 
     <!-- Модалка создания менеджера -->
     <div id="manager-modal" style="display:none;position:fixed;inset:0;background:rgba(28,58,47,.5);align-items:center;justify-content:center;z-index:100;">
-      <div style="background:#fff;border-radius:12px;padding:1.5rem;width:100%;max-width:380px;">
+      <div style="background:#fff;border-radius:12px;padding:1.5rem;width:100%;max-width:380px;max-height:90vh;overflow-y:auto;">
         <h3 style="margin-bottom:1rem;">Новый менеджер</h3>
         <div id="manager-modal-error" style="display:none;background:var(--red-bg,#FDECEA);color:#9B2335;font-size:.8rem;padding:.5rem .7rem;border-radius:6px;margin-bottom:.8rem;"></div>
         <div class="admin-field"><label>ФИО</label><input type="text" id="am-name"></div>
-        <div class="admin-field"><label>Телефон</label><input type="text" id="am-phone"></div>
+        <div class="admin-field"><label for="am-phone">Основной номер / Telegram</label><input type="tel" id="am-phone" autocomplete="tel" inputmode="tel"></div>
+        <div class="admin-field"><label for="am-max-phone">Дополнительный номер / MAX (необязательно)</label><input type="tel" id="am-max-phone" inputmode="tel" maxlength="40" placeholder="+7 999 123-45-67"></div>
+        <p style="font-size:.78rem;color:var(--muted);margin-bottom:.7rem;">Если номер MAX не указан, используется основной.</p>
         <div class="admin-field">
           <label>Город</label>
           <select id="am-city" class="pm-select"></select>
@@ -2269,6 +2271,21 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         <div style="display:flex;gap:.6rem;margin-top:1rem;">
           <button class="row-btn" style="flex:1;" onclick="closeManagerModal()">Отмена</button>
           <button class="row-btn" style="flex:1;background:var(--forest,#1C3A2F);color:#fff;" onclick="saveManagerForm()">Создать</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="manager-phones-modal" role="dialog" aria-modal="true" aria-labelledby="manager-phones-title" style="display:none;position:fixed;inset:0;background:rgba(28,58,47,.5);align-items:center;justify-content:center;z-index:100;padding:.7rem;">
+      <div style="background:#fff;border-radius:12px;padding:1.2rem;width:100%;max-width:380px;max-height:90vh;overflow-y:auto;">
+        <h3 id="manager-phones-title" style="margin-bottom:.5rem;">Номера Telegram и MAX</h3>
+        <p id="manager-phones-person" style="font-size:.86rem;color:var(--muted);margin-bottom:.8rem;"></p>
+        <div class="admin-field"><label for="manager-telegram-phone">Основной номер / Telegram</label><input type="tel" id="manager-telegram-phone" readonly></div>
+        <div class="admin-field"><label for="manager-max-phone">Дополнительный номер / MAX</label><input type="tel" id="manager-max-phone" inputmode="tel" maxlength="40" placeholder="+7 999 123-45-67"></div>
+        <p style="font-size:.79rem;line-height:1.5;color:var(--muted);">Пустое поле — MAX использует основной номер. При смене номера старая привязка MAX и её сессии сбрасываются. Менеджер подтверждает новый номер своим контактом в MAX. Точки, начисления и Telegram сохраняются.</p>
+        <div id="manager-phones-error" role="alert" style="display:none;background:#FDECEA;color:#9B2335;font-size:.8rem;padding:.5rem .7rem;border-radius:6px;margin-top:.7rem;"></div>
+        <div style="display:flex;gap:.6rem;margin-top:1rem;">
+          <button type="button" class="row-btn" style="flex:1;" onclick="closeManagerPhonesModal()">Отмена</button>
+          <button type="button" id="manager-phones-save" class="row-btn" style="flex:1;background:var(--forest,#1C3A2F);color:#fff;" onclick="saveManagerPhones()">Сохранить</button>
         </div>
       </div>
     </div>
@@ -6332,6 +6349,7 @@ async function renderManagers() {
 
   document.getElementById('mgr-tbody').innerHTML = mgrData.length ? mgrData.map(function(a) {
     const name=networkNameButton('manager',a.id,a.full_name)+networkSecondary([cityName(a.city_id),a.phone].filter(Boolean).join(' · '))+
+      (a.max_phone?networkSecondary('MAX: +'+a.max_phone):'')+
       networkDetails('Код менеджера: '+escapeOrderCell(a.mgr_code||'—'));
     const points='<strong>'+a.activePts.length+' / '+a.pts.length+'</strong> активных'+networkSecondary('Оборот: '+Number(a.totalRev||0).toLocaleString('ru-RU')+' ₽');
     const payout=networkAmount(a.commission_unpaid)+networkSecondary('7% · '+Number(a.commission_unpaid_orders||0)+' заказов')+
@@ -7128,6 +7146,7 @@ function getNetworkActions(role,id) {
   if(role==='manager'){
     const a=lastMgrData.find(x=>String(x.id)===String(id));if(!a)return [];
     return [
+      {label:'Номера Telegram и MAX',run:()=>openManagerPhonesModal(a.id)},
       {label:'Точки менеджера / бонусы',run:()=>filterMgrPoints(a.mgr_code)},
       {label:'Договор',run:()=>openManagerContractModal(a.id)},
       {label:'✓ Выплатить 7%',disabled:Number(a.commission_unpaid||0)<=0,run:()=>openPayoutApproval('manager_commission',a.id)},
@@ -7692,7 +7711,45 @@ async function loadCitiesIntoSelect(selectId, selectedValue) {
   if (selectedValue) sel.value = selectedValue;
 }
 
+let editingManagerPhonesId=null;
+function openManagerPhonesModal(id) {
+  const manager=lastMgrData.find(a=>String(a.id)===String(id));
+  if(!manager)return;
+  editingManagerPhonesId=manager.id;
+  document.getElementById('manager-phones-person').textContent=manager.full_name||manager.login;
+  document.getElementById('manager-telegram-phone').value=manager.phone||'';
+  document.getElementById('manager-max-phone').value=manager.max_phone?'+'+manager.max_phone:'';
+  document.getElementById('manager-phones-error').style.display='none';
+  document.getElementById('manager-phones-modal').style.display='flex';
+  document.getElementById('manager-max-phone').focus();
+}
+function closeManagerPhonesModal() {
+  if(document.getElementById('manager-phones-save').disabled)return;
+  editingManagerPhonesId=null;
+  document.getElementById('manager-phones-modal').style.display='none';
+}
+async function saveManagerPhones() {
+  const id=editingManagerPhonesId;
+  if(id==null)return;
+  const button=document.getElementById('manager-phones-save');
+  if(button.disabled)return;
+  const err=document.getElementById('manager-phones-error');
+  const max_phone=document.getElementById('manager-max-phone').value.trim();
+  err.style.display='none';button.disabled=true;
+  try{
+    const response=await authFetch('/api/managers/'+encodeURIComponent(id),{method:'PUT',body:{max_phone:max_phone||null}});
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||'Не удалось сохранить номер MAX');
+    button.disabled=false;closeManagerPhonesModal();
+    await renderManagers();
+  }catch(error){
+    err.textContent=error.message||'Ошибка соединения. Повторите попытку.';
+    err.style.display='block';
+  }finally{button.disabled=false;}
+}
+
 function openManagerModal() {
+  document.getElementById('am-max-phone').value = '';
   document.getElementById('am-name').value = '';
   document.getElementById('am-phone').value = '';
   document.getElementById('am-legal-form').value = 'npd';
@@ -7710,6 +7767,7 @@ function closeManagerModal() { document.getElementById('manager-modal').style.di
 async function saveManagerForm() {
   const full_name = document.getElementById('am-name').value.trim();
   const phone = document.getElementById('am-phone').value.trim();
+  const max_phone = document.getElementById('am-max-phone').value.trim() || null;
   const city_id = document.getElementById('am-city').value;
   const legal_form = document.getElementById('am-legal-form').value;
   const inn = document.getElementById('am-inn').value.trim();
@@ -7725,7 +7783,7 @@ async function saveManagerForm() {
   }
   const res = await authFetch('/api/managers', {
     method: 'POST',
-    body: { full_name, phone, login, password, legal_form, city_id, inn: inn || null, bank_details: bank_details || null },
+    body: { full_name, phone, max_phone, login, password, legal_form, city_id, inn: inn || null, bank_details: bank_details || null },
   });
   const data = await res.json();
   if (!res.ok) {

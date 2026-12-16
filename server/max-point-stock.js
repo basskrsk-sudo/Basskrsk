@@ -47,7 +47,7 @@ function resolveMaxStockAccess(chatId) {
   if (admin) return { all: true, managerIds: [], pointIds: [] };
 
   const managerIds = db.prepare(
-    'SELECT id,phone,max_chat_id FROM managers WHERE active=1'
+    'SELECT id,COALESCE(max_phone,phone) AS phone,max_chat_id FROM managers WHERE active=1'
   ).all().filter(row => String(row.max_chat_id ?? '') === chat ||
     (verifiedPhones.size > 0 && verifiedPhones.has(normalizePhone(row.phone))))
     .map(row => Number(row.id));
