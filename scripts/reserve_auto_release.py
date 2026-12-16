@@ -58,6 +58,7 @@ WARM_DESC="Prepared automatic QR warm v6 "
 WARM_CRON="0/3 * * * ? *"
 WARM_CONFIRM="REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION"
 WARM_FINITE_CONFIRM="RUN_SIX_FINITE_V6_TIMER_EVENTS"
+STAGED_V6_ACTIONS=("start-v6-monitor","promote-v6-monitor")
 DIAGNOSTIC_VERSION="d4e52nt3ksp7ret3orkb"
 DIAGNOSTIC_SHA="6d946a8b886f4a8cb62f4239da420c079d83b732607138b4d0c46297070eaa69"
 COMBINED_DURATIONS=(10581,810,853,10807,1019,1371)
@@ -74,10 +75,10 @@ STATUS="/q/status"
 def authorize(settings):
     action=settings.get("AUTO_QR_ACTION","inspect")
     event=settings.get("GITHUB_EVENT_NAME")
-    require(action in ("inspect","activate","activate-v5","activate-v6","verify-v6-timer","rollback") and event in ("push","workflow_dispatch"),"Unexpected release operation")
+    require(action in ("inspect","activate","activate-v5","activate-v6","verify-v6-timer","rollback")+STAGED_V6_ACTIONS and event in ("push","workflow_dispatch"),"Unexpected release operation")
     require(action=="inspect" or event=="workflow_dispatch","Live changes require explicit manual workflow")
     require(action not in ("activate","activate-v5") or settings.get("AUTO_QR_CONFIRM")==CONFIRM,"Review actual billing and Amvera metrics before activation")
-    require(action!="activate-v6" or settings.get("AUTO_QR_CONFIRM")==WARM_CONFIRM,"Review whole-account billing before v6 activation")
+    require(action not in ("activate-v6",)+STAGED_V6_ACTIONS or settings.get("AUTO_QR_CONFIRM")==WARM_CONFIRM,"Review whole-account billing before v6 activation")
     require(action!="verify-v6-timer" or settings.get("AUTO_QR_CONFIRM")==WARM_FINITE_CONFIRM,"Explicit approval required for six finite v6 timer events only")
     return action
 
@@ -882,11 +883,24 @@ def restore_failed_activation(request,get,g,binding,after,before,caller,revision
     same_gateway_binding(get,binding)
 
 
+def read_only_inspection(request,url):
+    # Retry only GET responses known to be transient. Never replay a
+    # mutation, accept an unknown state, or retry authentication failures.
+    label="Read-only QR release inspection"
+    for attempt in range(3):
+        try:return request(url,label=label)
+        except SystemExit as error:
+            if str(error) not in tuple(label+": HTTP "+str(code) for code in (502,503,504)) or attempt==2:
+                raise
+            print("QR control-plane GET transient; retry "+str(attempt+1),flush=True)
+            time.sleep((2,5)[attempt])
+
+
 def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     action=authorize(settings)
-    get=lambda url:request(url,label="Read-only QR release inspection")
+    get=lambda url:read_only_inspection(request,url)
     report={"readOnly":action=="inspect","operation":action,"billingVerifiedByApi":False,
-      "operatorConfirmedReview":action in ("activate","activate-v5","activate-v6"),"dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
+      "operatorConfirmedReview":action in ("activate","activate-v5","activate-v6")+STAGED_V6_ACTIONS,"dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
     def save(stage,**fields):
         report.update(stage=stage,**fields);write_report(report_path,report)
     g,before,after,caller,route,t=inventory(get)
@@ -927,6 +941,9 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
         same_gateway_binding(get,binding)
         save("rolled_back",gateway="manual",timerKind="staged",timerStatus="PAUSED",permanentMonitorEnabled=False)
         return report
+    if action in STAGED_V6_ACTIONS:
+        from reserve_v6_activation import operate_verified_monitor
+        return operate_verified_monitor(request,get,settings,env,binding,catalog_preflight,save,report)
     require(route=="manual" and timer_kind(t,caller)=="staged" and t["status"]=="PAUSED","Use inspect/rollback for an existing activation")
     if action in ("activate-v6","verify-v6-timer"):
         from reserve_v6_activation import activate

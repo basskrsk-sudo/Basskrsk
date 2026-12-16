@@ -178,6 +178,117 @@ class TestV6Activation(unittest.TestCase):
                     self.assertEqual(stages[-1],"v6_activation_failed_rolled_back")
                     self.assertEqual(live["timer"]["status"],"PAUSED")
 
+    def test_staged_operation_review_required_and_historical_evidence_exact(self):
+        for action in r.STAGED_V6_ACTIONS:
+            for event,confirmation in (("push",r.WARM_CONFIRM),("workflow_dispatch",""),("workflow_dispatch",r.WARM_FINITE_CONFIRM)):
+                with self.assertRaises(SystemExit):
+                    r.authorize({"GITHUB_EVENT_NAME":event,"AUTO_QR_ACTION":action,"AUTO_QR_CONFIRM":confirmation})
+            self.assertEqual(r.authorize({"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":action,"AUTO_QR_CONFIRM":r.WARM_CONFIRM}),action)
+        rows=v.historical_finite_rows()
+        self.assertEqual(v.RUN71_ID,49710738158)
+        self.assertEqual(len(rows),6)
+        self.assertEqual([x["slot"] for x in rows],list(range(29956542,29956558,3)))
+        self.assertAlmostEqual(v.budget(rows)["projectedMonitorGiBHours"],4.323,places=3)
+
+    def test_read_only_control_plane_transient_retry(self):
+        label="Read-only QR release inspection"
+        for code in (502,503,504):
+            with patch.object(r.time,"sleep") as sleep:
+                from unittest.mock import Mock
+                request=Mock(side_effect=[SystemExit(f"{label}: HTTP {code}"),{"ok":True}])
+                self.assertEqual(r.read_only_inspection(request,"fixed"),{"ok":True})
+                self.assertEqual(request.call_count,2)
+                self.assertEqual(request.call_args.kwargs,{"label":label})
+                sleep.assert_called_once_with(2)
+        from unittest.mock import Mock
+        for code,expected in ((403,1),(404,1),(503,3)):
+            request=Mock(side_effect=SystemExit(f"{label}: HTTP {code}"))
+            with patch.object(r.time,"sleep"),self.assertRaises(SystemExit):
+                r.read_only_inspection(request,"fixed")
+            self.assertEqual(request.call_count,expected)
+
+    def test_staged_operation_keeps_customer_routes_until_verified_promotion(self):
+        from contextlib import ExitStack
+        active=BASE+44000
+        expected=v.recurring_acceptance_slots(active)
+        for action,failed,wrong_version,over_budget in (
+            ("start-v6-monitor",None,False,False),
+            ("start-v6-monitor",expected[0],False,False),
+            ("start-v6-monitor",None,True,False),
+            ("start-v6-monitor",None,False,True),
+            ("promote-v6-monitor",None,False,False),
+            ("promote-v6-monitor",expected[1],False,False),
+            ("promote-v6-monitor",None,False,True)):
+            with self.subTest(action=action,failed=failed,wrong_version=wrong_version,over_budget=over_budget):
+                start=action=="start-v6-monitor"
+                before=r.staged_rule(r.FID,CALLER,"0 0 17 12 ? 2026")
+                recurring=r.live_rule(CALLER,3,r.WARM_PROFILE)
+                live={"timer":timer(before) if start else timer(recurring,"ACTIVE"),"route":"manual","reads":[],"reports":[]}
+                candidate={"id":"e"*20 if wrong_version else v.RUN63_ID}
+                def inventory(_):
+                    return ({},{},{},CALLER,live["route"],live["timer"])
+                def patch_timer(request,get,caller,rule,kind):
+                    self.assertEqual(kind,"live3v6")
+                    self.assertEqual(rule,recurring)
+                    live["timer"]=timer(rule,"ACTIVE")
+                    return live["timer"]
+                def read_slot(request,guard,revision,source,slot,save):
+                    guard()
+                    live["reads"].append(slot)
+                    if slot==failed:raise SystemExit("Expected real timer slot missing")
+                    s=state(slot,sourceSha=v.RUN63_SOURCE,observationMs=15000 if over_budget else 1400)
+                    return s,v.sample_status(s,revision,source,slot)
+                def save(stage,**fields):
+                    live["reports"].append({"stage":stage,**fields})
+                def promote(*args):
+                    self.assertEqual(live["reads"],list(expected))
+                    live["route"]="automatic"
+                    return {}
+                def rollback(*args):
+                    live["timer"]=timer(before)
+                    live["route"]="manual"
+                def consistent(*args,**kwargs):
+                    return state(expected[1] if live["route"]=="automatic" else None,
+                                 sourceSha=v.RUN63_SOURCE)
+                settings={"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":action,
+                          "AUTO_QR_CONFIRM":r.WARM_CONFIRM,"GITHUB_SHA":SOURCE}
+                with ExitStack() as stack:
+                    for name,value in (("inventory",inventory),("candidate",lambda _:candidate),
+                        ("gateway_binding",lambda _:None),("warm_source",lambda *a:v.RUN63_SOURCE),
+                        ("manual_status",lambda _:manual_state()),("consistent_status",consistent),
+                        ("verify_attached_activation",lambda *a:None),
+                        ("read_status_retry",lambda _:state(expected[1],sourceSha=v.RUN63_SOURCE)),
+                        ("gateway_pair",lambda _:({},{},{},"automatic")),("public_smoke",lambda _:None)):
+                        stack.enter_context(patch.object(r,name,side_effect=value))
+                    change=stack.enter_context(patch.object(r,"change_gateway",side_effect=promote))
+                    stop=stack.enter_context(patch.object(r,"restore_failed_activation",side_effect=rollback))
+                    patch_rule=stack.enter_context(patch.object(r,"patch_timer",side_effect=patch_timer))
+                    publish=stack.enter_context(patch.object(v,"stage"))
+                    stack.enter_context(patch.object(v,"read_expected_slot",side_effect=read_slot))
+                    stack.enter_context(patch.object(v.time,"sleep"))
+                    stack.enter_context(patch.object(v.time,"time",return_value=active/1000))
+                    args=(None,lambda _:live["timer"],settings,{},None,
+                        lambda:{"verified":True,"withinAutoCatalogLimit":True,"ageMinutes":1},save,{})
+                    if failed is not None or wrong_version or over_budget:
+                        with self.assertRaises(SystemExit):v.operate_verified_monitor(*args)
+                    else:v.operate_verified_monitor(*args)
+                    publish.assert_not_called()
+                    if not start or wrong_version:patch_rule.assert_not_called()
+                    else:patch_rule.assert_called_once()
+                    if start or failed is not None or wrong_version or over_budget:change.assert_not_called()
+                    else:change.assert_called_once()
+                    if (start and failed is not None) or over_budget:stop.assert_called_once()
+                    else:stop.assert_not_called()
+                if wrong_version:self.assertEqual(live["reads"],[])
+                elif failed==expected[0]:self.assertEqual(live["reads"],[expected[0]])
+                else:self.assertEqual(live["reads"],list(expected))
+                if failed is None and not wrong_version and not over_budget:
+                    self.assertEqual(live["reports"][-1]["stage"],"v6_monitor_running_manual_gateway" if start else "v6_promoted_force_main")
+                    self.assertFalse(live["reports"][-1]["automaticModeEnabled"])
+                    self.assertEqual(live["timer"]["status"],"ACTIVE")
+                elif (start and not wrong_version) or over_budget:
+                    self.assertEqual(live["timer"]["status"],"PAUSED")
+
     def test_runtime_evidence_and_budget_fail_closed(self):
         good=state()
         with patch.object(r,"invoke",return_value={"statusCode":200,"body":json.dumps({"ok":True,"status":good})}):
