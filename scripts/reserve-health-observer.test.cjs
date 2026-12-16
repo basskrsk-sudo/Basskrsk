@@ -237,3 +237,9 @@ test('v6 optimized fallback stops an already uncertain independent scan but neve
  const n=await observeWarmFirst({...negative,stopOnUncertain:true,sleep:async()=>assert.fail('unexpected retry')});
  assert.equal(n.decision,'hold');assert.notEqual(n.first.reserve.state,'ok');
 });
+
+test('warm-first retries transient reserve timeout once',async()=>{
+ const f=combinedFixture({firstReserve:timeout});const r=await observeWarmFirst({...f});
+ assert.equal(r.decision,'keep_main');assert.equal(r.first.reserve.state,'ok');assert.equal(r.first.reserve.initialCode,'timeout');assert.equal(f.calls.length,4);
+ const bad=combinedFixture({firstReserve:timeout,independent:[{...healthy,reserve:timeout}]});const b=await observeWarmFirst({...bad});assert.equal(b.first.reserve.state,'unknown');assert.equal(bad.calls.length,4);
+});
