@@ -52,6 +52,7 @@
      if(s.ok&&s.data?.ok===true&&['main','reserve','hold','check'].includes(s.data.target))return s.data.target;
      // An explicit pause must never be overridden by a browser fallback.
      if(s.data?.target==='hold')return 'hold';
+     if(s.data?.ok===false)return 'check';
    }catch{}
    // Independent direct main health check only when the shared control is
    // unavailable. Never infer reserve readiness from a dead gateway.
