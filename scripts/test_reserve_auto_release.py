@@ -80,6 +80,67 @@ class Tests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit,"CORS too broad"):public_smoke()
                 smoke.assert_not_called()
 
+    def test_inspection_reports_public_non_200_without_exposing_response(self):
+        from email.message import Message
+        from io import BytesIO
+        from urllib.error import HTTPError,URLError
+        from unittest.mock import MagicMock
+        from reserve_auto_release import inspect_public_status,LEGACY
+        headers=Message()
+        headers["Cache-Control"]="no-store"
+        origin="https://"+LEGACY
+        headers["Access-Control-Allow-Origin"]=origin
+        opener=MagicMock()
+        opener.open.side_effect=HTTPError("https://"+QR_HOST+"/q/status",503,"Unavailable",headers,BytesIO(b'{"ok":false}'))
+        row=inspect_public_status(origin,lambda:opener)
+        self.assertEqual({k:v for k,v in row.items() if k!="checkedAtMs"},
+                         {"http":503,"result":"unconfirmed","cors":"match","noStore":True})
+        req=opener.open.call_args.args[0]
+        self.assertEqual(req.full_url,"https://"+QR_HOST+"/q/status")
+        self.assertEqual(req.get_method(),"GET")
+        self.assertEqual(req.get_header("Origin"),origin)
+        self.assertEqual(opener.open.call_args.kwargs,{"timeout":10})
+        opener.open.side_effect=URLError("internal detail not for logs")
+        self.assertEqual(inspect_public_status(None,lambda:opener)["result"],"unreachable")
+        response=MagicMock();response.status=200;response.headers=headers
+        opener.open.side_effect=None;opener.open.return_value.__enter__.return_value=response
+        response.read.return_value=b'{"ok":true,"target":"main"}'
+        row=inspect_public_status(origin,lambda:opener)
+        self.assertEqual((row["result"],row["target"]),("confirmed","main"))
+        response.read.return_value=b'{"ok":true,"target":"private-data"}'
+        row=inspect_public_status(origin,lambda:opener)
+        self.assertEqual(row["result"],"unexpected_response")
+        self.assertNotIn("target",row)
+        headers.add_header("Access-Control-Allow-Origin","*")
+        self.assertEqual(inspect_public_status(origin,lambda:opener)["cors"],"duplicate")
+        with self.assertRaises(SystemExit):inspect_public_status("https://evil.example",lambda:opener)
+
+    def test_inspect_public_qr_is_bounded_and_only_runs_for_automatic_gateway(self):
+        from reserve_auto_release import inspect_public_qr,release,LEGACY,DEPLOYA_ORIGIN,PRODUCT
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import json
+        with patch("reserve_auto_release.inspect_public_status",return_value={"result":"unconfirmed"}) as status,patch("reserve_auto_release.public_probe",return_value={"http":302,"redirect":"main"}) as probe:
+            report=inspect_public_qr()
+            self.assertEqual([x.args for x in status.call_args_list],[(),("https://"+LEGACY,),(DEPLOYA_ORIGIN,)])
+            probe.assert_called_once_with(QR_HOST,PRODUCT)
+            self.assertEqual(report["direct"]["result"],"unconfirmed")
+            self.assertEqual(report["productRoute"]["redirect"],"main")
+        g={"id":QR_ID,"folderId":FOLDER,"status":"ACTIVE","domain":QR_HOST}
+        t=timer(live_rule(CALLER,3,"warm-first-v6"),"ACTIVE")
+        v={"id":"v"*20}
+        request=lambda *args,**kwargs:self.fail("Unexpected direct cloud request")
+        with TemporaryDirectory() as tmp:
+            for route in ("automatic","manual"):
+                with patch("reserve_auto_release.inventory",return_value=(g,{}, {},CALLER,route,t)),patch("reserve_auto_release.candidate",return_value=v),patch("reserve_auto_release.warm_source",return_value="a"*40),patch("reserve_auto_release.consistent_status",return_value={"telemetryFresh":False}),patch("reserve_auto_release.inspect_public_qr",return_value=report) as public,patch("reserve_auto_release.dns_report",return_value={}):
+                    result=release(request,{"GITHUB_EVENT_NAME":"push"},Path(tmp)/"report.json")
+                    self.assertEqual(result["newCloudVersionsCreated"],0)
+                    self.assertTrue(result["readOnly"])
+                    self.assertEqual(result["stage"],"inspection_complete")
+                    self.assertEqual(public.call_count,int(route=="automatic"))
+                    self.assertEqual("publicQrInspection" in result,route=="automatic")
+                    self.assertEqual(json.loads((Path(tmp)/"report.json").read_text()),result)
+
     def test_public_status_duplicate_origin_headers_fail_closed(self):
         from email.message import Message
         from unittest.mock import MagicMock
