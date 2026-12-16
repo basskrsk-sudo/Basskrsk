@@ -430,7 +430,16 @@ test('legacy staff login uses indexed phone candidates and refuses ambiguous acc
     assert.equal(request('POST','/api/managers/telegram/start',{phone}).status,404);
     assert.equal(request('GET','/api/managers/telegram/check',{}, {token:start.result.token}).status,404);
     db.prepare('UPDATE managers SET active=0 WHERE id=?').run(duplicate);
-    assert.equal(request('GET','/api/managers/telegram/check',{}, {token:start.result.token}).status,200);
+    // A legacy token is scoped only by phone, not by account ID. Once a
+    // duplicate is disabled it must be discarded rather than risk authorizing
+    // the wrong account. The remaining manager can start a fresh login.
+    assert.equal(request('GET','/api/managers/telegram/check',{}, {token:start.result.token}).status,404);
+    const fresh=request('POST','/api/managers/telegram/start',{phone});
+    assert.equal(fresh.status,200);
+    db.prepare('UPDATE telegram_login_tokens SET verified=1 WHERE token=?').run(fresh.result.token);
+    checked=request('GET','/api/managers/telegram/check',{}, {token:fresh.result.token});
+    assert.equal(checked.status,200);
+    assert.equal(Number(verifyToken(checked.result.token).id),Number(id));
     const pphone='79135558772';
     const partner=addPartner('8 (913) 555-87-72');
     const pstart=request('POST','/api/partners/telegram/start',{phone:pphone});

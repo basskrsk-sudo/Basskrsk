@@ -910,12 +910,12 @@ function registerAuthRoutes(router) {
 }
 
 // Middleware-хелпер: достаёт и проверяет токен из заголовка Authorization: Bearer ...
-function requireAuth(roles) {
+function requireAuth(roles, database = db) {
   return (req, res, ctx) => {
     const header = req.headers['authorization'] || '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : null;
     const { verifyToken } = require('./auth');
-    const payload = token ? verifyToken(token) : null;
+    const payload = token ? verifyToken(token, database) : null;
     if (!payload || (roles && !roles.includes(payload.role)) ||
         (payload.role === 'admin' &&
          Object.prototype.hasOwnProperty.call(payload, 'miniappAuthVersion') &&

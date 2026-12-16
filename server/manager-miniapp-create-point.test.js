@@ -63,7 +63,7 @@ const variant = Number(db.prepare(
 test('point creation is not available to guests, owners, or a disabled manager',async()=>{
   assert.equal((await invoke('POST','/api/points',null,base)).status,401);
   assert.equal((await invoke('POST','/api/points',{role:'owner',id:managerId},base)).status,401);
-  assert.equal((await invoke('POST','/api/points',{role:'manager',id:disabledManagerId},base)).status,400);
+  assert.equal((await invoke('POST','/api/points',{role:'manager',id:disabledManagerId},base)).status,401);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM points').get().n,0);
 });
 test('manager must provide a valid city, salon name and precise address',async()=>{

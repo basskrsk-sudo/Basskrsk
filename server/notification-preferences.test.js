@@ -221,10 +221,13 @@ test('a sale is not sent to a guessed manager if multiple or inactive assignment
     assert.doesNotMatch(chats.find(x=>x.chatId==='11003').body,/79135550001|Покупатель/);
     chats.length=0;
     db.prepare('UPDATE managers SET active=0 WHERE id=?').run(m);
+    assert.equal(db.prepare('SELECT telegram_chat_id FROM managers WHERE id=?').get(m).telegram_chat_id,null);
     await sendPaidOrderNotifications(order,items);
     assert.equal(chats.some(x=>x.chatId==='11003'||x.chatId==='11006'),false);
   } finally {
-    db.prepare('UPDATE managers SET active=1 WHERE id=?').run(m);
+    // Restore the shared fixture with a confirmed chat for subsequent
+    // payout tests. Production reactivation requires a fresh connection.
+    db.prepare('UPDATE managers SET active=1,telegram_chat_id=? WHERE id=?').run('11003',m);
     db.prepare('UPDATE points SET manager_id=NULL WHERE id=?').run('test-salon');
     telegram.sendToChat=old;
     delete require.cache[modulePath];

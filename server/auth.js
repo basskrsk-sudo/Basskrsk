@@ -92,7 +92,7 @@ function signToken(payload) {
   return payloadB64 + '.' + sig;
 }
 
-function verifyToken(token) {
+function verifyToken(token, database) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return null;
   const [payloadB64, sig] = token.split('.');
   const expectedSig = crypto.createHmac('sha256', TOKEN_SECRET).update(payloadB64).digest('base64url');
@@ -109,7 +109,7 @@ function verifyToken(token) {
   if (payload.role === 'manager') {
     // Archived/deactivated managers must not retain access via an old token.
     // MAX and website/Telegram have independent revocation versions.
-    const manager = require('./db').prepare(
+    const manager = (database || require('./db')).prepare(
       'SELECT active,archived_at,max_manager_auth_version,manager_auth_version FROM managers WHERE id=?'
     ).get(payload.id);
     if (!manager || Number(manager.active)!==1 || manager.archived_at) return null;
