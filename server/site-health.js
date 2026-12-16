@@ -70,7 +70,13 @@ const healthEvents = [];
 const MAX_EVENT_DETAIL = 1500;
 const BACKUP_OVERDUE_MS=26*60*60*1000;
 const WARNING_MEMORY_RATIO = 0.85;
-const {readContainerMemory,memoryMetrics}=require('./container-memory');
+const {readContainerMemory,memoryMetrics,memoryDetails,captureStartupMemory,startupMemorySnapshot}=require('./container-memory');
+const {pruneExpiredAnalyticsCaches,analyticsCacheStats}=require('./analytics-cache');
+let readStaticCacheStats=()=>null;
+function setStaticCacheStatsReader(reader){readStaticCacheStats=typeof reader==='function'?reader:()=>null;}
+function cacheMemoryStats(){
+  return {static_cache:readStaticCacheStats(),analytics_cache:analyticsCacheStats()};
+}
 const WARNING_DISK_BYTES = 100 * 1024 * 1024;
 let healthInFlight = null;
 // Bounded RAM diagnostics for slow/failed/disconnected readiness calls.
@@ -278,11 +284,13 @@ function recentEvents(limit = MAX_RECENT_EVENTS) {
   return healthEvents.slice(-count).reverse().map(event=>({...event}));
 }
 async function metrics() {
-  const mem = process.memoryUsage();
   const health=await healthProbe();
   const capacity=shouldSkipCapacityProbe(health)?{free:null}:await storageCapacityProbe();
   const free=capacity.free;
-  const memory = memoryMetrics(readContainerMemory({mem}));
+  // Read Node and cgroup counters at the same instant, not on opposite
+  // sides of an asynchronous SQLite/storage probe.
+  const container=readContainerMemory();
+  const memory=memoryMetrics(container);
   const backup=backupStatus('cached');
   return {
     ...health,
@@ -291,6 +299,7 @@ async function metrics() {
     events_retention:'process',
     maintenance:maintenanceGate.snapshot(),
     memory,
+    memory_profile:{...memoryDetails(container),...cacheMemoryStats(),startup:startupMemorySnapshot()},
     storage_free_mb:Number.isFinite(free)?Math.round(free/1048576):null,
     // Read once on DB startup: no per-admin-request PRAGMA or disk I/O.
     database_journal_mode:db.JOURNAL_MODE,
@@ -414,10 +423,15 @@ async function runSample() {
     const p99LoopDelayMs = Math.round(loopHistogram.percentile(99) / 1e6);
     loopHistogram.reset();
     loopState = nextLoopState(loopState, maxLoopDelayMs, p99LoopDelayMs);
+    // Free expired read-only analytic snapshots on the existing health tick.
+    // Never force GC or shrink SQLite while checkout is running.
+    pruneExpiredAnalyticsCaches();
     const memory = process.memoryUsage();
     const rssMb = Math.round(memory.rss / 1048576);
     const container=readContainerMemory({mem:memory});
     const ram=memoryMetrics(container);
+    const details=memoryDetails(container),caches=cacheMemoryStats();
+    captureStartupMemory('first_sample',container);
     lastSample = {time:new Date(now).toISOString(),
       event_loop_delay_ms:maxLoopDelayMs,event_loop_max_ms:maxLoopDelayMs,
       event_loop_p99_ms:p99LoopDelayMs,sample_schedule_drift_ms:Math.round(delay),
@@ -499,6 +513,10 @@ async function runSample() {
       p99LoopDelayMs>=750||cpuPercent>=90||(container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO);
     healthHistory.record({
       ...ram,
+      node_heap_total_mb:details.node_heap_total_mb,
+      cgroup_anon_mb:details.cgroup_anon_mb,
+      static_cache_bytes:caches.static_cache?.resident_bytes??null,
+      analytics_cache_entries:caches.analytics_cache.entries,
       cpu_percent:cpuPercent,event_loop_max_ms:maxLoopDelayMs,
       event_loop_p99_ms:p99LoopDelayMs,sqlite_ms:health?.probe_sqlite_ms??null,
       storage_write_ms:health?.probe_storage_ms??null,
@@ -546,7 +564,10 @@ async function runSample() {
     transition('memory',container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO,'warning',
       (container.source==='node_rss'?'Память Node.js (RSS, весь контейнер недоступен)':'Рабочая память контейнера')+
       ': '+ram.usage_percent+'% лимита ('+Math.round(container.working/1048576)+' из '+ram.limit_mb+
-      ' МБ); Node.js RSS '+rssMb+' МБ, heap '+ram.heap_used_mb+' МБ.');
+      ' МБ); Node.js RSS '+rssMb+' МБ, heap '+ram.heap_used_mb+' МБ. '+
+       'Heap total: '+(details.node_heap_total_mb??'н/д')+' МБ, external: '+(ram.external_mb??'н/д')+' МБ; '+
+       'кэш статики: '+(caches.static_cache?Math.round(caches.static_cache.resident_bytes/1048576*10)/10:'н/д')+
+       ' МБ; cgroup anon/file/kernel: '+[details.cgroup_anon_mb,details.cgroup_file_mb,details.cgroup_kernel_mb].map(x=>x??'н/д').join('/')+' МБ.');
     if(Number.isFinite(free))transition('disk',free<WARNING_DISK_BYTES,'warning',
       'В постоянном хранилище осталось менее 100 МБ');
     transition('cpu',highCpuSamples>=2,'warning',
@@ -643,7 +664,7 @@ function registerSiteHealthRoutes(router) {
     sendJson(res,200,payload);
   });
 }
-module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,
+module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,setStaticCacheStatsReader,
   sample,startHealthWatcher,stopHealthWatcher,limitMemory,storageFreeBytes,
   appendEvent,nextLoopState,shouldProbeTemporaryStorage,TEMP_PROBE_INTERVAL_MS,
   TEMP_COMPARISON_FRESH_MS,isTemporaryProbeFresh,describeIoSpike,

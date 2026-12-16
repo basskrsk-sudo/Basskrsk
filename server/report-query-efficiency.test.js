@@ -8,6 +8,7 @@ const path = require('node:path');
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-report-query-efficiency-'));
 const db = require('./db');
 const { collectWeeklyReport, collectWeeklyBscReport, getCachedWeeklyBsc } = require('./weekly-report');
+const pdfLoadedOnImport=Boolean(require.cache[require.resolve('./weekly-report-pdf')]||require.cache[require.resolve('./weekly-report-pdf-runner')]);
 const { PAID_PHONE_KEY_SQL } = require('./report-phone-key');
 
 const now = new Date('2026-11-12T12:00:00.000Z');
@@ -267,4 +268,8 @@ test('legacy point profit aggregates catalog costs in two reads without changing
     db.prepare=original;
     db.prepare('UPDATE product_variants SET cost_price=90 WHERE id=?').run(variant);
   }
+});
+
+test('weekly analytics imports do not eagerly load the PDF renderer or its runner',()=>{
+  assert.equal(pdfLoadedOnImport,false);
 });

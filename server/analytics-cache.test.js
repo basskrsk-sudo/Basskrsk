@@ -70,3 +70,34 @@ test('SQLite analytics cache invalidates both same-process and external-connecti
     a.close();b.close();fs.rmSync(dir,{recursive:true,force:true});
   }
 });
+
+test('idle expired analytics are released by the existing health tick without loading or querying SQLite',()=>{
+  const {pruneExpiredAnalyticsCaches,analyticsCacheStats}=require('./analytics-cache');
+  let now=1000, revisions=0, loads=0;
+  const cache=createAnalyticsCache(()=>{revisions++;return 1;},{ttlMs:1000,clock:()=>now});
+  const first=cache.get('one',()=>{loads++;return {items:[1]};});
+  const revisionCalls=revisions;
+  now=1999;pruneExpiredAnalyticsCaches();
+  assert.equal(cache.size,1);
+  now=2000;assert.ok(pruneExpiredAnalyticsCaches()>=1);
+  assert.equal(cache.size,0);
+  assert.equal(revisions,revisionCalls);
+  assert.equal(loads,1);
+  const next=cache.get('one',()=>{loads++;return {items:[2]};});
+  assert.notStrictEqual(first,next);
+  const before=analyticsCacheStats().entries;
+  cache.invalidate();
+  assert.equal(analyticsCacheStats().entries,before-1);
+  assert.equal(loads,2);
+});
+test('idle SQLite dashboard cache does not prepare native statements until first use',()=>{
+  const queries=[];
+  const database={prepare(sql){queries.push(sql);return {get:()=>({n:1,data_version:1})};}};
+  const cache=createSqliteAnalyticsCache(database);
+  assert.deepEqual(queries,[]);
+  assert.equal(cache.get('report',()=>42),42);
+  assert.deepEqual(queries,['SELECT total_changes() AS n','PRAGMA data_version']);
+  assert.equal(cache.get('report',()=>99),42);
+  assert.equal(queries.length,2);
+  cache.invalidate();
+});

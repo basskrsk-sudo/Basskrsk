@@ -2230,6 +2230,8 @@ runStartupBackfillOnce('owner_referral_threshold_backfill_v1',()=>{
   const count=require('./referral-policy').backfillOwnerReferrals(db,{withinTransaction:true});
   if(count)console.info('[referrals] Owner bonuses accrued at unified threshold:',count);
 });
+// Migration-only schema metadata must not remain resident during checkout.
+startupColumnCache.clear();
 module.exports = db;
 module.exports.DB_PATH = DB_PATH;
 module.exports.JOURNAL_MODE = JOURNAL_MODE;

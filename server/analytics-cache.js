@@ -2,6 +2,19 @@
 
 // Bounded short-lived cache for read-only analytic snapshots only.
 // Never use for payments, payouts, reservations, or live stock checks.
+// Track only caches with retained values. The existing minute health sample
+// removes expired entries without another timer, database read or I/O.
+const activeCaches = new Set();
+function pruneExpiredAnalyticsCaches() {
+  let removed = 0;
+  for (const cache of activeCaches) removed += cache.prune();
+  return removed;
+}
+function analyticsCacheStats() {
+  let entries = 0;
+  for (const cache of activeCaches) entries += cache.size;
+  return { active_caches: activeCaches.size, entries };
+}
 function createAnalyticsCache(readRevision, {
   ttlMs = 30000, maxEntries = 3, clock = Date.now,
 } = {}) {
@@ -9,9 +22,21 @@ function createAnalyticsCache(readRevision, {
   if (!Number.isFinite(ttlMs) || ttlMs <= 0 ||
       !Number.isInteger(maxEntries) || maxEntries < 1) throw new RangeError('Invalid cache limits');
   const entries = new Map();
+  const tracked = {
+    prune(now = clock()) {
+      let removed = 0;
+      for (const [key, entry] of entries) {
+        if (entry.expiresAt <= now) { entries.delete(key); removed++; }
+      }
+      if (!entries.size) activeCaches.delete(tracked);
+      return removed;
+    },
+    get size() { return entries.size; },
+  };
   return {
     get(key, load) {
       const now = clock();
+      tracked.prune(now);
       const revision = readRevision();
       const cached = entries.get(key);
       if (cached && cached.expiresAt > now && cached.revision === revision) return cached.value;
@@ -21,9 +46,10 @@ function createAnalyticsCache(readRevision, {
       entries.delete(key);
       if (entries.size >= maxEntries) entries.delete(entries.keys().next().value);
       entries.set(key, { value, expiresAt: clock() + ttlMs, revision: readRevision() });
+      activeCaches.add(tracked);
       return value;
     },
-    invalidate() { entries.clear(); },
+    invalidate() { entries.clear(); activeCaches.delete(tracked); },
     get size() { return entries.size; },
   };
 }
@@ -32,11 +58,14 @@ function createAnalyticsCache(readRevision, {
 // Prepared revision statements avoid recompiling them on every cache lookup.
 // Never use this for payments, stock reservations or account authorization.
 function createSqliteAnalyticsCache(database, options) {
-  const changes = database.prepare('SELECT total_changes() AS n');
-  const external = database.prepare('PRAGMA data_version');
-  return createAnalyticsCache(
-    () => String(changes.get().n) + ':' + String(external.get().data_version),
-    options,
-  );
+  // Administrative dashboards are usually idle. Do not prepare their
+  // native revision statements during startup before the first actual read.
+  let changes, external;
+  return createAnalyticsCache(() => {
+    changes ||= database.prepare('SELECT total_changes() AS n');
+    external ||= database.prepare('PRAGMA data_version');
+    return String(changes.get().n) + ':' + String(external.get().data_version);
+  }, options);
 }
-module.exports = { createAnalyticsCache, createSqliteAnalyticsCache };
+module.exports = { createAnalyticsCache, createSqliteAnalyticsCache,
+  pruneExpiredAnalyticsCaches, analyticsCacheStats };

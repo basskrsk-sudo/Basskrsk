@@ -6,7 +6,9 @@ const crypto = require('node:crypto');
 
 // Keep only a bounded number of bytes in Node's heap. Public documents and
 // large pictures are served from disk; their content hashes stay in metadata.
-const DEFAULT_CACHE_BYTES = 6 * 1024 * 1024;
+// Amvera has a 130 MiB container. Keep a small hot set; larger assets
+// still use the existing streaming path and all validators remain unchanged.
+const DEFAULT_CACHE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_ASSET_BYTES = 256 * 1024;
 const DEFAULT_CACHE_ENTRIES = 1024;
 

@@ -6,8 +6,10 @@
 const db = require('./db');
 const fs = require('node:fs');
 const path = require('node:path');
-const { findFont, writePdfFromJpegs } = require('./weekly-report-pdf');
-const { renderWeeklyPdf } = require('./weekly-report-pdf-runner');
+// BSC and spreadsheet previews do not need the PDF renderer or its worker.
+const findFont = (...args) => require('./weekly-report-pdf').findFont(...args);
+const writePdfFromJpegs = (...args) => require('./weekly-report-pdf').writePdfFromJpegs(...args);
+const renderWeeklyPdf = (...args) => require('./weekly-report-pdf-runner').renderWeeklyPdf(...args);
 const { sendTelegram, sendTelegramDocument } = require('./telegram');
 const { calculateBsc } = require('./bsc');
 const { createAnalyticsCache } = require('./analytics-cache');

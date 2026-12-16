@@ -121,6 +121,10 @@ test('only active admin can inspect process metrics and in-memory event history'
   assert.equal(r.code,200);
   assert.ok(['ok','degraded'].includes(r.data.status));
   assert.ok(r.data.memory.rss_mb>0);
+  assert.ok(r.data.memory_profile.node_heap_total_mb>=r.data.memory.heap_used_mb-1);
+  assert.ok(Array.isArray(r.data.memory_profile.startup));
+  assert.equal(typeof r.data.memory_profile.analytics_cache.entries,'number');
+  assert.equal((await call('/api/live')).data.memory_profile,undefined);
   assert.ok(r.data.uptime_seconds>=0);
   assert.ok(r.data.events.some(x=>x.event_type==='startup'));
   assert.ok(r.data.events.some(x=>x.event_type==='restart_gap'));

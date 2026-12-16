@@ -1,6 +1,8 @@
 // server.js — точка входа. Отдаёт статические файлы сайта и обслуживает API.
 // Запуск: node server/server.js  (или через npm start, см. package.json)
 'use strict';
+const {captureStartupMemory}=require('./container-memory');
+captureStartupMemory('before_db');
 
 // Отложенную замену базы выполняем раньше любых импортов, которые открывают
 // db.js. Загруженный файл проверяется на предыдущем запуске, после чего
@@ -71,12 +73,13 @@ const { registerTaskPageRoutes } = require('./routes-task-page');
 const { registerMiniAppTaskRoutes, ensureTaskAccountBindings } = require('./routes-miniapp-tasks');
 const { registerMiniAppManagerMessageRoutes } = require('./miniapp-manager-messages');
 const { registerOperationsRoutes } = require('./routes-operations');
-const { registerSiteHealthRoutes, startHealthWatcher, stopHealthWatcher } = require('./site-health');
+const { registerSiteHealthRoutes, startHealthWatcher, stopHealthWatcher, setStaticCacheStatsReader } = require('./site-health');
 const {maintenanceGate}=require('./maintenance-gate');
 const {automaticTierReviewEnabled,dailyTierReviewEnabled}=require('./partner-tier-policy');
 const { registerPointLaunchRoutes } = require('./routes-point-launch');
 const { registerPointEquipmentRoutes } = require('./routes-point-equipment');
 const { registerPartnerClubRoutes } = require('./routes-partner-club');
+captureStartupMemory('after_imports');
 
 require('./seed-bootstrap').runVersionedSeed(); // повторно применяем только после изменения seed.js
 // Historical meeting imports are only loaded when their migration versions are missing.
@@ -173,6 +176,8 @@ registerPointEquipmentRoutes(router);
 registerPartnerClubRoutes(router);
 
 const staticCache = createStaticCache(PUBLIC_DIR);
+setStaticCacheStatsReader(staticCache.stats);
+captureStartupMemory('routes_ready');
 // Image/file POST bodies are base64 encoded and can hold tens of megabytes
 // until conversion completes. Admit only one such request per Node process.
 let activeHeavyUploads = 0;
@@ -431,4 +436,5 @@ server.listen(PORT, () => {
   // PDF task digests and QR analytics run only after Telegram approval.
   console.log('Автоматическое формирование отчётов отключено; запросы — через Telegram.');
   require('./unpaid-order-alerts').scheduleUnpaidOrderAlerts();
+  captureStartupMemory('background_started');
 });
