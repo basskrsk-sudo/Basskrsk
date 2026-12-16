@@ -97,6 +97,87 @@ class TestV6Activation(unittest.TestCase):
         self.assertEqual(r.timer_kind(timer(wrong),CALLER),"unknown")
         self.assertFalse(r.every_three_minutes("1/3 * * * ? *"))
 
+    def test_recurring_acceptance_after_full_propagation_window(self):
+        # Run 71 acknowledged ACTIVE at 03:59:44 UTC, just 16 s
+        # before the missed 04:00 slot. Neither 04:00 nor 04:03
+        # qualifies after the provider's five-minute update window.
+        active=int(dt.datetime(2026,12,16,3,59,44,tzinfo=dt.timezone.utc).timestamp()*1000)
+        first,second=v.recurring_acceptance_slots(active)
+        self.assertEqual(first,int(dt.datetime(2026,12,16,4,6,tzinfo=dt.timezone.utc).timestamp()*1000))
+        self.assertEqual(second-first,v.STEP)
+        for offset in (0,1,44000,60000,179999):
+            at=BASE+offset
+            first,second=v.recurring_acceptance_slots(at)
+            self.assertGreaterEqual(first-at,300000)
+            self.assertLess(first-at,300000+v.STEP)
+            self.assertEqual(first%v.STEP,0)
+            self.assertEqual(second-first,v.STEP)
+        for bad in (None,0,-1,True,1.5):
+            with self.assertRaises(SystemExit):v.recurring_acceptance_slots(bad)
+
+    def test_recurring_activation_requires_two_exact_post_propagation_samples(self):
+        from contextlib import ExitStack
+        cron,slots=v.finite_schedule(dt.datetime(2026,12,16,3,34,tzinfo=dt.timezone.utc))
+        active=slots[-1]+164000
+        expected=v.recurring_acceptance_slots(active)
+        for failed in (None,expected[0],expected[1]):
+            with self.subTest(failed=failed):
+                before=r.staged_rule(r.FID,CALLER,"0 0 17 12 ? 2026")
+                live={"timer":timer(before),"route":"manual","reads":[],"reports":[]}
+                candidate={"id":"e"*20}
+                def inventory(_):
+                    return ({},{},{},CALLER,live["route"],live["timer"])
+                def patch_timer(request,get,caller,rule,kind):
+                    live["timer"]=timer(rule,"ACTIVE")
+                    return live["timer"]
+                def request(url,body,label):
+                    self.assertTrue(url.endswith(":pause"))
+                    live["timer"]["status"]="PAUSED"
+                    return {}
+                def read_slot(request,guard,revision,source,slot,save):
+                    guard()
+                    live["reads"].append(slot)
+                    if slot==failed:raise SystemExit("Expected real timer slot missing")
+                    s=state(slot)
+                    return s,v.sample_status(s,revision,source,slot)
+                def save(stage,**fields):
+                    live["reports"].append({"stage":stage,**fields})
+                def promote(*args):
+                    live["route"]="automatic"
+                    return {}
+                def rollback(*args):
+                    live["timer"]=timer(before)
+                    live["route"]="manual"
+                settings={"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"activate-v6","AUTO_QR_CONFIRM":r.WARM_CONFIRM,"GITHUB_SHA":SOURCE}
+                with ExitStack() as stack:
+                    for name,value in (("inventory",inventory),("candidate",lambda _:candidate),("gateway_binding",lambda _:None),("warm_source",lambda *a:SOURCE),("patch_timer",patch_timer),("wait_timer",lambda *a,**k:live["timer"]),("manual_status",lambda _:manual_state()),("consistent_status",lambda *a,**k:state(expected[1]) if live["route"]=="automatic" else state(None)),("verify_attached_activation",lambda *a:None),("read_status_retry",lambda _:state(slots[-1])),("gateway_pair",lambda _:({},{},{},"automatic")),("change_gateway",promote),("restore_failed_activation",rollback),("public_smoke",lambda _:None)):
+                        stack.enter_context(patch.object(r,name,side_effect=value))
+                    stack.enter_context(patch.object(v,"verify_bundle",return_value="a"*64))
+                    stack.enter_context(patch.object(v,"stage",return_value=candidate))
+                    stack.enter_context(patch.object(v,"finite_schedule",return_value=(cron,slots)))
+                    stack.enter_context(patch.object(v,"read_expected_slot",side_effect=read_slot))
+                    stack.enter_context(patch.object(v.time,"sleep"))
+                    stack.enter_context(patch.object(v,"wait"))
+                    stack.enter_context(patch.object(v.time,"time",side_effect=[slots[0]/1000-40,active/1000]))
+                    args=(request,lambda _:live["timer"],settings,None,{},None,lambda:{"verified":True,"withinAutoCatalogLimit":True,"ageMinutes":1},save,{})
+                    if failed is None:v.activate(*args)
+                    else:
+                        with self.assertRaisesRegex(SystemExit,"Expected real timer slot missing"):v.activate(*args)
+                stages=[x["stage"] for x in live["reports"]]
+                self.assertEqual(live["reads"][:6],list(slots))
+                self.assertEqual(live["reads"][6:],list(expected) if failed!=expected[0] else [expected[0]])
+                transition=next(x for x in live["reports"] if x["stage"]=="v6_recurring_forced_main")
+                self.assertEqual(transition["recurringAcceptanceSlots"],list(expected))
+                self.assertFalse(transition["recurringDeliveryVerified"])
+                self.assertTrue(all(x<expected[0] for x in transition["recurringWarmupSlots"]))
+                if failed is None:
+                    self.assertLess(stages.index("v6_recurring_delivery_verified"),stages.index("v6_promoting_independent_routes"))
+                    self.assertEqual(live["route"],"automatic")
+                else:
+                    self.assertNotIn("v6_promoting_independent_routes",stages)
+                    self.assertEqual(stages[-1],"v6_activation_failed_rolled_back")
+                    self.assertEqual(live["timer"]["status"],"PAUSED")
+
     def test_runtime_evidence_and_budget_fail_closed(self):
         good=state()
         with patch.object(r,"invoke",return_value={"statusCode":200,"body":json.dumps({"ok":True,"status":good})}):
