@@ -32,8 +32,8 @@ function writeBatch(job){
     db.exec('PRAGMA busy_timeout=2000');
     if(job.kind==='qr'){
       // Reuse the current worker and SQLite connection for up to eight
-      // events. A separate analytics transaction is never held across I/O
-      // for unrelated events; each INSERT commits independently.
+      // events. The writer validates first, then uses one atomic INSERT;
+      // no explicit write transaction spans validation or unrelated work.
       results=require('./qr-analytics-write').writeQrEvents(db,job.rows);
       ok=true;
     }else if(job.kind==='sample'){

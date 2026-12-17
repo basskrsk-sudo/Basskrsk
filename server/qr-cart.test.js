@@ -151,3 +151,39 @@ test('QR page suppresses in-flight and successful duplicate telemetry, retries f
   }
   assert.equal(context.QR_RECORDED_EVENTS.size,64);
 });
+
+
+test('acknowledged QR opens and checkouts survive reloads but failed events and payment attribution do not',async()=>{
+  const start=page.indexOf('var QR_RECORDED_EVENTS=new Set();');
+  const end=page.indexOf("var SUCCESS_PHONE = '';",start);
+  assert.ok(start>=0&&end>start);
+  const store=storage(),calls=[];
+  let response=true;
+  const load=(visit='visit-123456789')=>{
+    const context={CTX:{pointId:'salon',product:{id:11}},QR_VISIT_ID:visit,sessionStorage:store,
+      fetch:(url,opts)=>{calls.push(JSON.parse(opts.body));return Promise.resolve({ok:response});}};
+    vm.createContext(context);vm.runInContext(page.slice(start,end),context);
+    return context;
+  };
+  let context=load();
+  await context.recordQrEvent('open');
+  response=false;await context.recordQrEvent('checkout');
+  response=true;await context.recordQrEvent('payment_created','TG-test');
+  context=load();
+  assert.equal(context.recordQrEvent('open'),undefined);
+  await context.recordQrEvent('checkout');
+  await context.recordQrEvent('payment_created','TG-test');
+  assert.equal(calls.length,5);
+  context=load();
+  assert.equal(context.recordQrEvent('checkout'),undefined);
+  context.CTX.product={id:12};await context.recordQrEvent('open');
+  context=load('visit-new-123456');await context.recordQrEvent('open');
+  assert.equal(calls.length,7);
+  for(let i=0;i<70;i++){
+    context.CTX.product={id:100+i};await context.recordQrEvent('open');
+  }
+  assert.equal(JSON.parse(store.getItem('hvost_qr_confirmed_v1')).length,64);
+  store.setItem('hvost_qr_confirmed_v1','not valid JSON');
+  await load().recordQrEvent('open');
+  assert.equal(calls.length,78);
+});

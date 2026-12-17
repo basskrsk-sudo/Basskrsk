@@ -225,17 +225,36 @@ var QR_VISIT_ID = (function(){try {var k='hvost_qr_visit:'+location.pathname;var
 // Bound the page-local deduplication state. A failed request can be retried
 // and a new order must not be hidden behind another order's successful event.
 var QR_RECORDED_EVENTS=new Set();
+// The server already deduplicates opens/checkouts for a visit across reloads.
+// Keep only acknowledged events in bounded tab storage; never suppress a
+// failed request or a payment-created attribution on a subsequent page.
+var QR_CONFIRMED_STORAGE='hvost_qr_confirmed_v1';
+var QR_CONFIRMED_KEYS=(function(){
+  try{
+    var raw=sessionStorage.getItem(QR_CONFIRMED_STORAGE);
+    if(!raw||raw.length>32768)return new Set();
+    var list=JSON.parse(raw);
+    return new Set(Array.isArray(list)?list.filter(function(k){return typeof k==='string'&&k.length<=500;}).slice(-64):[]);
+  }catch(e){return new Set();}
+})();
+function rememberQrConfirmed(key){
+  if(QR_CONFIRMED_KEYS.has(key))return;
+  if(QR_CONFIRMED_KEYS.size>=64)QR_CONFIRMED_KEYS.delete(QR_CONFIRMED_KEYS.values().next().value);
+  QR_CONFIRMED_KEYS.add(key);
+  try{sessionStorage.setItem(QR_CONFIRMED_STORAGE,JSON.stringify(Array.from(QR_CONFIRMED_KEYS)));}catch(e){}
+}
 function recordQrEvent(type,orderCode){
   if(!CTX.pointId||!CTX.product)return;
   var body={point_id:CTX.pointId,product_id:CTX.product.id,event_type:type,visit_id:QR_VISIT_ID,order_code:orderCode||null};
   var key=JSON.stringify([body.visit_id,body.point_id,body.product_id,type,type==='payment_created'?body.order_code:null]);
-  if(QR_RECORDED_EVENTS.has(key))return;
+  var canRemember=type==='open'||type==='checkout';
+  if(QR_RECORDED_EVENTS.has(key)||(canRemember&&QR_CONFIRMED_KEYS.has(key)))return;
   var tracked=QR_RECORDED_EVENTS.size<64;
   if(tracked)QR_RECORDED_EVENTS.add(key);
   function allowRetry(){if(tracked)QR_RECORDED_EVENTS.delete(key);}
   try{
     return fetch('/api/qr-analytics/event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),keepalive:true})
-      .then(function(response){if(!response.ok)allowRetry();})
+      .then(function(response){if(!response.ok)allowRetry();else if(canRemember)rememberQrConfirmed(key);})
       .catch(allowRetry);
   }catch(e){allowRetry();}
 }
