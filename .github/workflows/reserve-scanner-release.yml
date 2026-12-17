@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'contact_phone: required support phone; rollback_phone: previous browser checkout (retain worker); other modes: existing releases'
+        description: 'receipt_copy: remove explanatory receipt text; rollback_copy: restore previous form; other modes: existing releases'
         type: choice
         required: true
-        default: contact_phone
-        options: [contact_phone, rollback_phone, browser_fix, manual_receipt, rollback_receipt, compact, rollback_compact, preview, enable, rollback]
+        default: receipt_copy
+        options: [receipt_copy, rollback_copy, contact_phone, rollback_phone, browser_fix, manual_receipt, rollback_receipt, compact, rollback_compact, preview, enable, rollback]
   push:
     branches: [main]
     paths:
@@ -79,7 +79,7 @@ jobs:
         env:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
-          SCANNER_ACTION: ${{ inputs.action || 'contact_phone' }}
+          SCANNER_ACTION: ${{ inputs.action || 'receipt_copy' }}
         run: |
           python3 - <<'PY'
           # reserve-scanner-release-v1
@@ -91,8 +91,8 @@ jobs:
           audience="https://github.com/basskrsk-sudo"
           if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-scanner-release.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch"):
               raise SystemExit("Unexpected live reserve activation caller")
-          if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("SCANNER_ACTION")!="contact_phone":
-              raise SystemExit("Only support phone release can run automatically")
+          if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("SCANNER_ACTION")!="receipt_copy":
+              raise SystemExit("Only the reviewed receipt copy release can run automatically")
           def valid_id(value):
               return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
           class NoRedirect(urllib.request.HTTPRedirectHandler):

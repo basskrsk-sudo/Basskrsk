@@ -22,7 +22,9 @@ COMPACT_TAG="live-qr-compact-v1"
 MANUAL_TAG="live-qr-manual-receipt-v1"
 BROWSER_TAG="live-qr-manual-receipt-r2"
 CONTACT_TAG="live-qr-support-phone-v1"
-MANUAL_CHECKOUT_TAGS=(MANUAL_TAG,BROWSER_TAG,CONTACT_TAG)
+RECEIPT_COPY_TAG="live-qr-support-phone-v2"
+CONTACT_CHECKOUT_TAGS=(CONTACT_TAG,RECEIPT_COPY_TAG)
+MANUAL_CHECKOUT_TAGS=(MANUAL_TAG,BROWSER_TAG,*CONTACT_CHECKOUT_TAGS)
 CONTACT_WORKER="contact-worker-v1"
 WORKER_TAGS=(REPAIR_TAG,MANUAL_TAG,CONTACT_TAG)
 COMPANY_EMAIL="XBOCTMAPKET@yandex.ru"
@@ -52,7 +54,7 @@ def release_env(base,tag,source):
     result={**base,"RESERVE_RUNTIME_DIGEST":source,"RESERVE_QR_SCANNER_ENABLED":"1","RESERVE_QR_SCANNER_PREVIEW":"1" if tag==PREVIEW_TAG else "0"}
     if tag in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS):result["RESERVE_QR_COMPACT_PREVIEW"]="1"
     if tag in MANUAL_CHECKOUT_TAGS:result.update({"RESERVE_RECEIPT_MANUAL_ENABLED":"1","RESERVE_RECEIPT_ARCHIVE_EMAIL":COMPANY_EMAIL})
-    if tag==CONTACT_TAG:result["RESERVE_CONTACT_PHONE_REQUIRED"]="1"
+    if tag in CONTACT_CHECKOUT_TAGS:result["RESERVE_CONTACT_PHONE_REQUIRED"]="1"
     return result
 
 
@@ -87,8 +89,14 @@ def destination(action,serving):
     if action=="contact_phone":
         need(serving in (BROWSER_TAG,CONTACT_TAG),"Verified browser checkout required")
         return CONTACT_TAG
+    if action=="receipt_copy":
+        need(serving in CONTACT_CHECKOUT_TAGS,"Verified support-phone checkout required")
+        return RECEIPT_COPY_TAG
+    if action=="rollback_copy":
+        need(serving in CONTACT_CHECKOUT_TAGS,"Unexpected receipt-copy rollback source")
+        return CONTACT_TAG
     if action=="rollback_phone":
-        need(serving in (BROWSER_TAG,CONTACT_TAG),"Unexpected support phone rollback source")
+        need(serving in (BROWSER_TAG,*CONTACT_CHECKOUT_TAGS),"Unexpected support phone rollback source")
         return BROWSER_TAG
     if action=="rollback_receipt":
         need(serving in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS),"Unexpected manual receipt rollback source")
@@ -110,14 +118,17 @@ def page_check(html,tag,preview=False):
     if tag in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) and preview:
         need('name="a" value="scanner-preview"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="email"' not in html and 'name="phone"' not in html and 'type="button" disabled>Тестирование без оплаты' in html,"Optional receipt preview is not read-only")
     elif tag in MANUAL_CHECKOUT_TAGS:
-        if tag==CONTACT_TAG:
+        if tag in CONTACT_CHECKOUT_TAGS:
             phone=html.find('name="contact_phone"')
             button=html.find('<button>Перейти к оплате через ЮKassa</button>')
             checkbox=html.find('name="send_receipt_email"')
             close=html.find('</form>')
             need(0<=phone<button<checkbox<close and re.search(r'<button>Перейти к оплате через ЮKassa</button>\s*<fieldset><legend>Кассовый чек</legend>',html),"Optional receipt must follow the payment button inside the form")
-        need(bool(re.search(r'name="contact_phone" type="tel"[^>]*\brequired\b',html))==(tag==CONTACT_TAG),"Support phone field differs")
+        need(bool(re.search(r'name="contact_phone" type="tel"[^>]*\brequired\b',html))==(tag in CONTACT_CHECKOUT_TAGS),"Support phone field differs")
         need('name="receipt_mode" value="manual-v1"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="phone"' not in html and not re.search(r'name="email"[^>]*\brequired\b',html) and 'name="a" value="scanner-preview"' not in html and COMPANY_EMAIL not in html,"Optional receipt form not verified")
+        if tag==RECEIPT_COPY_TAG:
+            receipt=re.search(r"<fieldset><legend>Кассовый чек</legend>.*?</fieldset>",html,re.S)
+            need(receipt and "<small" not in receipt[0] and "Отправить чек на почту" in receipt[0] and 'class="receipt-email"' in receipt[0] and 'name="email"' in receipt[0],"Receipt explanatory copy was not removed")
     elif tag==PREVIEW_TAG and preview:
         need('name="a" value="scanner-preview"' in html and "Проверка сканера — оплата недоступна" in html and 'name="email"' not in html and 'name="phone"' not in html and 'type="button" disabled>Тестирование без оплаты' in html,"Preview is not read-only")
     else:
@@ -125,7 +136,7 @@ def page_check(html,tag,preview=False):
 
 
 def browser_headers(headers,tag):
-    if tag in (BROWSER_TAG,CONTACT_TAG):
+    if tag in (BROWSER_TAG,*CONTACT_CHECKOUT_TAGS):
         need(isinstance(headers,dict) and next((v for k,v in headers.items() if k.lower()=="referrer-policy"),None)=="strict-origin","Browser form referrer policy not verified")
 
 
@@ -168,7 +179,7 @@ def worker_status_ok(status,tag,now,since=0):
 
 
 def worker_ready_for(serving,worker):
-    if serving==CONTACT_TAG:return worker==CONTACT_TAG
+    if serving in CONTACT_CHECKOUT_TAGS:return worker==CONTACT_TAG
     if serving in MANUAL_CHECKOUT_TAGS:return worker in (MANUAL_TAG,CONTACT_TAG)
     return worker in WORKER_TAGS
 
@@ -346,7 +357,7 @@ def release(request,provider,public,storage,bundle,settings,action):
                 code,headers,raw=public("https://"+PAY_HOST+"/?hm_asset="+name)
                 need(code==200 and "javascript" in next((v for k,v in headers.items() if k.lower()=="content-type"),"") and 1000<len(raw)<400000,"Public scanner asset unavailable")
 
-    if action in ("rollback","rollback_compact","rollback_receipt","rollback_phone"):
+    if action in ("rollback","rollback_compact","rollback_receipt","rollback_phone","rollback_copy"):
         # Rollback must not depend on the broken scanner, provider-list or
         # fresh heartbeat. Credentials and form protocol are identical.
         # Restore only the known old gateway spec; never revert to a broken
@@ -370,7 +381,7 @@ def release(request,provider,public,storage,bundle,settings,action):
     if target==serving:
         print("Requested checkout mode already verified; maintenance unchanged",flush=True)
         return
-    if action not in ("browser_fix","contact_phone"):pending()
+    if action not in ("browser_fix","contact_phone","receipt_copy"):pending()
     source=digest(bundle)
     if action=="enable":
         need(previous["environment"].get("RESERVE_RUNTIME_DIGEST")==source,"Preview source differs; re-test exact bundle before enabling")
@@ -381,6 +392,10 @@ def release(request,provider,public,storage,bundle,settings,action):
         need(active_worker in (MANUAL_TAG,CONTACT_TAG) and {k:v for k,v in env.items() if k!="RESERVE_RUNTIME_DIGEST"}=={k:v for k,v in previous["environment"].items() if k!="RESERVE_RUNTIME_DIGEST"},"Browser fix changed payment protocol")
     if action=="contact_phone":
         need({k:v for k,v in env.items() if k not in ("RESERVE_RUNTIME_DIGEST","RESERVE_CONTACT_PHONE_REQUIRED")}=={k:v for k,v in previous["environment"].items() if k not in ("RESERVE_RUNTIME_DIGEST","RESERVE_CONTACT_PHONE_REQUIRED")},"Support phone changed existing payment settings")
+    if action=="receipt_copy":
+        # Cosmetic checkout release: exact existing payment configuration,
+        # the same contact-capable worker, and no new trigger or routing change.
+        need(active_worker==CONTACT_TAG and {k:v for k,v in env.items() if k!="RESERVE_RUNTIME_DIGEST"}=={k:v for k,v in previous["environment"].items() if k!="RESERVE_RUNTIME_DIGEST"},"Receipt copy changed payment protocol")
     existing=owner(versions(get,fid),target)
     if existing:
         new=version(get,fid,target);need(new["id"]==existing,"Existing scanner tag changed")
@@ -412,7 +427,7 @@ def release(request,provider,public,storage,bundle,settings,action):
     ready=body(invoke(target,{"action":"reserve-live-readiness"}),"New checkout read-only readiness")
     need(ready.get("release")==REPAIR_TAG and all(ready.get(k) is True for k in ("catalog","ydb","maxIdentity","providerRead")),"Scanner dependencies not ready")
     if target in MANUAL_CHECKOUT_TAGS:need(ready.get("receiptWorker")==RECEIPT_WORKER,"Receipt worker source not verified")
-    if target==CONTACT_TAG:need(ready.get("contactWorker")==CONTACT_WORKER,"Support worker source not verified")
+    if target in CONTACT_CHECKOUT_TAGS:need(ready.get("contactWorker")==CONTACT_WORKER,"Support worker source not verified")
     for q,preview in [({},False),({"scanner":"1"},True)]:
         page=invoke(target,{"httpMethod":"GET","path":"/","queryStringParameters":q})
         need(page.get("statusCode")==200,"Private scanner form unavailable")
@@ -426,7 +441,8 @@ def release(request,provider,public,storage,bundle,settings,action):
     if target in (MANUAL_TAG,CONTACT_TAG):upgrade_worker(new,target)
     _,current_worker=maintenance()
     need(worker_ready_for(target,current_worker),"Private-contact worker changed during checkout release")
-    if action not in ("browser_fix","contact_phone"):pending()
+    if action=="receipt_copy":need(current_worker==active_worker==CONTACT_TAG,"Receipt-copy release must keep maintenance timer pinned")
+    if action not in ("browser_fix","contact_phone","receipt_copy"):pending()
     need(spec(get,g)==before and version(get,fid,serving)["id"]==previous["id"] and version(get,fid,target)["id"]==new["id"],"Pinned releases or gateway changed")
     after=tagged(before,target)
     def check_pin(expected,tag,version_id):
