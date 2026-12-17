@@ -8,10 +8,8 @@ const db=require('./db');
 const club=require('./routes-partner-club');
 const telegram=require('./telegram');
 
-test('disabled Club skips automatic drafts; local daily record wakes at midnight only',()=>{
-  const noon=Date.parse('2026-11-19T06:00:00Z'); // 13:00 Krasnoyarsk
-  assert.equal(club.nextClubDailyCheckDelay(noon),11*60*60*1000+5000);
-  assert.equal(club.nextClubDailyCheckDelay(Date.parse('2026-11-19T16:59:59Z')),6000);
+test('disabled Club skips automatic drafts; midnight record timer is removed',()=>{
+  assert.equal(club.nextClubDailyCheckDelay,undefined);
   const before=db.prepare('SELECT COUNT(*) AS n FROM partner_club_events').get().n;
   const prior=db.prepare('SELECT config_json FROM partner_club_settings WHERE id=1').get();
   db.prepare('INSERT INTO partner_club_settings(id,config_json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json')
@@ -35,7 +33,7 @@ test('sales wake the parked Club worker, retries remain punctual and disabled ty
   db.prepare('INSERT INTO partner_club_settings(id,config_json) VALUES(1,?)').run(JSON.stringify({
     enabled:true,chat_id:'-100200',reviewer_admin_id:admin,
     club_started_at:'2026-01-01 00:00:00',sales:true,first_sale:false,
-    record_day:false,record_check:false,daily:false,weekly:false
+    record_day:true,record_check:false,daily:false,weekly:false
   }));
   const messages=[];
   let failNext=false;
@@ -71,7 +69,8 @@ test('sales wake the parked Club worker, retries remain punctual and disabled ty
     club.startPartnerClubWorker();
     assert.equal(timers.size,1,'only one worker timer');
     assert.equal(await tick(),0,'restart checks pending drafts immediately');
-    assert.equal(timers.size,0,'no daily record or drafts: worker parks without a timer');
+    assert.equal(timers.size,0,'record flag does not create a midnight timer');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM partner_club_daily_record_checks').get().n,0,'startup must not calculate daily records');
 
     // Inactive, older drafts must not starve an eligible new sale.
     for(let i=0;i<7;i++){
@@ -86,6 +85,7 @@ test('sales wake the parked Club worker, retries remain punctual and disabled ty
     assert.match(messages[0].text,/Дог Стиль/);
     assert.ok(db.prepare("SELECT 1 FROM partner_club_reviews r JOIN partner_club_events e ON e.id=r.event_id WHERE e.event_key='paid:91001'").get());
     assert.equal(timers.size,0,'after processing the sale, the worker parks again');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM partner_club_daily_record_checks').get().n,0,'sale wake must not calculate daily records');
 
     assert.equal(sale(91002),true);
     failNext=true;

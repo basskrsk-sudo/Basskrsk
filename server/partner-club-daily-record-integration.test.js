@@ -44,7 +44,11 @@ paid(yesterdayFirst);
 paid(yesterdaySecond);
 
 test('daily record enters same moderated workflow as receipt record',async()=>{
-  const created=club.checkDailySalesRecord(current);
+  const denied=await club.generateApprovedClubReport('clubrecordday',{approved:false,chatId:'332200'});
+  assert.equal(denied.ok,false);
+  await assert.rejects(club.checkDailySalesRecord(current,'999'));
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM partner_club_daily_record_checks').get().n,0);
+  const created=await club.checkDailySalesRecord(current,'332200');
   assert.equal(created,true);
   const ev=db.prepare(
     "SELECT * FROM partner_club_events WHERE event_type='record_day'"
@@ -53,9 +57,9 @@ test('daily record enters same moderated workflow as receipt record',async()=>{
   assert.equal(ev.event_key,'record-day:'+day.yesterday+':2');
   assert.match(ev.message,/Продаж за день: 2/);
   assert.match(ev.message,/Лапочки/);
-  assert.equal(club.checkDailySalesRecord(current),false);
+  assert.equal(await club.checkDailySalesRecord(current,'332200'),false);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM partner_club_events WHERE event_type='record_day'").get().n,1);
-  const metric=club.analytics('week').records;
+  const metric=(await club.analytics('week')).records;
   assert.equal(metric.max_daily_sales.day,day.yesterday);
   assert.equal(metric.max_daily_sales.sales,2);
   assert.equal(metric.max_point_daily_sales.point_name,'Лапочки');

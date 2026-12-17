@@ -3,7 +3,7 @@
 // Record is based on paid CUSTOMER orders grouped by their UTC-created date
 // converted to the Krasnoyarsk calendar day (UTC+07:00).
 // No synchronous historical scan runs on each checkout: compute a completed
-// day once in the Partner Club worker, plus on-demand admin analytics.
+// day only on explicit request, plus on-demand admin analytics.
 const DAY_MS=86400000;
 const OFFSET_MS=7*3600000;
 const toSql=ms=>new Date(ms).toISOString().slice(0,19).replace('T',' ');
@@ -63,10 +63,13 @@ function message(day,count,previous,leader){
   ].filter(BooleanOrBlank).join('\n');
 }
 function BooleanOrBlank(line){return line!==null&&line!==undefined;}
-function createDailySalesRecords(db){
+function ensureDailyRecordSchema(db){
   db.exec("CREATE TABLE IF NOT EXISTS partner_club_daily_record_checks("+
     "local_day TEXT PRIMARY KEY, checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
   db.exec('CREATE INDEX IF NOT EXISTS '+RECORD_AMOUNT_INDEX+' ON orders(total DESC) WHERE '+validReceipt());
+}
+function createDailySalesRecords(db,{readOnly=false}={}){
+  if(!readOnly)ensureDailyRecordSchema(db);
   const countDay=db.prepare(
     'SELECT COUNT(*) AS sales FROM orders WHERE '+validSales()+
     ' AND created_at>=? AND created_at<?');
@@ -95,7 +98,7 @@ function createDailySalesRecords(db){
     validSales()+" AND created_at<? GROUP BY day) "+
     "SELECT MAX(NULLIF(earlier_sales,0)) AS previous_sales,MAX(sales) AS highest_sales FROM days");
   const seen=db.prepare('SELECT 1 FROM partner_club_daily_record_checks WHERE local_day=?');
-  const mark=db.prepare('INSERT OR IGNORE INTO partner_club_daily_record_checks(local_day) VALUES(?)');
+  const mark=readOnly?null:db.prepare('INSERT OR IGNORE INTO partner_club_daily_record_checks(local_day) VALUES(?)');
   const total=(from,to)=>Number(countDay.get(from,to).sales||0);
   function metrics(now=new Date()){
     const b=bounds(now);
@@ -118,18 +121,18 @@ function createDailySalesRecords(db){
   // The persisted marker is authoritative across restarts. During this
   // process lifetime a confirmed marker needs no repeated reads per sale.
   let lastCheckedDay=null;
-  function checkYesterday(now=new Date(),config={},queue=()=>false){
+  function planYesterday(now=new Date(),config={}){
     if(!config.record_day||!config.enabled||!config.chat_id||!config.club_started_at)
-      return false;
+      return null;
     const b=bounds(now);
-    if(lastCheckedDay===b.yesterday)return false;
+    if(lastCheckedDay===b.yesterday)return null;
     if(seen.get(b.yesterday)){
       lastCheckedDay=b.yesterday;
-      return false;
+      return null;
     }
     // A club started today should not generate news from before activation.
     const activeSince=String(config.club_started_at).replace('T',' ').slice(0,19);
-    let queued=false;
+    let candidate=null;
     if(activeSince<=b.yesterdayStart){
       const count=total(b.yesterdayStart,b.todayStart);
       // A record must strictly beat an existing day with at least one sale.
@@ -138,14 +141,22 @@ function createDailySalesRecords(db){
         const before=highestBefore.get(b.yesterdayStart);
         if(before&&count>Number(before.sales)){
           const top=topPoint.get(b.yesterdayStart,b.todayStart);
-          queued=queue('record-day:'+b.yesterday+':'+count,'record_day',
-            message(b.yesterday,count,Number(before.sales),top));
+          candidate={key:'record-day:'+b.yesterday+':'+count,type:'record_day',
+            message:message(b.yesterday,count,Number(before.sales),top)};
         }
       }
     }
-    mark.run(b.yesterday);
+    return {day:b.yesterday,candidate};
+  }
+  function checkYesterday(now=new Date(),config={},queue=()=>false){
+    if(readOnly)throw new Error('Read-only daily record reader');
+    const plan=planYesterday(now,config);
+    if(!plan)return false;
+    const {day,candidate}=plan;
+    const queued=candidate?queue(candidate.key,candidate.type,candidate.message):false;
+    mark.run(day);
     // Never cache a day when either calculation or durable marking failed.
-    lastCheckedDay=b.yesterday;
+    lastCheckedDay=day;
     return queued;
   }
   function validate(eventKey,now=new Date()){
@@ -162,6 +173,6 @@ function createDailySalesRecords(db){
     return history?.previous_sales!=null&&current>Number(history.previous_sales)&&
       Number(history.highest_sales||0)<=current;
   }
-  return {metrics,checkYesterday,validate};
+  return {metrics,checkYesterday,planYesterday,validate};
 }
-module.exports={createDailySalesRecords,bounds,validSales,message,previousReceiptSql,MAX_CHECK_SQL,RECORD_AMOUNT_INDEX};
+module.exports={ensureDailyRecordSchema,createDailySalesRecords,bounds,validSales,message,previousReceiptSql,MAX_CHECK_SQL,RECORD_AMOUNT_INDEX};

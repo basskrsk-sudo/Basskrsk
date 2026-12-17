@@ -5,8 +5,8 @@ const { trackSync, trackAsync } = require('./runtime-diagnostics');
 const db = require('./db');
 const {withImmediateTransaction}=require('./reservations');
 const {setPaidClubSaleWakeHandler,pendingPaidClubSaleIds,readPaidClubSaleJob,completePaidClubSaleJob}=require('./partner-club-sale-outbox');
-const {createDailySalesRecords,previousReceiptSql}=require('./partner-club-daily-records');
-const dailyRecords=createDailySalesRecords(db);
+const {ensureDailyRecordSchema,previousReceiptSql}=require('./partner-club-daily-records');
+ensureDailyRecordSchema(db);
 const previousReceipt=db.prepare(previousReceiptSql(false));
 const previousDeferredReceipt=db.prepare(previousReceiptSql(true));
 const { sendJson } = require('./http-utils');
@@ -189,43 +189,24 @@ function drainPaidClubSales(){
  }
  return {hasMore:ids.length>5};
 }
-function range(period){const now=new Date();const today=now.toISOString().slice(0,10);
-  if(period==='yesterday')return {start:`date('now','-1 day')`,end:`date('now')`};
-  if(period==='week')return {start:`date('now','-7 days')`,end:`datetime('now')`};
-  return {start:`date('now')`,end:`datetime('now')`};
+// Heavy queries only start on explicit authenticated requests.
+function readClubAnalytics(kind,value){
+ return require('./partner-club-analytics-runner').runClubAnalytics(db.DB_PATH,kind,value);
 }
-function analytics(period='yesterday'){
- const r=range(period);const where=`o.status='paid' AND COALESCE(o.refund_status,'')!='refunded' AND o.created_at >= ${r.start} AND o.created_at < ${r.end}`;
- const totals=db.prepare(`SELECT COUNT(*) sales, COALESCE(SUM(o.total),0) revenue, COUNT(DISTINCT o.point_id) active_points, COUNT(DISTINCT o.partner_id) active_groomers FROM orders o WHERE ${where}`).get();
- const points=db.prepare(`SELECT COALESCE(p.name,o.pickup_point,'Без точки') name,COUNT(*) sales,COALESCE(SUM(o.total),0) revenue FROM orders o LEFT JOIN points p ON p.id=o.point_id WHERE ${where} GROUP BY o.point_id,COALESCE(p.name,o.pickup_point) ORDER BY sales DESC,revenue DESC LIMIT 20`).all();
- const groomers=db.prepare(`SELECT o.partner_id id,COALESCE(p.full_name,'Без рекомендации') name,COUNT(*) sales FROM orders o LEFT JOIN partners p ON p.id=o.partner_id WHERE ${where} AND o.partner_id IS NOT NULL GROUP BY o.partner_id ORDER BY sales DESC LIMIT 10`).all();
- const top=db.prepare(`SELECT oi.name, SUM(oi.qty) qty FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE ${where} GROUP BY oi.name ORDER BY qty DESC LIMIT 1`).get();
- return {period,...totals,points,groomers,top_product:top||null,records:dailyRecords.metrics(),calculation_note:'Период рассчитывается по дате создания оплаченного заказа (UTC в БД), а не по времени подтверждения оплаты'};
+const analytics=(period='yesterday')=>readClubAnalytics('analytics',period);
+const topProducts=(period='week')=>readClubAnalytics('top_products',period);
+const topProductsMessage=period=>readClubAnalytics('top_message',period);
+const report=type=>readClubAnalytics('report',type);
+async function checkDailySalesRecord(now=new Date(),chatId){
+ const result=await readClubAnalytics('record_day',{now:now.getTime(),chatId:String(chatId||'')});
+ // An explicit retry also wakes a draft committed before an earlier timeout.
+ wakeQueuedPaidClubSale();
+ return result.created;
 }
-
-function topProducts(period='week'){
- if(!['week','all'].includes(period)) throw new Error('Недопустимый период');
- const dateClause=period==='week' ? "AND o.created_at >= datetime('now','-7 days')" : "";
- // Group by SKU/variant when known, retaining separate weights for same product.
- const rows=db.prepare(`SELECT COALESCE(CAST(oi.variant_id AS TEXT),'legacy:'||oi.name||':'||COALESCE(oi.weight,'')) sku,
-   MAX(oi.name) name,MAX(COALESCE(oi.weight,'')) weight,
-   SUM(oi.qty) units, COUNT(DISTINCT o.id) orders,
-   SUM(oi.price*oi.qty) gross_revenue
-   FROM order_items oi JOIN orders o ON o.id=oi.order_id
-   WHERE o.status='paid' AND COALESCE(o.refund_status,'')!='refunded'
-   AND COALESCE(o.is_partner_self_order,0)=0 ${dateClause}
-   GROUP BY COALESCE(CAST(oi.variant_id AS TEXT),'legacy:'||oi.name||':'||COALESCE(oi.weight,''))
-   ORDER BY units DESC,orders DESC,sku ASC LIMIT 5`).all();
- return {period,items:rows,metric:'units',notes:'Количество проданных единиц; выручка по позициям без распределения скидок. Исключены полностью возвращённые и собственные заказы грумеров.'};
+function clubDataVersion(){
+ return [Number(db.prepare('SELECT total_changes() AS n').get().n),
+   Number(db.prepare('PRAGMA data_version').get().data_version)];
 }
-function topProductsMessage(period){
- const data=topProducts(period);
- const title=period==='week'?'🏆 Топ товаров за 7 дней':'🌟 Бестселлеры за всё время';
- return {message:title+'\n'+(data.items.length ? data.items.map((x,i)=>
-  (i+1)+'. '+safeText(x.name)+(x.weight?' ('+safeText(x.weight)+')':'')+' — '+x.units+' шт.').join('\n') : 'Подтверждённых продаж пока нет.')+
- '\n🐾 Подсказывайте клиентам, что выбирают чаще всего!',stats:data};
-}
-
 function preview(type,data={}){
  const point=safeText(data.point||'БаркЛай'),item=safeText(data.product||'Лёгкое говяжье, 50 г');
  const count=Math.max(0,Math.floor(Number(data.count)||18)),amount=Math.max(0,Number(data.amount)||4500);
@@ -248,18 +229,10 @@ function preview(type,data={}){
   case 'new_points':return welcomePointMessage(point,'Партнёрская точка',data.city||'Красноярск');
   case 'tips':return '💡 Совет: предложите лакомство после груминга.';
   case 'new_products':return '🦴 Новинка: '+item+'!';
-  case 'top_products_week':return topProductsMessage('week').message;
-  case 'top_products_all':return topProductsMessage('all').message;
+  case 'top_products_week':return topProductsMessage('week').then(result=>result.message);
+  case 'top_products_all':return topProductsMessage('all').then(result=>result.message);
   default:return null;
  }
-}
-function report(type){
- const period=type==='daily'?'yesterday':'week';const a=analytics(period);
- let message=(type==='daily'?'☀️ Вчерашние итоги':'🏆 Итоги недели')+'\n🐾 Продаж: '+a.sales+'\n💚 Выручка: '+money(a.revenue)+'\n🏪 Активных точек: '+a.active_points+'\n👩‍🦰 Активных грумеров: '+a.active_groomers;
- if(a.top_product)message+='\n🦴 Хит: '+safeText(a.top_product.name);
- if(a.records.max_daily_sales)message+='\n🏆 Рекорд продаж за день: '+a.records.max_daily_sales.sales+' ('+a.records.max_daily_sales.day+')';
-
- return {message,stats:a};
 }
 function registerPartnerClubRoutes(router){
  const auth=(req,res,ctx)=>requireSuperAdmin(req,res,ctx);
@@ -340,13 +313,13 @@ function registerPartnerClubRoutes(router){
    db.prepare("INSERT INTO partner_club_reviews(event_id,state,reviewer_chat_id,requested_at) VALUES(?,'pending',?,CURRENT_TIMESTAMP)").run(id,reviewer);
    sendJson(res,200,{ok:true,id,message:'Черновик отправлен в ваш личный Telegram. Публикация начнётся только после нажатия кнопки «Опубликовать…».',published:false});
  });
- router.post('/api/admin/partner-club/preview',(req,res,ctx)=>{if(!auth(req,res,ctx))return;const msg=preview(String(ctx.body?.type||'sales'),ctx.body?.data);if(!msg)return sendJson(res,400,{error:'Неизвестный тип'});sendJson(res,200,{message:msg,delivered:false});});
- router.get('/api/admin/partner-club/analytics',(req,res,ctx)=>{if(!auth(req,res,ctx))return;const p=ctx.query.period||'yesterday';if(!['today','yesterday','week'].includes(p))return sendJson(res,400,{error:'Недопустимый период'});sendJson(res,200,analytics(p));});
- router.get('/api/admin/partner-club/top-products',(req,res,ctx)=>{if(!auth(req,res,ctx))return;const period=ctx.query.period||'week';if(!['week','all'].includes(period))return sendJson(res,400,{error:'Недопустимый период'});sendJson(res,200,topProducts(period));});
+ router.post('/api/admin/partner-club/preview',async(req,res,ctx)=>{if(!auth(req,res,ctx))return;const msg=await preview(String(ctx.body?.type||'sales'),ctx.body?.data);if(!msg)return sendJson(res,400,{error:'Неизвестный тип'});sendJson(res,200,{message:msg,delivered:false});});
+ router.get('/api/admin/partner-club/analytics',async(req,res,ctx)=>{if(!auth(req,res,ctx))return;const p=ctx.query.period||'yesterday';if(!['today','yesterday','week'].includes(p))return sendJson(res,400,{error:'Недопустимый период'});sendJson(res,200,await analytics(p));});
+ router.get('/api/admin/partner-club/top-products',async(req,res,ctx)=>{if(!auth(req,res,ctx))return;const period=ctx.query.period||'week';if(!['week','all'].includes(period))return sendJson(res,400,{error:'Недопустимый период'});sendJson(res,200,await topProducts(period));});
  router.get('/api/admin/partner-club/events',(req,res,ctx)=>{if(!auth(req,res,ctx))return;const limit=Math.min(100,Math.max(1,Number(ctx.query.limit)||30));sendJson(res,200,{events:db.prepare('SELECT * FROM partner_club_events ORDER BY id DESC LIMIT ?').all(limit),delivery_enabled:false});});
  router.post('/api/admin/partner-club/generate-report',async(req,res,ctx)=>{
     if(!auth(req,res,ctx))return;
-    const mapped={daily:'clubdaily',weekly:'clubweekly',top_products_week:'clubtopweek',top_products_all:'clubtopall'};
+    const mapped={daily:'clubdaily',weekly:'clubweekly',top_products_week:'clubtopweek',top_products_all:'clubtopall',record_day:'clubrecordday'};
     const type=mapped[ctx.body?.type];
     if(!type)return sendJson(res,400,{error:'Неизвестный тип отчёта'});
     const reviewer=reviewerForClub();
@@ -683,8 +656,18 @@ async function handleClubCallback(chatId,data){
    if(!recordedOrder||recordedOrder.status!=='paid'||recordedOrder.refund_status==='refunded')
      return {ok:false,message:'Публикация заблокирована: рекордный заказ отменён или возвращён.'};
  }
- if(row.event_type==='record_day' && !dailyRecords.validate(row.event_key))
-   return {ok:false,message:'Продажи изменились после создания черновика. Рекорд больше не актуален — публикация заблокирована.'};
+ if(row.event_type==='record_day'){
+   // Reject stale approval if a sale, review or destination changed while
+   // historical validation ran in another thread.
+   const before=clubDataVersion();
+   let valid;
+   try{valid=await readClubAnalytics('validate',row.event_key);}
+   catch(error){return {ok:false,message:error.publicMessage?error.message:'Не удалось проверить рекорд. Повторите позднее.'};}
+   const after=clubDataVersion();
+   if(before.some((n,i)=>!Number.isFinite(n)||n!==after[i]))
+     return {ok:false,message:'Данные изменились во время проверки. Повторите согласование по свежему черновику.'};
+   if(!valid)return {ok:false,message:'Продажи изменились после создания черновика. Рекорд больше не актуален — публикация заблокирована.'};
+ }
  if(row.event_type==='sales'&&c.sales_mode==='limit'){
    const count=db.prepare("SELECT COUNT(*) n FROM partner_club_delivery_log WHERE delivered_at>=datetime('now','-1 hour')").get().n;
    if(count>=5)return {ok:false,message:'Лимит 5 публикаций за час достигнут. Можно подтвердить позднее.'};
@@ -966,20 +949,10 @@ async function createClubPhotoDraft(chatId,draft){
  return {ok:true,message:'✅ Черновик #'+id+' готов. Для отправки нажмите кнопку под фотографией или альбомом выше.'};
 }
 
-// An idle partner club no longer scans SQLite every 30 seconds. A new sale
-// wakes the moderator promptly; a five-minute safety pass recovers drafts
-// after restarts and checks the completed Krasnoyarsk calendar day.
-// No idle polling: new events/configuration explicitly wake moderation.
-// A daily sales record needs only one timer at next Krasnoyarsk midnight.
+// The club wakes for actual events, restart recovery and delivery retries.
+// Daily records are checked only after an explicit report approval.
 const CLUB_RETRY_MS=30*1000;
 const CLUB_WAKE_MS=250;
-const CLUB_DAY_MS=24*60*60*1000;
-const CLUB_KRASNOYARSK_OFFSET_MS=7*60*60*1000;
-function nextClubDailyCheckDelay(nowMs=Date.now()){
- const local=nowMs+CLUB_KRASNOYARSK_OFFSET_MS;
- const untilNextDay=CLUB_DAY_MS-((local%CLUB_DAY_MS+CLUB_DAY_MS)%CLUB_DAY_MS);
- return Math.max(1000,untilNextDay+5000);
-}
 function clubAutomaticReady(cfg){
  return !!(cfg.enabled && cfg.chat_id && cfg.club_started_at);
 }
@@ -1029,7 +1002,6 @@ async function sendClubUpdates(){
  try{
   const saleJobs=trackSync('club_sale_drafts',()=>drainPaidClubSales());
   const reviewer=reviewerForClub();if(!reviewer)return {hasMore:saleJobs.hasMore};
-  trackSync('club_daily_record',()=>dailyRecords.checkYesterday(new Date(),cfg,queue));
   const due=db.prepare("SELECT event_id FROM partner_club_tg_preview_jobs WHERE state IN ('pending','retry') AND next_attempt_at<=? ORDER BY next_attempt_at,event_id LIMIT 5").all(Date.now());
   for(const entry of due)await deliverAutomaticTgPreview(entry.event_id);
   // Disabled event types must not occupy the first five rows and hide new
@@ -1080,9 +1052,8 @@ async function runClubWorker(){
  if(!clubAutomaticReady(config)){parkClubWorker();return;}
  if(outcome?.retry){scheduleClubWorker(CLUB_RETRY_MS);return;}
  if(outcome?.hasMore||wake){scheduleClubWorker(CLUB_WAKE_MS);return;}
- // No idle polling: only a due preview retry or the daily record wakes us.
- const delay=Math.min(config.record_day?nextClubDailyCheckDelay():Infinity,
-   Number.isFinite(outcome?.previewDelay)?outcome.previewDelay:Infinity);
+ // No midnight record calculation or idle polling.
+ const delay=Number.isFinite(outcome?.previewDelay)?outcome.previewDelay:Infinity;
  if(Number.isFinite(delay))scheduleClubWorker(delay);
  else parkClubWorker();
 }
@@ -1101,20 +1072,28 @@ function stopPartnerClubWorker(){
  parkClubWorker();
  workerWakeRequested=false;
 }
-function generateApprovedClubReport(type,{approved=false}={}){
+async function generateApprovedClubReport(type,{approved=false,chatId}={}){
   if(!approved)return {ok:false,error:'Сначала подтвердите формирование в Telegram'};
+  if(type==='clubrecordday'){
+    if(!chatId||!isClubModerator(chatId))return {ok:false,error:'Недостаточно прав'};
+    const created=await checkDailySalesRecord(new Date(),chatId);
+    return {ok:true,created,recordDay:true,message:created
+      ?'✅ Рекорд за вчера найден; черновик поставлен в очередь. Публикация только после согласования.'
+      :'Новый рекорд не найден, проверка отключена или вчерашний день уже проверен.'};
+  }
   const types={clubdaily:'daily',clubweekly:'weekly',clubtopweek:'top_products_week',clubtopall:'top_products_all'};
   const selected=types[type];
   if(!selected)return {ok:false,error:'Неизвестный отчёт'};
-  const result=selected.startsWith('top_products_')
-    ?topProductsMessage(selected==='top_products_week'?'week':'all'):report(selected);
+  if(chatId&&!isClubModerator(chatId))return {ok:false,error:'Недостаточно прав'};
+  const result=await (selected.startsWith('top_products_')
+    ?topProductsMessage(selected==='top_products_week'?'week':'all'):report(selected));
+  if(chatId&&!isClubModerator(chatId))return {ok:false,error:'Недостаточно прав'};
   const key='report:'+selected+':'+new Date().toISOString().slice(0,10);
   return {ok:true,created:queue(key,selected,result.message),message:result.message};
 }
 
 module.exports={generateApprovedClubReport,registerPartnerClubRoutes,settings,preview,analytics,
-  nextClubDailyCheckDelay,dailySalesRecords:dailyRecords.metrics,
-  checkDailySalesRecord:(now)=>dailyRecords.checkYesterday(now,settings(),queue),
+  dailySalesRecords:()=>readClubAnalytics('records'),checkDailySalesRecord,
   report,topProducts,topProductsMessage,recordPaidOrder,welcomeNewPoint,drainPaidClubSales,
   startPartnerClubWorker,stopPartnerClubWorker,handleClubCallback,handleClubEdit,
   isClubModerator,isMaxClubModerator,showClubDrafts,createMaxClubPost,handleMaxClubCallback,handleMaxClubEdit,cancelMaxClubEdit,
