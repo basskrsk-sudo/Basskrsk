@@ -322,6 +322,7 @@ async function metrics() {
     // Process-local counters; no database read or persistent write here.
     health_read_workers:healthReaders.snapshot(),
     pending_order_reads:require('./pending-order-snapshot').pendingOrderReadStats(),
+    miniapp_diagnostic_writes:require('./miniapp-diagnostics').diagnosticWriterStats(),
     hosted_payment_diagnostics:hostedPaymentDiagnostics.snapshot(),
     hosted_direct_payment:hostedDirectPayment.snapshot(),
     public_health_http:{...publicHealthHttp,recent:publicHealthHttp.recent.map(x=>({...x}))},

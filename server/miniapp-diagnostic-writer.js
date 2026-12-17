@@ -156,6 +156,8 @@ function createDiagnosticWriter(source,{persist=createDiagnosticBatchPersister()
      !Number.isFinite(delayMs)||delayMs<0||delayMs>FLUSH_DELAY_MS)
     throw Error('Invalid diagnostic batch bounds');
   let waiting=[],active=false,timer=null,pending=0,lastPrunedDay='';
+  const counts={accepted_events:0,committed_events:0,failed_events:0,rejected_events:0,
+    batches_started:0,batches_committed:0};
   function schedule(){
     if(active||timer!==null||!waiting.length)return;
     timer=setTimeout(()=>{timer=null;void flush();},delayMs);
@@ -164,12 +166,16 @@ function createDiagnosticWriter(source,{persist=createDiagnosticBatchPersister()
     if(active||!waiting.length)return;
     active=true;
     const batch=waiting.splice(0,maxBatch);
+    counts.batches_started++;
     const day=new Date(now()).toISOString().slice(0,10);
     try{
       await persist(source,aggregateEvents(batch.map(item=>item.event)),lastPrunedDay!==day);
       lastPrunedDay=day;
+      counts.batches_committed++;
+      counts.committed_events+=batch.length;
       for(const item of batch)item.resolve();
     }catch(error){
+      counts.failed_events+=batch.length;
       for(const item of batch)item.reject(error);
     }finally{
       pending-=batch.length;
@@ -177,13 +183,22 @@ function createDiagnosticWriter(source,{persist=createDiagnosticBatchPersister()
       schedule();
     }
   }
-  function enqueue(event){
-    if(pending>=maxPending)return Promise.reject(Error('DIAGNOSTIC_QUEUE_FULL'));
-    pending++;
-    const job=new Promise((resolve,reject)=>waiting.push({event:{...event},resolve,reject}));
+  function enqueueBatch(events){
+    if(!Array.isArray(events)||!events.length)return Promise.reject(Error('INVALID_DIAGNOSTIC_BATCH'));
+    // Admit the whole request or none. Preserve the existing queue bound
+    // even when a client supplies several events in one HTTP call.
+    if(events.length>maxPending-pending){
+      counts.rejected_events+=events.length;
+      return Promise.reject(Error('DIAGNOSTIC_QUEUE_FULL'));
+    }
+    pending+=events.length;
+    counts.accepted_events+=events.length;
+    const jobs=events.map(event=>new Promise((resolve,reject)=>waiting.push({event:{...event},resolve,reject})));
     schedule();
-    return job;
+    return Promise.all(jobs);
   }
-  return {enqueue};
+  function enqueue(event){return enqueueBatch([event]).then(()=>undefined);}
+  return {enqueue,enqueueBatch,snapshot:()=>({...counts,pending_events:pending,
+    queued_events:waiting.length,active_batches:active?1:0})};
 }
 module.exports={createDiagnosticWriter,createDiagnosticBatchPersister,aggregateEvents,FLUSH_DELAY_MS,MAX_BATCH,MAX_PENDING,WORKER_IDLE_MS};

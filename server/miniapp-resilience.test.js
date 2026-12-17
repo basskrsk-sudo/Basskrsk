@@ -12,7 +12,7 @@ function setup(handler,overrides={}){
  const window={Telegram:{WebApp:{platform:'ios',version:'8.1'}},
    addEventListener(name,fn){events[name]=fn;}};
  const document={currentScript:{src:'https://test.local/miniapp-reliability.js?v=12345678901234567890'},
-   body:null,addEventListener(){}};
+   body:null,hidden:false,addEventListener(name,fn){events[name]=fn;}};
  const fetch=(url,opts)=>{
    calls.push({url,opts});
    if(url==='/api/miniapp/diagnostics')return Promise.resolve({ok:true,status:200});
@@ -21,7 +21,7 @@ function setup(handler,overrides={}){
  vm.runInNewContext(source,{window,document,navigator,fetch,
    URL,Promise,Date,console,AbortController,
    setTimeout:overrides.setTimeout||setTimeout,clearTimeout:overrides.clearTimeout||clearTimeout});
- return {calls,events,navigator,reliable:window.HvostMiniAppReliability};
+ return {calls,events,document,navigator,reliable:window.HvostMiniAppReliability};
 }
 test('GET may retry after a failed connection, POST is never replayed',async()=>{
  let getCount=0,postCount=0;
@@ -36,6 +36,7 @@ test('GET may retry after a failed connection, POST is never replayed',async()=>
  assert.equal(getCount,2);
  await assert.rejects(h.reliable.request('/api/create-payment',{method:'POST'}),e=>e.code==='network');
  assert.equal(postCount,1);
+ h.events.pagehide();
  const events=h.calls.filter(x=>x.url==='/api/miniapp/diagnostics');
  assert.ok(events.some(x=>JSON.parse(x.opts.body).stage==='payment'));
 });
@@ -59,6 +60,7 @@ test('network recovery is bound to online event and does not submit a payment',a
 test('no PII or raw error messages in runtime diagnostics',()=>{
  const h=setup(()=>Promise.resolve({ok:true}));
  h.events.error({message:'79131234567 Authorization Bearer secret'});
+ h.events.pagehide();
  const payload=JSON.parse(h.calls.find(x=>x.url==='/api/miniapp/diagnostics').opts.body);
  assert.equal(payload.stage,'runtime');
  assert.doesNotMatch(JSON.stringify(payload),/79131234567|Authorization|secret|initData|user_id/);
@@ -132,4 +134,49 @@ test('SW never intercepts HTML, APIs, config or unversioned JS',()=>{
    '/taiga-groomer.html','/config.js','/sw.js','/miniapp-work.js'])
    assert.equal(intercept(p),false,p);
  assert.equal(intercept('/miniapp-work.js?v=0123456789abcdef0123'),true);
+});
+
+test('nearby diagnostic events share a single HTTP request and keep their original counts',()=>{
+ const timers=new Map();let id=0;
+ const h=setup(()=>Promise.resolve({ok:true}),{
+  setTimeout(fn,ms){const key=++id;timers.set(key,{fn,ms});return key;},
+  clearTimeout(key){timers.delete(key);}
+ });
+ h.reliable.report('authorization','success','ok',200);
+ h.reliable.report('catalog','success','ok',500);
+ h.reliable.markReady();
+ h.reliable.report('catalog','success','ok',510); // previous dedupe is unchanged
+ assert.equal(h.calls.length,0);
+ assert.equal(timers.size,1);
+ const timer=[...timers.values()][0];
+ assert.equal(timer.ms,1500);
+ timer.fn();
+ assert.equal(h.calls.length,1);
+ const sent=JSON.parse(h.calls[0].opts.body);
+ assert.deepEqual(sent.events.map(x=>x.stage),['authorization','catalog','startup']);
+ assert.equal(sent.events[1].duration_ms,500);
+ assert.equal(h.calls[0].opts.keepalive,true);
+ assert.equal(timers.size,0);
+ h.events.pagehide();
+ assert.equal(h.calls.length,1,'no duplicate delivery on page close');
+ h.reliable.report('runtime','failure','runtime',800);
+ h.document.hidden=true;
+ h.events.visibilitychange();
+ assert.equal(h.calls.length,2);
+ assert.equal(JSON.parse(h.calls[1].opts.body).stage,'runtime');
+ assert.equal(timers.size,0);
+});
+test('diagnostic batch has a hard eight-event bound and never retries on page hide',()=>{
+ const timers=new Map();let id=0;
+ const h=setup(()=>Promise.resolve({ok:true}),{
+  setTimeout(fn,ms){const key=++id;timers.set(key,{fn,ms});return key;},
+  clearTimeout(key){timers.delete(key);}
+ });
+ for(const stage of ['startup','authorization','catalog','cabinet','network','recovery','runtime','payment'])
+   h.reliable.report(stage,'success','ok',100);
+ assert.equal(h.calls.length,1);
+ assert.equal(JSON.parse(h.calls[0].opts.body).events.length,8);
+ assert.equal(timers.size,0);
+ h.events.pagehide();
+ assert.equal(h.calls.length,1);
 });
