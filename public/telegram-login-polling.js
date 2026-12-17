@@ -1,9 +1,13 @@
-// Five-minute, visibility-aware Telegram login polling shared by all web roles.
-// At most one in-flight check; no network calls while the page is hidden.
+// Bounded, visibility-aware login/connection polling shared by Telegram and MAX.
+// At most one in-flight check. Keep the first 30s responsive, then reduce
+// repetitive SQLite reads. The existing five-minute limit remains the default.
 (function(global){
   'use strict';
   var WAIT_MS = 5 * 60 * 1000;
   var INTERVAL_MS = 2000;
+  var SLOW_AFTER_MS = 30000;
+  var SLOW_INTERVAL_MS = 5000;
+  var MAX_WAIT_MS = 10 * 60 * 1000;
   var REQUEST_TIMEOUT_MS = 12000;
   function start(options) {
     if(!options || typeof options.check !== 'function') throw new TypeError('check callback required');
@@ -12,7 +16,11 @@
     var clock = options.now || Date.now;
     var later = options.setTimer || setTimeout;
     var cancel = options.clearTimer || clearTimeout;
-    var deadline = clock() + WAIT_MS;
+    var startedAt = clock();
+    // Only the explicit ten-minute MAX flows need the existing longer token
+    // window. No unlimited timers or new server-side state.
+    var waitMs = options.waitMs === MAX_WAIT_MS ? MAX_WAIT_MS : WAIT_MS;
+    var deadline = startedAt + waitMs;
     var active = true, pending = false, timer = null, abortTimer = null, controller = null;
     function stop(){
       if(!active)return;
@@ -57,7 +65,7 @@
         if(abortTimer !== null){cancel(abortTimer);abortTimer=null;}
         controller=null;
         pending=false;
-        if(active)schedule(INTERVAL_MS);
+        if(active)schedule(clock()-startedAt<SLOW_AFTER_MS?INTERVAL_MS:SLOW_INTERVAL_MS);
       }
     }
     function onVisibility(){

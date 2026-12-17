@@ -3,7 +3,7 @@ const path=require('node:path');
 const {Worker}=require('node:worker_threads');
 
 const MAX_READ_MS=120000;
-const IDLE_REUSE_MS=2000;
+const IDLE_REUSE_MS=15000;
 const FAILED_READ_RETRY_MS=30000;
 const MAX_FAILED_READ_RETRY_MS=60000;
 function pendingSnapshotRetryDelay(error,fallback){
@@ -55,8 +55,10 @@ function createPendingOrderSnapshotBroker({
   read=createPendingOrderSnapshotReader(),now=Date.now,idleReuseMs=IDLE_REUSE_MS
 }={}){
   let active=null,cached=null,failure=null,generation=0;
+  const counts={worker_starts:0,shared_reads:0,empty_cache_hits:0,failure_cooldown_hits:0,invalidations:0};
   function invalidate(){
     generation++;
+    counts.invalidations++;
     cached=null;
     // A genuinely committed new reservation deserves an immediate read.
     // Failed readers from the prior generation must not poison this one.
@@ -74,17 +76,18 @@ function createPendingOrderSnapshotBroker({
       // Its wake-up must receive a NEW snapshot, but never start a second
       // worker against an already stalled volume.
       if(active){
-        if(active.source===source&&active.generation===generation)return active.promise;
+        if(active.source===source&&active.generation===generation){counts.shared_reads++;return active.promise;}
         try{await active.promise;}catch(_){}
         continue;
       }
       const time=now();
       if(cached&&cached.source===source&&cached.generation===generation&&
-        time>=cached.at&&time-cached.at<idleReuseMs)return cached.value;
+        time>=cached.at&&time-cached.at<idleReuseMs){counts.empty_cache_hits++;return cached.value;}
       // Do not mistake a failed read for an empty queue. Both independent
       // schedulers share the same bounded retry window on a full read failure.
       if(failure&&failure.source===source&&failure.generation===generation&&
-          time>=failure.at&&time<failure.retryAt)throw failedReadError(failure,time);
+          time>=failure.at&&time<failure.retryAt){counts.failure_cooldown_hits++;throw failedReadError(failure,time);}
+      counts.worker_starts++;
       const entry={source,generation,promise:null};
       entry.promise=Promise.resolve().then(()=>read(source)).then(value=>{
         if(!validSnapshot(value))throw new Error('Invalid pending order snapshot');
@@ -120,12 +123,12 @@ function createPendingOrderSnapshotBroker({
     if(!value.ok)throw new Error('Unpaid order snapshot reader failed');
     return value.rows;
   }
-  return {expiry,rows,invalidate};
+  return {expiry,rows,invalidate,snapshot:()=>({...counts,active_workers:active?1:0,idle_reuse_ms:idleReuseMs})};
 }
 const shared=createPendingOrderSnapshotBroker();
 module.exports={
   createPendingOrderSnapshotReader,createPendingOrderSnapshotBroker,
   readSharedReservationExpiry:shared.expiry,readSharedPendingAlertRows:shared.rows,
-  invalidatePendingOrderSnapshot:shared.invalidate,IDLE_REUSE_MS,
+  invalidatePendingOrderSnapshot:shared.invalidate,pendingOrderReadStats:shared.snapshot,IDLE_REUSE_MS,
   pendingSnapshotRetryDelay,FAILED_READ_RETRY_MS,MAX_FAILED_READ_RETRY_MS,
 };

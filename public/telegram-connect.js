@@ -10,7 +10,7 @@
   };
 
   function stop(containerId) {
-    if (timers.has(containerId)) clearTimeout(timers.get(containerId));
+    timers.get(containerId)?.stop();
     timers.delete(containerId);
   }
 
@@ -52,39 +52,51 @@
       button.textContent = connected ? 'Переподключить Telegram' : 'Подключить Telegram';
     }
 
-    async function poll(token, attempt) {
-      if (attempt > 150) {
-        message.textContent = 'Время ожидания истекло. Нажмите кнопку и создайте новую ссылку.';
-        message.className = 'tg-connect-message is-error';
-        button.disabled = false;
-        return;
-      }
-      try {
-        const res = await fetch('/api/telegram/connect/check?token=' + encodeURIComponent(token), {
-          headers: authHeaders(options.tokenGetter),
-        });
-        const data = await res.json();
-        if (res.status === 401) throw new Error('Сессия завершена — войдите в кабинет снова.');
-        if (res.status === 410) throw new Error(data.error || 'Ссылка подключения устарела.');
-        if (!res.ok) throw new Error(data.error || 'Не удалось проверить подключение.');
-        if (data.verified) {
+    function isCurrent() {
+      return document.getElementById(options.containerId) === container && container.contains(button);
+    }
+
+    function poll(token) {
+      if (!isCurrent()) return;
+      let finalError = '';
+      let handle;
+      const forget = () => {
+        if (timers.get(options.containerId) === handle) timers.delete(options.containerId);
+      };
+      handle = window.HvostTelegramLoginPolling.start({
+        check: async function(signal) {
+          if (!isCurrent()) return {expired:true};
+          const res = await fetch('/api/telegram/connect/check?token=' + encodeURIComponent(token), {
+            headers: authHeaders(options.tokenGetter), cache:'no-store', signal,
+          });
+          const data = await res.json();
+          if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+            finalError = res.status === 401 ? 'Сессия завершена — войдите в кабинет снова.' :
+              (data.error || 'Ссылка подключения устарела.');
+            return {expired:true};
+          }
+          if (!res.ok) return null;
+          return data.verified ? {done:true,data} : null;
+        },
+        onSuccess: function() {
+          forget();
+          if (!isCurrent()) return;
           connected = true;
           renderStatus();
           button.disabled = false;
           link.style.display = 'none';
           message.textContent = '✓ Telegram успешно подключён к этому кабинету.';
           message.className = 'tg-connect-message is-ok';
-          stop(options.containerId);
-          return;
-        }
-      } catch (error) {
-        button.disabled = false;
-        message.textContent = error.message || 'Ошибка подключения Telegram.';
-        message.className = 'tg-connect-message is-error';
-        stop(options.containerId);
-        return;
-      }
-      timers.set(options.containerId, setTimeout(function () { poll(token, attempt + 1); }, 2000));
+        },
+        onExpired: function() {
+          forget();
+          if (!isCurrent()) return;
+          button.disabled = false;
+          message.textContent = finalError || 'Время ожидания истекло. Нажмите кнопку и создайте новую ссылку.';
+          message.className = 'tg-connect-message is-error';
+        },
+      });
+      timers.set(options.containerId,handle);
     }
 
     button.addEventListener('click', async function () {
@@ -102,11 +114,12 @@
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Не удалось создать ссылку подключения.');
+        if (!isCurrent()) { if (botWindow) botWindow.close(); return; }
         link.href = data.deep_link;
         link.style.display = 'inline';
         if (botWindow) botWindow.location.href = data.deep_link;
         message.textContent = 'В Telegram нажмите «Запустить» или отправьте /start. Эта страница подтвердит подключение автоматически.';
-        poll(data.token, 0);
+        poll(data.token);
       } catch (error) {
         if (botWindow) botWindow.close();
         button.disabled = false;

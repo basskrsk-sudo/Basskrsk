@@ -179,3 +179,22 @@ test('both production schedulers use the same broker, reservation wake invalidat
   assert.match(payment,/invalidatePendingOrderSnapshot\(\);\s*wakeUnpaidOrderAlertScheduler\(\);\s*reservationCleanupScheduler\.wake\(\)/);
   assert.match(payment,/invalidatePendingOrderSnapshot\(\);\s*reservationCleanupScheduler\.wake\(\);\s*return \{ attached:/);
 });
+
+test('idle schedulers coalesce even with ten seconds drift but a new committed reservation bypasses cache',async()=>{
+  let now=0,reads=0,reply=empty();
+  const broker=createPendingOrderSnapshotBroker({now:()=>now,read:async()=>{reads++;return reply;}});
+  await broker.expiry('db');
+  now=10000;
+  assert.deepEqual(await broker.rows('db'),[]);
+  assert.equal(reads,1);
+  assert.equal(broker.snapshot().empty_cache_hits,1);
+  reply=populated('2999-01-01 00:00:00');
+  broker.invalidate();
+  assert.equal(await broker.expiry('db'),reply.deadline.expiry);
+  assert.equal(reads,2);
+  assert.equal(broker.snapshot().worker_starts,2);
+  assert.equal(broker.snapshot().invalidations,1);
+  assert.equal(broker.snapshot().active_workers,0);
+  await broker.rows('db');
+  assert.equal(reads,3,'nonempty snapshots are not reused');
+});

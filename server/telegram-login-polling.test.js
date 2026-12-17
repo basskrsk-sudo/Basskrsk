@@ -84,13 +84,14 @@ test('repeated QR notification network errors cannot continue beyond the five-mi
   const h=harness();let count=0,expired=0;
   h.poll.start({check:async()=>{count++;throw Error('offline');},onExpired:()=>expired++,now:h.now});
   await h.advance(0);
-  for(let i=0;i<150;i++)await h.advance(2000);
-  assert.equal(count,150);
+  for(let i=0;i<15;i++)await h.advance(2000);
+  for(let i=0;i<54;i++)await h.advance(5000);
+  assert.equal(count,69);
   assert.equal(expired,1);
   assert.equal(h.timers.size,0);
   h.pageShow();
   await h.advance(10000);
-  assert.equal(count,150);
+  assert.equal(count,69);
 });
 test('QR success notifications use the bounded poller and cancel previous screen callbacks',()=>{
   const html=read('public/p.html');
@@ -104,4 +105,50 @@ test('QR success notifications use the bounded poller and cancel previous screen
   assert.doesNotMatch(fn,/setInterval\(/);
   assert.match(html,/successNotificationGeneration\+\+;/);
   assert.match(html,/Object\.values\(successChannelPolls\)\.forEach/);
+});
+
+test('adaptive visible polling limits a ten-minute MAX login to 129 requests and resumes immediately after hiding',async()=>{
+  const h=harness();let count=0,expired=0;
+  h.poll.start({waitMs:600000,check:async()=>{count++;return null},onExpired:()=>expired++,now:h.now});
+  await h.advance(0);
+  for(let i=0;i<15;i++)await h.advance(2000);
+  assert.equal(count,16);
+  await h.advance(5000);assert.equal(count,17);
+  for(let i=0;i<113;i++)await h.advance(5000);
+  assert.equal(count,129);assert.equal(expired,1);assert.equal(h.timers.size,0);
+
+  const v=harness();let visible=0;
+  v.poll.start({check:async()=>{visible++;return null},now:v.now});
+  await v.advance(0);
+  v.hide();await v.advance(60000);assert.equal(visible,1);
+  v.show();await v.advance(0);assert.equal(visible,2);
+});
+test('a slow read never starts another login request while it is outstanding',async()=>{
+  const h=harness();let count=0,resolve;
+  const handle=h.poll.start({check:()=>{count++;return new Promise(r=>{resolve=r;})},now:h.now});
+  await h.advance(0);assert.equal(count,1);
+  await h.advance(10000);h.pageShow();h.hide();h.show();
+  await h.advance(10000);assert.equal(count,1);
+  resolve(null);await h.advance(0);await h.advance(2000);
+  assert.equal(count,2);handle.stop();
+  resolve({done:true,data:'obsolete'});await h.advance(10000);
+  assert.equal(count,2);assert.equal(h.timers.size,0);
+});
+test('all MAX customer and connection-card reads use the bounded visibility-aware helper',()=>{
+  const index=read('public/index.html');
+  assert.match(index,/maxPollTimer = window\.HvostTelegramLoginPolling\.start\(/);
+  assert.match(index,/checkoutMaxPollTimer = window\.HvostTelegramLoginPolling\.start\(/);
+  assert.doesNotMatch(index,/(?:maxPollTimer|checkoutMaxPollTimer)\s*=\s*setInterval/);
+  assert.doesNotMatch(index,/clearInterval\((?:maxPollTimer|checkoutMaxPollTimer)\)/);
+  for(const name of ['max','telegram']){
+    const js=read('public/'+name+'-connect.js');
+    assert.match(js,/HvostTelegramLoginPolling\.start\(/);
+    assert.match(js,/cache:'no-store', signal/);
+    assert.doesNotMatch(js,/setTimeout\(|setInterval\(/);
+    assert.match(js,/container\.contains\(button\)/);
+  }
+  for(const page of ['taiga-admin','taiga-owner','taiga-manager','taiga-groomer']){
+    const html=read('public/'+page+'.html');
+    assert.match(html,/telegram-login-polling\.js/);
+  }
 });
