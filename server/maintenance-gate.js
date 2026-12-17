@@ -5,6 +5,18 @@
 // Public readiness, checkout and payment webhooks never acquire this lease.
 function createMaintenanceGate({now=Date.now}={}){
   let active=null,render=null,lastCompleted=null,waitingBackup=null;
+  const bulkListeners=new Set();
+  function isBulkActive(){return Boolean(render||waitingBackup||(active&&active.name!=='health_io'));}
+  function onBulkStart(listener){
+    if(typeof listener!=='function')throw new TypeError('Expected bulk maintenance listener');
+    bulkListeners.add(listener);
+    return ()=>bulkListeners.delete(listener);
+  }
+  function notifyBulkStart(){
+    // Advisory cleanup only: a listener failure must not stop backups or
+    // reports. Never wait here for native I/O or for public payment paths.
+    for(const listener of bulkListeners){try{listener();}catch(_){}}
+  }
   function wakeBackup(){
     if(active||render||!waitingBackup)return;
     const wake=waitingBackup;waitingBackup=null;
@@ -13,6 +25,7 @@ function createMaintenanceGate({now=Date.now}={}){
   function acquire(name){
     const lease={name,started_at:new Date(now()).toISOString()};
     active=lease;
+    if(name!=='health_io')notifyBulkStart();
     return ()=>{
       if(active!==lease)return;
       lastCompleted={...lease,finished_at:new Date(now()).toISOString()};
@@ -33,18 +46,19 @@ function createMaintenanceGate({now=Date.now}={}){
     if(active&&!((active.name==='owner_month_report'&&kind==='owner-month')||
       (active.name==='payout_period_preview'&&kind==='payout-preview-read')))return null;
     const lease={kind};render=lease;
+    notifyBulkStart();
     return ()=>{if(render!==lease)return;render=null;wakeBackup();};
   }
   function acquireBackup(){
     if(!active&&!render)return Promise.resolve(acquire('backup'));
     if(waitingBackup)return Promise.reject(new Error('Backup already waiting'));
-    return new Promise(resolve=>{waitingBackup=resolve;});
+    return new Promise(resolve=>{waitingBackup=resolve;notifyBulkStart();});
   }
   function snapshot(){
     return {active:active?{...active}:null,render_active:!!render,backup_waiting:!!waitingBackup,
       last_completed:lastCompleted?{...lastCompleted}:null};
   }
-  return {tryAcquire,tryAcquireRender,acquireBackup,snapshot};
+  return {tryAcquire,tryAcquireRender,acquireBackup,snapshot,isBulkActive,onBulkStart};
 }
 const maintenanceGate=createMaintenanceGate();
 module.exports={createMaintenanceGate,maintenanceGate};

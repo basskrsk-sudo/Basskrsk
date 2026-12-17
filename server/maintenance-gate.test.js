@@ -61,3 +61,26 @@ test('existing nested report leases do not deadlock and backup waits for both re
     }
   }
 });
+
+
+test('bulk start listeners are advisory, removable and skip lightweight health I/O',async()=>{
+  const gate=createMaintenanceGate(),events=[];
+  const stop=gate.onBulkStart(()=>{events.push(gate.isBulkActive());});
+  const stopThrow=gate.onBulkStart(()=>{throw Error('cleanup failed');});
+  const health=gate.tryAcquire('health_io');
+  assert.equal(gate.isBulkActive(),false);
+  assert.deepEqual(events,[]);
+  const queued=gate.acquireBackup();
+  assert.equal(gate.isBulkActive(),true);
+  assert.deepEqual(events,[true]);
+  health();const backup=await queued;
+  assert.equal(gate.snapshot().active.name,'backup');
+  assert.deepEqual(events,[true,true]);
+  backup();assert.equal(gate.isBulkActive(),false);
+  const render=gate.tryAcquireRender('weekly-report');
+  assert.deepEqual(events,[true,true,true]);
+  render();stop();stopThrow();
+  const tier=gate.tryAcquire('tier_review');
+  assert.equal(gate.isBulkActive(),true);tier();
+  assert.deepEqual(events,[true,true,true]);
+});

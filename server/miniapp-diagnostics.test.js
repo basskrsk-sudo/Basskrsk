@@ -342,3 +342,48 @@ test('sample scans share the bounded optional writer and do not retry an uncerta
  assert.equal(writer.snapshot().pending_events,0);
  assert.equal(calls.length,2,'no automatic replay of ambiguous sample writes');
 });
+
+
+test('bulk maintenance retires idle diagnostic workers early but never interrupts active or queued writes',async()=>{
+  const {EventEmitter}=require('node:events');
+  const {createDiagnosticBatchPersister}=require('./miniapp-diagnostic-writer');
+  const {createMaintenanceGate}=require('./maintenance-gate');
+  const gate=createMaintenanceGate(),workers=[];
+  let queued=false;
+  class ControlledWorker extends EventEmitter{
+    constructor(){super();workers.push(this);}
+    ref(){} unref(){}
+    postMessage(job){this.job=job;}
+    terminate(){this.terminating=true;return new Promise(resolve=>{this.finishTermination=resolve;});}
+    finish(){this.emit('exit',1);this.finishTermination?.(1);}
+    reply(){this.emit('message',{id:this.job.id,ok:true,retire:false});}
+  }
+  const persist=createDiagnosticBatchPersister({WorkerClass:ControlledWorker,maintenance:gate,hasQueuedWork:()=>queued});
+  const first=persist('test',[],false);
+  const releaseBackup=await gate.acquireBackup();
+  assert.equal(persist.snapshot().busy,true);
+  assert.equal(workers[0].terminating,undefined,'an active write must not be terminated');
+  queued=true;
+  workers[0].reply();await first;
+  assert.equal(persist.snapshot().bulk_idle_retirements,0,'reuse an immediately queued batch');
+  const second=persist('test',[],false);
+  queued=false;
+  workers[0].reply();await second;
+  assert.equal(workers[0].terminating,true);
+  assert.equal(persist.snapshot().bulk_idle_retirements,1);
+  const third=persist('test',[],false);
+  assert.equal(workers.length,1,'wait for actual exit, not termination request');
+  workers[0].finish();await Promise.resolve();
+  assert.equal(workers.length,2);
+  releaseBackup();
+  workers[1].reply();await third;
+  const releaseHealth=gate.tryAcquire('health_io');
+  assert.equal(workers[1].terminating,undefined,'light monitoring does not force worker churn');
+  releaseHealth();
+  const releaseRender=gate.tryAcquireRender('weekly-report');
+  await Promise.resolve();
+  assert.equal(workers[1].terminating,true);
+  assert.equal(persist.snapshot().bulk_idle_retirements,2);
+  workers[1].finish();releaseRender();
+  assert.deepEqual(persist.snapshot(),{worker_starts:2,bulk_idle_retirements:2,live_workers:0,busy:false,retiring:false});
+});

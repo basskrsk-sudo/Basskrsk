@@ -150,6 +150,8 @@ test('only active admin can inspect process metrics and in-memory event history'
   assert.ok(Number.isInteger(r.data.checkout_diagnostics.requests));
   assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.batches_started));
   assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.committed_events));
+  assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.worker.bulk_idle_retirements));
+  assert.ok(r.data.miniapp_diagnostic_writes.worker.live_workers<=1);
   assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.qr_events.inserted_events));
   assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.qr_events.failed_events));
   assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.sample_scans.inserted_events));
