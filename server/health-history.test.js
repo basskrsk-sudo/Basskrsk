@@ -33,3 +33,19 @@ test('invalid history configuration is rejected and timestamps cannot be fabrica
   assert.equal(trend.record({rss_mb:80},NaN),false);
   assert.equal(trend.size,0);
 });
+
+
+test('discarded routine history samples do not construct snapshot objects; urgent samples still do',()=>{
+  const trend=createHealthHistory({maxSamples:3,minSpacingMs:300000});
+  let calls=0;
+  const values=()=>({rss_mb:80+(++calls)});
+  assert.equal(trend.record(values,1000000),true);
+  for(let i=1;i<5;i++)assert.equal(trend.record(values,1000000+i*60000),false);
+  assert.equal(calls,1);
+  assert.equal(trend.record(values,1300000),true);
+  assert.equal(trend.record(values,1360000,true),true);
+  assert.equal(calls,3);
+  assert.deepEqual(trend.snapshot().map(row=>row.rss_mb),[81,82,83]);
+  assert.equal(trend.record(values,NaN,true),false);
+  assert.equal(calls,3);
+});

@@ -11,7 +11,9 @@ function createHealthHistory({maxSamples=288,minSpacingMs=300000}={}){
     if(!Number.isFinite(nowMs))return false;
     if(lastAt!==null&&!urgent&&nowMs-lastAt<minSpacingMs)return false;
     // Only known fixed-metric keys are passed by the health sampler.
-    const row={...values,at:new Date(nowMs).toISOString()};
+    // Skip building the snapshot when the normal cadence discards it.
+    const snapshot=typeof values==='function'?values():values;
+    const row={...snapshot,at:new Date(nowMs).toISOString()};
     samples.push(row);
     if(samples.length>maxSamples)samples.shift();
     lastAt=nowMs;
