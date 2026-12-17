@@ -3,6 +3,7 @@
 const db = require('./db');
 const { sendJson } = require('./http-utils');
 const { requireAuth } = require('./routes-auth');
+const {enqueueSampleQrScan}=require('./miniapp-diagnostics');
 
 function getViewer(req, res, ctx) {
   const user = requireAuth(['admin', 'manager'])(req, res, ctx);
@@ -16,17 +17,20 @@ function getViewer(req, res, ctx) {
 function viewerScope(viewer) {
   return viewer.role === 'manager' ? ['p.manager_id = ?', [viewer.id]] : ['1 = 1', []];
 }
-function registerSampleQrRoutes(router) {
+function registerSampleQrRoutes(router,{enqueue=enqueueSampleQrScan}={}) {
   // QR всегда открывает страницу инструкции через этот редирект: запись
   // происходит на сервере, даже когда JS на телефоне отключён.
-  router.get('/api/sample-qr/scan', (req, res, ctx) => {
+  router.get('/api/sample-qr/scan', async (req, res, ctx) => {
     const pointId = String(ctx.query.point || '');
     if (!/^[a-z0-9_-]{1,80}$/i.test(pointId)) {
       return sendJson(res, 400, { error: 'Некорректная точка пробника' });
     }
-    const point = db.prepare('SELECT id, city_id FROM points WHERE id = ? AND active = 1 AND COALESCE(is_hub, 0) = 0').get(pointId);
+    // Validate the active point and commit the scan on the same optional
+    // analytics worker as the sales QR funnel; never block the HTTP loop.
+    let point;
+    try{point=await enqueue({pointId});}
+    catch(_){return sendJson(res,503,{error:'Сканирование пробника временно не сохранено'});}
     if (!point) return sendJson(res, 404, { error: 'Точка не найдена или отключена' });
-    db.prepare('INSERT INTO sample_qr_scans (point_id) VALUES (?)').run(point.id);
     const query = new URLSearchParams({ ref: point.id, sample: '1' });
     if (point.city_id) query.set('city', point.city_id);
     res.writeHead(302, {

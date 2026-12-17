@@ -269,3 +269,54 @@ test('QR analytics waits on a worker under a real SQLite write lock, not on the 
     assert.equal(db.prepare('SELECT COUNT(*) n FROM qr_funnel_events WHERE visit_id=?').get(event.visit_id).n,1);
   }finally{if(db.isTransaction)db.exec('ROLLBACK');}
 });
+
+test('sample QR preserves redirects and exact scan counts without using the main SQLite connection',async()=>{
+  const {registerSampleQrRoutes}=require('./routes-sample-qr');
+  const {Router}=require('./http-utils');
+  const {createDiagnosticWriter}=require('./miniapp-diagnostic-writer');
+  const writer=createDiagnosticWriter(db.DB_PATH,{delayMs:0});
+  const router=new Router();
+  registerSampleQrRoutes(router,{enqueue:writer.enqueueSampleScan});
+  const point='sample-worker-test';
+  const insert=db.prepare('INSERT INTO points(id,name,addr,icon,active,is_hub) VALUES(?,?,?,?,?,?)');
+  insert.run(point,'Sample point','Address','P',1,0);
+  insert.run(point+'-inactive','Inactive point','Address','P',0,0);
+  insert.run(point+'-hub','Hub','Address','P',1,1);
+  const city=db.prepare('SELECT city_id FROM points WHERE id=?').get(point).city_id;
+  async function scan(id){
+    const res={status:0,headers:{},writeHead(status,headers){this.status=status;this.headers=headers;},
+      end(raw){this.body=raw?JSON.parse(raw):null;}};
+    await router.match('GET','/api/sample-qr/scan').handler({},res,{query:{point:id}});
+    return res;
+  }
+  const original=db.prepare;
+  db.prepare=function(){throw Error('sample scan must not access the main database connection');};
+  try{
+    for(const result of await Promise.all([scan(point),scan(point)])){
+      assert.equal(result.status,302);
+      const url=new URL(result.headers.Location,'https://test.local');
+      assert.equal(url.pathname,'/purchase-guide.html');
+      assert.equal(url.searchParams.get('ref'),point);
+      assert.equal(url.searchParams.get('sample'),'1');
+      assert.equal(url.searchParams.get('city'),city||null);
+      assert.equal(result.headers['Cache-Control'],'no-store, private');
+    }
+    for(const id of [point+'-inactive',point+'-hub','not-a-point'])
+      assert.equal((await scan(id)).status,404);
+    assert.equal((await scan('../invalid')).status,400);
+  }finally{db.prepare=original;}
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM sample_qr_scans WHERE point_id=?').get(point).n,2);
+  assert.equal(writer.snapshot().sample_scans.invalid_events,3);
+
+  let done=false;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const pending=scan(point).then(result=>{done=true;return result;});
+    await new Promise(resolve=>setTimeout(resolve,200));
+    assert.equal(done,false,'the timer must run while the worker waits on the write lock');
+    db.exec('ROLLBACK');
+    assert.equal((await pending).status,302);
+  }finally{if(db.isTransaction)db.exec('ROLLBACK');}
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM sample_qr_scans WHERE point_id=?').get(point).n,3);
+  assert.equal(writer.snapshot().sample_scans.inserted_events,3);
+});
