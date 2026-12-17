@@ -27,7 +27,7 @@ test('MAX Mini App includes real shared staff panels, and catalog stays read-onl
   assert.doesNotMatch(html,/telegram-web-app\.js/);
   assert.doesNotMatch(mini,/\/api\/create-payment|\/api\/miniapp\/session/);
 });
-function harness(initialStorage={},contactGranted=true){
+function harness(initialStorage={},contactGranted=true,role='partner'){
   const storage={...initialStorage};
   const sent=[],on=[],listeners=[];
   const max={
@@ -47,12 +47,12 @@ function harness(initialStorage={},contactGranted=true){
     if(pathname==='/api/max/miniapp/verify-phone'){
       return {ok:true,json:async()=>({
         verified:true,phone_masked:'+7 (***) ***-**-01',
-        accounts:[{role:'partner',name:'Грумер'}],ambiguous_roles:[],
+        accounts:[{role,name:role==='founder'?'Собственник':'Грумер'}],ambiguous_roles:[],
       })};
     }
     if(pathname==='/api/max/miniapp/session'){
       return {ok:true,json:async()=>({
-        role:'partner',token:'max-session-token',account:{name:'Грумер'},
+        role,token:'max-session-token',account:{name:role==='founder'?'Собственник':'Грумер'},
       })};
     }
     throw new Error('Unexpected request '+pathname);
@@ -136,4 +136,28 @@ test('MAX reward report UI is admin-only, explicit, and never exposes forwarding
  await h.api.requestContact();
  await assert.rejects(()=>h.api.rewardReportOptions({kind:'unpaid'},'max-session-token'),/администратора/);
  assert.equal(h.sent.some(x=>x.pathname.includes('reward-reports')),false);
+});
+
+
+test('MAX founder cabinet loads lazily and uses only the independent MAX role session',async()=>{
+  assert.match(html,/data-hm-lazy="founder"\s+data-src="\/miniapp-founder\.js"/);
+  assert.doesNotMatch(html,/<script\s+(?:defer\s+)?src="\/miniapp-founder\.js"/);
+  assert.match(work,/if\(isMaxMiniApp&&role==='founder'\)/);
+  assert.match(work,/identity\.session\('founder'\)/);
+  assert.match(work,/ensureWorkModule\('founder','HvostBusinessFounder'\)/);
+  const h=harness({hm_business_founder_token:'existing-telegram-token'},true,'founder');
+  await h.api.init({id:'812345'},'signed-max-initData');
+  await assert.rejects(()=>h.api.session('founder'),/не связан/);
+  const status=await h.api.requestContact();
+  assert.deepEqual(Array.from(status.accounts,x=>x.role),['founder']);
+  assert.equal(status.preferredRole,'founder');
+  const session=await h.api.session('founder');
+  assert.equal(session.role,'founder');
+  assert.equal(h.storage.hm_max_hm_business_founder_token,'max-session-token');
+  assert.equal(h.storage.hm_business_founder_token,'existing-telegram-token');
+  assert.equal(h.storage.hm_max_taiga_admin_token,undefined);
+  await assert.rejects(()=>h.api.session('admin'),/не связан/);
+  await h.api.init({id:'812346'},'different-signed-launch');
+  assert.equal(h.storage.hm_max_hm_business_founder_token,undefined);
+  assert.equal(h.storage.hm_business_founder_token,'existing-telegram-token');
 });

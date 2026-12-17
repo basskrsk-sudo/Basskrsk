@@ -11,6 +11,7 @@
   var tokenKeys={
     partner:'taiga_partner_token',owner:'taiga_owner_token',
     manager:'taiga_manager_token',admin:'taiga_admin_token',
+    founder:'hm_business_founder_token',
   };
   function scopedKey(role) {
     return 'hm_max_' + tokenKeys[role];
@@ -93,7 +94,12 @@
       try {
         var key='hm_max_miniapp_last_user';
         var previous=localStorage.getItem(key);
-        if(previous && previous!==maxUserId)clearStaffTokens();
+        if(previous && previous!==maxUserId){
+          clearStaffTokens();
+          identity.verified=false;identity.accounts=[];identity.ambiguousRoles=[];
+          identity.combinedSalon=false;identity.preferredRole=null;identity.phoneMasked='';
+          notify();
+        }
         localStorage.setItem(key,maxUserId);
       } catch (_) {}
     }
@@ -124,7 +130,11 @@
     if(!tokenKeys[role])throw new Error('Неизвестный кабинет MAX');
     if(!identity.verified||!identity.accounts.some(function(x){return x.role===role;}))
       throw new Error('Этот кабинет не связан с подтверждённым номером MAX.');
+    var requestedUser=maxUserId,requestedLaunch=rawInitData;
     var result=await post('/api/max/miniapp/session',{role:role});
+    if(role==='founder'&&(requestedUser!==maxUserId||requestedLaunch!==rawInitData||
+      !identity.verified||!identity.accounts.some(function(x){return x.role==='founder';})))
+      throw new Error('Аккаунт MAX изменился. Откройте кабинет снова.');
     if(!result||!result.token||result.role!==role)throw new Error('Вход в кабинет MAX не удался');
     // MAX uses separate storage keys from Telegram, even on a shared origin.
     try {

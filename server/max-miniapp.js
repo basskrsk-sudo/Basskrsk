@@ -12,7 +12,7 @@ const { normalizeRussianPhone, hasLinkedGroomerOwner } = require('./miniapp-phon
 
 const PHONE_TTL_SECONDS = 30 * 24 * 60 * 60;
 const CONTACT_TTL_SECONDS = 10 * 60;
-const STAFF_ROLES = Object.freeze(['partner','owner','manager','admin']);
+const STAFF_ROLES = Object.freeze(['partner','owner','manager','admin','founder']);
 
 // Keep MAX proof separate from Telegram identity, and do not store MAX secrets.
 db.exec(`
@@ -165,7 +165,7 @@ function verifiedMaxPhone(userId, now = Math.floor(Date.now() / 1000)) {
   return phone ? {phone,chatId:row.chat_id ? String(row.chat_id) : null} : null;
 }
 
-function maxRoleMatches(role, verified) {
+function maxRoleMatches(role, verified, userId=null) {
   const phone = verified.phone, chatId = verified.chatId;
   let rows;
   if (role === 'partner') {
@@ -181,15 +181,27 @@ function maxRoleMatches(role, verified) {
     rows.push(...db.prepare('SELECT '+fields+' FROM managers WHERE active=1 AND max_phone=?').all(phone));
   } else if (role === 'admin') {
     rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id,role,miniapp_auth_version FROM admins WHERE active=1 AND phone IS NOT NULL').all();
+  } else if (role === 'founder') {
+    // Existing founders are provisioned only by the super-admin, with a
+    // canonical Russian mobile number. No founder is inferred from an owner
+    // of a salon or from an administrator's role.
+    rows=db.prepare("SELECT id,login,full_name,phone,active,max_founder_user_id,max_founder_auth_version "+
+      "FROM business_founders WHERE active=1 AND phone=? AND login IS NOT NULL AND login<>'' "+
+      "AND password_hash IS NOT NULL AND password_hash<>''").all(phone);
   } else return {allowed:[],ambiguous:false};
   const samePhone = rows.filter(row => normalizeVerifiedMaxPhone(role==='manager' ? (row.max_phone??row.phone) : row.phone) === phone);
   if (samePhone.length > 1) return {allowed:[],ambiguous:true};
   const allowed = samePhone.filter(row =>
-    !row.max_chat_id || (chatId && String(row.max_chat_id) === chatId)
+    (!row.max_chat_id || (chatId && String(row.max_chat_id) === chatId)) &&
+    (role!=='founder'||(normalizeMaxId(userId)&&
+      (!row.max_founder_user_id||String(row.max_founder_user_id)===normalizeMaxId(userId))))
   ).map(row => ({
     role,id:row.id,login:row.login,name:row.full_name||row.login,
     ...(role === 'admin' ? {adminRole:row.role,miniappAuthVersion:Number(row.miniapp_auth_version || 0)} : {}),
     ...(role === 'manager' ? {managerMaxAuthVersion:Number(row.max_manager_auth_version)} : {}),
+    ...(role === 'founder' ? {founderPhone:row.phone,
+      founderMaxUserId:row.max_founder_user_id||null,
+      founderMaxAuthVersion:Number(row.max_founder_auth_version)} : {}),
   }));
   return {allowed,ambiguous:false};
 }
@@ -199,7 +211,7 @@ function availableMaxStaffAccounts(userId, now = Math.floor(Date.now() / 1000)) 
   if (!verified) return {verified:false,phoneMasked:'',accounts:[],ambiguousRoles:[],combinedSalon:false};
   const accounts=[],ambiguousRoles=[];
   for (const role of STAFF_ROLES) {
-    const result = maxRoleMatches(role,verified);
+    const result = maxRoleMatches(role,verified,userId);
     if (result.ambiguous) ambiguousRoles.push(role);
     else accounts.push(...result.allowed);
   }
@@ -217,10 +229,27 @@ function issueMaxStaffSession(userId, role, now = Math.floor(Date.now() / 1000))
   if (!state.verified || state.ambiguousRoles.includes(role)) return null;
   const account=state.accounts.find(x=>x.role===role);
   if (!account)return null;
+  if(role==='founder'){
+    const id=normalizeMaxId(userId);
+    if(!id)return null;
+    // The first verified MAX profile claims this pre-provisioned founder.
+    // A second profile cannot take over the account even with a matching
+    // phone. Phone change or deactivation resets only this MAX binding.
+    if(!account.founderMaxUserId){
+      const bound=db.prepare("UPDATE business_founders SET max_founder_user_id=? "+
+        "WHERE id=? AND active=1 AND phone=? AND login=? AND password_hash IS NOT NULL "+
+        "AND password_hash<>'' AND max_founder_auth_version=? "+
+        "AND (max_founder_user_id IS NULL OR max_founder_user_id='')")
+        .run(id,account.id,account.founderPhone,account.login,account.founderMaxAuthVersion);
+      if(bound.changes!==1)return null;
+    }else if(account.founderMaxUserId!==id)return null;
+  }
   // Re-evaluate on every request. Admin JWT also carries its revocation version.
   const token=signToken({
     role,id:account.id,login:account.login,
     ...(role==='manager'?{managerMaxAuthVersion:account.managerMaxAuthVersion}:{}),
+    ...(role==='founder'?{founderMaxUserId:normalizeMaxId(userId),
+      founderMaxAuthVersion:account.founderMaxAuthVersion}:{}),
     ...(role==='admin'?{
       adminRole:account.adminRole,
       miniappAuthVersion:account.miniappAuthVersion,

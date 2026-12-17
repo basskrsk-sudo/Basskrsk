@@ -309,6 +309,13 @@
     if (!phoneStatus().verified) return renderAll();
     if (!activeRole) return renderAll();
     var c = CONFIG[activeRole];
+    if(isMaxMiniApp&&activeRole==='founder'){
+      root.innerHTML=back()+heading(c.icon+' '+c.title,'Вход только через подтверждённый аккаунт MAX.')+
+        phoneBanner()+(error?problem(error):'')+
+        (phoneRoleAvailable('founder')?'<button type="button" class="work-primary" data-work-action="role" data-work-role="founder">Войти через MAX →</button>':'')+
+        note('Если номер или привязка изменились, обратитесь к супер-администратору.');
+      return;
+    }
     root.innerHTML = back() + heading(c.icon + ' Кабинет: ' + c.title, 'Вход по подтверждённому ' + platformLabel + ' или по логину и паролю сайта.') +
       (identity ? phoneBanner() : '') +
       (activeRole === 'founder' && phoneStatus().verified && !phoneRoleAvailable('founder') ? '<div class="work-surface"><h2>👑 Доступ собственника ещё не подключён</h2><p class="work-note">Номер Telegram подтверждён, но учётная запись собственника пока не активирована. Активировать её может только супер-администратор.</p><button type="button" class="work-secondary" data-work-action="owner-setup">Перейти к настройкам через администратора →</button></div>' : '') +
@@ -546,6 +553,22 @@
     saveRole(role);
     var mySerial = ++serial;
     var token = getToken(role);
+    // Always obtain a fresh MAX founder session for the current signed user.
+    // Never use another founder's remembered or Telegram/website token.
+    if(isMaxMiniApp&&role==='founder'){
+      clearToken(role);
+      renderLoading('Подтверждаем кабинет собственника через MAX…');
+      try{
+        var founderSession=await identity.session('founder');
+        if(mySerial!==serial||activeRole!==role||!phoneRoleAvailable(role))return;
+        if(!founderSession||!founderSession.token)throw new Error('Сессия собственника не получена.');
+        token=founderSession.token;
+        setToken(role,token);
+      }catch(err){
+        if(mySerial===serial&&activeRole===role)renderLogin(err.message);
+        return;
+      }
+    }
     if (!token) {
       if (identity && phoneRoleAvailable(role)) {
         renderLoading('Подтверждаем кабинет по номеру ' + platformLabel + '…');
@@ -589,6 +612,7 @@
   async function login() {
     var role = activeRole;
     if (!role || !CONFIG[role]) return;
+    if(isMaxMiniApp&&role==='founder')return chooseRole(role);
     var username = document.getElementById('workLogin').value.trim();
     var password = document.getElementById('workPassword').value;
     if (!username || !password) { renderLogin('Введите логин и пароль.'); return; }
@@ -2154,7 +2178,8 @@
         e.target && e.target.id === 'workAdminPersonPoint') updateAdminOwnerGroomerChoices();
   });
   if (identity) identity.onChange(function(state) {
-    if (!state.verified || (activeRole === 'salon' && !state.combinedSalon)) return openAll();
+    if (!state.verified || (activeRole === 'salon' && !state.combinedSalon) ||
+      (isMaxMiniApp&&activeRole==='founder'&&!phoneRoleAvailable('founder'))) return openAll();
     if (!activeRole) return renderAll();
     if (root.innerHTML.includes('workLoginForm') && state.verified &&
         state.accounts.some(function(a) { return a.role === activeRole; })) {
