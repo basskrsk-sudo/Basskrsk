@@ -190,6 +190,28 @@ class Tests(unittest.TestCase):
         browser_headers({"Referrer-Policy":"strict-origin"},CONTACT_TAG)
 
 
+
+    def test_receipt_copy_keeps_support_phone_and_existing_worker(self):
+        base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}
+        old=release_env(base,CONTACT_TAG,"a"*64)
+        new=release_env(base,RECEIPT_COPY_TAG,"c"*64)
+        self.assertEqual({k:v for k,v in old.items() if k!="RESERVE_RUNTIME_DIGEST"},{k:v for k,v in new.items() if k!="RESERVE_RUNTIME_DIGEST"})
+        self.assertEqual(destination("receipt_copy",CONTACT_TAG),RECEIPT_COPY_TAG)
+        self.assertEqual(destination("receipt_copy",RECEIPT_COPY_TAG),RECEIPT_COPY_TAG)
+        self.assertEqual(destination("rollback_copy",RECEIPT_COPY_TAG),CONTACT_TAG)
+        with self.assertRaises(SystemExit):destination("receipt_copy",BROWSER_TAG)
+        self.assertTrue(worker_ready_for(RECEIPT_COPY_TAG,CONTACT_TAG))
+        self.assertFalse(worker_ready_for(RECEIPT_COPY_TAG,MANUAL_TAG))
+        self.assertNotIn(RECEIPT_COPY_TAG,WORKER_TAGS)
+        common='Резервная оплата <form action="/pay"><select name="point"></select><button id="reserve-qr-open"></button><button id="reserve-cart-add"></button><fieldset data-reserve-cart-row="0"></fieldset><script src="/?hm_asset=qr-scanner-v2"></script><input name="a" value="signed"><input name="contact_phone" type="tel" required><button>Перейти к оплате через ЮKassa</button>'
+        receipt='<fieldset><legend>Кассовый чек</legend><input name="receipt_mode" value="manual-v1"><input name="send_receipt_email" type="checkbox"><label>Отправить чек на почту</label><div class="receipt-email"><input name="email"></div></fieldset></form>'
+        page_check(common+receipt,RECEIPT_COPY_TAG)
+        browser_headers({"Referrer-Policy":"strict-origin"},RECEIPT_COPY_TAG)
+        stale=receipt.replace("</fieldset>","<small>Кассовый чек оформляется независимо от выбора.</small></fieldset>")
+        page_check(common+stale,CONTACT_TAG)
+        with self.assertRaises(SystemExit):page_check(common+stale,RECEIPT_COPY_TAG)
+        with self.assertRaises(SystemExit):page_check(common+receipt.replace('name="email"','name="email" required'),RECEIPT_COPY_TAG)
+
     def quota_fixture(self):
         fid="a"*20
         base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}

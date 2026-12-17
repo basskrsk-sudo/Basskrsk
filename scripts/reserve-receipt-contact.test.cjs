@@ -226,3 +226,13 @@ test('support phone survives same-order retry and legacy signed forms do not cha
  assert.equal((await f.post(legacy.token,{receipt_mode:'manual-v1'})).statusCode,503);
  assert.equal(f.contacts[2],undefined);
 });
+
+test('live manual receipt checkbox contains only its label and conditional email field',async()=>{
+ const {r}=await fixture(false,false,'merchant@example.com',true).get();
+ const receipt=r.body.match(/<fieldset><legend>Кассовый чек<\/legend>[\s\S]*?<\/fieldset>/)?.[0];
+ assert.ok(receipt,'receipt fieldset exists');
+ assert.match(receipt,/<input id="receipt-by-email" name="send_receipt_email" type="checkbox" value="1"><label for="receipt-by-email">Отправить чек на почту<\/label>/);
+ assert.match(receipt,/<div class="receipt-email"><label for="receipt-email">Электронная почта<\/label><input id="receipt-email" name="email"/);
+ assert.doesNotMatch(receipt,/<small\b|Кассовый чек оформляется независимо|После оплаты администратор/);
+ assert.match(r.body,/#receipt-by-email:not\(:checked\)~\.receipt-email/);
+});
