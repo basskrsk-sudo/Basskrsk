@@ -488,7 +488,7 @@ test('paid staff routing resolves both preferences and verified legacy bindings 
   const {staffPaidSaleChats}=require('./order-notifications');
   const original=db.prepare;
   const queries=[];
-  const partnerId=Number(db.prepare("INSERT INTO partners(partner_code,login,password_hash,full_name,phone,active) VALUES(?,?,?,?,?,1)").run('GR-staff-batch','staff-batch-partner','hash','Groomer','79135558971').lastInsertRowid);
+  const partnerId=Number(db.prepare("INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_name,active) VALUES(?,?,?,?,?,?,1)").run('GR-staff-batch','staff-batch-partner','hash','Groomer','79135558971','Staff batch test').lastInsertRowid);
   const managerId=Number(db.prepare("INSERT INTO managers(mgr_code,login,password_hash,full_name,phone,active) VALUES(?,?,?,?,?,1)").run('M-staff-batch','staff-batch-manager','hash','Manager','79135558972').lastInsertRowid);
   const insert=db.prepare("INSERT INTO telegram_login_tokens(token,phone,role,account_id,verified,chat_id,expires_at) VALUES(?,?,?,?,?,?,datetime('now','+1 hour'))");
   insert.run('staff-batch-p-old','79135558971','partner',partnerId,1,'88121');
