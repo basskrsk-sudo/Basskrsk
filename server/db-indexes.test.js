@@ -320,3 +320,41 @@ test('sample QR preserves redirects and exact scan counts without using the main
   assert.equal(db.prepare('SELECT COUNT(*) n FROM sample_qr_scans WHERE point_id=?').get(point).n,3);
   assert.equal(writer.snapshot().sample_scans.inserted_events,3);
 });
+
+
+test('QR bursts use one atomic INSERT, retain validation, exact dedup and first-order attribution',()=>{
+  const {writeQrEvents,writeSampleScans}=require('./qr-analytics-write');
+  const point='qr-batch-point',inactive='qr-batch-inactive';
+  db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)').run(point,'QR batch','Address','P');
+  db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,0)').run(inactive,'Inactive','Address','P');
+  const product=Number(db.prepare("INSERT INTO products(slug,name,category,icon,desc,comp,active) VALUES(?,?,'treats','P','Test','[]',1)").run('qr-batch-product','QR batch').lastInsertRowid);
+  const variant=Number(db.prepare('INSERT INTO product_variants(product_id,weight,price) VALUES(?,?,?)').run(product,'50 g',250).lastInsertRowid);
+  const order=Number(db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,subtotal,total,payment_method,status) VALUES(?,?,?,?,?,250,250,'sbp','paid')").run('TG-qr-batch-paid','Test','79130000000','QR batch',point).lastInsertRowid);
+  db.prepare('INSERT INTO order_items(order_id,variant_id,name,weight,price,qty) VALUES(?,?,?,?,250,1)').run(order,variant,'QR batch','50 g');
+  const writes=[];
+  const observed={prepare(sql){if(/\bINSERT(?: OR IGNORE)? INTO (?:qr_funnel_events|sample_qr_scans)/i.test(sql))writes.push(sql);return db.prepare(sql);}};
+  const base={pointId:point,productId:product,visitId:'qr-batch-visit-123',orderCode:null};
+  const ev=(eventType,overrides={})=>({...base,eventType,...overrides});
+  const seq=()=>Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='qr_funnel_events'").get()?.seq||0);
+  const before=seq();
+  const events=[ev('open'),ev('open'),ev('checkout'),ev('payment_created',{orderCode:'TG-qr-batch-paid'}),
+    ev('payment_created',{orderCode:'TG-does-not-exist'}),ev('payment_created',{orderCode:'TG-qr-batch-paid'}),
+    ev('open',{pointId:inactive}),ev('payment_created',{visitId:'qr-batch-visit-456'})];
+  assert.deepEqual(writeQrEvents(observed,events),['inserted','duplicate','inserted','inserted','order_missing','duplicate','unavailable','order_required']);
+  assert.equal(writes.length,1);
+  assert.equal(seq(),before+3);
+  assert.equal(db.prepare("SELECT order_code FROM qr_funnel_events WHERE visit_id=? AND event_type='payment_created'").get(base.visitId).order_code,'TG-qr-batch-paid');
+  assert.deepEqual(writeQrEvents(observed,events),['duplicate','duplicate','duplicate','duplicate','order_missing','duplicate','unavailable','order_required']);
+  assert.equal(writes.length,1,'confirmed duplicates never execute INSERT');
+  assert.equal(seq(),before+3);
+  const scans=[{pointId:point},{pointId:point},{pointId:inactive},{pointId:point}];
+  const saved=writeSampleScans(observed,scans);
+  assert.deepEqual(saved.map(x=>x?.id||null),[point,point,null,point]);
+  assert.equal(writes.length,2,'three valid scans share one INSERT');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM sample_qr_scans WHERE point_id=?').get(point).n,3);
+  db.exec("CREATE TEMP TRIGGER qr_batch_test_abort BEFORE INSERT ON sample_qr_scans WHEN NEW.point_id='qr-batch-point' BEGIN SELECT RAISE(ABORT,'test write failed'); END");
+  try{
+    assert.throws(()=>writeSampleScans(observed,scans),/test write failed/);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM sample_qr_scans WHERE point_id=?').get(point).n,3);
+  }finally{db.exec('DROP TRIGGER qr_batch_test_abort');}
+});

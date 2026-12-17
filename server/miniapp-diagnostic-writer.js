@@ -32,8 +32,8 @@ function writeBatch(job){
     db.exec('PRAGMA busy_timeout=2000');
     if(job.kind==='qr'){
       // Reuse the current worker and SQLite connection for up to eight
-      // events. A separate analytics transaction is never held across I/O
-      // for unrelated events; each INSERT commits independently.
+      // events. The writer validates first, then uses one atomic INSERT;
+      // no explicit write transaction spans validation or unrelated work.
       results=require('./qr-analytics-write').writeQrEvents(db,job.rows);
       ok=true;
     }else if(job.kind==='sample'){
@@ -188,7 +188,7 @@ function createDiagnosticWriter(source,{persist=createDiagnosticBatchPersister()
     active=true;
     const kind=waiting[0].kind;
     // Keep FIFO fairness and the existing single worker slot. A small QR
-    // batch limits time spent on validation/individual autocommit writes.
+    // batch limits time spent on validation and the atomic write.
     const limit=kind==='telemetry'?maxBatch:Math.min(maxBatch,MAX_QR_BATCH);
     let length=1;
     while(length<limit&&length<waiting.length&&waiting[length].kind===kind)length++;
@@ -232,9 +232,9 @@ function createDiagnosticWriter(source,{persist=createDiagnosticBatchPersister()
       }
     }catch(error){
       stats.failed_events+=batch.length;
-      // Earlier independent QR inserts may have committed; never claim
-      // success after an ambiguous failure. The original dedup index
-      // protects a later explicit retry.
+      // An ambiguous worker/connection failure can follow a commit. Never
+      // claim success. The QR unique index protects an explicit retry;
+      // sample scans are not automatically replayed.
       for(const item of batch)item.reject(error);
     }finally{
       pending-=batch.length;
