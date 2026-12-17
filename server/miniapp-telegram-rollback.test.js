@@ -76,17 +76,63 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
     assert.equal(gitBlob(name==='miniapp-work.js'?undoFullStock(bytes.toString('utf8'),true):bytes),sha);
   }
 });
+// The approved MAX founder feature has a small exact allowlist. Undo only
+// these reviewed hunks before checking the previous immutable baseline.
+// Telegram rollback hashes and all pre-existing MAX checks stay unchanged.
+function undoMaxFounderChanges(source,changes){
+  for(const [after,before] of changes){
+    assert.equal(source.split(after).length,2,'Exactly one reviewed MAX founder change: '+after.slice(0,100));
+    source=source.replace(after,()=>before);
+  }
+  return source;
+}
+const MAX_FOUNDER_SHELL_CHANGES=[
+  [
+    "<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n<meta name=\"theme-color\" content=\"#124D38\">\n<meta name=\"description\" content=\"ХвостМаркет в MAX: каталог, остатки и рабочие кабинеты грумеров, владельцев салонов, менеджеров, собственников ХвостМаркета и администраторов.\">\n<meta name=\"robots\" content=\"noindex,nofollow\">\n<title>ХвостМаркет · MAX</title>\n<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">",
+    "<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n<meta name=\"theme-color\" content=\"#124D38\">\n<meta name=\"description\" content=\"ХвостМаркет в MAX: каталог, остатки и рабочие кабинеты грумеров, владельцев, менеджеров и администраторов.\">\n<meta name=\"robots\" content=\"noindex,nofollow\">\n<title>ХвостМаркет · MAX</title>\n<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">"
+  ],
+  [
+    "<link rel=\"stylesheet\" href=\"/notification-settings.css\">\n<script>window.HvostMiniAppPlatform='max';</script>\n<script defer src=\"https://st.max.ru/js/max-web-app.js\"></script>\n<script defer src=\"/max-miniapp-identity.js?v=3\"></script>\n<script type=\"application/json\" data-hm-lazy=\"founder\" data-src=\"/miniapp-founder.js\"></script>\n<script type=\"application/json\" data-hm-lazy=\"max-rewards\" data-src=\"/max-admin-reward-reports.js?v=3\"></script>\n<script defer src=\"/miniapp-tasks.js?v=1\"></script>\n<script defer src=\"/miniapp-promos.js?v=1\"></script>",
+    "<link rel=\"stylesheet\" href=\"/notification-settings.css\">\n<script>window.HvostMiniAppPlatform='max';</script>\n<script defer src=\"https://st.max.ru/js/max-web-app.js\"></script>\n<script defer src=\"/max-miniapp-identity.js?v=2\"></script>\n<script type=\"application/json\" data-hm-lazy=\"max-rewards\" data-src=\"/max-admin-reward-reports.js?v=3\"></script>\n<script defer src=\"/miniapp-tasks.js?v=1\"></script>\n<script defer src=\"/miniapp-promos.js?v=1\"></script>"
+  ],
+  [
+    "<script defer src=\"/config.js\"></script>\n<script type=\"application/json\" data-hm-lazy=\"network-map\" data-src=\"/partner-network-map.js?v=10\"></script>\n<script defer src=\"/miniapp-module-loader.js\"></script>\n <script defer src=\"/miniapp-work.js?v=max-founder-20261217\"></script>\n<script defer src=\"/max-miniapp.js?v=20261212-vpn\"></script>\n</head>\n<body>",
+    "<script defer src=\"/config.js\"></script>\n<script type=\"application/json\" data-hm-lazy=\"network-map\" data-src=\"/partner-network-map.js?v=10\"></script>\n<script defer src=\"/miniapp-module-loader.js\"></script>\n <script defer src=\"/miniapp-work.js?v=manual-bonus-20261205-perf-20261209-summary\"></script>\n<script defer src=\"/max-miniapp.js?v=20261212-vpn\"></script>\n</head>\n<body>"
+  ]
+];
+const MAX_FOUNDER_WORK_CHANGES=[
+  [
+    "    if (!phoneStatus().verified) return renderAll();\n    if (!activeRole) return renderAll();\n    var c = CONFIG[activeRole];\n    if(isMaxMiniApp&&activeRole==='founder'){\n      root.innerHTML=back()+heading(c.icon+' '+c.title,'Вход только через подтверждённый аккаунт MAX.')+\n        phoneBanner()+(error?problem(error):'')+\n        (phoneRoleAvailable('founder')?'<button type=\"button\" class=\"work-primary\" data-work-action=\"role\" data-work-role=\"founder\">Войти через MAX →</button>':'')+\n        note('Если номер или привязка изменились, обратитесь к супер-администратору.');\n      return;\n    }\n    root.innerHTML = back() + heading(c.icon + ' Кабинет: ' + c.title, 'Вход по подтверждённому ' + platformLabel + ' или по логину и паролю сайта.') +\n      (identity ? phoneBanner() : '') +\n      (activeRole === 'founder' && phoneStatus().verified && !phoneRoleAvailable('founder') ? '<div class=\"work-surface\"><h2>👑 Доступ собственника ещё не подключён</h2><p class=\"work-note\">Номер Telegram подтверждён, но учётная запись собственника пока не активирована. Активировать её может только супер-администратор.</p><button type=\"button\" class=\"work-secondary\" data-work-action=\"owner-setup\">Перейти к настройкам через администратора →</button></div>' : '') +",
+    "    if (!phoneStatus().verified) return renderAll();\n    if (!activeRole) return renderAll();\n    var c = CONFIG[activeRole];\n    root.innerHTML = back() + heading(c.icon + ' Кабинет: ' + c.title, 'Вход по подтверждённому ' + platformLabel + ' или по логину и паролю сайта.') +\n      (identity ? phoneBanner() : '') +\n      (activeRole === 'founder' && phoneStatus().verified && !phoneRoleAvailable('founder') ? '<div class=\"work-surface\"><h2>👑 Доступ собственника ещё не подключён</h2><p class=\"work-note\">Номер Telegram подтверждён, но учётная запись собственника пока не активирована. Активировать её может только супер-администратор.</p><button type=\"button\" class=\"work-secondary\" data-work-action=\"owner-setup\">Перейти к настройкам через администратора →</button></div>' : '') +"
+  ],
+  [
+    "    saveRole(role);\n    var mySerial = ++serial;\n    var token = getToken(role);\n    // Always obtain a fresh MAX founder session for the current signed user.\n    // Never use another founder's remembered or Telegram/website token.\n    if(isMaxMiniApp&&role==='founder'){\n      clearToken(role);\n      renderLoading('Подтверждаем кабинет собственника через MAX…');\n      try{\n        var founderSession=await identity.session('founder');\n        if(mySerial!==serial||activeRole!==role||!phoneRoleAvailable(role))return;\n        if(!founderSession||!founderSession.token)throw new Error('Сессия собственника не получена.');\n        token=founderSession.token;\n        setToken(role,token);\n      }catch(err){\n        if(mySerial===serial&&activeRole===role)renderLogin(err.message);\n        return;\n      }\n    }\n    if (!token) {\n      if (identity && phoneRoleAvailable(role)) {\n        renderLoading('Подтверждаем кабинет по номеру ' + platformLabel + '…');",
+    "    saveRole(role);\n    var mySerial = ++serial;\n    var token = getToken(role);\n    if (!token) {\n      if (identity && phoneRoleAvailable(role)) {\n        renderLoading('Подтверждаем кабинет по номеру ' + platformLabel + '…');"
+  ],
+  [
+    "  async function login() {\n    var role = activeRole;\n    if (!role || !CONFIG[role]) return;\n    if(isMaxMiniApp&&role==='founder')return chooseRole(role);\n    var username = document.getElementById('workLogin').value.trim();\n    var password = document.getElementById('workPassword').value;\n    if (!username || !password) { renderLogin('Введите логин и пароль.'); return; }",
+    "  async function login() {\n    var role = activeRole;\n    if (!role || !CONFIG[role]) return;\n    var username = document.getElementById('workLogin').value.trim();\n    var password = document.getElementById('workPassword').value;\n    if (!username || !password) { renderLogin('Введите логин и пароль.'); return; }"
+  ],
+  [
+    "        e.target && e.target.id === 'workAdminPersonPoint') updateAdminOwnerGroomerChoices();\n  });\n  if (identity) identity.onChange(function(state) {\n    if (!state.verified || (activeRole === 'salon' && !state.combinedSalon) ||\n      (isMaxMiniApp&&activeRole==='founder'&&!phoneRoleAvailable('founder'))) return openAll();\n    if (!activeRole) return renderAll();\n    if (root.innerHTML.includes('workLoginForm') && state.verified &&\n        state.accounts.some(function(a) { return a.role === activeRole; })) {",
+    "        e.target && e.target.id === 'workAdminPersonPoint') updateAdminOwnerGroomerChoices();\n  });\n  if (identity) identity.onChange(function(state) {\n    if (!state.verified || (activeRole === 'salon' && !state.combinedSalon)) return openAll();\n    if (!activeRole) return renderAll();\n    if (root.innerHTML.includes('workLoginForm') && state.verified &&\n        state.accounts.some(function(a) { return a.role === activeRole; })) {"
+  ]
+];
+
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
   const html=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
   assert.doesNotMatch(html,/telegram-20261127|telegram-20261203/);
-  assert.match(html,/miniapp-work\.js\?v=manual-bonus-20261205-perf-20261209-summary/);
+  assert.match(html,/miniapp-work\.js\?v=max-founder-20261217/);
+  assert.match(html,/data-hm-lazy="founder"/);
+  const oldShell=undoMaxFounderChanges(html,MAX_FOUNDER_SHELL_CHANGES);
+  assert.match(oldShell,/miniapp-work\.js\?v=manual-bonus-20261205-perf-20261209-summary/);
   assert.equal(html.split('/max-miniapp.js?v=20261212-vpn').length,2);
-  assert.equal(gitBlob(html.replace('/max-miniapp.js?v=20261212-vpn','/max-miniapp.js?v=2').replace('manual-bonus-20261205-perf-20261209-summary','manual-bonus-20261205')),'cf97750b0c4d29675dda196687e29f10f19f5be3');
+  assert.equal(gitBlob(oldShell.replace('/max-miniapp.js?v=20261212-vpn','/max-miniapp.js?v=2').replace('manual-bonus-20261205-perf-20261209-summary','manual-bonus-20261205')),'cf97750b0c4d29675dda196687e29f10f19f5be3');
   assert.match(html,/data-hm-lazy="key-stock"/);
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
   // Only explicitly tested MAX optimizations may differ from the baseline.
-  const work=undoFullStock(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),false);
+  const work=undoFullStock(undoMaxFounderChanges(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),MAX_FOUNDER_WORK_CHANGES),false);
   const guard="      // A verified referrer has no salon or sales commission. Their dashboard\n      // already uses currentUser.referrals from the authenticated profile.\n      var urls=role==='partner'&&currentUser&&currentUser.partner_type==='referrer'?[]:endpoints[role];\n      var normalCalls=urls.map(function(url) { return fetchJSON(url, token); });";
   assert.ok(work.includes(guard));
   const stockNew="        // The server returns only the six requested pack types and authorized\n        // live points, with the same shared replenishment calculation.\n        var summary=await fetchJSON('/api/staff/key-treat-stock',token);\n        if(!current())return;\n        if(!Array.isArray(summary.rows)||!Array.isArray(summary.missing)||\n          !['need','needsPoints','outPoints'].every(function(key){return Number.isFinite(summary[key])&&summary[key]>=0;}))\n          throw new Error('Данные остатков пока недоступны. Обновите приложение.');\n";
