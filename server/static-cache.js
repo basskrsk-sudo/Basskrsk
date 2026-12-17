@@ -213,4 +213,11 @@ function createStaticCache(publicDir, {
   return { responseAsync, stats };
 }
 
-module.exports = { createStaticCache, matchesEtag };
+function uploadedImageResponse(stat,req,mime){
+  const etag='W/"'+digestMetadata(stat)+'"';
+  const notModified=['GET','HEAD'].includes(req.method)&&matchesEtag(req.headers?.['if-none-match'],etag);
+  return {status:notModified?304:200,headers:{
+    'Content-Type':mime,'Cache-Control':'public, max-age=300, must-revalidate','ETag':etag,
+  }};
+}
+module.exports = { createStaticCache, matchesEtag, uploadedImageResponse };

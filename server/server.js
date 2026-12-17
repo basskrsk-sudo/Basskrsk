@@ -18,7 +18,7 @@ const { recordApiRequest } = require('./api-performance');
 const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
-const { createStaticCache } = require('./static-cache');
+const { createStaticCache, uploadedImageResponse } = require('./static-cache');
 const {launchProbe}=require('./miniapp-launch-probe');
 const { installGracefulShutdown } = require('./graceful-shutdown');
 
@@ -223,12 +223,16 @@ function serveStatic(req, res, pathname) {
     const ext = path.extname(filePath).toLowerCase();
     // Uploaded originals can be large and must not fill the asset memory cache.
     if (decoded.startsWith('/images/uploads/')) {
-      res.writeHead(200, {
-        'Content-Type': MIME[ext] || 'application/octet-stream',
-        'Cache-Control': 'no-cache',
-      });
-      if (req.method === 'HEAD') return res.end();
-      fs.createReadStream(filePath).pipe(res);
+      const isPublishedImage=['.jpg','.jpeg','.png','.webp','.gif'].includes(ext)&&
+        !path.basename(filePath).startsWith('tmp-');
+      const result=isPublishedImage?uploadedImageResponse(stat,req,MIME[ext]||'application/octet-stream'):
+        {status:200,headers:{'Content-Type':MIME[ext]||'application/octet-stream','Cache-Control':'no-cache'}};
+      res.writeHead(result.status,result.headers);
+      if (result.status===304||req.method === 'HEAD') return res.end();
+      const stream=fs.createReadStream(filePath);
+      stream.on('error',error=>{if(!res.destroyed)res.destroy(error);});
+      res.once('close',()=>stream.destroy());
+      stream.pipe(res);
       return;
     }
     try {

@@ -9,7 +9,7 @@
   };
 
   function stop(containerId) {
-    if (timers.has(containerId)) clearTimeout(timers.get(containerId));
+    timers.get(containerId)?.stop();
     timers.delete(containerId);
   }
 
@@ -51,39 +51,52 @@
       button.textContent = connected ? 'Переподключить MAX' : 'Подключить MAX';
     }
 
-    async function poll(token, attempt) {
-      if (attempt > 300) {
-        message.textContent = 'Время ожидания истекло. Нажмите кнопку и создайте новую ссылку.';
-        message.className = 'tg-connect-message is-error';
-        button.disabled = false;
-        return;
-      }
-      try {
-        const res = await fetch('/api/max/connect/check?token=' + encodeURIComponent(token), {
-          headers: headers(options.tokenGetter),
-        });
-        const data = await res.json();
-        if (res.status === 401) throw new Error('Сессия завершена — войдите в кабинет снова.');
-        if (res.status === 410) throw new Error(data.error || 'Ссылка подключения устарела.');
-        if (!res.ok) throw new Error(data.error || 'Не удалось проверить подключение.');
-        if (data.verified) {
+    function isCurrent() {
+      return document.getElementById(options.containerId) === container && container.contains(button);
+    }
+
+    function poll(token) {
+      if (!isCurrent()) return;
+      let finalError = '';
+      let handle;
+      const forget = () => {
+        if (timers.get(options.containerId) === handle) timers.delete(options.containerId);
+      };
+      handle = window.HvostTelegramLoginPolling.start({
+        waitMs: 10 * 60 * 1000,
+        check: async function(signal) {
+          if (!isCurrent()) return {expired:true};
+          const res = await fetch('/api/max/connect/check?token=' + encodeURIComponent(token), {
+            headers: headers(options.tokenGetter), cache:'no-store', signal,
+          });
+          const data = await res.json();
+          if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+            finalError = res.status === 401 ? 'Сессия завершена — войдите в кабинет снова.' :
+              (data.error || 'Ссылка подключения устарела.');
+            return {expired:true};
+          }
+          if (!res.ok) return null;
+          return data.verified ? {done:true,data} : null;
+        },
+        onSuccess: function() {
+          forget();
+          if (!isCurrent()) return;
           connected = true;
           renderStatus();
           button.disabled = false;
           link.style.display = 'none';
           message.textContent = '✓ MAX успешно подключён к этому кабинету.';
           message.className = 'tg-connect-message is-ok';
-          stop(options.containerId);
-          return;
-        }
-      } catch (error) {
-        button.disabled = false;
-        message.textContent = error.message || 'Ошибка подключения MAX.';
-        message.className = 'tg-connect-message is-error';
-        stop(options.containerId);
-        return;
-      }
-      timers.set(options.containerId, setTimeout(function () { poll(token, attempt + 1); }, 2000));
+        },
+        onExpired: function() {
+          forget();
+          if (!isCurrent()) return;
+          button.disabled = false;
+          message.textContent = finalError || 'Время ожидания истекло. Нажмите кнопку и создайте новую ссылку.';
+          message.className = 'tg-connect-message is-error';
+        },
+      });
+      timers.set(options.containerId,handle);
     }
 
     button.addEventListener('click', async function () {
@@ -101,11 +114,12 @@
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Не удалось создать ссылку подключения.');
+        if (!isCurrent()) { if (botWindow) botWindow.close(); return; }
         link.href = data.deep_link;
         link.style.display = 'inline';
         if (botWindow) botWindow.location.href = data.deep_link;
         message.textContent = 'В MAX запустите бота и нажмите «Поделиться номером». Подключение подтвердится автоматически.';
-        poll(data.token, 0);
+        poll(data.token);
       } catch (error) {
         if (botWindow) botWindow.close();
         button.disabled = false;

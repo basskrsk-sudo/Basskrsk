@@ -3409,29 +3409,34 @@ async function submitMaxStart() {
 }
 
 function startMaxPolling(token) {
-  if (maxPollTimer) clearInterval(maxPollTimer);
-  maxPollTimer = setInterval(async () => {
-    try {
-      const res = await fetch('/api/customer/max/check?token=' + encodeURIComponent(token));
+  if (maxPollTimer) maxPollTimer.stop();
+  let finalError = '';
+  maxPollTimer = window.HvostTelegramLoginPolling.start({
+    waitMs: 10 * 60 * 1000, // keep the existing MAX token's validity window
+    check: async function(signal) {
+      const res = await fetch('/api/customer/max/check?token=' + encodeURIComponent(token), {cache:'no-store',signal});
       const data = await res.json();
-      if (!res.ok) {
-        clearInterval(maxPollTimer);
-        maxPollTimer = null;
-        const errEl = document.getElementById('account-max-error');
-        errEl.textContent = data.error || 'Ссылка для входа устарела. Попробуйте ещё раз.';
-        errEl.style.display = 'block';
-        document.getElementById('account-auth-start').style.display = 'block';
-        document.getElementById('account-max-step-waiting').style.display = 'none';
-        return;
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        finalError = data.error || 'Ссылка для входа устарела. Попробуйте ещё раз.';
+        return {expired:true};
       }
-      if (data.verified && data.token) {
-        clearInterval(maxPollTimer);
-        maxPollTimer = null;
-        localStorage.setItem(ACCOUNT_TOKEN_KEY, data.token);
-        await renderAccountPage();
-      }
-    } catch (e) { /* пробуем на следующей итерации */ }
-  }, 2000);
+      if (!res.ok) return null;
+      return data.verified && data.token ? {done:true,data} : null;
+    },
+    onSuccess: async function(data) {
+      maxPollTimer = null;
+      localStorage.setItem(ACCOUNT_TOKEN_KEY, data.token);
+      await renderAccountPage();
+    },
+    onExpired: function() {
+      maxPollTimer = null;
+      const errEl = document.getElementById('account-max-error');
+      errEl.textContent = finalError || 'Время ожидания MAX истекло. Запросите новую ссылку.';
+      errEl.style.display = 'block';
+      document.getElementById('account-auth-start').style.display = 'block';
+      document.getElementById('account-max-step-waiting').style.display = 'none';
+    },
+  });
 }
 
 function togglePasswordLogin() {
@@ -3703,7 +3708,7 @@ function copyReferralLink() {
 function logoutAccount() {
   localStorage.removeItem(ACCOUNT_TOKEN_KEY);
   if (telegramPollTimer) { telegramPollTimer.stop(); telegramPollTimer = null; }
-  if (maxPollTimer) { clearInterval(maxPollTimer); maxPollTimer = null; }
+  if (maxPollTimer) { maxPollTimer.stop(); maxPollTimer = null; }
   renderAccountPage();
 }
 
@@ -5516,37 +5521,31 @@ function showCheckoutMessagingOffers() {
 }
 
 async function pollCheckoutMaxConnection(token, phone) {
-  if (checkoutMaxPollTimer) clearInterval(checkoutMaxPollTimer);
-  let attempts = 0;
-  const check = async () => {
-    attempts++;
-    try {
-      const res = await fetch('/api/customer/max/check?token=' + encodeURIComponent(token));
+  if (checkoutMaxPollTimer) checkoutMaxPollTimer.stop();
+  checkoutMaxPollTimer = window.HvostTelegramLoginPolling.start({
+    check: async function(signal) {
+      const res = await fetch('/api/customer/max/check?token=' + encodeURIComponent(token), {cache:'no-store',signal});
       const data = await res.json();
-      if (data.verified && data.token) {
-        clearInterval(checkoutMaxPollTimer);
-        checkoutMaxPollTimer = null;
-        localStorage.setItem(ACCOUNT_TOKEN_KEY, data.token);
-        setCheckoutMaxConnected(phone);
-        trackGoalOnce('notifications_connected', 'max:' + (lastPaidCheckoutOrderId || 'checkout'), {
-          scenario: 'catalog', channel: 'max', order_id: lastPaidCheckoutOrderId || '',
-        });
-        return true;
-      }
-      if (!res.ok || attempts >= 150) {
-        clearInterval(checkoutMaxPollTimer);
-        checkoutMaxPollTimer = null;
-        const status = document.getElementById('checkout-max-status');
-        const button = document.getElementById('checkout-max-button');
-        if (status) status.textContent = 'Не увидели подтверждение. Запустите MAX ещё раз.';
-        if (button) { button.disabled = false; button.style.opacity = '1'; button.textContent = 'Попробовать снова'; }
-        return true;
-      }
-    } catch (e) { /* повторим */ }
-    return false;
-  };
-  const finished = await check();
-  if (!finished) checkoutMaxPollTimer = setInterval(check, 2000);
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) return {expired:true};
+      if (!res.ok) return null;
+      return data.verified && data.token ? {done:true,data} : null;
+    },
+    onSuccess: function(data) {
+      checkoutMaxPollTimer = null;
+      localStorage.setItem(ACCOUNT_TOKEN_KEY, data.token);
+      setCheckoutMaxConnected(phone);
+      trackGoalOnce('notifications_connected', 'max:' + (lastPaidCheckoutOrderId || 'checkout'), {
+        scenario: 'catalog', channel: 'max', order_id: lastPaidCheckoutOrderId || '',
+      });
+    },
+    onExpired: function() {
+      checkoutMaxPollTimer = null;
+      const status = document.getElementById('checkout-max-status');
+      const button = document.getElementById('checkout-max-button');
+      if (status) status.textContent = 'Не увидели подтверждение. Запустите MAX ещё раз.';
+      if (button) { button.disabled = false; button.style.opacity = '1'; button.textContent = 'Попробовать снова'; }
+    },
+  });
 }
 
 async function connectCheckoutMax() {

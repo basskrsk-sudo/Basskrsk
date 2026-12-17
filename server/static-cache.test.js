@@ -261,3 +261,17 @@ test('production default static cache retains at most two MiB without changing r
     assert.deepEqual((await cache.responseAsync(files[0],req,'application/javascript')).body,body);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('public uploaded images revalidate without reading their content or retaining a buffer',()=>{
+  const {uploadedImageResponse}=require('./static-cache');
+  const stat={dev:1,ino:2,size:250000,mtimeMs:123,ctimeMs:456};
+  const first=uploadedImageResponse(stat,{method:'GET',headers:{}},'image/webp');
+  assert.equal(first.status,200);
+  assert.equal(first.headers['Cache-Control'],'public, max-age=300, must-revalidate');
+  assert.match(first.headers.ETag,/^W\//);
+  const headers={'if-none-match':first.headers.ETag};
+  for(const method of ['GET','HEAD'])
+    assert.equal(uploadedImageResponse(stat,{method,headers},'image/webp').status,304);
+  assert.equal(uploadedImageResponse({...stat,ctimeMs:457},{method:'GET',headers},'image/webp').status,200);
+  assert.equal(Object.hasOwn(first,'body'),false);
+});
