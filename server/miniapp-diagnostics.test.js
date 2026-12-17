@@ -314,23 +314,27 @@ test('sample scans share the bounded optional writer and do not retry an uncerta
  const item={day:'2026-12-17',...event};
  const sample={pointId:'sample-test'};
  const calls=[],gates=[];
+ const started=[];
+ const waitForStart=index=>calls.length>index?Promise.resolve():new Promise(resolve=>{started[index]=resolve;});
  const writer=createDiagnosticWriter('unused',{delayMs:0,maxBatch:3,maxPending:3,
-   persist:(source,rows,prune,kind)=>new Promise((resolve,reject)=>{calls.push({kind,rows});gates.push({resolve,reject});})});
+   persist:(source,rows,prune,kind='telemetry')=>new Promise((resolve,reject)=>{
+     calls.push({kind,rows});gates.push({resolve,reject});started[calls.length-1]?.();
+   })});
  const t=writer.enqueue(item);
  const a=writer.enqueueSampleScan(sample);
  const b=writer.enqueueSampleScan(sample);
  const failed=assert.rejects(b,/SQLITE_IOERR/);
+ const failedA=assert.rejects(a,/SQLITE_IOERR/);
  // Both scans are independent, but together with telemetry share the limit.
  await assert.rejects(writer.enqueueSampleScan(sample),/DIAGNOSTIC_QUEUE_FULL/);
- await new Promise(resolve=>setTimeout(resolve,10));
+ await waitForStart(0);
  assert.equal(calls.length,1);
  assert.equal(calls[0].kind,'telemetry');
  gates[0].resolve();await t;
- await new Promise(resolve=>setTimeout(resolve,10));
+ await waitForStart(1);
  assert.equal(calls.length,2);
  assert.equal(calls[1].kind,'sample');
  assert.equal(calls[1].rows.length,2);
- const failedA=assert.rejects(a,/SQLITE_IOERR/);
  gates[1].reject(Error('SQLITE_IOERR'));
  await Promise.all([failedA,failed]);
  assert.equal(writer.snapshot().sample_scans.failed_events,2);
