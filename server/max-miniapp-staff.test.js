@@ -139,7 +139,7 @@ test('all four existing roles use their own signed sessions; combined owner/groo
       assert.ok(Object.hasOwn(claims,'miniappAuthVersion'));
     }else assert.equal(claims.adminRole,undefined);
   }
-  assert.equal((await api('/api/max/miniapp/session',{init_data,role:'founder'})).status,400);
+  assert.equal((await api('/api/max/miniapp/session',{init_data,role:'founder'})).status,403);
   assert.equal((await api('/api/max/miniapp/session',{init_data,role:'salon'})).status,400);
   assert.equal((await api('/api/max/miniapp/session',{init_data,role:'customer'})).status,400);
 });
@@ -420,4 +420,79 @@ test('manager archive preserves CRM, point assignments and finance; editor and r
   assert.equal((await call('PUT',path,{restore:true})).status,200);
   assert.equal(db.prepare('SELECT active,archived_at FROM managers WHERE id=?').get(id).archived_at,null);
   assert.equal(verifyToken(max.json.token),null,'restore does not resurrect old sessions');
+});
+
+
+test('MAX founder is an independent, provisioned and revocable role; no salon or admin privilege escalation',async()=>{
+  const phone='79135559601',user=899601,chat='8899601';
+  const init_data=signedLaunch(user,chat);
+  const id=db.prepare('SELECT id FROM business_founders ORDER BY id LIMIT 1').get().id;
+  const duplicateId=db.prepare('SELECT id FROM business_founders WHERE id<>? ORDER BY id LIMIT 1').get(id).id;
+  const put=db.prepare("UPDATE business_founders SET phone=?,login=?,password_hash=?,active=? WHERE id=?");
+  put.run(phone,'max-founder-fixture','fixture-hash',0,id);
+  const session=async(init=init_data)=>api('/api/max/miniapp/session',{init_data:init,role:'founder'});
+  const contact=async(u,p,init)=>api('/api/max/miniapp/verify-phone',{init_data:init,contact:signedContact(u,p)});
+  assert.equal((await session()).status,403,'signed launch alone never grants access');
+  let r=await contact(user,phone,init_data);
+  assert.equal(r.status,200);
+  assert.equal(r.json.accounts.some(a=>a.role==='founder'),false,'disabled founder');
+  put.run(phone,'max-founder-fixture','',1,id);
+  assert.equal((await session()).status,403,'unconfigured founder');
+  put.run(phone,'max-founder-fixture','fixture-hash',1,id);
+  put.run(phone,'max-founder-duplicate','fixture-hash',1,duplicateId);
+  r=await api('/api/max/miniapp/accounts',{init_data});
+  assert.ok(r.json.ambiguous_roles.includes('founder'));
+  assert.equal((await session()).status,403,'duplicate founder phone');
+  put.run(null,'max-founder-duplicate','fixture-hash',0,duplicateId);
+  r=await api('/api/max/miniapp/accounts',{init_data});
+  assert.deepEqual(r.json.accounts.map(a=>a.role),['founder']);
+  assert.ok(!JSON.stringify(r.json).includes(phone));
+  assert.equal(db.prepare('SELECT max_founder_user_id FROM business_founders WHERE id=?').get(id).max_founder_user_id,null,'account list must not bind');
+  r=await session();
+  assert.equal(r.status,200,JSON.stringify(r.json));
+  const bearer=r.json.token,claims=verifyToken(bearer);
+  assert.equal(claims.role,'founder');
+  assert.equal(claims.id,id);
+  assert.equal(claims.founderMaxUserId,String(user));
+  assert.equal(claims.adminRole,undefined);
+  assert.equal(r.json.account.adminRole,null);
+  assert.equal(r.headers['Cache-Control'],'no-store');
+  assert.ok(!JSON.stringify(claims).includes(phone));
+  assert.equal(db.prepare('SELECT max_founder_user_id FROM business_founders WHERE id=?').get(id).max_founder_user_id,String(user));
+
+  const founderRouter=new Router();
+  require('./routes-business-founders').registerBusinessFounderRoutes(founderRouter);
+  function get(pathname,token,query={}){
+    const match=founderRouter.match('GET',pathname);
+    const res={status:0,body:null,writeHead(code){this.status=code;},end(body){this.body=JSON.parse(body);}};
+    match.handler({headers:{authorization:'Bearer '+token}},res,{params:match.params,query,body:{}});
+    return res;
+  }
+  assert.equal(get('/api/business-founder/me',bearer).body.founder.id,id);
+  assert.equal(get('/api/business-founder/dashboard',bearer,{period:'30d'}).status,200);
+  assert.equal(get('/api/business-founders',bearer).status,401,'founder cannot provision other accounts');
+  assert.equal(get('/api/business-founder/me',signToken({role:'owner',id})).status,401);
+  assert.equal((await api('/api/max/miniapp/session',{init_data,role:'admin'})).status,403);
+
+  const other=899602,otherLaunch=signedLaunch(other,'8899602');
+  await contact(other,phone,otherLaunch);
+  assert.equal((await session(otherLaunch)).status,403,'different MAX profile cannot claim a bound founder');
+  db.prepare("UPDATE max_miniapp_verified_phones SET verified_at=? WHERE max_user_id=?").run(NOW-31*86400,String(user));
+  assert.equal(verifyToken(bearer),null,'expired own-contact proof');
+  await contact(user,phone,init_data);
+  assert.ok(verifyToken(bearer));
+  await contact(user,'79135559603',init_data);
+  assert.equal(verifyToken(bearer),null,'a different verified phone revokes access');
+  await contact(user,phone,init_data);
+  db.prepare('UPDATE business_founders SET active=0 WHERE id=?').run(id);
+  assert.equal(verifyToken(bearer),null);
+  db.prepare('UPDATE business_founders SET active=1 WHERE id=?').run(id);
+  assert.equal(verifyToken(bearer),null,'reactivation does not resurrect old MAX session');
+  const current=(await session()).json.token;
+  assert.ok(verifyToken(current));
+  db.prepare("UPDATE business_founders SET phone='79135559604' WHERE id=?").run(id);
+  assert.equal(verifyToken(current),null);
+  assert.equal((await session()).status,403);
+  assert.equal(db.prepare('SELECT max_founder_user_id FROM business_founders WHERE id=?').get(id).max_founder_user_id,null);
+  assert.ok(verifyToken(signToken({role:'founder',id,login:'max-founder-fixture'})),'existing non-MAX founder tokens keep their previous semantics');
 });

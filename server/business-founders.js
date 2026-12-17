@@ -20,12 +20,32 @@ db.exec([
   'password_hash TEXT,',
   'phone TEXT,',
   'telegram_chat_id TEXT,',
+  'max_founder_user_id TEXT,',
+  'max_founder_auth_version INTEGER NOT NULL DEFAULT 0,',
   'active INTEGER NOT NULL DEFAULT 0,',
   'created_at TEXT NOT NULL DEFAULT (datetime(\'now\')),',
   'updated_at TEXT NOT NULL DEFAULT (datetime(\'now\'))',
   ');',
   'CREATE INDEX IF NOT EXISTS idx_business_founders_phone ON business_founders(phone);',
 ].join('\n'));
+// Existing founder accounts keep their original ID, credentials and shares.
+// Only MAX receives a new independently revocable identity binding.
+const founderColumns=new Set(db.prepare('PRAGMA table_info(business_founders)').all().map(row=>row.name));
+if(!founderColumns.has('max_founder_user_id'))
+  db.exec('ALTER TABLE business_founders ADD COLUMN max_founder_user_id TEXT');
+if(!founderColumns.has('max_founder_auth_version'))
+  db.exec('ALTER TABLE business_founders ADD COLUMN max_founder_auth_version INTEGER NOT NULL DEFAULT 0');
+// Revoke MAX bearer sessions even if an administrator changes and then
+// restores the original phone or activation. Do not touch Telegram binding.
+db.exec(`CREATE TRIGGER IF NOT EXISTS founder_max_auth_revoke
+ AFTER UPDATE OF phone,active,login,password_hash ON business_founders
+ WHEN OLD.phone IS NOT NEW.phone OR OLD.active IS NOT NEW.active
+   OR OLD.login IS NOT NEW.login OR OLD.password_hash IS NOT NEW.password_hash
+ BEGIN
+   UPDATE business_founders SET max_founder_auth_version=OLD.max_founder_auth_version+1,
+     max_founder_user_id=CASE WHEN OLD.phone IS NOT NEW.phone OR NEW.active<>1
+       THEN NULL ELSE NEW.max_founder_user_id END WHERE id=NEW.id;
+ END;`);
 const seed = db.prepare(
   'INSERT OR IGNORE INTO business_founders (full_name,share_percent,responsibility,active) VALUES (?,?,?,0)'
 );

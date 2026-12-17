@@ -120,6 +120,27 @@ function verifyToken(token, database) {
     }else if(!Number.isSafeInteger(payload.managerMaxAuthVersion)||
       payload.managerMaxAuthVersion!==Number(manager.max_manager_auth_version))return null;
   }
+  if(payload.role==='founder'&&(Object.hasOwn(payload,'founderMaxUserId')||
+      Object.hasOwn(payload,'founderMaxAuthVersion'))){
+    // MAX founder credentials are independent of existing website/Telegram
+    // sessions. Check the current binding, active account and own-phone proof
+    // on every protected API request, including expenses and task actions.
+    if(typeof payload.founderMaxUserId!=='string'||!/^[1-9]\d{0,19}$/.test(payload.founderMaxUserId)||
+      !Number.isSafeInteger(payload.founderMaxAuthVersion))return null;
+    const row=(database||require('./db')).prepare(
+      "SELECT f.active,f.login,f.phone,f.max_founder_user_id,f.max_founder_auth_version,"+
+      "CASE WHEN f.password_hash IS NOT NULL AND f.password_hash<>'' THEN 1 ELSE 0 END AS configured,"+
+      "v.phone AS verified_phone,v.verified_at FROM business_founders f "+
+      "JOIN max_miniapp_verified_phones v ON v.max_user_id=? WHERE f.id=?"
+    ).get(payload.founderMaxUserId,payload.id);
+    const now=Math.floor(Date.now()/1000);
+    if(!row||Number(row.active)!==1||!row.login||!row.configured||
+       row.login!==payload.login||row.max_founder_user_id!==payload.founderMaxUserId||
+       Number(row.max_founder_auth_version)!==payload.founderMaxAuthVersion||
+       !/^79\d{9}$/.test(row.phone||'')||row.phone!==row.verified_phone||
+       !Number.isFinite(Number(row.verified_at))||Number(row.verified_at)>now+60||
+       Number(row.verified_at)+30*24*60*60<now)return null;
+  }
   return payload;
 }
 
