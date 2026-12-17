@@ -155,3 +155,29 @@ test('an older successful observation cannot confirm recovery',async()=>{
   assert.equal(tracker.needsConfirmation('storage'),true);
   advance();tracker.observeBatch([good('storage')]);await flush();assert.equal(notifications.length,2);
 });
+
+
+test('health transition builds diagnostic details only on a new warning, with identical recovery and repeat semantics',()=>{
+  const {createHealthTransitions}=require('./health-io-alerts');
+  const records=[],notifications=[];
+  const transition=createHealthTransitions({record:(...args)=>records.push(args),
+    notify:(...args)=>notifications.push(args)});
+  let calls=0;
+  const detail=()=>{calls++;return 'diagnostic '+calls;};
+  for(let i=0;i<60;i++)transition('event_loop',false,'warning',detail);
+  assert.equal(calls,0);
+  transition('event_loop',true,'warning',detail);
+  for(let i=0;i<60;i++)transition('event_loop',true,'warning',detail);
+  assert.equal(calls,1);
+  assert.deepEqual(records,[['event_loop','warning','diagnostic 1']]);
+  assert.deepEqual(notifications,records);
+  transition('event_loop',false,'warning',detail);
+  transition('event_loop',false,'warning',detail);
+  assert.equal(calls,1);
+  assert.deepEqual(records[1],['recovered','info','Восстановлено: event_loop']);
+  transition('event_loop',true,'warning',detail);
+  transition('disk',true,'warning','disk full');
+  assert.equal(calls,2);
+  assert.deepEqual(notifications,[['event_loop','warning','diagnostic 1'],
+    ['event_loop','warning','diagnostic 2'],['disk','warning','disk full']]);
+});

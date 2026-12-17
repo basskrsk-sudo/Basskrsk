@@ -22,7 +22,7 @@ const {createCheckoutHealthProbe}=require('./checkout-health');
 const {hostedPaymentDiagnostics}=require('./hosted-payment-diagnostics');
 const {hostedDirectPayment}=require('./hosted-direct-payment');
 const {maintenanceGate}=require('./maintenance-gate');
-const {createIoAlertTracker,createDelayedSampler,IO_CONFIRM_INTERVAL_MS,HEALTH_STARTUP_DELAY_MS}=require('./health-io-alerts');
+const {createIoAlertTracker,createDelayedSampler,createHealthTransitions,IO_CONFIRM_INTERVAL_MS,HEALTH_STARTUP_DELAY_MS}=require('./health-io-alerts');
 const healthReaders=createSharedHealthReaders(db.DB_PATH);
 const checkoutHealthProbe=createCheckoutHealthProbe({
   run:()=>healthReaders.checkout(),
@@ -127,7 +127,7 @@ let loopState={slowSamples:0,healthySamples:0,warning:false};
 const sampler=createDelayedSampler({sample,intervalMs:SAMPLE_INTERVAL_MS,
   onError:e=>console.warn('[health] sample failed:',e.code||'unknown')});
 const lastAlerts = new Map();
-const states = new Map();
+const transition=createHealthTransitions({record:appendEvent,notify:alert});
 const ioAlerts=createIoAlertTracker({record:appendEvent,notify:alert});
 
 // Historical site_health_* tables in existing installations are deliberately
@@ -352,15 +352,6 @@ async function alert(type, severity, detail,{recovery=false}={}) {
     return result?.ok===true;
   } catch (_) {return false;}
 }
-function transition(type, bad, severity, detail) {
-  const previous = states.get(type);
-  if (bad && previous !== true) {
-    appendEvent(type,severity,detail);
-    void alert(type,severity,detail);
-  }
-  if (!bad && previous === true) appendEvent('recovered','info','Восстановлено: ' + type);
-  states.set(type,!!bad);
-}
 // The scheduler timer's drift is not the same as Node's event-loop latency.
 // Two consecutive abnormal minute-long samples avoid noise from isolated
 // scheduler slippage, while an extreme >=5s pause is reported immediately.
@@ -521,7 +512,7 @@ async function runSample() {
     }
     const criticalSample=(health!==null&&health.status!=='ok')||maxLoopDelayMs>=1500||
       p99LoopDelayMs>=750||cpuPercent>=90||(container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO);
-    healthHistory.record({
+    healthHistory.record(()=>({
       ...ram,
       node_heap_total_mb:details.node_heap_total_mb,
       cgroup_anon_mb:details.cgroup_anon_mb,
@@ -537,20 +528,7 @@ async function runSample() {
       backup_phase:currentBackup?.phase||'unknown',
       backup_result:currentBackup?.result||null,
       backup_duration_ms:currentBackup?.duration_ms??null,
-    },now,criticalSample);
-    // A one-minute histogram maximum is not enough to identify a culprit.
-    // Include CPU consumed during the actual pause, and any known synchronous
-    // job completed near it. A low CPU value does not distinguish host
-    // descheduling from blocked synchronous I/O.
-    const latestStall = eventLoopStallProfiler.snapshot()[0];
-    const recentStall = latestStall &&
-      now - Date.parse(latestStall.at) >= 0 &&
-      now - Date.parse(latestStall.at) <= SAMPLE_INTERVAL_MS + 10000
-      ? latestStall : null;
-    const recentSync = snapshotSlowSyncOperations().find(entry =>
-      now - Date.parse(entry.at) >= 0 &&
-      now - Date.parse(entry.at) <= SAMPLE_INTERVAL_MS + 10000);
-    const recentSqlite=selectSqliteOperation(snapshotSlowSqlite(),recentStall,now,SAMPLE_INTERVAL_MS+10000);
+    }),now,criticalSample);
     const ioContext='CPU Node.js '+cpuPercent+'%; CPU throttling '+
       (cpuThrottle.throttled_periods_pct==null?'нет данных':cpuThrottle.throttled_periods_pct+'%')+
       '; event loop max '+maxLoopDelayMs+' мс; /tmp '+(lastSample.io_probe.temp_write_ms==null?
@@ -571,7 +549,7 @@ async function runSample() {
       incidentContext:({startedAt,at})=>describeBackupStall(currentBackup,null,{
         now:at,windowMs:Math.max(1,at-startedAt),
       }).trim()});
-    transition('memory',container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO,'warning',
+    transition('memory',container.ratio!==null&&container.ratio>=WARNING_MEMORY_RATIO,'warning',()=>
       (container.source==='node_rss'?'Память Node.js (RSS, весь контейнер недоступен)':'Рабочая память контейнера')+
       ': '+ram.usage_percent+'% лимита ('+Math.round(container.working/1048576)+' из '+ram.limit_mb+
       ' МБ); Node.js RSS '+rssMb+' МБ, heap '+ram.heap_used_mb+' МБ. '+
@@ -580,10 +558,23 @@ async function runSample() {
        ' МБ; cgroup anon/file/kernel: '+[details.cgroup_anon_mb,details.cgroup_file_mb,details.cgroup_kernel_mb].map(x=>x??'н/д').join('/')+' МБ.');
     if(Number.isFinite(free))transition('disk',free<WARNING_DISK_BYTES,'warning',
       'В постоянном хранилище осталось менее 100 МБ');
-    transition('cpu',highCpuSamples>=2,'warning',
+    transition('cpu',highCpuSamples>=2,'warning',()=>
       'Нагрузка Node.js на одно ядро выше 90% два измерения подряд: '+cpuPercent+'%. Ограничения CPU: '+(cpuThrottle.throttled_periods_pct??'нет данных')+'% периодов.');
-    transition('event_loop',loopState.warning,'warning',
-      'Задержка Node.js: максимум '+maxLoopDelayMs+' мс, p99 '+p99LoopDelayMs+
+    transition('event_loop',loopState.warning,'warning',()=>{
+      // A one-minute histogram maximum is not enough to identify a culprit.
+      // Include CPU consumed during the actual pause, and any known synchronous
+      // job completed near it. A low CPU value does not distinguish host
+      // descheduling from blocked synchronous I/O.
+      const latestStall = eventLoopStallProfiler.snapshot()[0];
+      const recentStall = latestStall &&
+        now - Date.parse(latestStall.at) >= 0 &&
+        now - Date.parse(latestStall.at) <= SAMPLE_INTERVAL_MS + 10000
+        ? latestStall : null;
+      const recentSync = snapshotSlowSyncOperations().find(entry =>
+        now - Date.parse(entry.at) >= 0 &&
+        now - Date.parse(entry.at) <= SAMPLE_INTERVAL_MS + 10000);
+      const recentSqlite=selectSqliteOperation(snapshotSlowSqlite(),recentStall,now,SAMPLE_INTERVAL_MS+10000);
+      return 'Задержка Node.js: максимум '+maxLoopDelayMs+' мс, p99 '+p99LoopDelayMs+
       ' мс; отклонение таймера '+Math.round(delay)+' мс; CPU '+cpuPercent+'%, RAM '+rssMb+' МБ. '+
       (cpuThrottle.available && cpuThrottle.throttled_periods_pct != null
         ? 'CPU cgroup throttled '+cpuThrottle.throttled_periods_pct+'% периодов, '+
@@ -608,7 +599,8 @@ async function runSample() {
           recentSqlite.duration_ms+' мс'+(recentSqlite.source?' ('+recentSqlite.source+')':'')+'. '
         : 'Медленных операций основной SQLite в этом окне не зафиксировано. ')+
       describeBackupStall(currentBackup,recentStall,{now:Date.now()})+
-      describeIoSpike(lastSample.io_probe));
+      describeIoSpike(lastSample.io_probe);
+    });
 }
 function startHealthWatcher() {
   if(sampler.started)return;

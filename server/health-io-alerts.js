@@ -119,6 +119,21 @@ function createIoAlertTracker({record,notify,now=Date.now}){
   }
   return {observeBatch,needsConfirmation};
 }
+// Construct detailed messages only when a new warning needs recording.
+// The transition and recovery policy is unchanged.
+function createHealthTransitions({record,notify}){
+  const states=new Map();
+  return function transition(type,bad,severity,detail){
+    const previous=states.get(type);
+    if(bad&&previous!==true){
+      const message=typeof detail==='function'?detail():detail;
+      record(type,severity,message);
+      void notify(type,severity,message);
+    }
+    if(!bad&&previous===true)record('recovered','info','Восстановлено: '+type);
+    states.set(type,!!bad);
+  };
+}
 function createDelayedSampler({sample,onError=()=>{},delayMs=HEALTH_STARTUP_DELAY_MS,
   intervalMs=60000,setTimer=setTimeout,clearTimer=clearTimeout,
   setRepeating=setInterval,clearRepeating=clearInterval}){
@@ -147,4 +162,4 @@ function createDelayedSampler({sample,onError=()=>{},delayMs=HEALTH_STARTUP_DELA
     get started(){return started;},
   };
 }
-module.exports={createIoAlertTracker,createDelayedSampler,IO_CONFIRM_INTERVAL_MS,IO_ALERT_AFTER_MS,IO_RECOVERY_SAMPLES,HEALTH_STARTUP_DELAY_MS};
+module.exports={createIoAlertTracker,createDelayedSampler,createHealthTransitions,IO_CONFIRM_INTERVAL_MS,IO_ALERT_AFTER_MS,IO_RECOVERY_SAMPLES,HEALTH_STARTUP_DELAY_MS};
