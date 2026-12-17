@@ -148,6 +148,8 @@ test('only active admin can inspect process metrics and in-memory event history'
   assert.equal(r.data.hosted_payment_diagnostics.alert_cooldown_ms,900000);
   assert.ok(Number.isInteger(r.data.checkout_diagnostics.worker_starts));
   assert.ok(Number.isInteger(r.data.checkout_diagnostics.requests));
+  assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.batches_started));
+  assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.committed_events));
   assert.ok(Array.isArray(r.data.slow_operations));
   assert.ok(Array.isArray(r.data.recent_slow_sync_operations));
   assert.ok(Array.isArray(r.data.recent_slow_sqlite_operations));

@@ -228,3 +228,40 @@ test('idle termination and abnormal worker exit never overlap new diagnostic wor
   await new Promise(resolve=>setTimeout(resolve,10));
   workers[2].finish(1);
 });
+
+test('batched diagnostic HTTP requests retain exact counts and strict validation of every entry',async()=>{
+ const batch=[{...event,build:'client-batch-count'}, {...event,build:'client-batch-count',duration_ms:250},
+   {...event,build:'client-batch-count',stage:'catalog',duration_ms:300}];
+ const bad=[
+   {events:[]},{events:Array.from({length:9},()=>event)},
+   {events:[batch[0],{...event,phone:'private'}]},{events:[event],token:'secret'}
+ ];
+ for(const body of bad)assert.equal((await execute('POST','/api/miniapp/diagnostics',body)).status,400);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM miniapp_diagnostic_aggregate WHERE build='client-batch-count'").get().n,0);
+ assert.equal((await execute('POST','/api/miniapp/diagnostics',{events:batch})).status,200);
+ const rows=db.prepare("SELECT stage,occurrences,duration_sum_ms FROM miniapp_diagnostic_aggregate WHERE build='client-batch-count' ORDER BY stage").all();
+ assert.equal(rows.length,2);
+ assert.equal(rows[0].occurrences,1);
+ assert.equal(rows[0].duration_sum_ms,300);
+ assert.equal(rows[1].occurrences,2);
+ assert.equal(rows[1].duration_sum_ms,1500);
+});
+test('queue capacity accepts whole diagnostic requests, never partial requests',async()=>{
+ const item={day:'2026-12-17',...event};
+ let finish;const calls=[];
+ const writer=createDiagnosticWriter('unused',{delayMs:0,maxBatch:4,maxPending:4,
+   persist:(source,rows,prune)=>{calls.push(rows);return new Promise(resolve=>{finish=resolve;});}});
+ const first=writer.enqueueBatch([item,item,item]);
+ await assert.rejects(writer.enqueueBatch([item,item]),/DIAGNOSTIC_QUEUE_FULL/);
+ assert.equal(writer.snapshot().accepted_events,3);
+ assert.equal(writer.snapshot().rejected_events,2);
+ assert.equal(writer.snapshot().pending_events,3);
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(calls.length,1);
+ assert.equal(calls[0][0].occurrences,3);
+ assert.equal(writer.snapshot().active_batches,1);
+ finish();await first;
+ assert.equal(writer.snapshot().committed_events,3);
+ assert.equal(writer.snapshot().pending_events,0);
+ assert.equal(writer.snapshot().batches_committed,1);
+});

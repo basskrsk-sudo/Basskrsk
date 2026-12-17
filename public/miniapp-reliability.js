@@ -10,6 +10,12 @@
   var recovering = false;
   var lastReport = Object.create(null);
   var reportCount = 0;
+  // Best-effort anonymous metrics only: combine nearby events without
+  // delaying any real application request or changing the report budget.
+  var DIAGNOSTIC_BATCH_LIMIT = 8;
+  var DIAGNOSTIC_FLUSH_MS = 1500;
+  var diagnosticQueue = [];
+  var diagnosticTimer = null;
   var openedAt = Date.now();
   var script = document.currentScript;
   var build = 'unknown';
@@ -36,6 +42,22 @@
     } catch (_) {}
     return 'unknown';
   }
+  function flushDiagnostics() {
+    if (diagnosticTimer !== null) clearTimeout(diagnosticTimer);
+    diagnosticTimer = null;
+    if (!diagnosticQueue.length || !nativeFetch) return;
+    var events = diagnosticQueue;
+    diagnosticQueue = [];
+    // Preserve the single-event format for old clients/servers. A batch
+    // is never replayed: the response can be lost after a durable commit.
+    var payload = events.length === 1 ? events[0] : {events:events};
+    try {
+      nativeFetch('/api/miniapp/diagnostics',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(payload),keepalive:true,cache:'no-store',
+      }).catch(function(){});
+    } catch (_) {}
+  }
   function sendDiagnostic(stage, result, code, duration) {
     if (reportCount >= 20 || !nativeFetch) return;
     if (!ALLOWED_STAGES.includes(stage) || !['success','failure'].includes(result) ||
@@ -54,13 +76,9 @@
       build:build,telegram_version:version,
       duration_ms:Math.min(120000,Math.max(0,Math.round(Number(duration)||0))),
     };
-    try {
-      // Telemetry must never hold up boot or re-enter the network wrapper.
-      nativeFetch('/api/miniapp/diagnostics',{
-        method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(payload),keepalive:true,cache:'no-store',
-      }).catch(function(){});
-    } catch (_) {}
+    diagnosticQueue.push(payload);
+    if (diagnosticQueue.length >= DIAGNOSTIC_BATCH_LIMIT || document.hidden) flushDiagnostics();
+    else if (diagnosticTimer === null) diagnosticTimer = setTimeout(flushDiagnostics,DIAGNOSTIC_FLUSH_MS);
   }
   function banner() {
     if (statusElement && statusElement.parentNode) return statusElement;
@@ -198,6 +216,7 @@
     } finally { recovering = false; }
   }
   if (typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide',flushDiagnostics);
     window.addEventListener('offline',function(){show('Нет интернета. Приложение восстановит соединение после подключения.');});
     window.addEventListener('online',function(){ if(errorVisible) retry(); });
     window.addEventListener('error',function(){sendDiagnostic('runtime','failure','runtime',Date.now()-openedAt);});
@@ -219,11 +238,13 @@
       }
     }catch(_){}
   }
-  if(typeof document.addEventListener==='function')
+  if(typeof document.addEventListener==='function'){
+    document.addEventListener('visibilitychange',function(){if(document.hidden)flushDiagnostics();});
     document.addEventListener('DOMContentLoaded',function(){
       refreshPreviouslyInstalledServiceWorker();
       if(isOffline())show('Нет интернета. Проверьте подключение.');
     });
+  }
   window.HvostMiniAppReliability={
     request:request,registerRecovery:registerRecovery,retry:retry,
     report:sendDiagnostic,markReady:function(){sendDiagnostic('startup','success','ok',Date.now()-openedAt);},

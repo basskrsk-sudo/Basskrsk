@@ -22,6 +22,19 @@ const ALLOWED=new Set(['stage','result','code','platform','build','telegram_vers
 // Global admission rate limiting for public, anonymous telemetry (not per user).
 let windowStart=0, windowEvents=0;
 const diagnosticWriter=createDiagnosticWriter(db.DB_PATH);
+const MAX_CLIENT_BATCH=8;
+function validDiagnosticEvents(body){
+  // A legacy object is still a valid single event. A batch must contain
+  // exactly one key and every entry must pass the same strict allow-list.
+  if(body&&typeof body==='object'&&!Array.isArray(body)&&Object.hasOwn(body,'events')){
+    if(Object.keys(body).length!==1||!Array.isArray(body.events)||
+       body.events.length<1||body.events.length>MAX_CLIENT_BATCH)return null;
+    const events=body.events.map(validPayload);
+    return events.every(Boolean)?events:null;
+  }
+  const event=validPayload(body);
+  return event?[event]:null;
+}
 function validPayload(body){
   if (!body || typeof body!=='object' || Array.isArray(body) ||
       Object.keys(body).some(k=>!ALLOWED.has(k)))return null;
@@ -34,14 +47,18 @@ function validPayload(body){
 }
 function registerMiniAppDiagnosticRoutes(router,{writer=diagnosticWriter}={}) {
   router.post('/api/miniapp/diagnostics',async(req,res,ctx)=>{
-    const body=validPayload(ctx.body);
-    if(!body)return sendJson(res,400,{error:'Некорректная диагностическая метрика'});
+    const events=validDiagnosticEvents(ctx.body);
+    if(!events)return sendJson(res,400,{error:'Некорректная диагностическая метрика'});
     const now=Date.now();
     if(now-windowStart>=60000){windowStart=now;windowEvents=0;}
-    if(++windowEvents>1200)return sendJson(res,429,{error:'Превышен лимит телеметрии'});
+    // Rate limit events, not HTTP requests: batching must never multiply
+    // the previous admission limit.
+    if(windowEvents+events.length>1200)return sendJson(res,429,{error:'Превышен лимит телеметрии'});
+    windowEvents+=events.length;
     const day=new Date(now).toISOString().slice(0,10);
     try{
-      await writer.enqueue({day,...body});
+      if(events.length===1)await writer.enqueue({day,...events[0]});
+      else await writer.enqueueBatch(events.map(event=>({day,...event})));
     }catch(error){
       // A stalled volume must not allow an unbounded telemetry queue, nor
       // return success for a batch that was not durably committed.
@@ -68,4 +85,5 @@ function registerMiniAppDiagnosticRoutes(router,{writer=diagnosticWriter}={}) {
     },rows});
   });
 }
-module.exports={registerMiniAppDiagnosticRoutes,validPayload};
+module.exports={registerMiniAppDiagnosticRoutes,validPayload,validDiagnosticEvents,
+  diagnosticWriterStats:()=>diagnosticWriter.snapshot()};
