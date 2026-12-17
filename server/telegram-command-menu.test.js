@@ -188,3 +188,49 @@ test('server Telegram polling slows only unusually fast empty replies and backs 
   });
   assert.equal(stoppedCalls,1);
 });
+
+
+test('idle Telegram long poll uses 45 seconds, falls back on a delayed failure, and honors rate limits',async()=>{
+  const {nextTelegramPollDelay,runTelegramPollLoop,pollOnce}=poller;
+  let time=0,calls=0,running=true;
+  const waits=[],timeouts=[];
+  const outcomes=[
+    [{ok:true,empty:true},45000],
+    [{ok:true,empty:false},2],
+    [{ok:false,retryAfterMs:90000},5],
+    [{ok:true,empty:true},45000],
+    [false,30000],
+    [{ok:true,empty:true},25000],
+    [{ok:true,empty:false},1]
+  ];
+  await runTelegramPollLoop({
+    now:()=>time,isRunning:()=>running,
+    poll:async seconds=>{
+      timeouts.push(seconds);
+      const [result,elapsed]=outcomes[calls++];time+=elapsed;
+      if(calls===outcomes.length)running=false;
+      return result;
+    },
+    sleep:async ms=>{waits.push(ms);time+=ms;}
+  });
+  assert.deepEqual(timeouts,[45,45,45,45,45,25,25]);
+  assert.deepEqual(waits,[90000,2000]);
+  assert.equal(nextTelegramPollDelay({ok:false,retryAfterMs:120000},1,4).delayMs,120000);
+  assert.equal(nextTelegramPollDelay({ok:false,retryAfterMs:Infinity},1).delayMs,2000);
+  assert.equal(nextTelegramPollDelay({ok:true,empty:false},1,4).delayMs,0);
+  const old=global.fetch;
+  try{
+    const urls=[];
+    let limited=false;
+    global.fetch=async (url,options)=>{
+      urls.push(new URL(url));
+      assert.ok(options.signal instanceof AbortSignal);
+      return limited?{ok:false,status:429,json:async()=>({ok:false,error_code:429,parameters:{retry_after:120}})}:
+        {ok:true,status:200,json:async()=>({ok:true,result:[]})};
+    };
+    assert.deepEqual(await pollOnce(),{ok:true,empty:true});
+    limited=true;
+    assert.deepEqual(await pollOnce(25),{ok:false,retryAfterMs:120000});
+    assert.deepEqual(urls.map(url=>url.searchParams.get('timeout')),['45','25']);
+  }finally{global.fetch=old;}
+});

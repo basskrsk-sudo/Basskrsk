@@ -1791,18 +1791,24 @@ async function processUpdate(update) {
   }
 }
 
-async function pollOnce() {
+const LONG_POLL_SECONDS=45;
+const FALLBACK_POLL_SECONDS=25;
+const MAX_POLL_RETRY_MS=20*24*60*60*1000; // below Node's maximum timer delay
+async function pollOnce(timeoutSeconds=LONG_POLL_SECONDS) {
   if (!TG_TOKEN) return false;
   try {
     const res = await fetch(
-      `https://api.telegram.org/bot${TG_TOKEN}/getUpdates?offset=${lastUpdateId + 1}&timeout=25`,
-      { signal: AbortSignal.timeout(30000) }
+      `https://api.telegram.org/bot${TG_TOKEN}/getUpdates?offset=${lastUpdateId + 1}&timeout=${timeoutSeconds}`,
+      { signal: AbortSignal.timeout((timeoutSeconds+5)*1000) }
     );
     const data = await res.json();
     if (!res.ok || !data.ok || !Array.isArray(data.result)) {
       // A revoked token, webhook conflict or Telegram rate limit can respond
       // immediately. Without backoff the loop floods the API and burns CPU.
       console.warn('Опрос Telegram: API ответил ошибкой', res.status, data.error_code || '');
+      const seconds=Number(data.parameters?.retry_after);
+      if((res.status===429||data.error_code===429)&&Number.isSafeInteger(seconds)&&seconds>0)
+        return {ok:false,retryAfterMs:Math.min(MAX_POLL_RETRY_MS,seconds*1000)};
       return false;
     }
     for (const update of data.result) {
@@ -1821,26 +1827,34 @@ async function pollOnce() {
   }
 }
 
-// Telegram normally holds an empty long poll for 25s. A misbehaving proxy
-// can return a successful empty response immediately. Yield for at least one
-// second between these empty responses, but never slow delivery of updates.
+// Telegram returns pending updates immediately; only empty long polls wait.
+// A misbehaving proxy can return a successful empty response immediately.
+// Yield between these empty responses, but never slow delivery of updates.
 function nextTelegramPollDelay(result,elapsedMs,previousFailures=0){
   if(result?.ok){
     return {failures:0,delayMs:result.empty?Math.max(0,1000-Math.max(0,elapsedMs)):0};
   }
   const failures=Math.min(previousFailures+1,5);
-  return {failures,delayMs:Math.min(30000,1000*2**failures)};
+  const retryMs=Number(result?.retryAfterMs);
+  const rateLimitDelay=Number.isFinite(retryMs)&&retryMs>0?Math.min(MAX_POLL_RETRY_MS,retryMs):0;
+  return {failures,delayMs:Math.max(rateLimitDelay,Math.min(30000,1000*2**failures))};
 }
 async function runTelegramPollLoop({
   poll=pollOnce,isRunning=()=>polling,
   now=()=>require('node:perf_hooks').performance.now(),
   sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 }={}){
-  let failures=0;
+  let failures=0,timeoutSeconds=LONG_POLL_SECONDS;
   while(isRunning()){
     const started=now();
-    const result=await poll();
-    const next=nextTelegramPollDelay(result,now()-started,failures);
+    const result=await poll(timeoutSeconds);
+    const elapsed=now()-started;
+    // A proxy with a shorter idle connection limit may cut a 45s request
+    // short. Preserve the previously deployed 25s mode for this process.
+    // Rate limits are handled by retry_after, not by changing the timeout.
+    if(!result?.ok&&!result?.retryAfterMs&&timeoutSeconds===LONG_POLL_SECONDS&&elapsed>=20000)
+      timeoutSeconds=FALLBACK_POLL_SECONDS;
+    const next=nextTelegramPollDelay(result,elapsed,failures);
     failures=next.failures;
     if(isRunning()&&next.delayMs>0)await sleep(next.delayMs);
   }
@@ -1869,4 +1883,4 @@ function stopPolling() {
   commandMenuRetryCount = 0;
 }
 
-module.exports = { startPolling, stopPolling, processUpdate, configureBotProfile, syncTelegramBotCommands, TELEGRAM_BOT_COMMANDS, buildWelcomeMessage, payoutBriefMenu, nextTelegramPollDelay, runTelegramPollLoop };
+module.exports = { startPolling, stopPolling, processUpdate, configureBotProfile, syncTelegramBotCommands, TELEGRAM_BOT_COMMANDS, buildWelcomeMessage, payoutBriefMenu, nextTelegramPollDelay, runTelegramPollLoop, pollOnce };
