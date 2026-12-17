@@ -265,3 +265,47 @@ test('queue capacity accepts whole diagnostic requests, never partial requests',
  assert.equal(writer.snapshot().pending_events,0);
  assert.equal(writer.snapshot().batches_committed,1);
 });
+
+test('QR and Mini App telemetry share one bounded queue and one in-flight worker batch',async()=>{
+ const calls=[],gates=[];
+ const item={day:'2026-12-17',...event};
+ const qr={pointId:'point',productId:1,eventType:'open',visitId:'visit-123456789',orderCode:null};
+ const writer=createDiagnosticWriter('unused',{delayMs:0,maxBatch:8,maxPending:8,
+   persist:(source,rows,prune,kind='telemetry')=>new Promise(resolve=>{calls.push({kind,rows,prune});gates.push(resolve);})});
+ const t=writer.enqueue(item);
+ const a=writer.enqueueQrEvent(qr),b=writer.enqueueQrEvent(qr);
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].kind,'telemetry');
+ assert.equal(writer.snapshot().active_batches,1);
+ const later=writer.enqueue(item);
+ gates[0]();
+ await t;
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(calls.length,2);
+ assert.equal(calls[1].kind,'qr');
+ assert.equal(calls[1].rows.length,2);
+ gates[1](['inserted','duplicate']);
+ assert.deepEqual(await Promise.all([a,b]),['inserted','duplicate']);
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(calls.length,3);
+ assert.equal(calls[2].kind,'telemetry');
+ gates[2]();await later;
+ const stats=writer.snapshot();
+ assert.equal(stats.pending_events,0);
+ assert.equal(stats.committed_events,2);
+ assert.equal(stats.qr_events.inserted_events,1);
+ assert.equal(stats.qr_events.duplicate_events,1);
+ assert.equal(stats.qr_events.batches_completed,1);
+});
+test('failed optional QR writes do not acknowledge success, or prevent the next telemetry batch',async()=>{
+ const item={day:'2026-12-17',...event};
+ const qr={pointId:'p',productId:1,eventType:'checkout',visitId:'visit-123456789',orderCode:null};
+ const writer=createDiagnosticWriter('unused',{delayMs:0,persist:async(source,rows,prune,kind)=>{
+   if(kind==='qr')throw Error('SQLITE_IOERR');
+ }});
+ await assert.rejects(writer.enqueueQrEvent(qr),/SQLITE_IOERR/);
+ await writer.enqueue(item);
+ assert.equal(writer.snapshot().qr_events.failed_events,1);
+ assert.equal(writer.snapshot().committed_events,1);
+});

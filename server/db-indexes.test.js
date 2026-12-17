@@ -85,7 +85,7 @@ test('unforced payout lookups use recipient, rate and ledger-item indexes',()=>{
 });
 
 
-test('QR event retries do not execute INSERT or advance the sequence, and report attribution uses targeted indexes',()=>{
+test('QR event retries do not execute INSERT or advance the sequence, and report attribution uses targeted indexes',async()=>{
   const {registerQrAnalyticsRoutes}=require('./routes-qr-analytics');
   const {Router}=require('./http-utils');
   const {signToken}=require('./auth');
@@ -109,51 +109,50 @@ test('QR event retries do not execute INSERT or advance the sequence, and report
   order('TG-qr-index-paid');order('TG-qr-index-refund','paid','refunded');order('TG-qr-index-pending','pending');
   order('TG-qr-index-retry');
   const headers={authorization:'Bearer '+signToken({role:'admin',id:1})};
-  function api(method,url,body={},query={},authorized=false){
+  async function api(method,url,body={},query={},authorized=false){
     const res={status:0,writeHead(status){this.status=status;return this;},end(raw){this.body=JSON.parse(raw);}};
     const match=router.match(method,url);
     assert.ok(match);
-    match.handler({headers:authorized?headers:{}},res,{body,query,params:match.params});
+    await match.handler({headers:authorized?headers:{}},res,{body,query,params:match.params});
     return res;
   }
   const visit='qr-index-visit-123';
   function event(type,product_id=p1,order_code=null,visit_id=visit){
     return api('POST','/api/qr-analytics/event',{point_id:point,product_id,event_type:type,visit_id,order_code});
   }
-  assert.equal(event('open').status,200);
+  assert.equal((await event('open')).status,200);
   const sequence=()=>db.prepare("SELECT seq FROM sqlite_sequence WHERE name='qr_funnel_events'").get().seq;
   const before=sequence();
   const original=db.prepare,reads=[];
   db.prepare=function(sql){reads.push(String(sql));return original.call(this,sql);};
   try{
-    for(let i=0;i<20;i++)assert.equal(event('open').status,200);
-    assert.equal(reads.length,20,'one indexed eligibility/dedup read per retry');
-    assert.ok(reads.every(sql=>!/^\s*INSERT/i.test(sql)));
+    for(let i=0;i<20;i++)assert.equal((await event('open')).status,200);
+    assert.equal(reads.length,0,'neither dedup nor eligibility reads may use the main SQLite connection');
   }finally{db.prepare=original;}
   assert.equal(sequence(),before);
-  assert.equal(event('open',p2).status,200);
-  assert.equal(event('checkout').status,200);
-  assert.equal(event('checkout').status,200);
-  assert.equal(event('payment_created').status,400);
-  assert.equal(event('payment_created',p1,'TG-does-not-exist').status,404);
-  assert.equal(event('payment_created',p1,'TG-qr-index-paid').status,200);
-  assert.equal(event('payment_created',p2,'TG-qr-index-paid').status,200);
+  assert.equal((await event('open',p2)).status,200);
+  assert.equal((await event('checkout')).status,200);
+  assert.equal((await event('checkout')).status,200);
+  assert.equal((await event('payment_created')).status,400);
+  assert.equal((await event('payment_created',p1,'TG-does-not-exist')).status,404);
+  assert.equal((await event('payment_created',p1,'TG-qr-index-paid')).status,200);
+  assert.equal((await event('payment_created',p2,'TG-qr-index-paid')).status,200);
   const paidSequence=sequence();
-  assert.equal(event('payment_created',p1,'TG-qr-index-paid').status,200);
-  assert.equal(event('payment_created',p1,'TG-does-not-exist').status,404,'even duplicates must verify the order');
-  assert.equal(event('payment_created',p1,'TG-qr-index-retry').status,200,'existing visit semantics remain unchanged');
+  assert.equal((await event('payment_created',p1,'TG-qr-index-paid')).status,200);
+  assert.equal((await event('payment_created',p1,'TG-does-not-exist')).status,404,'even duplicates must verify the order');
+  assert.equal((await event('payment_created',p1,'TG-qr-index-retry')).status,200,'existing visit semantics remain unchanged');
   assert.equal(sequence(),paidSequence);
-  assert.equal(event('payment_created',p1,'TG-qr-index-refund','qr-index-refund-visit').status,200);
-  assert.equal(event('payment_created',p1,'TG-qr-index-pending','qr-index-pending-visit').status,200);
+  assert.equal((await event('payment_created',p1,'TG-qr-index-refund','qr-index-refund-visit')).status,200);
+  assert.equal((await event('payment_created',p1,'TG-qr-index-pending','qr-index-pending-visit')).status,200);
   db.prepare('UPDATE products SET active=0 WHERE id=?').run(p1);
-  assert.equal(event('open').status,404,'repeat events still validate current availability');
+  assert.equal((await event('open')).status,404,'repeat events still validate current availability');
   db.prepare('UPDATE products SET active=1 WHERE id=?').run(p1);
-  assert.equal(api('GET','/api/admin/qr-analytics',{}, {days:'7',point}).status,401);
-  const report=api('GET','/api/admin/qr-analytics',{}, {days:'7',point},true);
+  assert.equal((await api('GET','/api/admin/qr-analytics',{}, {days:'7',point})).status,401);
+  const report=await api('GET','/api/admin/qr-analytics',{}, {days:'7',point},true);
   assert.equal(report.status,200);
   assert.deepEqual(report.body.points,[{point_id:point,point_name:'QR test',opens:2,visits:1,checkouts:1,payment_requests:4,paid_orders:1,revenue:500}]);
   assert.deepEqual(report.body.totals,{opens:2,visits:1,checkouts:1,paid_orders:1,revenue:500});
-  const all=api('GET','/api/admin/qr-analytics',{}, {days:'7'},true);
+  const all=await api('GET','/api/admin/qr-analytics',{}, {days:'7'},true);
   assert.deepEqual(all.body.points.find(p=>p.point_id===point),report.body.points[0]);
   const cases=[
     ['idx_qr_funnel_dedup',"SELECT 1 FROM qr_funnel_events WHERE visit_id=? AND point_id=? AND product_id=? AND event_type=?", [visit,point,p1,'open']],
@@ -241,4 +240,32 @@ test('manual Telegram login and MAX contact lookup use narrow indexes and preser
     assert.equal(db.prepare(sql).get(chat).token,'INDEX-MAX-old');
     assert.equal(db.prepare(sql).get('unknown-chat'),undefined);
   }finally{db.exec('ROLLBACK');}
+});
+
+test('QR analytics waits on a worker under a real SQLite write lock, not on the HTTP event loop',async()=>{
+  const {registerQrAnalyticsRoutes}=require('./routes-qr-analytics');
+  const {Router}=require('./http-utils');
+  const {createDiagnosticWriter}=require('./miniapp-diagnostic-writer');
+  const writer=createDiagnosticWriter(db.DB_PATH,{delayMs:0});
+  const router=new Router();
+  registerQrAnalyticsRoutes(router,{enqueue:writer.enqueueQrEvent});
+  const point='qr-index-test-point';
+  const product=Number(db.prepare("SELECT id FROM products WHERE slug='qr-index-product-1'").get().id);
+  const event={point_id:point,product_id:product,event_type:'open',visit_id:'qr-worker-lock-visit-20261217'};
+  const res={status:0,writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+  const handle=router.match('POST','/api/qr-analytics/event').handler;
+  let completed=false,timerRan=false;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const pending=handle({},res,{body:event}).then(()=>{completed=true;});
+    await new Promise(resolve=>setTimeout(resolve,200));
+    timerRan=true;
+    assert.equal(completed,false,'analytics must not report success before the locked write commits');
+    db.exec('ROLLBACK');
+    await pending;
+    assert.equal(timerRan,true);
+    assert.equal(res.status,200);
+    assert.equal(writer.snapshot().qr_events.inserted_events,1);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM qr_funnel_events WHERE visit_id=?').get(event.visit_id).n,1);
+  }finally{if(db.isTransaction)db.exec('ROLLBACK');}
 });

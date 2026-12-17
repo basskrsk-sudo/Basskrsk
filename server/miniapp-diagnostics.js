@@ -86,4 +86,5 @@ function registerMiniAppDiagnosticRoutes(router,{writer=diagnosticWriter}={}) {
   });
 }
 module.exports={registerMiniAppDiagnosticRoutes,validPayload,validDiagnosticEvents,
-  diagnosticWriterStats:()=>diagnosticWriter.snapshot()};
+  diagnosticWriterStats:()=>diagnosticWriter.snapshot(),
+  enqueueQrAnalyticsEvent:diagnosticWriter.enqueueQrEvent};

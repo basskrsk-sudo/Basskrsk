@@ -195,6 +195,8 @@ jobs:
           node --check scripts/site-uptime-monitor.js
           node --check scripts/site-uptime-monitor.test.js
           node --check server/miniapp-diagnostics.js
+          node --check server/qr-analytics-write.js
+          node --check server/routes-qr-analytics.js
           node --check server/miniapp-launch-probe.js
           node --check server/miniapp-launch-probe.test.js
           node --check server/miniapp-diagnostics.test.js
