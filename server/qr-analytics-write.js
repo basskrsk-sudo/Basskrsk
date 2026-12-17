@@ -35,4 +35,20 @@ function writeQrEvents(db,events){
   }
   return results;
 }
-module.exports={writeQrEvents};
+function writeSampleScans(db,events){
+  if(!Array.isArray(events)||events.length<1||events.length>8)
+    throw Error('INVALID_SAMPLE_BATCH');
+  const lookup=db.prepare('SELECT id, city_id FROM points WHERE id = ? AND active = 1 AND COALESCE(is_hub, 0) = 0');
+  let insert;
+  const results=[];
+  for(const {pointId} of events){
+    const point=lookup.get(pointId);
+    if(!point){results.push(null);continue;}
+    insert ||= db.prepare('INSERT INTO sample_qr_scans (point_id) VALUES (?)');
+    // Unlike a funnel event, each scan is counted separately.
+    insert.run(point.id);
+    results.push({id:point.id,city_id:point.city_id??null});
+  }
+  return results;
+}
+module.exports={writeQrEvents,writeSampleScans};

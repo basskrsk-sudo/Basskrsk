@@ -309,3 +309,32 @@ test('failed optional QR writes do not acknowledge success, or prevent the next 
  assert.equal(writer.snapshot().qr_events.failed_events,1);
  assert.equal(writer.snapshot().committed_events,1);
 });
+
+test('sample scans share the bounded optional writer and do not retry an uncertain insert',async()=>{
+ const item={day:'2026-12-17',...event};
+ const sample={pointId:'sample-test'};
+ const calls=[],gates=[];
+ const writer=createDiagnosticWriter('unused',{delayMs:0,maxBatch:3,maxPending:3,
+   persist:(source,rows,prune,kind)=>new Promise((resolve,reject)=>{calls.push({kind,rows});gates.push({resolve,reject});})});
+ const t=writer.enqueue(item);
+ const a=writer.enqueueSampleScan(sample);
+ const b=writer.enqueueSampleScan(sample);
+ const failed=assert.rejects(b,/SQLITE_IOERR/);
+ // Both scans are independent, but together with telemetry share the limit.
+ await assert.rejects(writer.enqueueSampleScan(sample),/DIAGNOSTIC_QUEUE_FULL/);
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].kind,'telemetry');
+ gates[0].resolve();await t;
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(calls.length,2);
+ assert.equal(calls[1].kind,'sample');
+ assert.equal(calls[1].rows.length,2);
+ const failedA=assert.rejects(a,/SQLITE_IOERR/);
+ gates[1].reject(Error('SQLITE_IOERR'));
+ await Promise.all([failedA,failed]);
+ assert.equal(writer.snapshot().sample_scans.failed_events,2);
+ assert.equal(writer.snapshot().sample_scans.rejected_events,1);
+ assert.equal(writer.snapshot().pending_events,0);
+ assert.equal(calls.length,2,'no automatic replay of ambiguous sample writes');
+});
