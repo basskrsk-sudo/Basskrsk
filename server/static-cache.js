@@ -11,6 +11,7 @@ const crypto = require('node:crypto');
 const DEFAULT_CACHE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_ASSET_BYTES = 256 * 1024;
 const DEFAULT_CACHE_ENTRIES = 1024;
+const DEFAULT_IDLE_MS = 5 * 60 * 1000;
 
 // For streamed assets, hashing the whole file synchronously would block
 // all API requests. Use filesystem identity for cache busting instead.
@@ -32,15 +33,17 @@ function matchesEtag(header, etag) {
 
 function createStaticCache(publicDir, {
   maxCacheBytes = DEFAULT_CACHE_BYTES, maxAssetBytes = DEFAULT_ASSET_BYTES,
-  maxEntries = DEFAULT_CACHE_ENTRIES
+  maxEntries = DEFAULT_CACHE_ENTRIES, idleMs = DEFAULT_IDLE_MS, clock = Date.now
 } = {}) {
+  if (!Number.isFinite(idleMs) || idleMs <= 0 || typeof clock !== 'function')
+    throw new RangeError('Invalid static cache idle timeout');
   const files = new Map();
   const MISSING = '__missing__';
   const maxResidentBytes = Math.max(0, Number(maxCacheBytes) || 0);
   const maxBufferedAssetBytes = Math.max(0, Number(maxAssetBytes) || 0);
   const maxResidentEntries = Number.isSafeInteger(maxEntries) && maxEntries >= 0
     ? maxEntries : DEFAULT_CACHE_ENTRIES;
-  let cachedBytes = 0;
+  let cachedBytes = 0, idleEvictions = 0;
 
   function entryBytes(entry) {
     return (entry.body ? entry.body.length : 0) +
@@ -60,6 +63,7 @@ function createStaticCache(publicDir, {
     // Oversized representations can still be served to their caller but
     // must not stay resident. The metadata count is bounded as well.
     if (!maxResidentEntries || bytes > maxResidentBytes) return;
+    entry.lastUsedAt = clock();
     files.set(filePath, entry);
     cachedBytes += bytes;
     while (cachedBytes > maxResidentBytes || files.size > maxResidentEntries) {
@@ -81,6 +85,7 @@ function createStaticCache(publicDir, {
       const needsBody = stat.size <= maxBufferedAssetBytes || transform;
       const old = files.get(filePath);
       if (old && old.stamp === stamp) {
+        old.lastUsedAt = clock();
         files.delete(filePath); files.set(filePath, old);
         return old;
       }
@@ -206,11 +211,26 @@ function createStaticCache(publicDir, {
     return { status: notModified ? 304 : 200, headers, body, streamPath: body === null ? filePath : null };
   }
 
+  // Called on the existing health sample. No new timer or filesystem work.
+  // Active readers retain their representations; do not invalidate a render
+  // or make a concurrent request rebuild a still-active cache entry.
+  function pruneIdle() {
+    const cutoff = clock() - idleMs;
+    let removed = 0;
+    for (const [filePath, entry] of files) {
+      if (entry.lastUsedAt > cutoff || readFlights.has(filePath) || renderFlights.has(entry)) continue;
+      forget(filePath);
+      removed++;
+    }
+    idleEvictions += removed;
+    return removed;
+  }
   function stats() {
     return { resident_bytes: cachedBytes, limit_bytes: maxResidentBytes, entries: files.size,
-      streamed_assets: [...files.values()].filter(entry => entry.streamed).length };
+      streamed_assets: [...files.values()].filter(entry => entry.streamed).length,
+      idle_ttl_ms: idleMs, idle_evictions: idleEvictions };
   }
-  return { responseAsync, stats };
+  return { responseAsync, stats, pruneIdle };
 }
 
 function uploadedImageResponse(stat,req,mime){

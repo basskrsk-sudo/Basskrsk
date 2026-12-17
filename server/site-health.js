@@ -72,8 +72,11 @@ const BACKUP_OVERDUE_MS=26*60*60*1000;
 const WARNING_MEMORY_RATIO = 0.85;
 const {readContainerMemory,memoryMetrics,memoryDetails,captureStartupMemory,startupMemorySnapshot}=require('./container-memory');
 const {pruneExpiredAnalyticsCaches,analyticsCacheStats}=require('./analytics-cache');
-let readStaticCacheStats=()=>null;
-function setStaticCacheStatsReader(reader){readStaticCacheStats=typeof reader==='function'?reader:()=>null;}
+let readStaticCacheStats=()=>null,pruneIdleStaticCache=()=>0;
+function setStaticCacheStatsReader(reader,prune){
+  readStaticCacheStats=typeof reader==='function'?reader:()=>null;
+  pruneIdleStaticCache=typeof prune==='function'?prune:()=>0;
+}
 function cacheMemoryStats(){
   return {static_cache:readStaticCacheStats(),analytics_cache:analyticsCacheStats()};
 }
@@ -432,6 +435,7 @@ async function runSample() {
     // Free expired read-only analytic snapshots on the existing health tick.
     // Never force GC or shrink SQLite while checkout is running.
     pruneExpiredAnalyticsCaches();
+    pruneIdleStaticCache();
     const memory = process.memoryUsage();
     const rssMb = Math.round(memory.rss / 1048576);
     const container=readContainerMemory({mem:memory});

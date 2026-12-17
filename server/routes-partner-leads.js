@@ -11,7 +11,8 @@ const { sendJson } = require('./http-utils');
 const { requireAuth } = require('./routes-auth');
 const { sendTelegram } = require('./telegram');
 const { geocodeAddress } = require('./geocoding');
-const mapCandidates = require('./partner-map-candidates');
+// The compressed external registry is only decoded on a relevant map request.
+const getMapCandidates = () => require('./partner-map-candidates');
 const MAP_REVIEW_REASONS = new Set(['not_grooming', 'duplicate', 'closed', 'not_suitable', 'other']);
 const MAP_CANDIDATE_STATUSES = new Set([
   'candidate', 'to_call', 'no_answer', 'in_progress',
@@ -298,17 +299,17 @@ function registerPartnerLeadRoutes(router, options = {}) {
     // External 114-card Excel registry is deliberately kept OUT of partner_leads.
     // Match against the entire overview before removing private CRM fields
     // so duplicates never reappear in another city.
-    const candidateReviewRows = db.prepare([
+    const canWorkCandidates = !manager || manager.city_id === 'krsk';
+    const mapCandidates = (networkWide || canWorkCandidates) ? getMapCandidates() : [];
+    const candidateReviewRows = mapCandidates.length ? db.prepare([
       'SELECT candidate_id, hidden, reason, note, reviewed_at,',
       'contact_status, contact_channel, contact_note, next_contact_date,',
       'contact_updated_at, contact_updated_by_role, contact_updated_by_id',
       'FROM partner_map_candidate_reviews'
-    ].join(' ')).all();
+    ].join(' ')).all() : [];
     const reviewsById = new Map(candidateReviewRows.map(row => [row.candidate_id, row]));
     const mappedVenues = points.concat(leads);
-    const canWorkCandidates = !manager || manager.city_id === 'krsk';
-    const candidates = (networkWide || canWorkCandidates)
-      ? mapCandidates.map(candidate => {
+    const candidates = mapCandidates.map(candidate => {
           const match = mappedVenues.find(row => mapDuplicate(candidate, row));
           const review = reviewsById.get(candidate.id);
           return { ...candidate, matched: match ? { type: match.type, id: match.id } : null,
@@ -325,8 +326,7 @@ function registerPartnerLeadRoutes(router, options = {}) {
             contact_updated_by_role: review ? review.contact_updated_by_role : null,
             contact_updated_by_id: review ? review.contact_updated_by_id : null };
 
-        })
-      : [];
+        });
     sendJson(res, 200, {
       points,
       leads: networkWide?leads.map(lead=>lead.can_open?lead:{...lead,phone:null,next_contact_date:null}):leads,
@@ -334,7 +334,7 @@ function registerPartnerLeadRoutes(router, options = {}) {
         phone:null,review_note:null,contact_note:null,next_contact_date:null,
         contact_updated_by_role:null,contact_updated_by_id:null})):candidates,
       candidate_hidden_total: candidates.filter(candidate => candidate.hidden).length,
-      candidate_source_total: (networkWide || canWorkCandidates) ? mapCandidates.length : 0,
+      candidate_source_total: mapCandidates.length,
       default_city_id: manager ? manager.city_id : 'krsk'
     });
   });
@@ -357,7 +357,7 @@ function registerPartnerLeadRoutes(router, options = {}) {
     }
     const rawId = String(ctx.params.id || '');
     const id = /^\d{1,7}$/.test(rawId) ? Number(rawId) : 0;
-    if (!Number.isSafeInteger(id) || id <= 0 || !mapCandidates.some(row => row.id === id)) {
+    if (!Number.isSafeInteger(id) || id <= 0 || !getMapCandidates().some(row => row.id === id)) {
       return sendJson(res, 404, { error: 'Организация из внешнего реестра не найдена' });
     }
     const body = ctx.body || {};
@@ -432,7 +432,7 @@ function registerPartnerLeadRoutes(router, options = {}) {
     const rawId = String(ctx.params.id || '');
     const id = /^\d{1,7}$/.test(rawId) ? Number(rawId) : 0;
     if (!Number.isSafeInteger(id) || id <= 0 ||
-        !mapCandidates.some(candidate => candidate.id === id)) {
+        !getMapCandidates().some(candidate => candidate.id === id)) {
       return sendJson(res, 404, { error: 'Организация из внешнего реестра не найдена' });
     }
     if (db.prepare('SELECT hidden FROM partner_map_candidate_reviews WHERE candidate_id=?')
@@ -547,15 +547,15 @@ function registerPartnerLeadRoutes(router, options = {}) {
     if (rows.some(row => !row || (!networkWide && !canReadLead(payload, manager, row)))) {
       return sendJson(res, 403, { error: 'Нет доступа к одному или нескольким заведениям' });
     }
-    const external = candidateIds.map(id => mapCandidates.find(candidate => candidate.id === id));
+    const external = candidateIds.map(id => getMapCandidates().find(candidate => candidate.id === id));
     if (external.some(item => !item)) {
       return sendJson(res, 403, { error: 'Нет доступа к одному или нескольким кандидатам' });
     }
     const records = rows.map(row => ({ ...row, type: 'lead' }))
       .concat(external.map(item => ({ ...item, type: 'candidate' })));
-    const hiddenCandidateIds = new Set(db.prepare(
+    const hiddenCandidateIds = new Set(external.length ? db.prepare(
       'SELECT candidate_id FROM partner_map_candidate_reviews WHERE hidden=1'
-    ).all().map(row => row.candidate_id));
+    ).all().map(row => row.candidate_id) : []);
     const results = await Promise.all(records.map(async row => {
       if (row.type === 'candidate' && hiddenCandidateIds.has(row.id)) {
         return { id: row.id, type: row.type, status: 'hidden' };

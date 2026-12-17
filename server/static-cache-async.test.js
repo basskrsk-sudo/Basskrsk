@@ -100,7 +100,7 @@ test('inert Mini App module URLs are versioned without executing the script',asy
 
 test('static cache exposes only the asynchronous request interface',()=>{
   const cache=createStaticCache(os.tmpdir());
-  assert.deepEqual(Object.keys(cache).sort(),['responseAsync','stats']);
+  assert.deepEqual(Object.keys(cache).sort(),['pruneIdle','responseAsync','stats']);
   const source=fs.readFileSync(path.join(__dirname,'static-cache.js'),'utf8');
   assert.doesNotMatch(source,/\bfs\.(?:statSync|readFileSync|readSync|openSync)\s*\(/);
   assert.doesNotMatch(source,/\bfunction (?:read|rendered|versionHtml|versionUrl|assetVersion|response)\s*\(/);
@@ -178,4 +178,70 @@ test('parallel cold transformed pages can exceed the transient working set but n
     assert.ok(cache.stats().entries<=2);
     assert.equal(cache.stats().streamed_assets,0);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+
+test('idle static cache releases cold entries without changing warm validators or private HTML',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-static-idle-'));
+  let now=1000;
+  try{
+    const cold=path.join(dir,'cold.js'),hot=path.join(dir,'hot.js'),page=path.join(dir,'miniapp.html');
+    fs.writeFileSync(cold,'window.cold=true');fs.writeFileSync(hot,'window.hot=true');
+    fs.writeFileSync(page,'<script src="/cold.js"></script>');
+    const cache=createStaticCache(dir,{clock:()=>now,idleMs:300000});
+    const req={method:'GET',url:'/cold.js',headers:{}};
+    const first=await cache.responseAsync(cold,req,'application/javascript');
+    await cache.responseAsync(hot,{...req,url:'/hot.js'},'application/javascript');
+    const before=await cache.responseAsync(page,{...req,url:'/miniapp.html'},'text/html');
+    assert.equal(before.headers['Cache-Control'],'no-store');
+    now+=299999;
+    const warm=await cache.responseAsync(hot,{...req,url:'/hot.js'},'application/javascript');
+    assert.equal(cache.pruneIdle(),0);
+    now++;
+    assert.equal(cache.pruneIdle(),2);
+    assert.equal(cache.stats().entries,1);
+    assert.equal(cache.stats().resident_bytes,warm.body.length);
+    assert.equal(cache.stats().idle_evictions,2);
+    const again=await cache.responseAsync(cold,{...req,headers:{'if-none-match':first.headers.ETag}},'application/javascript');
+    assert.equal(again.status,304);
+    assert.equal(again.headers.ETag,first.headers.ETag);
+    const after=await cache.responseAsync(page,{...req,url:'/miniapp.html'},'text/html');
+    assert.equal(after.body.toString(),before.body.toString());
+    assert.equal(after.headers['Cache-Control'],'no-store');
+    now+=300000;
+    assert.equal(cache.pruneIdle(),3);
+    assert.equal(cache.stats().resident_bytes,0);
+    assert.equal(cache.stats().entries,0);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('idle pruning preserves an active validation flight and its prepared representation',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-static-idle-flight-'));
+  const page=path.join(dir,'index.html'),asset=path.join(dir,'images','a.webp');
+  const original=fs.promises.stat;
+  let now=0,unblock,entered,block=false;
+  try{
+    fs.mkdirSync(path.dirname(asset));fs.writeFileSync(asset,'picture');
+    fs.writeFileSync(page,'<img src="/images/a.webp">');
+    const cache=createStaticCache(dir,{clock:()=>now,idleMs:1000});
+    const req={method:'GET',url:'/',headers:{}};
+    const first=await cache.responseAsync(page,req,'text/html');
+    const reached=new Promise(resolve=>{entered=resolve;});
+    const wait=new Promise(resolve=>{unblock=resolve;});
+    fs.promises.stat=async function(file,...args){
+      if(block&&file===asset){entered();await wait;}
+      return original.call(this,file,...args);
+    };
+    now=1000;block=true;
+    const inFlight=cache.responseAsync(page,req,'text/html');
+    await reached;
+    assert.equal(cache.pruneIdle(),0);
+    assert.equal(cache.stats().entries,2);
+    unblock();
+    assert.strictEqual((await inFlight).body,first.body);
+    block=false;
+    now=2000;
+    assert.equal(cache.pruneIdle(),2);
+    assert.equal(cache.stats().resident_bytes,0);
+  }finally{if(unblock)unblock();fs.promises.stat=original;fs.rmSync(dir,{recursive:true,force:true});}
 });

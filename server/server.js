@@ -176,7 +176,7 @@ registerPointEquipmentRoutes(router);
 registerPartnerClubRoutes(router);
 
 const staticCache = createStaticCache(PUBLIC_DIR);
-setStaticCacheStatsReader(staticCache.stats);
+setStaticCacheStatsReader(staticCache.stats,staticCache.pruneIdle);
 captureStartupMemory('routes_ready');
 // Image/file POST bodies are base64 encoded and can hold tens of megabytes
 // until conversion completes. Admit only one such request per Node process.
