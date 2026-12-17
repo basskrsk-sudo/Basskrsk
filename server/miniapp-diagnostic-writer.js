@@ -69,10 +69,12 @@ if(!isMainThread&&workerData?.kind==='miniapp-diagnostic-batch'){
   });
 }
 
-function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_MS}={}){
+function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_MS,
+  maintenance=null,hasQueuedWork=()=>false}={}){
   if(!Number.isFinite(idleMs)||idleMs<0||idleMs>WORKER_IDLE_MS)
     throw Error('Invalid diagnostic worker idle timeout');
   let slot=null,nextId=0;
+  const workerCounts={worker_starts:0,bulk_idle_retirements:0};
 
   function clearIdle(entry){
     if(entry.timer!==null)clearTimeout(entry.timer);
@@ -86,14 +88,23 @@ function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_M
     // free this slot; never create a second writer while it is still alive.
     void Promise.resolve().then(()=>entry.worker.terminate()).catch(()=>{});
   }
+  function retireForBulk(entry){
+    // Never terminate an in-flight write, nor a worker with another batch
+    // ready to reuse it. Retirement is advisory and never blocks maintenance.
+    if(slot!==entry||entry.active||entry.retiring||hasQueuedWork())return false;
+    workerCounts.bulk_idle_retirements++;
+    retire(entry);
+    return true;
+  }
   function armIdle(entry){
+    // Pending writes keep Node alive. An idle diagnostic thread must not.
+    entry.worker.unref?.();
+    if(maintenance?.isBulkActive()&&retireForBulk(entry))return;
     entry.timer=setTimeout(()=>{
       entry.timer=null;
       if(slot===entry&&!entry.active)retire(entry);
     },idleMs);
     entry.timer.unref?.();
-    // Pending writes keep Node alive. An idle diagnostic thread must not.
-    entry.worker.unref?.();
   }
   function settle(task,message,failure){
     if(!task)return;
@@ -109,6 +120,8 @@ function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_M
     const exited=new Promise(resolve=>{signalExit=resolve;});
     const entry={worker,exited,active:null,timer:null,retiring:false,failure:null,terminal:null};
     slot=entry;
+    workerCounts.worker_starts++;
+    const unsubscribe=maintenance?.onBulkStart(()=>retireForBulk(entry));
     worker.on('message',message=>{
       const task=entry.active;
       if(!task||entry.retiring||message?.id!==task.id||typeof message.ok!=='boolean'){
@@ -133,6 +146,7 @@ function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_M
       clearIdle(entry);
     });
     worker.once('exit',code=>{
+      unsubscribe?.();
       clearIdle(entry);
       if(slot===entry)slot=null;
       const task=entry.active;
@@ -143,7 +157,7 @@ function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_M
     });
     return entry;
   }
-  return async function persist(source,rows,prune,kind='telemetry'){
+  async function persist(source,rows,prune,kind='telemetry'){
     // A batch arriving just as the idle timer expires must wait for actual
     // worker exit, even if termination takes longer than expected.
     while(slot?.retiring){
@@ -161,15 +175,19 @@ function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_M
       try{entry.worker.postMessage({id,source,rows,prune,kind});}
       catch(error){entry.failure=error;retire(entry);}
     });
-  };
+  }
+  persist.snapshot=()=>({...workerCounts,live_workers:slot?1:0,
+    busy:!!slot?.active,retiring:!!slot?.retiring});
+  return persist;
 }
-function createDiagnosticWriter(source,{persist=createDiagnosticBatchPersister(),delayMs=FLUSH_DELAY_MS,
+function createDiagnosticWriter(source,{persist=null,maintenance=null,delayMs=FLUSH_DELAY_MS,
   maxBatch=MAX_BATCH,maxPending=MAX_PENDING,now=Date.now}={}){
   if(!Number.isInteger(maxBatch)||maxBatch<1||maxBatch>MAX_BATCH||
      !Number.isInteger(maxPending)||maxPending<maxBatch||maxPending>MAX_PENDING||
      !Number.isFinite(delayMs)||delayMs<0||delayMs>FLUSH_DELAY_MS)
     throw Error('Invalid diagnostic batch bounds');
   let waiting=[],active=false,timer=null,pending=0,lastPrunedDay='';
+  persist ||= createDiagnosticBatchPersister({maintenance,hasQueuedWork:()=>waiting.length>0});
   const counts={accepted_events:0,committed_events:0,failed_events:0,rejected_events:0,
     batches_started:0,batches_committed:0};
   const qrCounts={accepted_events:0,inserted_events:0,duplicate_events:0,invalid_events:0,
@@ -261,6 +279,7 @@ function createDiagnosticWriter(source,{persist=createDiagnosticBatchPersister()
   function enqueueQrEvent(event){return enqueueBatch([event],'qr').then(results=>results[0]);}
   function enqueueSampleScan(event){return enqueueBatch([event],'sample').then(results=>results[0]);}
   return {enqueue,enqueueBatch,enqueueQrEvent,enqueueSampleScan,snapshot:()=>({...counts,pending_events:pending,
-    queued_events:waiting.length,active_batches:active?1:0,qr_events:{...qrCounts},sample_scans:{...sampleCounts}})};
+    queued_events:waiting.length,active_batches:active?1:0,qr_events:{...qrCounts},sample_scans:{...sampleCounts},
+    ...(typeof persist.snapshot==='function'?{worker:persist.snapshot()}:{})})};
 }
 module.exports={createDiagnosticWriter,createDiagnosticBatchPersister,aggregateEvents,FLUSH_DELAY_MS,MAX_BATCH,MAX_PENDING,WORKER_IDLE_MS};
