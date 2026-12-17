@@ -843,9 +843,10 @@ async function executeApprovedReport({chatId,type,params}) {
       (created.telegram.status==='sent'?' Файлы отправлены в служебный чат.':''));
     return;
   }
-  if(['clubdaily','clubweekly','clubtopweek','clubtopall'].includes(type)){
-    const result=require('./routes-partner-club').generateApprovedClubReport(type,{approved:true});
-    if(!result.ok)throw Error(result.error||'Не удалось сформировать отчёт для Клуба партнёров');
+  if(['clubdaily','clubweekly','clubtopweek','clubtopall','clubrecordday'].includes(type)){
+    const result=await require('./routes-partner-club').generateApprovedClubReport(type,{approved:true,chatId});
+    if(!result.ok)throw Object.assign(Error(result.error||'Не удалось сформировать отчёт для Клуба партнёров'),{publicMessage:true});
+    if(result.recordDay){await replyToChat(chatId,result.message);return;}
     await replyToChat(chatId,result.created?
       '✅ Сводка сформирована и добавлена в очередь Клуба партнёров. Публикация по отдельному согласованию.':
       'Такая сводка уже есть в очереди Клуба партнёров.');

@@ -24,6 +24,7 @@ const REPORTS = Object.freeze({
   clubweekly: {title:'Клуб партнёров · итоги недели',role:'club'},
   clubtopweek: {title:'Клуб партнёров · топ недели',role:'club'},
   clubtopall: {title:'Клуб партнёров · топ за всё время',role:'club'},
+  clubrecordday: {title:'Клуб партнёров · проверить рекорд за вчера (Красноярск)',role:'club'},
 });
 // Seven report families in the bot. Legacy type IDs remain valid for
 // existing messages, commands and pending one-use Telegram confirmations.
@@ -34,7 +35,7 @@ const REPORT_GROUPS = Object.freeze([
   {id:'stock', title:'📦 Остатки', types:['stock']},
   {id:'qr', title:'📱 QR и маркетинг', types:['qrweek']},
   {id:'management', title:'🧭 Управление', types:['gdweek','ownerpdf']},
-  {id:'club', title:'🐾 Клуб партнёров', types:['clubdaily','clubweekly','clubtopweek','clubtopall']},
+  {id:'club', title:'🐾 Клуб партнёров', types:['clubdaily','clubweekly','clubtopweek','clubtopall','clubrecordday']},
 ]);
 db.exec(
   'CREATE TABLE IF NOT EXISTS report_approval_requests ('+
