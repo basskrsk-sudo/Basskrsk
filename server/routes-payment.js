@@ -221,11 +221,16 @@ async function runPaidOrderSideEffects(order, items) {
   // Start the notices independently of bonus/tier network calls.
   // Each formatter and sender belongs to its own promise so a sync failure
   // in one channel cannot prevent delivery through the other channels.
+  // Telegram and the business email use the same rendered order details.
+  // Lazily reuse the successful formatting; a formatter failure still
+  // belongs to its own channel and does not prevent other notices.
+  let serviceText;
+  const serviceMessage=()=>serviceText ??= buildOrderMessage(order,items);
   const notify=Promise.allSettled([
-    Promise.resolve().then(()=>sendTelegram(buildOrderMessage(order,items))),
+    Promise.resolve().then(()=>sendTelegram(serviceMessage())),
     Promise.resolve().then(()=>sendEmail({
       subject: 'Новый заказ ' + order.order_code,
-      text: buildOrderMessage(order,items).replace(/<\/?b>/g,'').replace(/&(amp|lt|gt|quot);/g,(_,k)=>({amp:'&',lt:'<',gt:'>',quot:'"'}[k]))
+      text: serviceMessage().replace(/<\/?b>/g,'').replace(/&(amp|lt|gt|quot);/g,(_,k)=>({amp:'&',lt:'<',gt:'>',quot:'"'}[k]))
     })),
     Promise.resolve().then(()=>sendPaidOrderNotifications(order,items)),
     Promise.resolve().then(()=>sendSuperadminSaleProfit(db,order)),

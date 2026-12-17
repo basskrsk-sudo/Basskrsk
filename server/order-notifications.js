@@ -6,7 +6,7 @@
 const db = require('./db');
 const {visibleOrderNumber} = require('./order-display-number');
 const { sendToChat } = require('./telegram');
-const { preference } = require('./notification-preferences');
+const { preference, DEFINITIONS } = require('./notification-preferences');
 
 function escapeHtml(value) {
   return String(value == null ? '' : value)
@@ -220,6 +220,28 @@ function optedInSaleSubscribers(order) {
     .map(({role,id,telegram_chat_id})=>({role,account:{id,telegram_chat_id}}));
 }
 
+// Both staff roles use a single fresh indexed read for preferences and any
+// verified legacy Telegram binding. Never cache consent or chat identity.
+function staffPaidSaleChats(partner,manager){
+  const accounts=[['partner',partner],['manager',manager]].filter(([,account])=>account);
+  if(!accounts.length)return {};
+  const values=accounts.map(()=>'(?,?,?,?)').join(',');
+  const parameters=accounts.flatMap(([role,account])=>[
+    role,account.id,account.telegram_chat_id?String(account.telegram_chat_id):null,
+    DEFINITIONS[role].find(x=>x.key==='sales')?.default?1:0
+  ]);
+  const rows=db.prepare(
+    'WITH staff(role,account_id,direct_chat,default_enabled) AS (VALUES '+values+') '+
+    'SELECT s.role, CASE WHEN COALESCE(n.enabled,s.default_enabled)=1 THEN '+
+    'COALESCE(s.direct_chat,(SELECT t.chat_id FROM telegram_login_tokens t '+
+    'WHERE t.role=s.role AND t.account_id=s.account_id AND t.verified=1 '+
+    "AND TRIM(COALESCE(t.chat_id,''))<>'' ORDER BY t.id DESC LIMIT 1)) "+
+    'ELSE NULL END AS chat_id FROM staff s LEFT JOIN notification_preferences n '+
+    "ON n.recipient_role=s.role AND n.recipient_id=s.account_id AND n.notification_key='sales'"
+  ).all(...parameters);
+  return Object.fromEntries(rows.map(row=>[row.role,row.chat_id==null?null:String(row.chat_id)]));
+}
+
 async function sendPaidOrderNotifications(order, items) {
   const customer = findCustomer(order.customer_phone);
   const partner = findPartner(order);
@@ -236,20 +258,25 @@ async function sendPaidOrderNotifications(order, items) {
   const customerChatId=connectedChatId('customer',customer);
   if(customerChatId && preference('customer',customer.id,'purchase'))
     add('customer',customerChatId,buildCustomerMessage(order,items));
-  const partnerChatId=connectedChatId('partner',partner);
-  if(partnerChatId && preference('partner',partner.id,'sales'))
-    add('partner',partnerChatId,buildPartnerMessage(order,items,partner));
-  const managerChatId=connectedChatId('manager',manager);
-  if(managerChatId && preference('manager',manager.id,'sales'))
-    add('manager',managerChatId,buildManagerMessage(order,items,manager,point,partner,rate));
+  const staffChats=staffPaidSaleChats(partner,manager);
+  if(staffChats.partner)
+    add('partner',staffChats.partner,buildPartnerMessage(order,items,partner));
+  if(staffChats.manager)
+    add('manager',staffChats.manager,buildManagerMessage(order,items,manager,point,partner,rate));
+  // These two message types are identical for recipients of the same kind.
+  // Build them lazily only if a distinct valid chat actually needs them.
+  let ownerText,networkText;
   for(const {role,account} of optedInSaleSubscribers(order)){
     // The service chat already receives its own full paid-order notification.
     // An admin/founder who opted into personal sales should not get a duplicate
     // copy in that same Telegram chat.
     if((role==='admin'||role==='founder') &&
        String(account.telegram_chat_id)===String(process.env.TG_CHAT_ID||''))continue;
-    add(role,account.telegram_chat_id,buildMinimalSaleNotice(order,items,
-      role==='owner'?'Новая продажа вашего салона':'Новая продажа ХвостМаркета'));
+    const chat=String(account.telegram_chat_id||'').trim();
+    if(!/^[0-9]{1,20}$/.test(chat)||byChat.has(chat))continue;
+    add(role,chat,role==='owner'
+      ? (ownerText ??= buildMinimalSaleNotice(order,items,'Новая продажа вашего салона'))
+      : (networkText ??= buildMinimalSaleNotice(order,items,'Новая продажа ХвостМаркета')));
   }
   const deliveries=[...byChat.values()];
   const settled=await Promise.allSettled(deliveries.map(item=>sendToChat(item.chat,item.text)));
@@ -271,6 +298,7 @@ module.exports = {
   buildPartnerMessage,
   buildManagerMessage,
   connectedChatId,
+  staffPaidSaleChats,
   findManagerAndPoint,
   findCustomer,
 };

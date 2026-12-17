@@ -482,3 +482,45 @@ test('verified account chat lookup is indexed and preserves role, account and la
   assert.match(plan.map(row=>row.detail).join(' '),/idx_telegram_login_verified_account_chat/);
   assert.doesNotMatch(plan.map(row=>row.detail).join(' '),/SCAN telegram_login_tokens|USE TEMP B-TREE/);
 });
+
+
+test('paid staff routing resolves both preferences and verified legacy bindings in one fresh read',()=>{
+  const {staffPaidSaleChats}=require('./order-notifications');
+  const original=db.prepare;
+  const queries=[];
+  const partnerId=Number(db.prepare("INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_name,active) VALUES(?,?,?,?,?,?,1)").run('GR-staff-batch','staff-batch-partner','hash','Groomer','79135558971','Staff batch test').lastInsertRowid);
+  const managerId=Number(db.prepare("INSERT INTO managers(mgr_code,login,password_hash,full_name,phone,active) VALUES(?,?,?,?,?,1)").run('M-staff-batch','staff-batch-manager','hash','Manager','79135558972').lastInsertRowid);
+  const insert=db.prepare("INSERT INTO telegram_login_tokens(token,phone,role,account_id,verified,chat_id,expires_at) VALUES(?,?,?,?,?,?,datetime('now','+1 hour'))");
+  insert.run('staff-batch-p-old','79135558971','partner',partnerId,1,'88121');
+  insert.run('staff-batch-p-new','79135558971','partner',partnerId,1,'88122');
+  insert.run('staff-batch-p-unverified','79135558971','partner',partnerId,0,'88123');
+  insert.run('staff-batch-p-blank','79135558971','partner',partnerId,1,'  ');
+  insert.run('staff-batch-p-wrong-role','79135558971','customer',partnerId,1,'88124');
+  insert.run('staff-batch-p-wrong-id','79135558971','partner',partnerId+100000,1,'88125');
+  insert.run('staff-batch-m-old','79135558972','manager',managerId,1,'88131');
+  const partner={id:partnerId,telegram_chat_id:null},manager={id:managerId,telegram_chat_id:'88132'};
+  try{
+    db.prepare=function(sql,...args){queries.push(String(sql));return original.call(this,sql,...args);};
+    assert.deepEqual(staffPaidSaleChats(null,null),{});
+    assert.equal(queries.length,0);
+    assert.deepEqual(staffPaidSaleChats(partner,manager),{partner:'88122',manager:'88132'});
+    assert.equal(queries.length,1);
+    assert.match(queries[0],/notification_preferences/);
+    assert.match(queries[0],/telegram_login_tokens/);
+    db.prepare=original;
+    savePreferences('partner',partnerId,{sales:false});
+    savePreferences('manager',managerId,{sales:false});
+    queries.length=0;
+    db.prepare=function(sql,...args){queries.push(String(sql));return original.call(this,sql,...args);};
+    assert.deepEqual(staffPaidSaleChats(partner,manager),{partner:null,manager:null});
+    assert.equal(queries.length,1);
+    db.prepare=original;
+    savePreferences('manager',managerId,{sales:true});
+    queries.length=0;
+    db.prepare=function(sql,...args){queries.push(String(sql));return original.call(this,sql,...args);};
+    assert.deepEqual(staffPaidSaleChats(null,{...manager,telegram_chat_id:null}),{manager:'88131'});
+    assert.equal(queries.length,1);
+    assert.deepEqual(staffPaidSaleChats(null,{...manager,telegram_chat_id:'invalid-direct'}),{manager:'invalid-direct'},
+      'invalid direct binding must not silently fall back to another chat');
+  }finally{db.prepare=original;}
+});
