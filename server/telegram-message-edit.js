@@ -8,15 +8,7 @@ const { htmlFromTelegramEntities } = require('./telegram-formatting');
 const EDIT_COMMAND = /^\/edit(?:@[a-zA-Z0-9_]+)?$/i;
 let ownBotId = null;
 
-db.exec(
-  'CREATE TABLE IF NOT EXISTS telegram_message_edit_drafts (' +
-    'editor_chat_id TEXT PRIMARY KEY,' +
-    'target_chat_id TEXT NOT NULL,' +
-    'target_message_id INTEGER NOT NULL,' +
-    "target_kind TEXT NOT NULL CHECK(target_kind IN ('text','caption'))," +
-    'created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP' +
-  ');'
-);
+require('./bot-draft-schema').ensureEditDraftSchema(db);
 
 function isLinkedAdmin(chatId) {
   if (chatId == null) return false;

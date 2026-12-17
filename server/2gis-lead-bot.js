@@ -5,8 +5,10 @@
 // A Places API key is OPTIONAL: without it, ask for name/contact details.
 const db = require('./db');
 const crypto = require('node:crypto');
-const {parseYandexLink,extractYandexLink,parseMapShareFields,cityAliasFromAddress} =
+const {parseYandexLink,parseMapShareFields,cityAliasFromAddress} =
   require('./yandex-map-input');
+const {COMMAND,stripLink,extractAnyLink}=require('./bot-map-input');
+const {ensureMapDraftSchema}=require('./bot-draft-schema');
 
 const HELP = '📍 Добавить контакт из Яндекс Карт или 2ГИС:\n' +
   '/contact https://yandex.ru/maps/org/tsatsagrum/16856539729\n' +
@@ -20,29 +22,10 @@ const HOSTS = new Set(['2gis.ru', 'www.2gis.ru', '2gis.com', 'www.2gis.com',
   'go.2gis.com', 'go.2gis.ru']);
 const SHORT_HOSTS = new Set(['go.2gis.com','go.2gis.ru']);
 const VALID_PHONE = /^\+?[\d ()-]{7,30}$/;
-const COMMAND = /^\/(?:contact|2gis|gis)(?:@[a-z0-9_]{3,50})?(?:\s+([\s\S]*))?$/i;
-const URL_IN_TEXT = /(?:https?:\/\/)?(?:go\.|www\.)?2gis\.(?:ru|com)\/[^\s|<>"']+/i;
 
-function ensureTables(database = db) {
-  database.exec("CREATE TABLE IF NOT EXISTS dgis_bot_pending ("+
-    "channel TEXT NOT NULL,chat_id TEXT NOT NULL,stage TEXT NOT NULL,"+
-    "url TEXT,firm_id TEXT,city_alias TEXT,category TEXT,"+
-    "name TEXT,phone TEXT,address TEXT,nonce TEXT,"+
-    "created_at TEXT NOT NULL DEFAULT (datetime('now')),"+
-    "PRIMARY KEY(channel,chat_id))");
-  // Existing installations may have the old link-only schema.
-  const existing = new Set(database.prepare("PRAGMA table_info('dgis_bot_pending')")
-    .all().map(row => row.name));
-  for (const column of ['name','phone','address','nonce']) {
-    if (!existing.has(column)) {
-      database.exec('ALTER TABLE dgis_bot_pending ADD COLUMN '+column+' TEXT');
-    }
-  }
-}
+function ensureTables(database=db){ensureMapDraftSchema(database);}
 
-function stripLink(s) {
-  return String(s || '').trim().replace(/[.,;!?…)\]\u00bb]+$/, '');
-}
+
 function parseLink(text) {
   const candidate = stripLink(text);
   if (candidate.length > 1100) return null;
@@ -215,12 +198,6 @@ function existingLead(link, database = db) {
 function parseAnyLink(raw) {
   return parseYandexLink(raw) || parseLink(raw);
 }
-function extractAnyLink(text) {
-  const yandex=extractYandexLink(text);
-  const dgis=extractLink(text);
-  if(yandex && dgis) return null; // Ambiguous: ask for a single source.
-  return yandex || dgis;
-}
 
 function duplicateResult(account, existing) {
   // Managers must not see another manager's confidential contact details.
@@ -310,11 +287,7 @@ function readFields(input) {
   return {name:clean(parts[0]),phone:clean(parts[1]||'',40),
     address:clean(parts[2]||'',250)};
 }
-function extractLink(text) {
-  const found=String(text||'').match(URL_IN_TEXT);
-  if (!found) return null;
-  return stripLink(found[0]);
-}
+
 function prompted(link) {
   return '📍 Ссылка '+(link.source==='yandex'?'Яндекс Карт':'2ГИС')+' принята: '+link.url+
     (link.geoId ? '\nЭто геообъект (адрес/здание), а не обязательно карточка организации.' : '')+

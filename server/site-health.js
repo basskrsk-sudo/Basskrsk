@@ -299,7 +299,11 @@ async function metrics() {
     events_retention:'process',
     maintenance:maintenanceGate.snapshot(),
     memory,
-    memory_profile:{...memoryDetails(container),...cacheMemoryStats(),startup:startupMemorySnapshot()},
+    memory_profile:{...memoryDetails(container),...cacheMemoryStats(),startup:startupMemorySnapshot(),
+      sqlite_config:db.SQLITE_MEMORY_CONFIG,
+      optional_bot_modules_loaded:['2gis-lead-bot','task-bot-due','task-bot-create',
+        'expense-bot-create','expense-bot-files','telegram-message-edit','max-point-stock']
+        .filter(name=>Boolean(require.cache[path.join(__dirname,name+'.js')]))},
     storage_free_mb:Number.isFinite(free)?Math.round(free/1048576):null,
     // Read once on DB startup: no per-admin-request PRAGMA or disk I/O.
     database_journal_mode:db.JOURNAL_MODE,

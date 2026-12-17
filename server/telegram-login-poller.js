@@ -7,7 +7,8 @@
 
 
 const db = require('./db');
-const import2gisLead = require('./2gis-lead-bot');
+const {mapImport:import2gisLead,taskDue,taskCreate,expense,expenseFiles,messageEdits}=require('./bot-optional-flows');
+require('./bot-draft-schema').ensureEditDraftSchema(db);
 const crypto = require('node:crypto');
 const {
   getTaskInbox,
@@ -19,20 +20,20 @@ const {
 } = require('./task-bot-actions');
 const {
   handleTaskDueCallback, handleTaskDueMessage, cancelTaskDueInput,
-} = require('./task-bot-due');
+} = taskDue;
 const {
   cancelTaskCreation,
   handleTaskCreateCallback,
   handleTaskCreateMessage,
   startTaskCreation,
-} = require('./task-bot-create');
+} = taskCreate;
 const {
   cancelExpenseCreation,
   handleExpenseCallback,
   handleExpenseMessage,
   startExpenseCreation,
-} = require('./expense-bot-create');
-const { handleExpenseAttachmentMessage,processPendingExpenseAttachments } = require('./expense-bot-files');
+} = expense;
+const { handleExpenseAttachmentMessage,processPendingExpenseAttachments } = expenseFiles;
 
 const TG_TOKEN = process.env.TG_TOKEN || '';
 const { createBotConfigSync } = require('./bot-config-sync');
@@ -67,7 +68,6 @@ const buildPayoutBriefCsv = lazyReport('./payout-brief','buildPayoutBriefCsv');
 const newProductBroadcast = require('./new-product-broadcast');
 const tierApprovals = require('./partner-tier-approvals');
 const reportApprovals = require('./report-approvals');
-const messageEdits = require('./telegram-message-edit');
 const support = require('./bot-support');
 let lastUpdateId = 0;
 let polling = false;

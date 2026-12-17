@@ -181,17 +181,7 @@ function formatDetail(data) {
 }
 
 
-db.exec(
-  'CREATE TABLE IF NOT EXISTS max_point_stock_approvals (' +
-  'id INTEGER PRIMARY KEY AUTOINCREMENT,' +
-  'chat_id TEXT NOT NULL,' +
-  'selection TEXT NOT NULL,' +
-  "status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','done','cancelled','failed'))," +
-  "created_at TEXT NOT NULL DEFAULT (datetime('now'))," +
-  "expires_at TEXT NOT NULL DEFAULT (datetime('now','+20 minutes'))" +
-  ')'
-);
-db.exec('CREATE INDEX IF NOT EXISTS idx_max_point_stock_approval_chat ON max_point_stock_approvals(chat_id,status,id)');
+require('./bot-draft-schema').ensureStockApprovalSchema(db);
 
 function parseStockCommand(input) {
   const command = String(input || '').trim();
