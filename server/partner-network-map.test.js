@@ -67,6 +67,26 @@ async function mapCall(identity, query = {}) {
   await handler(req, res, {query});
   return res;
 }
+test('ordinary city map outside Krasnoyarsk does not load external registry or read its reviews', async () => {
+  const modulePath=require.resolve('./partner-map-candidates');
+  assert.equal(require.cache[modulePath],undefined,'registration must not decode external candidates');
+  const original=db.prepare;
+  let reads=0;
+  try{
+    db.prepare=function(sql,...args){
+      if(String(sql).includes('partner_map_candidate_reviews'))reads++;
+      return original.call(this,sql,...args);
+    };
+    const denied=await mapCall(null);
+    assert.equal(denied.status,401);
+    const result=await mapCall({role:'manager',id:b});
+    assert.equal(result.status,200);
+    assert.deepEqual(result.body.candidates,[]);
+    assert.equal(result.body.candidate_source_total,0);
+    assert.equal(reads,0);
+    assert.equal(require.cache[modulePath],undefined);
+  }finally{db.prepare=original;}
+});
 test('network map only accepts active manager or admin', async () => {
   assert.equal((await mapCall(null)).status,401);
   assert.equal((await mapCall({role:'partner',id:a})).status,401);
@@ -81,6 +101,8 @@ test('manager only sees own live points and available city CRM leads', async () 
     ['Звонить А','Свободный Красноярск'].sort());
   assert.equal(result.body.leads.find(x=>x.name==='Звонить А').lat,null);
   assert.equal(result.body.default_city_id,'krsk');
+  assert.equal(result.body.candidate_source_total,114);
+  assert.ok(require.cache[require.resolve('./partner-map-candidates')]);
   assert.ok(!JSON.stringify(result.body).includes('Отказ B'));
   assert.ok(!JSON.stringify(result.body).includes('map-inactive'));
   assert.ok(!JSON.stringify(result.body).includes('map-hub'));
