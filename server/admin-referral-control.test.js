@@ -159,12 +159,17 @@ test('historical sales require explicit consent; accrued backfill is idempotent'
 });
 
 
-test('late attribution reduces unpaid manager bonus from 2000 to 1000 exactly once',async()=>{
+test('late attribution accrues the independent referral bonus without reducing a legacy unpaid manager accrual',async()=>{
   const pointId='late-invitation-unpaid';
   point(pointId,managerId);
   const newGroomer=partner('GR-INV-105',pointId,'79131110005');
   order('REF-LATE-2000',pointId,2000);
+  // A new 2,000 RUB sale must not mint a manager launch bonus.
   await checkAndPayManagerBonus(pointId);
+  assert.equal(db.prepare('SELECT bonus_paid FROM manager_points WHERE point_id=?').get(pointId).bonus_paid,0);
+  // Recreate an actual, pre-transition obligation rather than asking current
+  // production code to generate an obsolete bonus for this history test.
+  db.prepare("UPDATE manager_points SET bonus_paid=1,bonus_manager_amount=2000,bonus_accrued_at='2026-11-18 12:00:00' WHERE point_id=?").run(pointId);
   const managerPoint=db.prepare('SELECT * FROM manager_points WHERE point_id=?').get(pointId);
   assert.equal(managerPoint.bonus_manager_amount,2000);
   const response=await request('PUT','/api/admin/referral-control/points/:id',
@@ -173,17 +178,17 @@ test('late attribution reduces unpaid manager bonus from 2000 to 1000 exactly on
     });
   assert.equal(response.status,200,response.body?.error);
   assert.equal(db.prepare('SELECT bonus_manager_amount FROM manager_points WHERE id=?')
-    .get(managerPoint.id).bonus_manager_amount,1000);
+    .get(managerPoint.id).bonus_manager_amount,2000);
   const {getLaunchBonusSummary}=require('./manager-payouts');
-  assert.equal(getLaunchBonusSummary(managerPoint.id).amount,1000,'payout uses the reduced amount');
-  assert.equal(getBonuses(db,'manager',managerId).pending.find(b=>b.point_id===pointId).amount,1000);
+  assert.equal(getLaunchBonusSummary(managerPoint.id).amount,2000,'previously accrued obligation is preserved');
+  assert.equal(getBonuses(db,'manager',managerId).pending.find(b=>b.point_id===pointId).amount,2000);
   assert.equal(getBonuses(db,'partner',another).pending.find(b=>b.point_id===pointId).amount,1000);
   await checkAndPayManagerBonus(pointId);
-  assert.equal(getLaunchBonusSummary(managerPoint.id).amount,1000,'recalculation is idempotent');
+  assert.equal(getLaunchBonusSummary(managerPoint.id).amount,2000,'recalculation is idempotent');
   const transfer=require('./manager-payouts').createManagerLaunchBonusPayout(managerPoint.id,adm);
-  assert.equal(transfer.amount,1000,'actual manager launch payout uses the new split amount');
+  assert.equal(transfer.amount,2000,'legacy payout retains the recorded amount');
   assert.equal(db.prepare('SELECT amount FROM manager_launch_bonus_payouts WHERE manager_point_id=?')
-    .get(managerPoint.id).amount,1000);
+    .get(managerPoint.id).amount,2000);
   assert.equal(getBonuses(db,'manager',managerId).pending.some(b=>b.point_id===pointId),false);
 
 });
@@ -193,7 +198,8 @@ test('referral attachment is blocked after the 2000 RUB manager launch bonus was
   point(pointId,managerId);
   const newGroomer=partner('GR-INV-106',pointId,'79131110006');
   order('REF-PAID-2000',pointId,2000);
-  await checkAndPayManagerBonus(pointId);
+  // Historical full launch bonus: the old paid-budget guard remains intact.
+  db.prepare("UPDATE manager_points SET bonus_paid=1,bonus_manager_amount=2000,bonus_accrued_at='2026-11-18 12:00:00' WHERE point_id=?").run(pointId);
   const mgrPoint=db.prepare('SELECT * FROM manager_points WHERE point_id=?').get(pointId);
   assert.equal(mgrPoint.bonus_manager_amount,2000);
   const {createManagerLaunchBonusPayout}=require('./manager-payouts');
