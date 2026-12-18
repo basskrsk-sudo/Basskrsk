@@ -12,28 +12,36 @@ const CHECKOUT_HEALTH_PROBE_TIMEOUT_MS = 4000;
 const HEALTH_READ_BATCH_MS = 40;
 const READ_KINDS=['health-sqlite-read','health-checkout-read'];
 const SQLITE_PHASES=new Set(['worker_start','db_open','db_read','db_close','worker_exit']);
+const STORAGE_PHASES=new Set(['file_open','file_write','file_close','file_unlink','file_done']);
 
-function createBoundedProbe(run, { timeoutMs = HEALTH_PROBE_TIMEOUT_MS, trackSqlitePhase=false } = {}) {
+function createBoundedProbe(run, { timeoutMs = HEALTH_PROBE_TIMEOUT_MS, trackSqlitePhase=false,
+  trackStoragePhase=false } = {}) {
+  if(trackSqlitePhase&&trackStoragePhase)throw new TypeError('Ambiguous probe phases');
+  const phases=trackStoragePhase?STORAGE_PHASES:trackSqlitePhase?SQLITE_PHASES:null;
   let active = null;
-  return (...args) => {
-    if (active) return active;
+  const counts={native_starts:0,shared_calls:0,deadline_timeouts:0};
+  const probe=(...args) => {
+    if (active){counts.shared_calls++;return active;}
+    counts.native_starts++;
     const started = performance.now();
-    let phase='worker_start', phaseAt=started;
+    let phase=trackStoragePhase?'file_open':'worker_start', phaseAt=started;
     const markPhase=next=>{
-      if(SQLITE_PHASES.has(next)&&next!==phase){
+      if(phases?.has(next)&&next!==phase){
         phase=next;phaseAt=performance.now();
       }
     };
     const result = (value, timedOut = false, failed = false) => ({
       value, timedOut, failed, durationMs: Math.round(performance.now()-started), at:Date.now(),
-      ...(trackSqlitePhase?{phase,phaseMs:Math.round(performance.now()-phaseAt)}:{})
+      ...(phases?{phase,phaseMs:Math.round(performance.now()-phaseAt)}:{})
     });
     let timer;
-    const job=Promise.resolve().then(()=>trackSqlitePhase?run(...args,markPhase):run(...args));
+    const job=Promise.resolve().then(()=>phases?run(...args,markPhase):run(...args));
     const completed=job.then(value=>result(value),()=>result(null,false,true));
     const bounded=Promise.race([
       completed,
-      new Promise(resolve=>{timer=setTimeout(()=>resolve(result(null,true,true)),timeoutMs);}),
+      new Promise(resolve=>{timer=setTimeout(()=>{
+        counts.deadline_timeouts++;resolve(result(null,true,true));
+      },timeoutMs);}),
     ]).finally(()=>clearTimeout(timer));
     active=bounded;
     // Do not clear the slot when the deadline wins. A late success is not
@@ -41,6 +49,8 @@ function createBoundedProbe(run, { timeoutMs = HEALTH_PROBE_TIMEOUT_MS, trackSql
     void completed.then(()=>{if(active===bounded)active=null;});
     return bounded;
   };
+  probe.snapshot=()=>({...counts,in_flight:active!==null});
+  return probe;
 }
 
 function performHealthRead(source,kind,phase=()=>{}){

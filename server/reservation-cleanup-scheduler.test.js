@@ -7,6 +7,7 @@ const {
   hasOverdueReservation, isReservationExpiryOverdue, createReservationCleanupScheduler,
 } = require('./reservation-cleanup-scheduler');
 
+const {nextIdlePendingRecheckDelay}=require('./pending-order-snapshot');
 const NOW = Date.parse('2026-11-19T14:04:00.000Z');
 function stub(expiry) {
   const sqls=[];
@@ -119,7 +120,7 @@ test('production-style scheduler does not read SQLite synchronously during check
     await fire();
     assert.equal(reads,1);
     assert.equal(runs,0);
-    assert.equal(delay(),IDLE_RECHECK_MS);
+    assert.equal(delay(),nextIdlePendingRecheckDelay(now));
     expiry='2026-11-19 14:05:00';
     scheduler.wake();
     assert.equal(reads,1,'wake cannot synchronously query SQLite');
@@ -139,7 +140,7 @@ test('production-style scheduler does not read SQLite synchronously during check
     await new Promise(r=>setImmediate(r));
     assert.equal(delay(),0,'new order wake preempts idle retry');
     await fire();
-    assert.equal(delay(),IDLE_RECHECK_MS);
+    assert.equal(delay(),nextIdlePendingRecheckDelay(now));
     assert.equal(runs,1);
   }finally{scheduler.stop();}
 });

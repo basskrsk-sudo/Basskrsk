@@ -198,3 +198,27 @@ test('idle schedulers coalesce even with ten seconds drift but a new committed r
   await broker.rows('db');
   assert.equal(reads,3,'nonempty snapshots are not reused');
 });
+
+test('idle slots converge after different wake times without exceeding five minutes',async()=>{
+  const {nextIdlePendingRecheckDelay,IDLE_RECHECK_PERIOD_MS,IDLE_RECHECK_OFFSET_MS}=require('./pending-order-snapshot');
+  const midnight=Date.parse('2026-12-18T00:00:00Z');
+  assert.equal(nextIdlePendingRecheckDelay(midnight),IDLE_RECHECK_OFFSET_MS);
+  for(const time of [midnight+1000,midnight+12000,midnight+32000]){
+    const delay=nextIdlePendingRecheckDelay(time);
+    assert.ok(delay>0&&delay<=IDLE_RECHECK_PERIOD_MS);
+    assert.equal(time+delay,midnight+IDLE_RECHECK_OFFSET_MS);
+  }
+  assert.equal(nextIdlePendingRecheckDelay(midnight+IDLE_RECHECK_OFFSET_MS),IDLE_RECHECK_PERIOD_MS);
+  let now=midnight+IDLE_RECHECK_OFFSET_MS,reads=0;
+  const broker=createPendingOrderSnapshotBroker({now:()=>now,read:async()=>{reads++;return empty();}});
+  for(let i=0;i<12;i++){
+    const slot=now;
+    await broker.expiry('db');
+    now=slot+10000;await broker.rows('db');
+    assert.equal(reads,i+1);
+    now+=nextIdlePendingRecheckDelay(now);
+    assert.equal(now,slot+IDLE_RECHECK_PERIOD_MS);
+  }
+  broker.invalidate();
+  await broker.rows('db');assert.equal(reads,13);
+});

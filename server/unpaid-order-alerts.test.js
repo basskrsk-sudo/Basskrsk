@@ -589,3 +589,29 @@ test('pending reminder cannot send at 119 seconds; at 120 seconds both recipient
     assert.equal(send.calls.length,2);
   }finally{isolateAdminAlerts();}
 });
+
+test('background unpaid scheduler aligns healthy empty reads but wakes immediately',async()=>{
+  const {nextIdlePendingRecheckDelay}=require('./pending-order-snapshot');
+  let now=Date.parse('2026-12-18T00:00:05Z'),timer=null,reads=0;
+  const scheduler=createUnpaidAlertScheduler({
+    database:{prepare(){throw Error('empty queue must not query main connection');}},
+    backgroundRead:async()=>{reads++;return [];},
+    now:()=>now,
+    setTimer:(fn,delay)=>{timer={fn,delay,unref(){}};return timer;},
+    clearTimer:t=>{if(timer===t)timer=null;},
+  });
+  async function fire(){
+    const t=timer;assert.ok(t);timer=null;t.fn();
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  try{
+    scheduler.start();assert.equal(timer.delay,3000);
+    now+=3000;await fire();
+    assert.equal(reads,1);
+    assert.equal(timer.delay,nextIdlePendingRecheckDelay(now));
+    scheduler.wake();assert.equal(timer.delay,0);
+    await fire();assert.equal(reads,2);
+    assert.equal(timer.delay,nextIdlePendingRecheckDelay(now));
+  }finally{scheduler.stop();}
+  assert.equal(timer,null);
+});

@@ -48,6 +48,8 @@ test('liveness is lightweight, readiness actually checks SQLite and persistent d
   assert.equal(ready.data.sqlite_probe_phase,'worker_exit');
   assert.ok(Number.isFinite(ready.data.sqlite_probe_phase_ms));
   assert.ok(Number.isFinite(ready.data.probe_storage_ms));
+  assert.equal(ready.data.storage_probe_phase,'file_done');
+  assert.ok(Number.isFinite(ready.data.storage_probe_phase_ms));
   assert.ok(!JSON.stringify(ready.data).includes(dir),'never leak data path');
   assert.equal((await healthProbe(true)).status,'ok');
 });
@@ -199,6 +201,11 @@ test('auxiliary capacity checks are skipped on either timed-out data probe',()=>
   assert.equal(shouldSkipCapacityProbe({sqlite_probe_timed_out:false,storage_probe_timed_out:true}),true);
   assert.equal(shouldSkipCapacityProbe({sqlite_probe_timed_out:false,storage_probe_timed_out:false}),false);
   assert.equal(shouldSkipCapacityProbe(null),false);
+  assert.equal(shouldSkipCapacityProbe({status:'ok',probe_sqlite_ms:1500}),true);
+  assert.equal(shouldSkipCapacityProbe({status:'ok',probe_storage_ms:1500}),true);
+  assert.equal(shouldSkipCapacityProbe({status:'ok',probe_storage_ms:1499}),false);
+  assert.equal(shouldSkipCapacityProbe({status:'ok',probe_storage_ms:null}),false);
+  assert.equal(shouldSkipCapacityProbe({status:'degraded',probe_storage_ms:1800}),false);
 });
 
 test('healthy SQLite checks run every fifteen minutes and anomalies retry after one minute',()=>{
@@ -523,6 +530,8 @@ test('stalled persistent probe reports readiness failure while liveness and samp
     const failed=await healthProbe(true);
     assert.equal(failed.status,'degraded');
     assert.equal(failed.storage_probe_timed_out,true);
+    assert.equal(failed.storage_probe_phase,'file_open');
+    assert.ok(Number.isFinite(failed.storage_probe_phase_ms));
     assert.ok(Date.now()-before<HEALTH_PROBE_TIMEOUT_MS+4000);
     const repeated=await healthProbe(true);
     assert.equal(repeated.storage_probe_timed_out,true);
@@ -534,6 +543,9 @@ test('stalled persistent probe reports readiness failure while liveness and samp
     const data=await metrics();
     assert.ok(Date.parse(data.sampled_at)>=sampleStartedAt,'sampler must complete a new iteration');
     assert.equal(data.checks.storage,'error');
+    assert.equal(data.persistent_write_probe.in_flight,true);
+    assert.ok(data.persistent_write_probe.shared_calls>=1);
+    assert.ok(data.persistent_write_probe.deadline_timeouts>=1);
   }finally{
     fs.promises.open=original;
     release?.();
@@ -637,4 +649,25 @@ test('light sampler continues during maintenance without launching optional file
     assert.equal((await call('/api/live')).code,200);
     assert.equal((await call('/api/health')).code,200,'public readiness remains available');
   }finally{fs.promises.open=original;release();}
+});
+
+test('storage probe reports the stalled write phase and counts real starts, not repeated waits',async()=>{
+  let release,starts=0;
+  const probe=createBoundedProbe(async phase=>{
+    starts++;phase('file_open');phase('file_write');
+    if(starts===1)await new Promise(resolve=>{release=resolve;});
+    phase('file_close');phase('file_unlink');phase('file_done');
+    return 'ok';
+  },{timeoutMs:15,trackStoragePhase:true});
+  const first=await probe();
+  assert.equal(first.timedOut,true);
+  assert.equal(first.phase,'file_write');
+  assert.strictEqual(await probe(),first);
+  assert.deepEqual(probe.snapshot(),{native_starts:1,shared_calls:1,deadline_timeouts:1,in_flight:true});
+  release();
+  await new Promise(resolve=>setImmediate(resolve));
+  const recovered=await probe();
+  assert.equal(recovered.value,'ok');assert.equal(recovered.phase,'file_done');
+  assert.equal(probe.snapshot().native_starts,2);
+  assert.equal(probe.snapshot().deadline_timeouts,1);
 });

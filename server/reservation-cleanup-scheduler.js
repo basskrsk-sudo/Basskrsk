@@ -5,8 +5,8 @@
 // Delay importing the real database until the production scheduler actually
 // needs it. Test harnesses pass an in-memory database without side effects.
 
-const {pendingSnapshotRetryDelay}=require('./pending-order-snapshot');
-const IDLE_RECHECK_MS = 5 * 60 * 1000;
+const {pendingSnapshotRetryDelay,nextIdlePendingRecheckDelay,IDLE_RECHECK_PERIOD_MS}=require('./pending-order-snapshot');
+const IDLE_RECHECK_MS = IDLE_RECHECK_PERIOD_MS;
 const OVERDUE_RETRY_MS = 30 * 1000;
 const FIRST_RUN_MS = 3000;
 const EXPIRY_CUSHION_MS = 1000;
@@ -114,7 +114,8 @@ function createReservationCleanupScheduler({
         // A reservation created while the worker was busy takes priority.
         // Reconciliation itself never releases stock without YooKassa.
         schedule(wake?0:(failed?failureDelay:ran?OVERDUE_RETRY_MS:
-          nextReservationCleanupDelayFromExpiry(expiry,now())));
+          (expiry===null?nextIdlePendingRecheckDelay(now()):
+            nextReservationCleanupDelayFromExpiry(expiry,now()))));
       }else schedule(calculateDelay());
     }
   }

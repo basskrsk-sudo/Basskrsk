@@ -7,14 +7,15 @@ const db = require('./db');
 const {visibleOrderNumber} = require('./order-display-number');
 const { trackSync, trackAsync } = require('./runtime-diagnostics');
 const { sendToChat } = require('./telegram');
-const { readSharedPendingAlertRows,pendingSnapshotRetryDelay } = require('./pending-order-snapshot');
+const { readSharedPendingAlertRows,pendingSnapshotRetryDelay,nextIdlePendingRecheckDelay,
+  IDLE_RECHECK_PERIOD_MS } = require('./pending-order-snapshot');
 const { connectedChatId, findManagerAndPoint } = require('./order-notifications');
 
 // The operational SLA is fixed: an old Amvera environment override must
 // never silently keep the historical 3-minute notification threshold.
 const ALERT_DELAY_MINUTES = 2;
 const POLL_INTERVAL_MS = 15 * 1000;
-const IDLE_INTERVAL_MS = 5 * 60 * 1000;
+const IDLE_INTERVAL_MS = IDLE_RECHECK_PERIOD_MS;
 const UNROUTABLE_INTERVAL_MS = 60 * 1000; // Recheck newly linked recipients.
 
 // Admin recipients must be deduplicated independently from managers.
@@ -458,9 +459,13 @@ function createUnpaidAlertScheduler({
         // checkout, even when the persistent Amvera volume stalls.
         const rows = await backgroundRead();
         if (!Array.isArray(rows)) throw new TypeError('Invalid background unpaid-order snapshot');
-        const dueIds = pendingOrderIds({ prefetchedRows: rows, nowMs: now() });
-        await trackAsync('unpaid_order_scan', () => runUnpaidOrderAlertCheck({ selectedIds: dueIds }));
-        delay = nextUnpaidAlertDelayFromRows(now(), rows, dueIds);
+        if(!rows.length){
+          delay=nextIdlePendingRecheckDelay(now());
+        }else{
+          const dueIds = pendingOrderIds({ prefetchedRows: rows, nowMs: now() });
+          await trackAsync('unpaid_order_scan', () => runUnpaidOrderAlertCheck({ selectedIds: dueIds }));
+          delay = nextUnpaidAlertDelayFromRows(now(), rows, dueIds);
+        }
       } else {
         await scan();
         delay = nextUnpaidAlertDelay(now(), database);

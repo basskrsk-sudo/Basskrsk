@@ -116,7 +116,9 @@ let highCpuSamples = 0;
 const boundedDatabase=createBoundedProbe(onPhase=>healthReaders.sqlite({onPhase}),{
   timeoutMs:SQLITE_HEALTH_PROBE_TIMEOUT_MS,trackSqlitePhase:true
 });
-const boundedPersistentStorage=createBoundedProbe(()=>checkStorageWritable(DATA_DIR));
+const boundedPersistentStorage=createBoundedProbe(onPhase=>checkStorageWritable(DATA_DIR,onPhase),{
+  trackStoragePhase:true
+});
 const boundedTemporaryStorage=createBoundedProbe(()=>checkStorageWritable(os.tmpdir()));
 const boundedCapacity=createBoundedProbe(()=>storageFreeBytes());
 const boundedCpuThrottle=createBoundedProbe(()=>sampleCpuThrottling());
@@ -173,7 +175,7 @@ function appendEvent(type, severity, detail) {
 }
 // Persistent-storage readiness is intentionally asynchronous: a slow /data
 // mount must never freeze HTTP requests, Telegram polling or payments.
-async function checkStorageWritable(directory = DATA_DIR) {
+async function checkStorageWritable(directory = DATA_DIR,phase=()=>{}) {
   const started = performance.now();
   let storage = 'ok', handle = null;
   const probeDir = path.resolve(directory);
@@ -182,23 +184,32 @@ async function checkStorageWritable(directory = DATA_DIR) {
   try {
     // Startup already requires the data directory. Do not issue a redundant
     // mkdir or silently recreate a missing mount during a readiness probe.
+    phase('file_open');
     handle = await fs.promises.open(name, 'wx', 0o600);
+    phase('file_write');
     await handle.writeFile('1');
   } catch (_) { storage = 'error'; }
   finally {
     if (handle) {
+      phase('file_close');
       try { await handle.close(); }
       catch (_) { storage = 'error'; }
       // Only remove a probe file this attempt actually opened. A failed open
       // must not issue another I/O request on a stalled filesystem.
+      phase('file_unlink');
       try { await fs.promises.unlink(name); }
       catch (error) { if (error.code !== 'ENOENT') storage = 'error'; }
     }
   }
+  if(storage==='ok')phase('file_done');
   return { storage, durationMs: Math.round(performance.now() - started) };
 }
 function shouldSkipCapacityProbe(health){
-  return health?.sqlite_probe_timed_out===true||health?.storage_probe_timed_out===true;
+  if(health?.sqlite_probe_timed_out===true||health?.storage_probe_timed_out===true)return true;
+  // Do not immediately add statfs to a fresh slow-but-successful check.
+  // Normal capacity cadence and explicit non-timeout error diagnosis remain.
+  return health?.status==='ok'&&
+    (Number(health.probe_sqlite_ms)>=1500||Number(health.probe_storage_ms)>=1500);
 }
 function shouldProbePersistentStorage(nowMs,lastAt,lastStatus,urgent=false,healthyIntervalMs=PERSISTENT_PROBE_INTERVAL_MS) {
   const interval=urgent||lastStatus!=='ok'?PROBE_RETRY_INTERVAL_MS:healthyIntervalMs;
@@ -240,7 +251,8 @@ async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase =
     }
     if(diskResult){
       lastPersistentStorageProbe={storage:diskResult.value?.storage==='ok'?'ok':'error',
-        durationMs:diskResult.durationMs,timedOut:diskResult.timedOut};
+        durationMs:diskResult.durationMs,timedOut:diskResult.timedOut,
+        phase:diskResult.phase,phaseMs:diskResult.phaseMs};
       lastPersistentStorageProbeAt=diskResult.at;
     }
     const database=lastDatabaseProbe.database;
@@ -262,6 +274,8 @@ async function healthProbe(force = false, {reuseStorage = !force,reuseDatabase =
       storage_probe_cached: cached,
       storage_probe_at_ms:lastPersistentStorageProbeAt,
       storage_probe_timed_out:disk.timedOut===true,
+      storage_probe_phase:disk.phase??null,
+      storage_probe_phase_ms:disk.phaseMs??null,
       storage_probe_age_ms: Math.max(0,Date.now() - lastPersistentStorageProbeAt),
     };
     return result;
@@ -324,6 +338,7 @@ async function metrics() {
     // Actual diagnostic worker starts, not just logical checkout requests.
     // Process-local counters; no database read or persistent write here.
     health_read_workers:healthReaders.snapshot(),
+    persistent_write_probe:boundedPersistentStorage.snapshot(),
     pending_order_reads:require('./pending-order-snapshot').pendingOrderReadStats(),
     miniapp_diagnostic_writes:require('./miniapp-diagnostics').diagnosticWriterStats(),
     hosted_payment_diagnostics:hostedPaymentDiagnostics.snapshot(),
@@ -490,6 +505,8 @@ async function runSample() {
       storage_write_ms:health?.probe_storage_ms??null,
       storage_probe_cached:health?.storage_probe_cached??true,
       storage_probe_timed_out:health?.storage_probe_timed_out??null,
+      storage_probe_phase:health?.storage_probe_phase??null,
+      storage_probe_phase_ms:health?.storage_probe_phase_ms??null,
       storage_probe_age_ms:health?.storage_probe_age_ms??null,
       temp_write_ms:freshTemp?temporary?.durationMs??null:null,
       temp_status:freshTemp?(temporary?.storage||'not_sampled'):
@@ -533,7 +550,11 @@ async function runSample() {
       (cpuThrottle.throttled_periods_pct==null?'нет данных':cpuThrottle.throttled_periods_pct+'%')+
       '; event loop max '+maxLoopDelayMs+' мс; /tmp '+(lastSample.io_probe.temp_write_ms==null?
         'нет свежих данных':lastSample.io_probe.temp_write_ms+' мс')+
-      '; бэкап: '+(currentBackup?.phase||'unknown')+'.';
+      '; бэкап: '+(currentBackup?.phase||'unknown')+'.'+
+      (health?.sqlite_probe_timed_out?' SQLite: этап '+(health.sqlite_probe_phase||'unknown')+
+        ' ('+(health.sqlite_probe_phase_ms??'н/д')+' мс).':'')+
+      (health?.storage_probe_timed_out?' /data: этап '+(health.storage_probe_phase||'unknown')+
+        ' ('+(health.storage_probe_phase_ms??'н/д')+' мс).':'');
     ioAlerts.observeBatch(health?[
       {type:'database',status:health.checks.database,timedOut:health.sqlite_probe_timed_out,
         probeAt:health.sqlite_probe_at_ms,attempted:!health.sqlite_probe_cached,
@@ -543,7 +564,8 @@ async function runSample() {
       {type:'storage',status:health.checks.storage,timedOut:health.storage_probe_timed_out,
         probeAt:health.storage_probe_at_ms,attempted:!health.storage_probe_cached,
         detail:health.storage_probe_timed_out?
-          '/data: проба записи не завершилась за '+HEALTH_PROBE_TIMEOUT_MS+' мс.':
+          '/data: проба записи не завершилась за '+HEALTH_PROBE_TIMEOUT_MS+' мс. Этап: '+
+            (health.storage_probe_phase||'unknown')+'; время этапа: '+(health.storage_probe_phase_ms??'нет данных')+' мс.':
           'Постоянное хранилище недоступно для записи'},
     ]:[],{capacity,context:ioContext,
       incidentContext:({startedAt,at})=>describeBackupStall(currentBackup,null,{
