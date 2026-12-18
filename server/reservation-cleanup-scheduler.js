@@ -57,7 +57,7 @@ function createReservationCleanupScheduler({
   if (typeof run !== 'function') throw new TypeError('Reservation cleanup job is required');
   let started = false;
   let running = false;
-  let wakeRequested = false;
+  let wakeRequestedAt = Infinity;
   let timer = null;
   let dueAt = Infinity;
 
@@ -75,6 +75,11 @@ function createReservationCleanupScheduler({
     }, delay);
     timer?.unref?.();
   }
+  function requestWake(delay){
+    if(!started)return;
+    if(running)wakeRequestedAt=Math.min(wakeRequestedAt,now()+delay);
+    else schedule(delay);
+  }
   function calculateDelay() {
     try {
       return nextReservationCleanupDelay(now(), database);
@@ -85,7 +90,7 @@ function createReservationCleanupScheduler({
   }
   async function tick(){
     if(!started)return;
-    if(running){wakeRequested=true;return;}
+    if(running){requestWake(0);return;}
     running=true;
     let expiry=null,ran=false,failed=false,failureDelay=OVERDUE_RETRY_MS;
     try{
@@ -108,14 +113,15 @@ function createReservationCleanupScheduler({
     }finally{
       running=false;
       if(!started)return;
-      const wake=wakeRequested;
-      wakeRequested=false;
+      const wakeAt=wakeRequestedAt;
+      wakeRequestedAt=Infinity;
       if(readExpiry){
-        // A reservation created while the worker was busy takes priority.
-        // Reconciliation itself never releases stock without YooKassa.
-        schedule(wake?0:(failed?failureDelay:ran?OVERDUE_RETRY_MS:
+        // A committed reservation may arrive during a stale read. Keep its
+        // earliest deadline, but never postpone an older due order or retry.
+        const ordinaryDelay=failed?failureDelay:ran?OVERDUE_RETRY_MS:
           (expiry===null?nextIdlePendingRecheckDelay(now()):
-            nextReservationCleanupDelayFromExpiry(expiry,now()))));
+            nextReservationCleanupDelayFromExpiry(expiry,now()));
+        schedule(Math.min(ordinaryDelay,Math.max(0,wakeAt-now())));
       }else schedule(calculateDelay());
     }
   }
@@ -129,13 +135,20 @@ function createReservationCleanupScheduler({
       if(!started)return;
       if(readExpiry){
         // No synchronous SQLite query on the customer's payment request.
-        if(running)wakeRequested=true;
-        else schedule(0);
+        requestWake(0);
       }else if(!running)schedule(calculateDelay());
+    },
+    wakeForExpiry(expiry){
+      if(!started)return;
+      if(!readExpiry){if(!running)schedule(calculateDelay());return;}
+      const expiresAt=parseReservationExpiry(expiry);
+      const delay=Number.isFinite(expiresAt)?
+        Math.max(0,Math.min(IDLE_RECHECK_MS,expiresAt-now()+EXPIRY_CUSHION_MS)):0;
+      requestWake(delay);
     },
     stop() {
       started = false;
-      wakeRequested = false;
+      wakeRequestedAt = Infinity;
       if (timer) clearTimer(timer);
       timer = null;
       dueAt = Infinity;

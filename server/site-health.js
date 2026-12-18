@@ -16,7 +16,7 @@ const { sampleCpuThrottling, snapshotOperations, snapshotSlowSyncOperations } = 
 const { eventLoopStallProfiler } = require('./event-loop-stall-profiler');
 const { createHealthHistory } = require('./health-history');
 const { correlateBackupWithHealth, describeBackupStall } = require('./backup-load-correlation');
-const {snapshotSlowSqlite,selectSqliteOperation}=require('./sqlite-runtime-diagnostics');
+const {snapshotSlowSqlite,selectSqliteOperation,checkoutTransactionLabel}=require('./sqlite-runtime-diagnostics');
 const {createBoundedProbe,createSharedHealthReaders,HEALTH_PROBE_TIMEOUT_MS,SQLITE_HEALTH_PROBE_TIMEOUT_MS,CHECKOUT_HEALTH_PROBE_TIMEOUT_MS}=require('./health-probe-runner');
 const {createCheckoutHealthProbe}=require('./checkout-health');
 const {hostedPaymentDiagnostics}=require('./hosted-payment-diagnostics');
@@ -618,7 +618,8 @@ async function runSample() {
         : '')+
       (recentSqlite
         ? 'SQLite в '+(recentStall?'окне паузы':'окне наблюдения')+': '+recentSqlite.name+' '+
-          recentSqlite.duration_ms+' мс'+(recentSqlite.source?' ('+recentSqlite.source+')':'')+'. '
+          recentSqlite.duration_ms+' мс'+(recentSqlite.source?' ('+recentSqlite.source+')':'')+
+          (checkoutTransactionLabel(recentSqlite)?'; покупка: '+checkoutTransactionLabel(recentSqlite):'')+'. '
         : 'Медленных операций основной SQLite в этом окне не зафиксировано. ')+
       describeBackupStall(currentBackup,recentStall,{now:Date.now()})+
       describeIoSpike(lastSample.io_probe);

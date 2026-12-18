@@ -5,6 +5,7 @@
 'use strict';
 
 const db = require('./db');
+const {withCheckoutTransactionPhase}=require('./sqlite-runtime-diagnostics');
 const { releaseFirstPurchasePromoClaim } = require('./first-purchase-promo');
 const { EXPIRED_RESERVATIONS_BATCH_SQL } = require('./reservation-cleanup-query');
 const { reserveBones, consumeReservedBones, releaseReservedBones } = require('./bones');
@@ -31,14 +32,15 @@ function newReservationExpiry() {
   return sqliteDateTime(new Date(Date.now() + RESERVATION_TTL_MINUTES * 60 * 1000));
 }
 
-function withImmediateTransaction(fn) {
-  db.exec('BEGIN IMMEDIATE');
+function withImmediateTransaction(fn,stage=null) {
+  const phase=(name,action)=>stage===null?action():withCheckoutTransactionPhase(stage,name,action);
+  phase('begin',()=>db.exec('BEGIN IMMEDIATE'));
   try {
-    const result = fn();
-    db.exec('COMMIT');
+    const result = phase('body',fn);
+    phase('commit',()=>db.exec('COMMIT'));
     return result;
   } catch (error) {
-    try { db.exec('ROLLBACK'); } catch (_) { /* исходная ошибка важнее */ }
+    try { phase('rollback',()=>db.exec('ROLLBACK')); } catch (_) { /* исходная ошибка важнее */ }
     throw error;
   }
 }
@@ -193,7 +195,8 @@ function releaseOrderReservationInTransaction(orderId, nextOrderStatus = 'failed
 
 function releaseOrderReservation(orderId, nextOrderStatus = 'failed', reason = 'Оплата отменена или время резерва истекло') {
   return withImmediateTransaction(() =>
-    releaseOrderReservationInTransaction(orderId, nextOrderStatus, reason)
+    releaseOrderReservationInTransaction(orderId, nextOrderStatus, reason),
+    'release_reservation'
   );
 }
 
@@ -235,7 +238,7 @@ function consumeOrderReservation(orderId, {onPaid}={}) {
       items,
       afterPaid,
     };
-  });
+  },'confirm_paid');
 }
 
 function listExpiredActiveReservations() {

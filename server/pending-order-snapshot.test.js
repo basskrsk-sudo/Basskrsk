@@ -176,8 +176,8 @@ test('both production schedulers use the same broker, reservation wake invalidat
   const alerts=fs.readFileSync(path.join(__dirname,'unpaid-order-alerts.js'),'utf8');
   assert.match(payment,/readExpiry: \(\) => readSharedReservationExpiry\(db\.DB_PATH\)/);
   assert.match(alerts,/backgroundRead: \(\) => readSharedPendingAlertRows\(db\.DB_PATH\)/);
-  assert.match(payment,/invalidatePendingOrderSnapshot\(\);\s*wakeUnpaidOrderAlertScheduler\(\);\s*reservationCleanupScheduler\.wake\(\)/);
-  assert.match(payment,/invalidatePendingOrderSnapshot\(\);\s*reservationCleanupScheduler\.wake\(\);\s*return \{ attached:/);
+  assert.match(payment,/invalidatePendingOrderSnapshot\(\);\s*wakeUnpaidOrderAlertScheduler\(paymentSummary\.created_at\);\s*reservationCleanupScheduler\.wakeForExpiry\(paymentSummary\.reservation_expires_at\)/);
+  assert.match(payment,/if\(changed\)\{\s*invalidatePendingOrderSnapshot\(\);\s*reservationCleanupScheduler\.wakeForExpiry\(updated\.reservation_expires_at\)/);
 });
 
 test('idle schedulers coalesce even with ten seconds drift but a new committed reservation bypasses cache',async()=>{

@@ -191,7 +191,8 @@ function createReservedOrder(orderData, pricedItems, inventorySource, bonesCusto
          fulfillment_type, delivery_address, delivery_fee, referral_code, bones_used, commission_rate, is_partner_self_order, status,
          reservation_status, reservation_expires_at, inventory_source_type, inventory_source_id, payment_return_url)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'active', ?, ?, ?, ?)
-    `).run(
+      RETURNING id,created_at,reservation_expires_at
+    `).get(
       orderData.orderId, orderData.customerName, orderData.customerLname || null,
       orderData.customerPhone, orderData.customerEmail || null, orderData.pickupPoint,
       orderData.pointId || null, orderData.partnerId || null, orderData.partnerName || null, orderData.comment || null,
@@ -201,10 +202,10 @@ function createReservedOrder(orderData, pricedItems, inventorySource, bonesCusto
       orderData.referralCode || null, orderData.bonesUsed, orderData.commissionRate, orderData.isSelfOrder ? 1 : 0,
       newReservationExpiry(), inventorySource.type, inventorySource.id, orderData.paymentReturnUrl || null
     );
-    const orderRowId = Number(info.lastInsertRowid);
+    const orderRowId = Number(info.id);
     // Assigned inside the same SQLite reservation transaction. Unpaid and
     // failed orders retain their number; no reuse on refunds/deletions.
-    assignDisplayNumber(db, orderRowId);
+    const displayNumber=assignDisplayNumber(db, orderRowId);
     const insertItem = db.prepare(
       'INSERT INTO order_items (order_id, variant_id, name, weight, price, qty, is_custom) VALUES (?, ?, ?, ?, ?, ?, 0)'
     );
@@ -213,8 +214,9 @@ function createReservedOrder(orderData, pricedItems, inventorySource, bonesCusto
     }
     claimFirstPurchasePromo(orderData.promoValidation, orderRowId);
     reserveForOrder(orderRowId, inventorySource, pricedItems, bonesCustomerId, orderData.bonesUsed, orderData.physicalStockConfirmation);
-    return orderRowId;
-  });
+    return {id:orderRowId,display_number:displayNumber,created_at:info.created_at,
+      reservation_expires_at:info.reservation_expires_at};
+  },'reserve_order');
 }
 
 async function runPaidOrderSideEffects(order, items) {
@@ -298,7 +300,7 @@ async function finalizePaidOrder(orderId) {
         items,
         afterPaid:onPaid(paidOrder),
       };
-    });
+    },'confirm_legacy_paid');
     if (!finalized.consumed) return false;
   } else {
     console.error(`[paid-order] Заказ ${before.order_code}: платёж успешен, но резерв уже ${before.reservation_status}`);
@@ -323,20 +325,35 @@ function attachQrPayment(order, payment) {
   if (!payment?.id) throw new Error('ЮKassa не вернула ID платежа');
   const expiry = new Date(Date.now() + PAYMENT_ACTIVE_RESERVATION_MINUTES * 60000)
     .toISOString().slice(0, 19).replace('T', ' ');
-  // Retrying the same idempotent provider payment must not restart its clock.
-  // RETURNING can yield a row before SQLite finishes its implicit commit.
-  // In DELETE journal mode a concurrent snapshot reader can block that
-  // commit. Never return the bank link until the explicit COMMIT succeeds.
-  // A busy commit is rolled back and the caller recovers the SAME payment.
-  const updated = withImmediateTransaction(() => db.prepare(
-    "UPDATE orders SET reservation_expires_at=CASE WHEN yookassa_payment_id IS NULL THEN ? ELSE reservation_expires_at END, yookassa_payment_id=? " +
-    "WHERE id=? AND status='pending' AND reservation_status='active' AND (yookassa_payment_id IS NULL OR yookassa_payment_id=?) " +
-    "RETURNING reservation_expires_at"
-  ).get(expiry, payment.id, order.id, payment.id));
-  // Cache is optional and must never disrupt the committed reservation or its schedulers.
+  // Read authoritative state AFTER the network await, not the caller's
+  // stale pre-provider order. Two concurrent idempotent replies must not
+  // rewrite a committed payment or acquire a second writer lock.
+  const current=db.prepare("SELECT yookassa_payment_id,reservation_expires_at FROM orders "+
+    "WHERE id=? AND status='pending' AND reservation_status='active'").get(order.id);
+  let updated=current?.yookassa_payment_id===payment.id?current:null,changed=false;
+  if(current&&current.yookassa_payment_id===null){
+    // A real first attachment still requires explicit successful COMMIT.
+    // RETURNING alone is not proof of durable payment ID or deadline.
+    const result=withImmediateTransaction(()=>{
+      const row=db.prepare("UPDATE orders SET reservation_expires_at=?,yookassa_payment_id=? "+
+        "WHERE id=? AND status='pending' AND reservation_status='active' AND yookassa_payment_id IS NULL "+
+        "RETURNING reservation_expires_at").get(expiry,payment.id,order.id);
+      if(row)return {row,changed:true};
+      // Protect against another connection winning between the read and
+      // BEGIN. Never overwrite another ID or revive a terminal reservation.
+      const existing=db.prepare("SELECT reservation_expires_at FROM orders "+
+        "WHERE id=? AND status='pending' AND reservation_status='active' AND yookassa_payment_id=?")
+        .get(order.id,payment.id);
+      return {row:existing,changed:false};
+    },'attach_payment');
+    updated=result.row;changed=result.changed;
+  }
+  // Cache is optional and must never disrupt committed accounting.
   try{if(updated&&order.order_code)hostedDirectPayment.remember({...order,yookassa_payment_id:payment.id,reservation_expires_at:updated.reservation_expires_at},payment);}catch(_){}
-  invalidatePendingOrderSnapshot();
-  reservationCleanupScheduler.wake();
+  if(changed){
+    invalidatePendingOrderSnapshot();
+    reservationCleanupScheduler.wakeForExpiry(updated.reservation_expires_at);
+  }
   return { attached: !!updated, expiry:updated?.reservation_expires_at||null };
 }
 const RESERVATION_CLEANUP_BATCH_SIZE = 8;
@@ -390,7 +407,7 @@ async function reconcileExpiredReservations() {
           // window; avoid reissuing createPayment on every cleanup tick.
           const linked=withImmediateTransaction(()=>db.prepare(
             "UPDATE orders SET yookassa_payment_id=? WHERE id=? AND status='pending' AND reservation_status='active' AND yookassa_payment_id IS NULL"
-          ).run(payment.id,order.id));
+          ).run(payment.id,order.id),'recover_payment_id');
           if(!linked.changes)continue;
         }
         paymentId=payment.id;
@@ -746,9 +763,9 @@ function registerPaymentRoutes(router) {
       return sendJson(res,400,{code:'INVALID_PAYMENT_MODE',error:'Для этого заказа требуется защищённая страница оплаты'});
     }
     const exactPaymentReturnUrl = paymentReturnUrl(req, orderId, returnPath);
-    let orderRowId;
+    let orderRowId,paymentSummary;
     try {
-      orderRowId = createReservedOrder({
+      paymentSummary = createReservedOrder({
         orderId, customerName: String(customerName || 'Клиент').trim() || 'Клиент', customerLname, customerPhone, customerEmail,
         pickupPoint: authoritativePickupPoint, pointId, partnerId: authoritativePartnerId, partnerName: selectedPartnerName, comment,
         subtotal: pricedCart.subtotal, discount: promoDiscount, total: authoritativeAmount,
@@ -760,6 +777,7 @@ function registerPaymentRoutes(router) {
         paymentReturnUrl: exactPaymentReturnUrl,
         physicalStockConfirmation,
       }, pricedCart.items, inventorySource, bonesCustomerId);
+      orderRowId=paymentSummary.id;
     } catch (e) {
       console.warn(`[create-payment] Заказ ${orderId}: резерв не создан — ${e.message}`);
       if(isCheckoutStorageBusy(e)){
@@ -770,17 +788,13 @@ function registerPaymentRoutes(router) {
       return sendJson(res, e.statusCode || 409, { error: e.message, code: e.code || 'RESERVATION_ERROR', details: e.details });
     }
 
-    // Display number and expiry are immutable once reserved. Fetch together
-    // rather than issuing two separate SQLite SELECTs per new payment.
-    const paymentSummary = db.prepare(
-      'SELECT display_number,reservation_expires_at FROM orders WHERE id=?'
-    ).get(orderRowId);
-
-    // Independent deadlines, one coalesced read-only snapshot. Invalidate
-    // any pre-commit empty result before waking the two schedulers.
+    // The successful transaction already returned the public number and
+    // exact SQLite timestamps. No post-commit SQL read. Both background
+    // schedulers retain any earlier timer, but a new purchase need not
+    // immediately launch an extra reader while its bank link is prepared.
     invalidatePendingOrderSnapshot();
-    wakeUnpaidOrderAlertScheduler();
-    reservationCleanupScheduler.wake();
+    wakeUnpaidOrderAlertScheduler(paymentSummary.created_at);
+    reservationCleanupScheduler.wakeForExpiry(paymentSummary.reservation_expires_at);
 
     try {
       console.log(`[create-payment] Заказ ${orderId}: начинаем создание платежа в ЮKassa на ${authoritativeAmount} ₽`);
