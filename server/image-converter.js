@@ -83,6 +83,7 @@ async function publishImage(source,destination,log){
 let activeUploads=0;
 async function storeUploadedImage(buffer,{
   extension,destination,resize,quality,fallbackDestination=null,
+  stripMetadata=false,maxOutputBytes=null,
   persistentRoot=process.env.DATA_DIR||path.join(__dirname,'..','data'),
   tempRoot=os.tmpdir(),convert=convertImage,log=console.warn
 }){
@@ -93,6 +94,10 @@ async function storeUploadedImage(buffer,{
     error.statusCode=503;throw error;
   }
   if(!/^[a-z0-9]{1,6}$/.test(extension))throw Error('Invalid image extension');
+  if(maxOutputBytes!==null&&(!Number.isFinite(maxOutputBytes)||maxOutputBytes<0))
+    throw Error('Invalid image output limit');
+  // Do not allow metadata stripping to fall back to an unprocessed original.
+  if(stripMetadata&&fallbackDestination)throw Error('Cannot preserve metadata-stripping guarantee with fallback');
   const root=path.resolve(tempRoot),persistent=path.resolve(persistentRoot);
   if(root===persistent||root.startsWith(persistent+path.sep))
     throw Error('Image workspace must be outside persistent storage');
@@ -105,15 +110,27 @@ async function storeUploadedImage(buffer,{
     await fs.writeFile(source,buffer,{flag:'wx',mode:0o600});
     let selected=output,storedPath=destination,conversionError=null;
     try{
-      await convert([source,'-auto-orient','-resize',resize,'-quality',quality,output]);
+      await convert([source,'-auto-orient',...(stripMetadata?['-strip']:[]),
+        '-resize',resize,'-quality',quality,output]);
     }catch(error){
       // Only a conversion failure may choose the validated original.
       // Never use the original to mask overload or a failed /data write.
       if(error.statusCode===503||!fallbackDestination)throw error;
       selected=source;storedPath=fallbackDestination;conversionError=error;
     }
+    // Review photos retain their total storage cap. Check the finished
+    // local file BEFORE copying a single byte onto the persistent volume.
+    let sizeBytes=null;
+    if(maxOutputBytes!==null){
+      const size=(await fs.stat(selected)).size;
+      if(!size||size>maxOutputBytes){
+        const error=new Error('Хранилище фотографий заполнено.');
+        error.statusCode=507;throw error;
+      }
+      sizeBytes=size;
+    }
     await publishImage(selected,storedPath,log);
-    return {path:storedPath,conversionError};
+    return {path:storedPath,conversionError,...(sizeBytes===null?{}:{sizeBytes})};
   }finally{
     try{if(workspace)await fs.rm(workspace,{recursive:true,force:true});}
     catch(error){log('[image-upload] workspace cleanup:',error.code||'unknown');}

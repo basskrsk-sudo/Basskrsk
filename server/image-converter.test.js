@@ -177,3 +177,35 @@ test('limit simultaneous upload workspaces before touching temporary storage',as
   assert.deepEqual((await fs.readdir(f.uploads)).sort(),['0.webp','1.webp','2.webp']);
   assert.deepEqual(await fs.readdir(f.tempRoot),[]);
 });
+
+test('metadata-stripped output is size-checked locally before the final persistent copy',async t=>{
+  const f=await uploadFixture(t);
+  const bytes=Buffer.from('original with metadata');
+  const convert=async args=>{
+    assert.ok(args.includes('-strip'));
+    assert.equal(args[1],'-auto-orient');
+    assert.equal(path.dirname(path.dirname(args[0])),f.tempRoot);
+    assert.deepEqual(await fs.readdir(f.uploads),[]);
+    await fs.writeFile(args.at(-1),'webp');
+  };
+  await assert.rejects(storeUploadedImage(bytes,{...f,fallbackDestination:null,
+    stripMetadata:true,maxOutputBytes:3,convert}),error=>error.statusCode===507);
+  assert.deepEqual(await fs.readdir(f.uploads),[]);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
+  const result=await storeUploadedImage(bytes,{...f,fallbackDestination:null,
+    stripMetadata:true,maxOutputBytes:4,convert});
+  assert.equal(result.sizeBytes,4);
+  assert.deepEqual(await fs.readdir(f.uploads),['product.webp']);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
+});
+test('metadata stripping never allows original fallback and empty capped output is rejected',async t=>{
+  const f=await uploadFixture(t);
+  const bytes=Buffer.from('original');
+  await assert.rejects(storeUploadedImage(bytes,{...f,stripMetadata:true,
+    convert:async()=>assert.fail('must not convert')}),/metadata-stripping guarantee/);
+  await assert.rejects(storeUploadedImage(bytes,{...f,fallbackDestination:null,
+    stripMetadata:true,maxOutputBytes:10,convert:async args=>fs.writeFile(args.at(-1),'')}),
+    error=>error.statusCode===507);
+  assert.deepEqual(await fs.readdir(f.uploads),[]);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
+});
