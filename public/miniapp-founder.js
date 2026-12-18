@@ -304,7 +304,6 @@
       card('Запуск точек (оценка)',(pointSummary.incomplete_launch_points?'от ':'')+
         rub(pointSummary.estimated_investment),
         'Нет общей сметы 15–20 тыс. ₽ · неполных: '+n(pointSummary.incomplete_launch_points))+
-      card('Разовые бонусы менеджерам',rub(pointSummary.launch_manager_bonus),'План запуска')+
       card('Разовые бонусы грумерам',rub(pointSummary.launch_groomer_bonus),'За приглашение точки')+
       card('Разовые бонусы владельцам',rub(pointSummary.launch_owner_bonus),'За приглашение точки')+
       card('Товар на точках по закупке (оценка)',
@@ -329,7 +328,7 @@
       card('Владельцам к выплате',rub(pointSummary.owner_pending),
         'По продажам периода, без сумм на сверке возвратов')+
       '</div>';
-    // Desktop: separate columns for one-off manager, groomer and owner bonuses.
+    // Desktop: separate columns for partner referral bonuses.
     // Mobile: cards keep names visible rather than forcing 1200px horizontal
     // scrolling, which previously hid the salon name on iPhone.
     var pointDisplay=pointRows.map(function(item){
@@ -354,7 +353,7 @@
       return {
         point:item.point_name||'',pointId:String(item.point_id||''),equipment:equipment,equipmentCost:equipmentCost,
         goods:goods,goodsNote:goodsNote,
-        manager:rub(item.launch_manager_bonus),groomer:rub(item.launch_groomer_bonus),
+        groomer:rub(item.launch_groomer_bonus),
         owner:rub(item.launch_owner_bonus),total:total,stock:stock,stockNote:stockNote,
         revenue:rub(item.period_revenue),tax:rub(item.period_tax_est),
         contribution:rub(item.estimated_period_contribution),
@@ -417,7 +416,6 @@
       '<th style="text-align:left;padding:.55rem;">Точка</th>'+
       '<th style="text-align:left;padding:.55rem;">Оборудование</th>'+
       '<th style="text-align:right;padding:.55rem;">Стартовый товар</th>'+
-      '<th style="text-align:right;padding:.55rem;">Бонус менеджеру</th>'+
       '<th style="text-align:right;padding:.55rem;">Бонус грумеру</th>'+
       '<th style="text-align:right;padding:.55rem;">Бонус владельцу</th>'+
       '<th style="text-align:right;padding:.55rem;">Итого запуск</th>'+
@@ -440,7 +438,7 @@
             '">Чеки и прибыль</button>','left')+
           td(clean(item.equipment)+'<small style="display:block;color:#647b70;">'+clean(item.equipmentCost)+'</small>','left')+
           td(clean(item.goods)+'<small style="display:block;color:#647b70;">'+clean(item.goodsNote)+'</small>')+
-          td(clean(item.manager))+td(clean(item.groomer))+td(clean(item.owner))+
+          td(clean(item.groomer))+td(clean(item.owner))+
           td('<b>'+clean(item.total)+'</b>'+
             (item.note?'<small style="display:block;color:#647b70;">'+clean(item.note)+'</small>':''))+
           td(clean(item.stock)+'<small style="display:block;color:#647b70;">'+clean(item.stockNote)+'</small>')+
@@ -463,7 +461,6 @@
           line('Оборудование',item.equipmentCost)+
           line('Стартовый товар',item.goods)+
           '<p class="econ-card-note">'+clean(item.goodsNote)+'</p>'+
-          line('Бонус менеджеру',item.manager)+
           line('Бонус грумеру',item.groomer)+
           line('Бонус владельцу',item.owner)+
           line('Всего на запуск',item.total)+
@@ -487,7 +484,8 @@
       '<button type="button" class="founder-order-open" data-founder-order-more hidden>Показать ещё 20 заказов</button>'+
       '<p class="econ-card-note" data-founder-order-note></p></div></div>';
     html += section('🏪 Экономика каждой точки',
-      equipmentStats+equipmentTable+callout(pe.inventory_disclaimer||'')+
+      callout('Менеджер: 250 ₽/ч. Норматив открытия — 8 ч 20 мин (2 083,33 ₽), сопровождения — 20 мин/нед. (361,11 ₽/мес.). Фактическая зарплата учитывается отдельно; процента с продаж и премии за запуск нет.')+
+        equipmentStats+equipmentTable+callout(pe.inventory_disclaimer||'')+
         callout(pe.assumption||'')+callout(pe.profit_disclaimer||''),
       'Выплачено и к выплате: по заказам выбранного периода, независимо от даты перечисления. Бонусы за приглашение точки выше показаны отдельно и не входят в регулярную комиссию. Прибыль собственников — расчётная после себестоимости, налога 7%, начисленных комиссий и переменных расходов, без общесетевых накладных. Только для собственников ХвостМаркета.');
     html += orderDialog;

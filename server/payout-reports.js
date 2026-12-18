@@ -1,4 +1,5 @@
 'use strict';
+const {MANAGER_HOURLY_FROM_UTC}=require('./manager-compensation-policy');
 const {payoutMethodCode}=require('./payout-methods');
 
 const ROLES = {
@@ -193,6 +194,7 @@ function generatePeriodReport(db, role, id, start, end, meta) {
       JOIN manager_points mp ON mp.point_id = p.id AND mp.manager_id = p.manager_id
       LEFT JOIN manager_commission_payout_items pi ON pi.order_id = o.id
       WHERE p.manager_id = ? AND pi.id IS NULL AND o.status = 'paid' AND o.created_at >= ? AND o.created_at < datetime(?, '+1 day')
+        AND o.created_at < '${MANAGER_HOURLY_FROM_UTC}'
       UNION ALL
       SELECT pi.order_code,o.created_at,NULL,pi.commission_rate,o.refund_status,o.refunded_amount,pi.commission_amount,1,pi.payout_id,pi.point_name,pi.point_id
       FROM manager_commission_payout_items pi JOIN manager_commission_payouts cp ON cp.id = pi.payout_id

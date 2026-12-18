@@ -1,4 +1,5 @@
 'use strict';
+const {MANAGER_HOURLY_FROM_UTC}=require('./manager-compensation-policy');
 // Small, bounded, on-demand projections. The single-recipient payout queries
 // and reporting batches share the same SQL and commission formula.
 const {netOrder,isPayable,corrections}=require('./commission-refunds');
@@ -48,6 +49,7 @@ const ORDER_QUERIES=Object.freeze({
     JOIN points p ON p.id = o.point_id AND p.manager_id ${predicate}
     LEFT JOIN manager_commission_payout_items pi ON pi.order_id = o.id
     WHERE o.status = 'paid' AND pi.id IS NULL
+      AND o.created_at < '${MANAGER_HOURLY_FROM_UTC}'
     ORDER BY ${grouped?'p.manager_id, ':''}o.created_at, o.id
   `,
 });

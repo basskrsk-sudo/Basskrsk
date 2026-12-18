@@ -12,7 +12,7 @@ const partner=Number(db.prepare('INSERT INTO partners(partner_code,login,passwor
 const owner=Number(db.prepare('INSERT INTO salon_owners(login,password_hash,full_name,phone,point_id,commission_rate) VALUES(?,?,?,?,?,?)').run('o-ref','hash','Owner','79990001003','refund-test',0.05).lastInsertRowid);
 const admin={id:1,login:'admin'};
 const roles=[['partner',partner,getUnpaidOrders,createPartnerPayout,200,80,120],['owner',owner,getOwnerUnpaidOrders,createOwnerPayout,50,20,30],['manager',manager,getManagerPayableOrders,createManagerCommissionPayout,70,28,42]];
-function sale(code,total,returned=0){return Number(db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate,refund_status,refunded_amount) VALUES(?,?,?,?,?,?,?,?,?,'paid',?,?,?)").run(code,'Client','79990000001','Salon','refund-test',partner,total,total,'sbp',0.2,returned?'refunded':'none',returned).lastInsertRowid);}
+function sale(code,total,returned=0){return Number(db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate,refund_status,refunded_amount,created_at) VALUES(?,?,?,?,?,?,?,?,?,'paid',?,?,?,'2026-11-18 12:00:00')").run(code,'Client','79990000001','Salon','refund-test',partner,total,total,'sbp',0.2,returned?'refunded':'none',returned).lastInsertRowid);}
 test('net amounts, full return, legacy status and rounding',()=>{
  assert.equal(netOrder({total:500,refunded_amount:100,refund_status:'refunded',commission_rate:.15}).commission_amount,60);
  assert.equal(netOrder({total:500,refund_status:'refunded',commission_rate:.15}).commission_amount,0);

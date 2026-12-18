@@ -1,6 +1,7 @@
 // Separate strategy-level, READ-ONLY business-owner dashboard.
 // Does not reuse the administrator role or expose personal customer data.
 'use strict';
+const {managerCommissionRateAt}=require('./manager-compensation-policy');
 
 const db = require('./db');
 const { sendJson } = require('./http-utils');
@@ -134,7 +135,7 @@ function estimatedEconomics(orders,startDate,endDate){
     if(net<=0)return;
     if(order.commission_rate==null)totals.missingPartnerRates++;
     else totals.partner+=net*safeNumber(order.commission_rate);
-    totals.manager+=net*(rates.manager.get(order.point_id)||0);
+    totals.manager+=net*managerCommissionRateAt(order.created_at,rates.manager.get(order.point_id));
     totals.owner+=net*(rates.owner.get(order.point_id)||0);
   });
   return estimatedEconomicsFromTotals(totals,startDate,endDate);

@@ -1,4 +1,5 @@
 'use strict';
+const {managerCommissionRateAt}=require('./manager-compensation-policy');
 // Stream paid orders once. Keep original JS arithmetic and ONE final rounding
 // per role; SQL SUM or joins to manager_points can alter monetary results.
 const {trackSync}=require('./runtime-diagnostics');
@@ -38,7 +39,7 @@ function buildEconomicsDashboard(database,query={}){
       revenue+=order.total;
       ordersCount++;
       partnerTotal+=order.total*(order.commission_rate||0);
-      const managerRate=order.point_id?rates.manager.get(order.point_id):null;
+      const managerRate=managerCommissionRateAt(order.created_at,order.point_id?rates.manager.get(order.point_id):0);
       managerTotal+=managerRate?order.total*managerRate:0;
       const ownerRate=order.point_id?rates.owner.get(order.point_id):null;
       ownerTotal+=ownerRate?order.total*ownerRate:0;

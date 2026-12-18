@@ -13,6 +13,7 @@ const STANDARD_LARGE_STAND_COST = 5000;
 const {ESTIMATED_COST_SHARE,POINT_SALES_TAX_RATE}=require('./point-economics-rates');
 const {loadPointPayoutProfit}=require('./point-period-finance');
 const {netPaidRevenue}=require('./net-paid-revenue');
+const {REFERRAL_SPLIT}=require('./referral-policy');
 const roundMoney = value => Math.round(Number(value||0)*100)/100;
 const MAX_SHELF_COST = 1000000;
 function invalid(message){
@@ -114,7 +115,7 @@ function estimatePointLaunchCost(item, assumptions, contribution, initialGoods =
   const goodsEstimated=Math.max(0,Number(initialGoods?.estimated_value||0));
   const missingQty=Number(initialGoods?.missing_cost_qty||0);
   const unpricedQty=Number(initialGoods?.unpriced_qty||0);
-  const managerBonus=Number(launchBonus?.manager_bonus||0);
+  const managerBonus=0; // Hourly wages are not a launch bonus.
   const groomerBonus=Number(launchBonus?.groomer_bonus||0);
   const ownerBonus=Number(launchBonus?.owner_bonus||0);
   const bonusTotal=managerBonus+groomerBonus+ownerBonus;
@@ -152,11 +153,10 @@ function estimatePointLaunchCost(item, assumptions, contribution, initialGoods =
     estimated_orders_to_payback:!incomplete&&perOrder>0?Math.ceil(investment/perOrder):null};
 }
 
-// Batched read of attribution; this remains a PLANNED one-time bonus budget,
-// not evidence of an accrual or transfer. Split 2,000 into 1,000 manager
-// and 1,000 referring partner when an inviter is recorded. Do not touch ledgers.
+// Independent 1,000 RUB partner referral incentive; no manager launch bonus.
+// This is a planning amount, not evidence of an actual transfer.
 function loadPointLaunchBonusAllocations(database,assumptions){
-  const budget=Math.max(0,Number(assumptions.manager_launch_bonus||0));
+  const budget=REFERRAL_SPLIT;
   const records=database.prepare(`
     SELECT p.id AS point_id,mp.id AS manager_point_id,
       mp.referred_groomer_id,mp.referred_groomer_amount,
@@ -179,7 +179,7 @@ function loadPointLaunchBonusAllocations(database,assumptions){
     const recordedAmount=registered?row.referral_amount:oldAmount;
     const referral=role?Math.min(budget,Math.max(0,Number(recordedAmount??1000))):0;
     return [row.point_id,{
-      manager_bonus:row.manager_point_id!=null?Math.max(0,budget-referral):0,
+      manager_bonus:0,
       groomer_bonus:role==='partner'?referral:0,
       owner_bonus:role==='owner'?referral:0,
       referral_role:role,
@@ -351,13 +351,13 @@ function buildPointEquipmentEconomics(database,assumptions,contribution,orders=[
   points.sort((a,b)=>b.period_revenue-a.period_revenue||a.point_name.localeCompare(b.point_name,'ru'));
   const configured=points.filter(p=>p.type);
   return {
-    assumption:'ВСЕ точки оцениваются одинаково: фактически выбранное оборудование + стартовая выкладка из подтверждённых перемещений ДО первой оплаченной продажи + модельные разовые бонусы менеджеру и пригласившему грумеру/владельцу. Общие условные расходы 15 000 ₽ и 20 000 ₽ не применяются. Для товара без закупочной цены берём 50% розничной цены; последующие пополнения не включаем. Без подтверждения первоначальных поставок выводим нижний предел («от») или прочерк — вымышленных затрат нет. Бюджет запуска обычно 2 000 ₽: без приглашения менеджеру 2 000 ₽, с приглашением 1 000 ₽ менеджеру и 1 000 ₽ партнёру, без двойного учёта.',
+    assumption:'ВСЕ точки оцениваются одинаково: фактически выбранное оборудование + стартовая выкладка из подтверждённых перемещений ДО первой оплаченной продажи + модельное разовое вознаграждение пригласившему грумеру/владельцу. Общие условные расходы 15 000 ₽ и 20 000 ₽ не применяются. Для товара без закупочной цены берём 50% розничной цены; последующие пополнения не включаем. Без подтверждения первоначальных поставок выводим нижний предел («от») или прочерк — вымышленных затрат нет. Премия менеджеру за запуск и процент с продаж отменены. Пригласившему партнёру сохраняется 1 000 ₽. Почасовая оплата менеджера учитывается отдельно по фактическим часам; не добавляем условные расходы поверх журнала.',
     inventory_disclaimer:'Для товаров с указанной закупочной ценой используется она. Для товаров без закупочной цены применяется модельная себестоимость = цена продажи / 2 (50%), такая часть показывается отдельно и не записывается как фактическая закупка. Начальная выкладка берётся из подтверждённых перемещений до первой продажи; текущие остатки показываются отдельно. Для старых поставок используются сегодняшние цены каталога, а не историческая цена покупки. При консигнации товар может принадлежать поставщику: это оценка размещения, не доказательство оплаты.',
-    profit_disclaimer:'ПРИБЫЛЬ СОБСТВЕННИКОВ (ОЦЕНКА) = оплаченная выручка за выбранный период после возвратов − себестоимость проданных товаров − налог 7% − начисленные комиссии грумерам и владельцам (как выплаченные, так и ещё не выплаченные) − модельные расходы на менеджера, эквайринг и логистику. Резервы на списания и IT/прочие бонусы временно отключены (0%) и не уменьшают прибыль. Фактические переводы берутся из реестра выплат по заказам периода; они не вычитаются повторно при выплате. Удержанные из-за возвратов комиссии показаны отдельно для сверки и консервативно учтены в оценке. Себестоимость берётся из текущего каталога, при отсутствии закупочной цены = 50% розничной; если строки заказа не сохранились, 50% оплаченной суммы. Ключевые суммы остаются модельными: без общесетевых постоянных расходов, зарплат учредителей, бухгалтерских корректировок, стоимости оборудования и разовых затрат на открытие. Это НЕ фактическая прибыль и НЕ бухгалтерская прибыль. Вклад за период и прибыль собственников могут отличаться: вклад использует типовые проценты комиссий, прибыль — начисления и реестры выплат конкретных точек.',
+    profit_disclaimer:'ПРИБЫЛЬ СОБСТВЕННИКОВ (ОЦЕНКА) = оплаченная выручка за выбранный период после возвратов − себестоимость проданных товаров − налог 7% − начисленные комиссии грумерам и владельцам (как выплаченные, так и ещё не выплаченные) − эквайринг и логистику. Почасовая оплата менеджера относится к отдельным расходам и в эту оценку заказа не включена. Резервы на списания и IT/прочие бонусы временно отключены (0%) и не уменьшают прибыль. Фактические переводы берутся из реестра выплат по заказам периода; они не вычитаются повторно при выплате. Удержанные из-за возвратов комиссии показаны отдельно для сверки и консервативно учтены в оценке. Себестоимость берётся из текущего каталога, при отсутствии закупочной цены = 50% розничной; если строки заказа не сохранились, 50% оплаченной суммы. Ключевые суммы остаются модельными: без общесетевых постоянных расходов, зарплат учредителей, бухгалтерских корректировок, стоимости оборудования и разовых затрат на открытие. Это НЕ фактическая прибыль и НЕ бухгалтерская прибыль. Вклад за период и прибыль собственников могут отличаться: вклад использует типовые проценты комиссий, прибыль — начисления и реестры выплат конкретных точек.',
     equipment_prices:{large_stand:5000,small_stand:2500,none:0,shelf:'вручную'},
     baseline_launch_cost:assumptions.launch_cost,
     baseline_other_launch_cost:Math.max(0,Number(assumptions.launch_cost)-5000),
-    manager_launch_bonus:assumptions.manager_launch_bonus,
+    manager_launch_bonus:0,
     model_contribution_margin_percent:Math.round(marginAfterTax*10000)/100,
     model_tax_rate_percent:Math.round(POINT_SALES_TAX_RATE*10000)/100,
     period:period?{key:period.key,from:period.from,to:period.to}:null,

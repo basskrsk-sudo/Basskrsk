@@ -1,5 +1,6 @@
 // manager-payouts.js — начисления и реестр фактических выплат менеджерам.
 'use strict';
+const {MANAGER_HOURLY_FROM_UTC}=require('./manager-compensation-policy');
 
 const db = require('./db');
 const {netOrder,isPayable,planCommission,verifyPlan,recordOffsets}=require('./commission-refunds');
@@ -41,11 +42,11 @@ function getManagerPeriodAccrual(managerId, days = 7, now = new Date()) {
   const rows = db.prepare(`
     SELECT o.id, o.created_at, o.total, o.refund_status, o.refunded_amount,
            p.id AS point_id, p.name AS point_name,
-           COALESCE((
+           CASE WHEN o.created_at >= '${MANAGER_HOURLY_FROM_UTC}' THEN 0 ELSE COALESCE((
              SELECT mp.commission_rate FROM manager_points mp
              WHERE mp.point_id = p.id AND mp.manager_id = p.manager_id
              ORDER BY mp.active DESC, mp.id DESC LIMIT 1
-           ), 0.07) AS commission_rate
+           ), 0.07) END AS commission_rate
     FROM orders o
     JOIN points p ON p.id = o.point_id
     WHERE p.manager_id = ? AND o.status = 'paid'

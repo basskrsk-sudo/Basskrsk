@@ -22,7 +22,7 @@ const ITEMS = [
   {
     key: 'referral_bonus_verified', group: 'Команда', mode: 'manual', requires_note_without_referrer: true,
     title: 'Проверить бонус грумеру за привлечение точки',
-    description: 'Если точку привёл действующий грумер по своему коду, после 2 000 ₽ прямой прибыли бонус запуска делится: 1 000 ₽ грумеру и 1 000 ₽ менеджеру. Отметка только подтверждает проверку и не создаёт выплату повторно.',
+    description: 'Если точку привёл действующий грумер по своему коду, после 1 000 ₽ оплаченной выручки за вычетом возвратов ему начисляется 1 000 ₽. Менеджер получает оплату только за часы. Отметка только подтверждает проверку и не создаёт выплату повторно.',
   },
   {
     key: 'equipment_installed', group: 'Оснащение', mode: 'manual',
@@ -137,10 +137,9 @@ function autoState(key, facts) {
 function referralEvidence(facts) {
   if (facts.referrers.length) {
     const people = facts.referrers.map((row) => row.full_name + ' (' + row.partner_code + ')').join(', ');
-    return facts.launch_bonus_accrued
-      ? 'Бонус начислен: ' + people + ' — ' + Number(facts.referred_groomer_amount || 1000).toLocaleString('ru-RU') +
-        ' ₽; менеджеру — ' + Number(facts.bonus_manager_amount || 1000).toLocaleString('ru-RU') + ' ₽'
-      : people + ' · после порога прибыли: 1 000 ₽ грумеру и 1 000 ₽ менеджеру';
+    return Number(facts.referred_groomer_amount||0)>0
+      ? 'Бонус начислен: ' + people + ' — ' + Number(facts.referred_groomer_amount).toLocaleString('ru-RU') + ' ₽'
+      : people + ' · после 1 000 ₽ оплаченной выручки: 1 000 ₽ грумеру';
   }
   return 'Грумер-реферал не указан. Подтвердите в комментарии, что точку никто из грумеров не приводил.';
 }

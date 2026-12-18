@@ -66,10 +66,13 @@ function paidOrder(code,pointId,total,{refund=null,status='paid'}={}){
 
 test('legacy reserves of 1.5% each are ignored in all unit-economics calculations',()=>{
   const assumptions={...getUnitEconomicsSettings().assumptions,
-    average_order_value:1310,writeoffs_percent:1.5,bonuses_it_percent:1.5};
+    average_order_value:1310,writeoffs_percent:1.5,bonuses_it_percent:1.5,
+    manager_commission_percent:7,manager_launch_bonus:2000};
   const unit=calculateUnitEconomics(assumptions);
   assert.equal(unit.costs_per_order.writeoffs,0);
   assert.equal(unit.costs_per_order.bonuses_it,0);
+  assert.equal(unit.costs_per_order.manager_commission,0);
+  assert.equal(unit.launch_investment,assumptions.launch_cost);
   const point=buildPointEquipmentEconomics(db,assumptions,unit);
   assert.equal(point.model_contribution_margin_percent,
     Math.round((unit.contribution_margin_percent+
@@ -260,8 +263,9 @@ test('no-stand launch counts only approved initial goods and bonus, excluding fu
   assert.equal(point.initial_goods_estimated_value,200,'two items at 200 RUB retail / 2');
   assert.equal(point.initial_goods_total_estimate,1020);
   assert.equal(point.estimated_launch_cost,1020);
-  assert.equal(point.estimated_investment,3020,
-    'must include initial goods (actual and 50% retail fallback) plus 2,000 RUB manager bonus');
+  assert.equal(point.estimated_investment,1020,
+    'must include initial goods without a manager launch bonus');
+  assert.equal(point.launch_manager_bonus,0);
   assert.equal(point.estimated_investment_uses_fallback,true);
   assert.equal(point.estimated_investment_incomplete,false,
     'retail-priced inventory can be valued without a recorded purchase price');
@@ -310,23 +314,23 @@ test('launch math counts actual stands and first fill and splits referral bonuse
   const g=model.points.find(p=>p.point_id===groomerPoint);
   const o=model.points.find(p=>p.point_id===ownerPoint);
   assert.equal(g.estimated_launch_cost,5300);
-  assert.equal(g.launch_manager_bonus,1000);
+  assert.equal(g.launch_manager_bonus,0);
   assert.equal(g.launch_groomer_bonus,1000);
   assert.equal(g.launch_owner_bonus,0);
-  assert.equal(g.estimated_investment,7300);
+  assert.equal(g.estimated_investment,6300);
   assert.equal(g.estimated_investment_incomplete,false);
   const modeledNetPerOrder=Math.round(calculateUnitEconomics(a).revenue_per_order*
     model.model_contribution_margin_percent)/100;
   assert.equal(g.estimated_orders_to_payback,Math.ceil(g.estimated_investment/modeledNetPerOrder),
     'forecast payback must use the adjusted 7% tax, not the old default 6%');
   assert.equal(o.estimated_launch_cost,2900);
-  assert.equal(o.launch_manager_bonus,1000);
+  assert.equal(o.launch_manager_bonus,0);
   assert.equal(o.launch_groomer_bonus,0);
   assert.equal(o.launch_owner_bonus,1000);
-  assert.equal(o.estimated_investment,4900);
+  assert.equal(o.estimated_investment,3900);
   assert.equal(o.estimated_investment_incomplete,false);
-  assert.equal(g.launch_bonus_total,2000);
-  assert.equal(o.launch_bonus_total,2000);
+  assert.equal(g.launch_bonus_total,1000);
+  assert.equal(o.launch_bonus_total,1000);
   assert.ok(model.summary.launch_groomer_bonus>=1000);
   assert.ok(model.summary.launch_owner_bonus>=1000);
   assert.ok(model.summary.incomplete_launch_points>=1,
@@ -426,9 +430,11 @@ test('point economics UI exists only in the company founder dashboard',()=>{
     assert.ok(founder.includes(label),'founder view must show '+label);
   assert.match(founder,/Вклад после налога/);
   assert.match(founder,/period_tax_est/);
-  for(const part of ['launch_manager_bonus','launch_groomer_bonus','launch_owner_bonus',
+  for(const part of ['launch_groomer_bonus','launch_owner_bonus',
     'Бонус грумеру','Бонус владельцу','founder-point-econ-mobile','Итого запуск'])
-    assert.ok(founder.includes(part),'founder UI should separate all launch bonus components: '+part);
+    assert.ok(founder.includes(part),'founder UI should separate partner referral components: '+part);
+  assert.doesNotMatch(founder,/Бонус менеджеру|Разовые бонусы менеджерам/);
+  assert.match(founder,/250 ₽\/ч/);
   assert.doesNotMatch(admin,/point-economics-card|point-economics-body|\/api\/economics\/point-launch/);
   assert.doesNotMatch(editor,/renderEconomics|\/api\/economics\/point-launch/);
   assert.doesNotMatch(salon,/point_economics|estimated_investment/);

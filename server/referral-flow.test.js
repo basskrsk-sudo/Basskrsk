@@ -141,7 +141,7 @@ test('first groomer automatically inherits locked inviter, but does not mint ext
   assert.equal(partner.referred_by_partner_id,groomerId);
   assert.equal(partner.referred_by_owner_id,null);
   assert.equal(referralSummary('partner',groomerId).count,1);
-  // Referral bonus is independent from manager's 2,000 RUB launch threshold.
+  // Referral bonus remains independent from the manager's hourly wages.
   paidOrder('REF-PAID-ONE',point,partner.id,999);
   await checkAndPayManagerBonus(point);
   let early=db.prepare('SELECT * FROM manager_points WHERE point_id=?').get(point);
@@ -160,8 +160,8 @@ test('first groomer automatically inherits locked inviter, but does not mint ext
   paidOrder('REF-PAID-THREE',point,partner.id,1000);
   await checkAndPayManagerBonus(point);
   mp=db.prepare('SELECT * FROM manager_points WHERE point_id=?').get(point);
-  assert.equal(mp.bonus_paid,1,'manager bonus is due at 2,000 RUB');
-  assert.equal(mp.bonus_manager_amount,1000,'manager shares the 2000 RUB launch pool with inviter');
+  assert.equal(mp.bonus_paid,0,'manager launch bonus is disabled');
+  assert.equal(Number(mp.bonus_manager_amount||0),0);
   await checkAndPayManagerBonus(point);
   assert.equal(getBonuses(db,'partner',groomerId).pending.length,1,'referral not accrued twice');
   const payout=createReferralBonusPayout(db,'partner',mp.id,groomerId,1000,
@@ -214,10 +214,11 @@ test('owner code also credits exactly one new point, never somebody else or agai
   const mp=db.prepare('SELECT * FROM manager_points WHERE point_id=?').get(point);
   assert.equal(mp.referred_owner_id,ownerId);
   assert.equal(mp.referred_owner_amount,1000);
-  assert.equal(mp.bonus_manager_amount,1000,'late owner referral never doubles the manager launch bonus');
+  assert.equal(mp.bonus_paid,0,'owner referral does not create a manager launch bonus');
+  assert.equal(Number(mp.bonus_manager_amount||0),0);
 });
 
-test('manager bonus is triggered by 2000 RUB NET paid revenue, never by pending/refunded sales',async()=>{
+test('manager launch bonus is not accrued even after reaching 2000 RUB NET paid revenue',async()=>{
   const pt='bonus-threshold-test';
   oldPoint(pt);
   const mp=Number(db.prepare(
@@ -240,11 +241,11 @@ test('manager bonus is triggered by 2000 RUB NET paid revenue, never by pending/
   assert.equal(require('./bonus-logic').computePointRevenueSoFar(pt),2000);
   await checkAndPayManagerBonus(pt);
   const row=db.prepare('SELECT * FROM manager_points WHERE id=?').get(mp);
-  assert.equal(row.bonus_manager_amount,2000);
-  assert.equal(row.bonus_paid,1);
+  assert.equal(Number(row.bonus_manager_amount||0),0);
+  assert.equal(row.bonus_paid,0);
   await checkAndPayManagerBonus(pt);
   assert.equal(db.prepare('SELECT COUNT(*) AS c FROM manager_points WHERE id=? AND bonus_paid=1')
-    .get(mp).c,1);
+    .get(mp).c,0);
   assert.equal(row.referred_owner_amount,null);
   assert.equal(row.referred_groomer_amount,null);
 });
@@ -306,14 +307,14 @@ test('explicit no-referral lock skips legacy links and revenue after manager acc
   assert.equal(row.bonus_manager_amount,2000);
   assert.equal(row.referred_groomer_id,null);
 });
-test('late inviter corrects an unpaid split even below threshold; next sale accrues referral',async()=>{
+test('late inviter keeps old manager accrual intact; next sale accrues referral',async()=>{
   const point='bonus-late-inviter-fast-path',id=bonusPoint(point);
   lockBonusReferral(point,'owner',ownerId);
   paidOrder('BONUS-LATE-EARLY',point,null,999);
   const before=await measureBonusReads(point);
   assert.equal(before.filter(revenueRead).length,1);
   let row=db.prepare('SELECT * FROM manager_points WHERE id=?').get(id);
-  assert.equal(row.bonus_manager_amount,1000);
+  assert.equal(row.bonus_manager_amount,2000,'previously accrued manager bonus is preserved');
   assert.equal(row.referred_owner_id,null);
   paidOrder('BONUS-LATE-DUE',point,null,1);
   await checkAndPayManagerBonus(point);

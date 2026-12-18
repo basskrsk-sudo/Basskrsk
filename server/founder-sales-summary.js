@@ -1,4 +1,5 @@
 'use strict';
+const {managerCommissionRateAt}=require('./manager-compensation-policy');
 
 // Bounded-memory, READ-ONLY founder summary. Per-order pricing, tax rounding,
 // historic commission rates and payout reconciliation are unchanged.
@@ -25,7 +26,7 @@ function collectCurrentFounderSales(database,period,assumptions,rates,{pageSize=
       totals.tax+=Math.round(net*POINT_SALES_TAX_RATE*100)/100;
       if(order.commission_rate==null)totals.missingPartnerRates++;
       else totals.partner+=net*Number(order.commission_rate||0);
-      totals.manager+=net*(rates.manager.get(order.point_id)||0);
+      totals.manager+=net*managerCommissionRateAt(order.created_at,rates.manager.get(order.point_id));
       totals.owner+=net*(rates.owner.get(order.point_id)||0);
       if(order.point_id){
         const point=pointSales.get(order.point_id)||{revenue:0,orders:0,tax:0,last_sale:null};

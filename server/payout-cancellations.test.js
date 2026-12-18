@@ -27,6 +27,8 @@ const partnerId=Number(db.prepare('INSERT INTO partners(partner_code,login,passw
 const ownerId=Number(db.prepare('INSERT INTO salon_owners(login,password_hash,full_name,phone,point_id,commission_rate) VALUES(?,?,?,?,?,?)').run('cancel-owner','hash','Тест Владелец','+7 999 000 11 11','cancel-point',0.05).lastInsertRowid);
 const bonusId=Number(db.prepare('INSERT INTO manager_points(manager_id,point_id,point_name,point_type,commission_rate,bonus_paid,bonus_manager_amount,bonus_accrued_at,referred_groomer_id,referred_groomer_amount,referred_owner_id,referred_owner_amount,referral_bonus_accrued_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(managerId,'cancel-point','Салон','Груминг',0.07,1,2000,'2026-10-08',partnerId,1000,ownerId,1000,'2026-10-08').lastInsertRowid);
 const orderId=Number(db.prepare('INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('CANCEL-ORDER','Клиент','79001112233','Салон','cancel-point',partnerId,3000,3000,'sbp','paid',0.15).lastInsertRowid);
+// Legacy accrual fixture: explicitly date before the hourly transition.
+db.prepare('UPDATE orders SET created_at=? WHERE id=?').run('2026-11-18 12:00:00',orderId);
 const token=(id,adminRole)=>signToken({role:'admin',id,adminRole});
 const handlers={get:new Map(),post:new Map()};
 const router={get:(p,f)=>handlers.get.set(p,f),post:(p,f)=>handlers.post.set(p,f)};
@@ -128,6 +130,7 @@ test('large cancellation validates every order with bounded SQL calls and preser
   db.exec('BEGIN IMMEDIATE');
   try{
     for(let i=0;i<size;i++)orderIds.push(Number(insert.run('CANCEL-BATCH-'+i,'Клиент','79001112233','Пакетный салон',pointId,pid,250,250,'sbp','paid',0.15).lastInsertRowid));
+    db.prepare("UPDATE orders SET created_at='2026-11-18 12:00:00' WHERE point_id=?").run(pointId);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
   const ledger=[

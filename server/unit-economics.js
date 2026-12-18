@@ -13,7 +13,7 @@ const DEFAULTS = {
   gross_margin_percent: 50,
   groomer_commission_percent: 15,
   self_selected_orders_percent: 0,
-  manager_commission_percent: 7,
+  manager_commission_percent: 0,
   owner_commission_percent: 5,
   acquiring_percent: 2.7,
   logistics_percent: 5,
@@ -23,7 +23,7 @@ const DEFAULTS = {
   bonuses_it_percent: 0,
   tax_percent: 6,
   launch_cost: 20000,
-  manager_launch_bonus: 2000,
+  manager_launch_bonus: 0,
 };
 
 const LIMITS = {
@@ -65,6 +65,10 @@ function normalizeAssumptions(raw, base = DEFAULTS) {
   // payload sends them. Do not overwrite historical settings or expense logs.
   result.writeoffs_percent = 0;
   result.bonuses_it_percent = 0;
+  // Hourly wages are recorded as actual expenses, not a percent of sales or a launch bounty.
+  // Force legacy saved settings and stale admin forms to the new policy.
+  result.manager_commission_percent = 0;
+  result.manager_launch_bonus = 0;
   return result;
 }
 

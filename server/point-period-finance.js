@@ -1,4 +1,5 @@
 'use strict';
+const {managerCommissionRateAt}=require('./manager-compensation-policy');
 
 // Read-only founder analytics for paid orders in the selected SALES period.
 // "Paid" means a transfer was recorded against an order in the payout ledger,
@@ -121,7 +122,7 @@ function loadPointPayoutProfit(database,orders,assumptions,period=null,options={
     number(assumptions.acquiring_percent)+
     number(assumptions.logistics_percent)
   )/100;
-  const managerRate=number(assumptions.manager_commission_percent)/100;
+  const legacyManagerRate=number(assumptions.manager_commission_percent)/100;
 
   for(const order of orders){
     if(!order.point_id || order.net_revenue!==undefined)continue;
@@ -133,6 +134,7 @@ function loadPointPayoutProfit(database,orders,assumptions,period=null,options={
       Math.max(0,number(order.total)-number(order.refunded_amount));
     const refund=order.refund_status==='refunded'||number(order.refunded_amount)>0;
     const id=Number(order.id);
+    const managerRate=managerCommissionRateAt(order.created_at,legacyManagerRate);
     const ownerRecorded=ownerPaid.has(id),partnerRecorded=partnerPaid.has(id);
     const partnerRate=order.commission_rate==null
       ?(partnerRates.get(Number(order.partner_id))||0):number(order.commission_rate);
@@ -218,7 +220,7 @@ function loadPointPayoutProfit(database,orders,assumptions,period=null,options={
       });
     }
     row.profit_manager_est+=net*managerRate;
-    row.profit_other_costs_est+=net*(otherRate-managerRate);
+    row.profit_other_costs_est+=net*(otherRate-legacyManagerRate);
     results.set(order.point_id,row);
   }
   return options.rawResults===true?results:finalizePointProfit(results);

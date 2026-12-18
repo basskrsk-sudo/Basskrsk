@@ -101,7 +101,9 @@ function buildPartnerMessage(order, items, partner) {
 }
 
 function buildManagerMessage(order, items, manager, point, partner, managerRate) {
-  const hasRate = Number.isFinite(Number(managerRate));
+  const hourly=require('./manager-compensation-policy').managerCommissionRateAt(order.created_at,1)===0;
+  if(hourly)managerRate=null;
+  const hasRate = !hourly && Number.isFinite(Number(managerRate));
   const reward = hasRate ? Math.round(Number(order.total || 0) * Number(managerRate)) : null;
   const groomerName = order.partner_name || (partner && partner.full_name) || 'не выбран';
   const lines = [
@@ -118,6 +120,8 @@ function buildManagerMessage(order, items, manager, point, partner, managerRate)
   ];
   if (reward !== null) {
     lines.push('💸 Ваше вознаграждение: <b>' + money(reward) + '</b> (' + Math.round(Number(managerRate) * 100) + '%)');
+  } else if(hourly) {
+    lines.push('Оплата менеджера — по отработанным часам.');
   }
   return lines.join('\n');
 }
