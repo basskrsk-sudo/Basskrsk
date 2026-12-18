@@ -4,6 +4,17 @@ const {Worker}=require('node:worker_threads');
 
 const MAX_READ_MS=120000;
 const IDLE_REUSE_MS=15000;
+const IDLE_RECHECK_PERIOD_MS=5*60*1000;
+// Converge healthy empty-queue consumers on the same slot after timer
+// drift or a new-order wake. Preserve the five-minute maximum backstop,
+// immediate invalidation, active deadlines and the 15-second empty cache.
+const IDLE_RECHECK_OFFSET_MS=37000;
+function nextIdlePendingRecheckDelay(nowMs=Date.now()){
+  if(!Number.isFinite(nowMs))return IDLE_RECHECK_PERIOD_MS;
+  const phase=((nowMs-IDLE_RECHECK_OFFSET_MS)%IDLE_RECHECK_PERIOD_MS+
+    IDLE_RECHECK_PERIOD_MS)%IDLE_RECHECK_PERIOD_MS;
+  return IDLE_RECHECK_PERIOD_MS-phase;
+}
 const FAILED_READ_RETRY_MS=30000;
 const MAX_FAILED_READ_RETRY_MS=60000;
 function pendingSnapshotRetryDelay(error,fallback){
@@ -131,4 +142,5 @@ module.exports={
   readSharedReservationExpiry:shared.expiry,readSharedPendingAlertRows:shared.rows,
   invalidatePendingOrderSnapshot:shared.invalidate,pendingOrderReadStats:shared.snapshot,IDLE_REUSE_MS,
   pendingSnapshotRetryDelay,FAILED_READ_RETRY_MS,MAX_FAILED_READ_RETRY_MS,
+  nextIdlePendingRecheckDelay,IDLE_RECHECK_PERIOD_MS,IDLE_RECHECK_OFFSET_MS,
 };
