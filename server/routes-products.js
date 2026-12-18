@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { convertImage } = require('./image-converter');
+const { storeUploadedImage } = require('./image-converter');
 const db = require('./db');
 const { sendJson } = require('./http-utils');
 const { requireAuth, requireActiveAdmin, requireSuperAdmin, tryAuth } = require('./routes-auth');
@@ -107,14 +107,11 @@ function registerProductRoutes(router) {
       return sendJson(res, 400, { error: 'Пустой файл или больше 15 МБ' });
     }
 
-    await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
     const id = crypto.randomBytes(8).toString('hex');
-    const tempPath = path.join(UPLOADS_DIR, 'tmp-' + id + '.' + srcExt);
     const finalName = 'product-' + id + '.webp';
     const finalPath = path.join(UPLOADS_DIR, finalName);
 
     try {
-      await fs.promises.writeFile(tempPath, buffer);
       // Приводим к единому размеру (макс. 800×800, с сохранением пропорций)
       // и конвертируем в webp — чтобы каталог не раздувался большими фото с телефона.
       // ImageMagick 7 переименовал основную команду в `magick` и считает
@@ -122,11 +119,10 @@ function registerProductRoutes(router) {
       // в stderr при каждом вызове) — пробуем современную команду первой,
       // откатываемся на `convert` только если именно её нет в системе
       // (ENOENT), а не если она есть, но упала по другой причине.
-      // Spawn ImageMagick asynchronously: uploads must not stall Node.js requests.
-      await convertImage([tempPath, '-auto-orient', '-resize', '800x800>', '-quality', '85', finalPath]);
-      await fs.promises.unlink(tempPath);
+      // Decode/resize outside /data; persist only the finished image.
+      await storeUploadedImage(buffer,{extension:srcExt,destination:finalPath,
+        resize:'800x800>',quality:'85',persistentRoot:DATA_DIR});
     } catch (e) {
-      try { await fs.promises.unlink(tempPath); } catch (e2) {}
       // Настоящая причина сбоя ImageMagick (stderr) гораздо информативнее общей
       // фразы — например, "no decode delegate for this image format" означает,
       // что файл на самом деле не JPEG/PNG внутри (частый случай — HEIC-фото с
@@ -736,42 +732,28 @@ function registerProductRoutes(router) {
       return sendJson(res, 400, { error: 'Файл не распознан как JPG, PNG или WebP' });
     }
 
-    await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
     const id = crypto.randomBytes(8).toString('hex');
     const safePointId = String(point.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'point';
-    const tempPath = path.join(UPLOADS_DIR, `tmp-salon-${id}.${srcExt}`);
-    let finalName = `salon-${safePointId}-${id}.webp`;
-    const finalPath = path.join(UPLOADS_DIR, finalName);
-    let storedPath = finalPath;
+    const finalPath = path.join(UPLOADS_DIR, `salon-${safePointId}-${id}.webp`);
+    const fallbackPath = path.join(UPLOADS_DIR, `salon-${safePointId}-${id}.${detectedExt}`);
+    let storedPath,finalName;
 
     try {
-      await fs.promises.writeFile(tempPath, buffer);
-      const args = [tempPath, '-auto-orient', '-resize', '1600x1200>', '-quality', '84', finalPath];
-      await convertImage(args);
-      await fs.promises.unlink(tempPath);
+      // Preserve the signature-checked original fallback for installations
+      // without a working ImageMagick delegate; copy it only if necessary.
+      const stored=await storeUploadedImage(buffer,{extension:srcExt,destination:finalPath,
+        resize:'1600x1200>',quality:'84',fallbackDestination:fallbackPath,persistentRoot:DATA_DIR});
+      storedPath=stored.path;
+      finalName=path.basename(storedPath);
+      if(stored.conversionError){
+        const error=stored.conversionError;
+        const rawError=(error.stderr?error.stderr.toString():'')||error.message||'';
+        console.warn('Фото салона сохранено без серверной конвертации:',rawError.slice(0,300));
+      }
     } catch (error) {
-      if (error.statusCode === 503) {
-        try { await fs.promises.unlink(tempPath); } catch (_) {}
-        return sendJson(res, 503, {error:'Обработка фотографий временно занята. Повторите попытку позже.'});
-      }
-      // В некоторых сборках Amvera ImageMagick установлен без рабочего
-      // JPEG/WebP-делегата. Галерея не должна из-за этого переставать работать:
-      // сохраняем уже проверенный исходник (новый клиент предварительно сам
-      // уменьшает его до 1600×1200). Это также поддерживает старую кэшированную
-      // версию кабинета, которая ещё отправляет исходный файл.
-      try { await fs.promises.unlink(finalPath); } catch (cleanupError) {}
-      const rawError = (error.stderr ? error.stderr.toString() : '') || error.message || '';
-      finalName = `salon-${safePointId}-${id}.${detectedExt}`;
-      const fallbackPath = path.join(UPLOADS_DIR, finalName);
-      try {
-        await fs.promises.rename(tempPath, fallbackPath);
-        storedPath = fallbackPath;
-        console.warn('Фото салона сохранено без серверной конвертации:', rawError.slice(0, 300));
-      } catch (fallbackError) {
-        try { await fs.promises.unlink(tempPath); } catch (cleanupError) {}
-        console.error('Ошибка сохранения фотографии салона:', fallbackError.message || fallbackError);
-        return sendJson(res, 500, { error: 'Не удалось сохранить фотографию. Повторите попытку.' });
-      }
+      if(error.statusCode===503)return sendJson(res,503,{error:'Обработка фотографий временно занята. Повторите попытку позже.'});
+      console.error('Ошибка сохранения фотографии салона:',error.message||error);
+      return sendJson(res,500,{error:'Не удалось сохранить фотографию. Повторите попытку.'});
     }
 
     const publicPath = '/images/uploads/' + finalName;

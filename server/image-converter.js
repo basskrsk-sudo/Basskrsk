@@ -3,6 +3,11 @@
 // handler while an uploaded photo was resized, even on an idle Node process.
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const fs=require('node:fs/promises');
+const {constants}=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const {randomUUID}=require('node:crypto');
 const defaultRun=promisify(execFile);
 // Each request holds a decoded image plus base64 JSON in memory.
 // Keep the backlog small on the compact Amvera container.
@@ -50,4 +55,69 @@ function createImageConverter(run=defaultRun) {
   };
 }
 const convertImage=createImageConverter();
-module.exports={createImageConverter,convertImage};
+// Only the selected, finished image is written to the persistent volume.
+// Copy across filesystems into a non-publicly referenced temporary name,
+// then rename within the destination filesystem. No raw image or pixel
+// cache has to pass through /data on the successful conversion path.
+async function publishImage(source,destination,log){
+  const dir=path.dirname(destination);
+  await fs.mkdir(dir,{recursive:true});
+  const stage=path.join(dir,'tmp-upload-'+randomUUID()+path.extname(destination));
+  let ownsStage=true,copied=false,renamed=false;
+  try{
+    await fs.copyFile(source,stage,constants.COPYFILE_EXCL);
+    copied=true;
+    await fs.rename(stage,destination);
+    renamed=true;
+  }catch(error){
+    if(!copied&&error.code==='EEXIST')ownsStage=false;
+    throw error;
+  }finally{
+    if(ownsStage&&!renamed){
+      try{await fs.unlink(stage);}
+      catch(error){if(error.code!=='ENOENT')log('[image-upload] stage cleanup:',error.code||'unknown');}
+    }
+  }
+}
+
+let activeUploads=0;
+async function storeUploadedImage(buffer,{
+  extension,destination,resize,quality,fallbackDestination=null,
+  persistentRoot=process.env.DATA_DIR||path.join(__dirname,'..','data'),
+  tempRoot=os.tmpdir(),convert=convertImage,log=console.warn
+}){
+  // Admission before writing the decoded original. At most one active
+  // conversion and two queued upload workspaces, including final publishing.
+  if(activeUploads>=IMAGE_MAX_QUEUED+1){
+    const error=new Error('Обработчик изображений занят. Попробуйте позже.');
+    error.statusCode=503;throw error;
+  }
+  if(!/^[a-z0-9]{1,6}$/.test(extension))throw Error('Invalid image extension');
+  const root=path.resolve(tempRoot),persistent=path.resolve(persistentRoot);
+  if(root===persistent||root.startsWith(persistent+path.sep))
+    throw Error('Image workspace must be outside persistent storage');
+  activeUploads++;
+  let workspace;
+  try{
+    workspace=await fs.mkdtemp(path.join(root,'hm-image-'));
+    const source=path.join(workspace,'source.'+extension);
+    const output=path.join(workspace,'converted.webp');
+    await fs.writeFile(source,buffer,{flag:'wx',mode:0o600});
+    let selected=output,storedPath=destination,conversionError=null;
+    try{
+      await convert([source,'-auto-orient','-resize',resize,'-quality',quality,output]);
+    }catch(error){
+      // Only a conversion failure may choose the validated original.
+      // Never use the original to mask overload or a failed /data write.
+      if(error.statusCode===503||!fallbackDestination)throw error;
+      selected=source;storedPath=fallbackDestination;conversionError=error;
+    }
+    await publishImage(selected,storedPath,log);
+    return {path:storedPath,conversionError};
+  }finally{
+    try{if(workspace)await fs.rm(workspace,{recursive:true,force:true});}
+    catch(error){log('[image-upload] workspace cleanup:',error.code||'unknown');}
+    finally{activeUploads--;}
+  }
+}
+module.exports={createImageConverter,convertImage,storeUploadedImage};

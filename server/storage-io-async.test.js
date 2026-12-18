@@ -73,8 +73,14 @@ test('upload and salon mutation endpoints contain no blocking filesystem calls',
   assert.doesNotMatch(code,/fs\.(?:writeFile|readFile|unlink|rename|mkdir|stat|exists)Sync\(/);
   assert.match(code,/router\.put\('\/api\/points\/:id\/salon-page', async/);
   assert.match(code,/await writeSalonPagesSnapshot\(\)/);
-  assert.match(code,/await fs\.promises\.rename\(tempPath, fallbackPath\)/);
-  assert.match(code,/await fs\.promises\.writeFile\(tempPath, buffer\)/);
+  const converter=fs.readFileSync(path.join(__dirname,'image-converter.js'),'utf8');
+  assert.equal((code.match(/await storeUploadedImage\(buffer,/g)||[]).length,2,
+    'both upload endpoints must delegate to the asynchronous workspace');
+  assert.doesNotMatch(converter,/\bfs\.(?:writeFile|readFile|unlink|rename|mkdir|stat|exists|open|copyFile|mkdtemp|rm)Sync\(/);
+  assert.match(converter,/await fs\.writeFile\(source,buffer,/);
+  assert.match(converter,/await fs\.copyFile\(source,stage,constants\.COPYFILE_EXCL\)/);
+  assert.match(converter,/await fs\.rename\(stage,destination\)/);
+  assert.match(converter,/await fs\.rm\(workspace,\{recursive:true,force:true\}\)/);
   assert.match(code,/The authoritative DB write succeeded/);
 });
 
