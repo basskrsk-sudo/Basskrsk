@@ -144,7 +144,8 @@
   }
   function catalogSelection(data,options={}){
     const pointQuery=norm(options.pointQuery),productQuery=norm(options.productQuery);
-    const matchesCell=c=>options.filter==='out'?c.qty<=0:options.filter==='need'?c.groupNeed>0:true;
+    const matchesCell=c=>options.filter==='out'?c.qty<=0:options.filter==='need'?c.groupNeed>0:
+      options.filter==='unplanned'?c.qty<=0&&c.groupNeed===null:true;
     let indices=data.columns.flatMap((v,i)=>
       (!options.category||v.category===options.category)&&(!productQuery||norm(titleOf(v)+' '+categoryLabel(v.category)).includes(productQuery))?[i]:[]);
     let rows=data.rows.filter(r=>!pointQuery||norm(r.name+' '+r.city).includes(pointQuery));
@@ -167,22 +168,67 @@
       ...rows.flatMap(r=>r.delivery.map(d=>[r.name,r.city,d.label,d.weight,d.qty,d.target,d.need]))]
       .map(row=>row.map(quote).join(';')).join('\r\n');
   }
+  // Replenishment is a recommendation based on the existing six group
+  // targets, not a forecast of demand or a warehouse stock reservation.
+  // Never sum the same historical SKU alias twice.
+  const deliveryPriority=d=>d.qty<=0?1:d.qty<=2?2:3;
+  const priorityTitle=n=>n===1?'Закончилось':n===2?'Осталось 1–2':'Пополнение до нормы';
+  function prioritySelection(data,options={}){
+    const q=norm(options.pointQuery),filter=options.priority||'all';
+    const scoped=data.rows.filter(r=>!q||norm(r.name+' '+r.city).includes(q));
+    const levelNeeds=[0,0,0],levelPoints=[0,0,0],pick=new Map();
+    const rows=[];
+    for(const r of scoped){
+      const delivery=r.delivery.map(d=>({...d,priority:deliveryPriority(d)}));
+      const levels=new Set();
+      for(const d of delivery){levelNeeds[d.priority-1]+=d.need;levels.add(d.priority);}
+      for(const level of levels)levelPoints[level-1]++;
+      const selected=delivery.filter(d=>filter==='critical'?d.priority===1:
+        filter==='urgent'?d.priority<=2:filter==='planned'?d.priority===3:true)
+        .sort((a,b)=>a.priority-b.priority||b.need-a.need||a.label.localeCompare(b.label,'ru')||a.weight.localeCompare(b.weight,'ru',{numeric:true}));
+      if(!selected.length)continue;
+      const critical=selected.filter(d=>d.priority===1).length;
+      const urgent=selected.filter(d=>d.priority===2).length;
+      rows.push({...r,delivery:selected,need:selected.reduce((sum,d)=>sum+d.need,0),
+        priority:selected[0].priority,critical,urgent});
+      for(const d of selected){
+        const key=JSON.stringify([d.label,d.weight]);
+        if(!pick.has(key))pick.set(key,{label:d.label,weight:d.weight,need:0,critical:0,urgent:0,points:0});
+        const item=pick.get(key);
+        item.need+=d.need;item.points++;
+        if(d.priority===1)item.critical+=d.need;
+        if(d.priority<=2)item.urgent+=d.need;
+      }
+    }
+    rows.sort((a,b)=>a.priority-b.priority||b.critical-a.critical||b.urgent-a.urgent||
+      b.need-a.need||a.name.localeCompare(b.name,'ru')||a.id.localeCompare(b.id,'ru'));
+    const pickList=[...pick.values()].sort((a,b)=>b.critical-a.critical||b.urgent-a.urgent||
+      b.need-a.need||a.label.localeCompare(b.label,'ru')||a.weight.localeCompare(b.weight,'ru',{numeric:true}));
+    return {rows,pickList,total:rows.reduce((sum,r)=>sum+r.need,0),levelNeeds,levelPoints,
+      unplannedZero:scoped.reduce((sum,r)=>sum+r.unplannedZero,0)};
+  }
+  function pickingText(plan){
+    if(!plan.pickList.length)return '';
+    return ['ХвостМаркет · потребность к сборке (без сверки со складом)',
+      ...plan.pickList.map(d=>d.label+' '+d.weight+' — '+d.need+' шт. (срочно '+d.urgent+'; точек '+d.points+')'),
+      'Итого: '+plan.total+' шт. · '+plan.rows.length+' точек'].join('\n');
+  }
   const catalogPreferences=new Map();
   const PAGE_SIZE=25;
   function mountCatalog(el,data,refresh){
     if(!el)return;
-    const mobile=typeof window!=='undefined'&&typeof window.matchMedia==='function'&&window.matchMedia('(max-width: 760px)').matches;
-    const state=catalogPreferences.get(el.id)||{mode:mobile?'point':'summary',pointQuery:'',productQuery:'',category:'',filter:'all',pointId:'',page:0};
+    const state=catalogPreferences.get(el.id)||{mode:'delivery',priority:'all',pointQuery:'',productQuery:'',category:'',filter:'all',pointId:'',page:0};
     catalogPreferences.set(el.id,state);
     const categories=[...new Set(data.columns.map(v=>v.category))];
     if(state.category&&!categories.includes(state.category))state.category='';
-    el.innerHTML='<section class="ks-panel ks-full" aria-label="Остатки и довоз"><div class="ks-head"><div><h2>Остатки и довоз</h2><p>Все активные фасовки и учтённые подарки. Довоз рассчитывается по норме стартового набора.</p></div><button type="button" class="ks-button" data-ks-refresh>Обновить</button></div>'+
+    el.innerHTML='<section class="ks-panel ks-full" aria-label="Остатки и довоз"><div class="ks-head"><div><h2>Остатки и довоз</h2><p>Сначала срочный довоз. Норма стартового набора — 5 упаковок каждой ключевой фасовки.</p></div><button type="button" class="ks-button" data-ks-refresh>Обновить</button></div>'+
       '<div class="ks-kpis">'+[[data.rows.length,'Точек'],[data.columns.length,'Позиций каталога'],[data.needsPoints,'Точек к довозу'],[data.need,'Довезти, шт.']].map(([n,label])=>'<div><strong>'+n+'</strong><span>'+label+'</span></div>').join('')+'</div>'+
-      '<div class="ks-modes" role="group" aria-label="Режим просмотра">'+[['summary','Сводная'],['point','По точке'],['delivery','Довоз']].map(([v,label])=>'<button type="button" class="ks-button" data-ks-mode="'+v+'" aria-pressed="false">'+label+'</button>').join('')+'</div>'+
+      '<div class="ks-modes" role="group" aria-label="Режим просмотра">'+[['delivery','Приоритетный довоз'],['point','По точке'],['summary','Сводная']].map(([v,label])=>'<button type="button" class="ks-button" data-ks-mode="'+v+'" aria-pressed="false">'+label+'</button>').join('')+'</div>'+
       '<div class="ks-controls ks-full-controls"><input type="search" data-ks-point-search aria-label="Поиск точки" placeholder="Поиск точки">'+
       '<div data-ks-product-controls class="ks-product-controls"><input type="search" data-ks-product-search aria-label="Поиск товара" placeholder="Поиск товара или фасовки">'+
       '<select data-ks-category aria-label="Категория"><option value="">Все категории</option>'+categories.map(c=>'<option value="'+esc(c)+'">'+esc(categoryLabel(c))+'</option>').join('')+'</select>'+
-      '<select data-ks-stock-filter aria-label="Фильтр остатков"><option value="all">Все позиции</option><option value="out">Нет товара</option><option value="need">Ниже нормы</option></select></div></div>'+
+      '<select data-ks-stock-filter aria-label="Фильтр остатков"><option value="all">Все позиции</option><option value="out">Нет товара</option><option value="need">Ниже нормы</option><option value="unplanned">Нулевые без нормы</option></select></div>'+
+      '<div class="ks-priority-control" data-ks-priority-controls><label for="ks-priority-'+esc(el.id)+'">Срочность</label><select id="ks-priority-'+esc(el.id)+'" data-ks-priority aria-label="Срочность довоза"><option value="all">Весь довоз по приоритету</option><option value="critical">Только закончилось (0)</option><option value="urgent">Срочно (0–2)</option><option value="planned">Плановый (3–4)</option></select></div></div>'+
       '<div data-ks-point-controls class="ks-point-controls" hidden><label>Точка<select data-ks-point aria-label="Выбрать точку"></select></label></div>'+
       '<p class="ks-legend"><span class="ks-out">0 · нет</span><span class="ks-low">Ниже нормы</span><span class="ks-ok">В норме</span><span class="ks-unknown">Без нормы / норма не задана</span></p>'+
       (!data.complete?'<p class="ks-notice">Получены неполные данные каталога. Обновите страницу после обновления сервера.</p>':'')+
@@ -193,7 +239,9 @@
     const get=sel=>el.querySelector(sel);
     const pointSearch=get('[data-ks-point-search]'),productSearch=get('[data-ks-product-search]'),category=get('[data-ks-category]'),filter=get('[data-ks-stock-filter]'),pointSelect=get('[data-ks-point]'),list=get('[data-ks-list]'),pages=get('[data-ks-pages]'),status=get('[data-ks-status]');
     pointSearch.value=state.pointQuery;productSearch.value=state.productQuery;category.value=state.category;filter.value=state.filter;
-    let selection={rows:[]};
+    const prioritySelect=get('[data-ks-priority]');
+    prioritySelect.value=state.priority||'all';
+    let selection={rows:[]},plan=null;
     function empty(message){return '<p class="ks-notice">'+esc(message)+'</p>';}
     function qtyCell(c){return '<span class="ks-qty ks-'+c.state+'" title="'+esc(c.sharedTarget?'Общая норма группы':c.target===null?'Норма не задана':'Норма '+c.target)+'">'+c.qty+'</span>';}
     function needCell(c){return c.sharedTarget?'<span title="Общая норма группы; см. Довоз">гр.</span>':c.need===null?'—':c.need?'<strong class="ks-due">+'+c.need+'</strong>':'—';}
@@ -206,14 +254,17 @@
       return '<div class="ks-point-title"><strong>'+esc(r.name)+'</strong><span>'+r.qty+' шт. · '+r.zero+' без остатка · довоз '+r.need+' шт.</span></div>'+
         (body?'<table class="ks-compact-table"><thead><tr><th scope="col">Товар</th><th scope="col">Ост.</th><th scope="col">Довоз</th></tr></thead><tbody>'+body+'</tbody></table>':empty('Нет товаров по выбранному фильтру.'))+
         '<div class="ks-actions">'+(r.need?'<button type="button" class="ks-button" data-ks-copy-point="'+esc(r.id)+'">Скопировать довоз точки</button>':'')+
-        '<button type="button" class="ks-button" data-ks-mode-action="delivery">Все точки к довозу</button></div>';
+        '<button type="button" class="ks-button" data-ks-mode-action="delivery">Приоритетный довоз</button></div>';
     }
     function draw(){
       const deliveryMode=state.mode==='delivery',pointMode=state.mode==='point';
       for(const b of el.querySelectorAll('[data-ks-mode]'))b.setAttribute('aria-pressed',String(b.dataset.ksMode===state.mode));
       get('[data-ks-product-controls]').hidden=deliveryMode;
+      get('[data-ks-priority-controls]').hidden=!deliveryMode;
       get('[data-ks-point-controls]').hidden=!pointMode;
       selection=catalogSelection(data,state);
+      plan=deliveryMode?prioritySelection(data,state):null;
+      if(plan)selection={...selection,rows:plan.rows};
       const {rows,indices,matchesCell}=selection;
       const pageCount=Math.max(1,Math.ceil(rows.length/PAGE_SIZE));
       state.page=Math.max(0,Math.min(state.page,pageCount-1));
@@ -226,13 +277,23 @@
         const r=rows.find(r=>r.id===state.pointId);
         list.innerHTML=r?pointList(r,indices,matchesCell):empty('Нет точек по выбранному фильтру.');
       }else if(deliveryMode){
-        const allNeed=rows.reduce((s,r)=>s+r.need,0);
-        const unknown=data.rows.filter(r=>!norm(state.pointQuery)||norm(r.name+' '+r.city).includes(norm(state.pointQuery))).reduce((s,r)=>s+r.unplannedZero,0);
-        list.innerHTML='<div class="ks-delivery-summary"><strong>'+allNeed+' шт. · '+rows.length+' точек к довозу</strong><small>Позиции с нулём без установленной нормы: '+unknown+'. Их можно проверить в режиме «По точке».</small></div>'+
-          (rows.length?'<div class="ks-actions"><button type="button" class="ks-button" data-ks-copy-all>Скопировать весь довоз</button><button type="button" class="ks-button" data-ks-export>Скачать CSV для Excel</button></div>':'')+
-          (visible.length?visible.map(r=>'<article class="ks-delivery-point"><div class="ks-point-title"><strong>'+esc(r.name)+'</strong><span>Довезти '+r.need+' шт.</span></div><table class="ks-compact-table"><thead><tr><th scope="col">Товар</th><th scope="col">Ост.</th><th scope="col">Довоз</th></tr></thead><tbody>'+
-            r.delivery.map(d=>'<tr><th scope="row">'+esc(d.label)+'<small>'+esc(d.weight)+(d.aliases>1?' · общая норма':'')+'</small></th><td>'+d.qty+'</td><td><strong class="ks-due">+'+d.need+'</strong></td></tr>').join('')+
-            '</tbody></table><div class="ks-actions"><button type="button" class="ks-button" data-ks-copy-point="'+esc(r.id)+'">Скопировать довоз</button><button type="button" class="ks-button" data-ks-open-point="'+esc(r.id)+'">Все остатки точки</button></div></article>').join(''):empty('Нет довоза по установленным нормам.'));
+        const labels=['Нет товара · 0','Скоро закончится · 1–2','До нормы · 3–4'];
+        const classes=['ks-out','ks-low','ks-ok'];
+        const urgentNeed=plan.pickList.reduce((sum,d)=>sum+d.urgent,0);
+        list.innerHTML='<div class="ks-priority-totals" aria-label="Потребность по срочности">'+
+          labels.map((label,i)=>'<div class="'+classes[i]+'"><strong>'+plan.levelNeeds[i]+' уп.</strong><span>'+label+'</span><small>'+plan.levelPoints[i]+' точек</small></div>').join('')+'</div>'+
+          '<div class="ks-delivery-summary"><strong>К довозу: '+plan.total+' уп. · '+rows.length+' точек</strong><small>По выбранному фильтру · срочных упаковок: '+urgentNeed+'. Точки с нулевым остатком выше остальных; внутри точки самые срочные позиции первые.</small></div>'+
+          (rows.length?'<div class="ks-actions"><button type="button" class="ks-button" data-ks-copy-all>Скопировать довоз по точкам</button><button type="button" class="ks-button" data-ks-export>CSV для Excel</button></div>'+
+            '<details class="ks-picking"><summary>Сборка по товарам · '+plan.total+' уп.</summary><p class="ks-foot">Сумма по выбранным точкам, включая другие страницы списка. Наличие на центральном складе не проверено.</p>'+
+            '<table class="ks-compact-table"><thead><tr><th scope="col">Товар</th><th scope="col">Срочно</th><th scope="col">Всего</th></tr></thead><tbody>'+
+            plan.pickList.map(d=>'<tr><th scope="row">'+esc(d.label)+'<small>'+esc(d.weight)+' · '+d.points+' точек</small></th><td>'+d.urgent+'</td><td><strong class="ks-due">'+d.need+'</strong></td></tr>').join('')+
+            '</tbody></table><div class="ks-actions"><button type="button" class="ks-button" data-ks-copy-picking>Скопировать список сборки</button></div></details>':'')+
+          (visible.length?visible.map(r=>'<article class="ks-delivery-point"><div class="ks-point-title"><div><strong>'+esc(r.name)+'</strong>'+(r.city?'<small>'+esc(r.city)+'</small>':'')+'</div><span class="ks-priority-tag '+classes[r.priority-1]+'">'+priorityTitle(r.priority)+'</span></div>'+
+            '<p class="ks-foot">Довезти '+r.need+' уп.'+(r.critical?' · '+r.critical+' закончилось':'')+(r.urgent?' · '+r.urgent+' скоро закончатся':'')+'</p>'+
+            '<table class="ks-compact-table"><thead><tr><th scope="col">Товар</th><th scope="col">Ост.</th><th scope="col">Довоз</th></tr></thead><tbody>'+
+            r.delivery.map(d=>'<tr><th scope="row">'+esc(d.label)+'<small>'+esc(d.weight)+(d.aliases>1?' · общая норма':'')+'</small><small>'+priorityTitle(d.priority)+'</small></th><td><span class="ks-qty '+classes[d.priority-1]+'">'+d.qty+'</span></td><td><strong class="ks-due">+'+d.need+'</strong></td></tr>').join('')+
+            '</tbody></table><div class="ks-actions"><button type="button" class="ks-button" data-ks-copy-point="'+esc(r.id)+'">Скопировать довоз</button><button type="button" class="ks-button" data-ks-open-point="'+esc(r.id)+'">Все остатки точки</button></div></article>').join(''):empty('Нет довоза по выбранному приоритету.'))+
+          (plan.unplannedZero?'<div class="ks-unplanned"><p class="ks-foot">Нулевые остатки без нормы: '+plan.unplannedZero+'. Это повод проверить ассортимент, а не автоматически довозить товар.</p><button type="button" class="ks-button" data-ks-check-unplanned>Проверить нули без нормы</button></div>':'');
       }else{
         list.innerHTML=visible.length&&indices.length?'<p class="ks-foot">Нажмите название точки для просмотра всех её остатков. Таблица прокручивается по горизонтали.</p><div class="ks-matrix-scroll" tabindex="0" role="region" aria-label="Сводная таблица остатков"><table class="ks-matrix"><thead><tr><th scope="col">Точка</th>'+
           indices.map(i=>'<th scope="col">'+esc(data.columns[i].name)+'<small>'+esc(data.columns[i].weight)+'</small></th>').join('')+
@@ -241,11 +302,12 @@
           '</tbody></table></div>':empty('Нет точек или товаров по выбранному фильтру.');
       }
     }
-    const change=(key,value)=>{state[key]=value;state.page=0;draw();};
+    const change=(key,value)=>{state[key]=value;state.page=0;get('[data-ks-copy-fallback]').hidden=true;draw();};
     pointSearch.addEventListener('input',()=>change('pointQuery',pointSearch.value));
     productSearch.addEventListener('input',()=>change('productQuery',productSearch.value));
     category.addEventListener('change',()=>change('category',category.value));
     filter.addEventListener('change',()=>change('filter',filter.value));
+    prioritySelect.addEventListener('change',()=>change('priority',prioritySelect.value));
     pointSelect.addEventListener('change',()=>change('pointId',pointSelect.value));
     async function copy(value){
       if(!value)return;
@@ -263,7 +325,12 @@
         productSearch.value='';category.value='';filter.value='all';draw();return;
       }
       if(d.ksPage!==undefined){state.page+=Number(d.ksPage);draw();return;}
-      if(d.ksCopyPoint!==undefined){await copy(deliveryText(data.rows.filter(r=>r.id===d.ksCopyPoint)));return;}
+      if(d.ksCheckUnplanned!==undefined){
+        state.mode='point';state.filter='unplanned';state.category='';state.productQuery='';state.pointId='';state.page=0;
+        filter.value='unplanned';category.value='';productSearch.value='';get('[data-ks-copy-fallback]').hidden=true;draw();return;
+      }
+      if(d.ksCopyPicking!==undefined&&plan){await copy(pickingText(plan));return;}
+      if(d.ksCopyPoint!==undefined){await copy(deliveryText((plan?plan.rows:data.rows).filter(r=>r.id===d.ksCopyPoint)));return;}
       if(d.ksCopyAll!==undefined){await copy(deliveryText(selection.rows));return;}
       if(d.ksExport!==undefined){
         try{
@@ -282,5 +349,5 @@
     draw();
   }
 
-  return {KEYS,TARGET,matchingVariantIds,buildSummary,fromManager,fromAdmin,visibleRows,mount,buildCatalogSummary,fromManagerCatalog,fromAdminCatalog,catalogSelection,deliveryText,deliveryCsv,mountCatalog};
+  return {KEYS,TARGET,matchingVariantIds,buildSummary,fromManager,fromAdmin,visibleRows,mount,buildCatalogSummary,fromManagerCatalog,fromAdminCatalog,catalogSelection,deliveryText,deliveryCsv,prioritySelection,pickingText,mountCatalog};
 });

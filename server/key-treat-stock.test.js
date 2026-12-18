@@ -205,3 +205,62 @@ test('full staff stock is sparse, fixed-read, includes gifts, and excludes forei
     assert.doesNotMatch(route,/ctx\.query/);
   }finally{db.close();}
 });
+
+
+test('priority delivery ranks zero before low, aggregates selected needs and preserves group targets',()=>{
+  const {buildCatalogSummary,prioritySelection,pickingText,deliveryText,deliveryCsv,catalogSelection}=require('../public/key-treat-stock');
+  const variants=[
+    {variant_id:1,name:'Кроличьи лапки',weight:'5 шт.',category:'treats'},
+    {variant_id:2,name:'Лапки кроличьи',weight:'5шт',category:'treats'},
+    {variant_id:3,name:'Сердце говяжье',weight:'50 г',category:'treats'},
+    {variant_id:4,name:'Мяч',weight:'1 шт.',category:'toys'}
+  ];
+  const data=buildCatalogSummary([
+    {id:'plan',name:'А плановая',city:'Красноярск',stock:{1:2,2:2,3:3}},
+    {id:'critical',name:'В срочная',city:'Красноярск',stock:{1:0,2:0,3:4}},
+    {id:'urgent',name:'Б мало',city:'Дивногорск',stock:{1:1,2:0,3:2,4:2}},
+    {id:'ok',name:'Г в норме',city:'Дивногорск',stock:{1:5,3:5,4:1}}
+  ],variants);
+  const plan=prioritySelection(data);
+  assert.deepEqual(plan.rows.map(r=>r.id),['critical','urgent','plan']);
+  assert.deepEqual(plan.rows.map(r=>r.need),[6,7,3]);
+  assert.deepEqual(plan.levelNeeds,[5,7,4]);
+  assert.deepEqual(plan.levelPoints,[1,1,2]);
+  assert.equal(plan.total,data.need);
+  assert.equal(plan.unplannedZero,2);
+  assert.deepEqual(plan.pickList.map(d=>[d.label,d.need,d.critical,d.urgent,d.points]),[
+    ['Кроличьи лапки',10,5,9,3],['Сердце',6,0,3,3]
+  ]);
+  assert.match(pickingText(plan),/Итого: 16 шт\./);
+  assert.doesNotMatch(pickingText(plan),/Мяч/);
+  const critical=prioritySelection(data,{priority:'critical'});
+  assert.deepEqual(critical.rows.map(r=>[r.id,r.need]),[['critical',5]]);
+  assert.equal(critical.pickList.length,1);
+  assert.equal(critical.total,5);
+  assert.equal(deliveryCsv(critical.rows).split('\r\n').length,2);
+  assert.doesNotMatch(deliveryText(critical.rows),/Сердце/);
+  const urgent=prioritySelection(data,{priority:'urgent'});
+  assert.deepEqual(urgent.rows.map(r=>r.id),['critical','urgent']);
+  assert.equal(urgent.total,12);
+  assert.equal(urgent.pickList.reduce((s,d)=>s+d.need,0),12);
+  const planned=prioritySelection(data,{pointQuery:'красноярск',priority:'planned'});
+  assert.equal(planned.total,4);
+  assert.equal(planned.pickList.reduce((s,d)=>s+d.need,0),4);
+  assert.deepEqual(planned.rows.map(r=>r.id),['plan','critical']);
+  const noNorm=catalogSelection(data,{mode:'point',filter:'unplanned'});
+  assert.deepEqual(noNorm.rows.map(r=>r.id).sort(),['critical','plan']);
+  assert.deepEqual(noNorm.indices.filter(i=>noNorm.matchesCell(noNorm.rows[0].cells[i])).map(i=>data.columns[i].name),['Мяч']);
+  assert.equal(prioritySelection(data,{pointQuery:'нет такой точки'}).total,0);
+  assert.equal(pickingText(prioritySelection(data,{pointQuery:'нет такой точки'})),'');
+  assert.equal(data.rows.find(r=>r.id==='critical').delivery.length,2,'priority filtering must not mutate the source');
+});
+test('both staff surfaces share priority view, scoped copy and picking list without new network calls',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'..','public','key-treat-stock.js'),'utf8');
+  assert.match(source,/mode:'delivery',priority:'all'/);
+  assert.match(source,/data-ks-priority/);
+  assert.match(source,/data-ks-copy-picking/);
+  assert.match(source,/prioritySelection\(data,state\)/);
+  assert.match(source,/\(plan\?plan.rows:data.rows\).filter/);
+  assert.match(source,/deliveryCsv\(selection.rows\)/);
+  assert.doesNotMatch(source,/\bfetch\s*\(|setInterval\s*\(/);
+});
