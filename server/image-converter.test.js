@@ -1,7 +1,10 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {createImageConverter}=require('./image-converter');
+const {createImageConverter,storeUploadedImage}=require('./image-converter');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
 
 test('ImageMagick is asynchronous: unrelated timers run while conversion is active',async()=>{
   let finish;
@@ -83,4 +86,94 @@ test('photo conversion caps ImageMagick RAM, mapped memory and threads',async()=
   assert.equal(seen[0].env.MAGICK_MAP_LIMIT,'128MiB');
   assert.equal(seen[0].env.MAGICK_DISK_LIMIT,'256MiB');
   assert.equal(seen[0].env.MAGICK_THREAD_LIMIT,'1');
+});
+
+async function uploadFixture(t){
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'hm-image-test-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const tempRoot=path.join(root,'local'),persistentRoot=path.join(root,'data');
+  await fs.mkdir(tempRoot);
+  const uploads=path.join(persistentRoot,'uploads');
+  await fs.mkdir(uploads,{recursive:true});
+  return {tempRoot,persistentRoot,uploads,destination:path.join(uploads,'product.webp'),
+    fallbackDestination:path.join(uploads,'salon.jpg'),extension:'jpg',resize:'800x800>',quality:'85'};
+}
+
+test('photo input and converted output stay off /data until the single final publish',async t=>{
+  const f=await uploadFixture(t);
+  const original=Buffer.from('original high resolution photo');
+  const compressed=Buffer.from('small webp');
+  const result=await storeUploadedImage(original,{...f,convert:async args=>{
+    assert.equal(path.dirname(args[0]),path.dirname(args.at(-1)));
+    assert.equal(path.dirname(path.dirname(args[0])),f.tempRoot);
+    assert.deepEqual(await fs.readFile(args[0]),original);
+    assert.deepEqual(await fs.readdir(f.uploads),[]);
+    assert.deepEqual(args.slice(1,-1),['-auto-orient','-resize','800x800>','-quality','85']);
+    await fs.writeFile(args.at(-1),compressed);
+    assert.deepEqual(await fs.readdir(f.uploads),[]);
+  }});
+  assert.equal(result.path,f.destination);
+  assert.equal(result.conversionError,null);
+  assert.deepEqual(await fs.readdir(f.uploads),['product.webp']);
+  assert.deepEqual(await fs.readFile(f.destination),compressed);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
+});
+
+test('salon fallback persists only the verified original, discarding partial conversion',async t=>{
+  const f=await uploadFixture(t),original=Buffer.from('validated salon photo');
+  const failure=new Error('missing delegate');
+  const result=await storeUploadedImage(original,{...f,convert:async args=>{
+    await fs.writeFile(args.at(-1),'partial output');throw failure;
+  }});
+  assert.equal(result.path,f.fallbackDestination);
+  assert.equal(result.conversionError,failure);
+  assert.deepEqual(await fs.readdir(f.uploads),['salon.jpg']);
+  assert.deepEqual(await fs.readFile(f.fallbackDestination),original);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
+});
+
+test('overload and product conversion failure leave neither raw nor partial persistent photos',async t=>{
+  const f=await uploadFixture(t),original=Buffer.from('photo');
+  await assert.rejects(storeUploadedImage(original,{...f,convert:async()=>{
+    throw Object.assign(new Error('busy'),{statusCode:503});
+  }}),error=>error.statusCode===503);
+  await assert.rejects(storeUploadedImage(original,{...f,fallbackDestination:null,convert:async args=>{
+    await fs.writeFile(args.at(-1),'partial');throw new Error('bad image');
+  }}),/bad image/);
+  assert.deepEqual(await fs.readdir(f.uploads),[]);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
+});
+
+test('persistent publish failure does not fall back or leak a staged photo',async t=>{
+  const f=await uploadFixture(t);
+  await fs.mkdir(f.destination);
+  await assert.rejects(storeUploadedImage(Buffer.from('original'),{...f,convert:async args=>{
+    await fs.writeFile(args.at(-1),'converted');
+  }}));
+  assert.deepEqual(await fs.readdir(f.uploads),['product.webp']);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
+});
+
+test('reject a temporary workspace inside persistent storage',async t=>{
+  const f=await uploadFixture(t);
+  await assert.rejects(storeUploadedImage(Buffer.from('photo'),{...f,tempRoot:f.uploads,
+    convert:async()=>assert.fail('must not convert')}),/outside persistent storage/);
+  assert.deepEqual(await fs.readdir(f.uploads),[]);
+});
+
+test('limit simultaneous upload workspaces before touching temporary storage',async t=>{
+  const f=await uploadFixture(t);
+  let release;
+  const wait=new Promise(resolve=>{release=resolve;});
+  const jobs=[];
+  try{
+    for(let i=0;i<3;i++)jobs.push(storeUploadedImage(Buffer.from('photo'),{...f,
+      destination:path.join(f.uploads,i+'.webp'),convert:async args=>{
+        await wait;await fs.writeFile(args.at(-1),'converted');
+      }}));
+    await assert.rejects(storeUploadedImage(Buffer.from('extra'),{...f,
+      convert:async()=>assert.fail('must not convert')}),error=>error.statusCode===503);
+  }finally{release();await Promise.all(jobs);}
+  assert.deepEqual((await fs.readdir(f.uploads)).sort(),['0.webp','1.webp','2.webp']);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
 });
