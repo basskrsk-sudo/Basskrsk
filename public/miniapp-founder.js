@@ -221,6 +221,40 @@
         status.textContent='⚠️ '+(error.message||'Ошибка загрузки')+' Повторите запрос.';
     }finally{button.disabled=false;}
   }
+  // Both Telegram and MAX use this founder-only renderer. The report
+  // is already part of the authenticated dashboard payload.
+  function renderSupportCoverage(coverage) {
+    var name='💰 Окупаемость сопровождения точек';
+    if (!coverage || !Array.isArray(coverage.points)) {
+      return section(name,period==='year'
+        ? '<p class="work-note">Норматив 2 000 ₽ применяется к месяцу, а не к году.</p>'+
+          '<button type="button" class="work-secondary" data-founder-period="month">Этот месяц →</button>'
+        : '<p class="work-note">Данные пока недоступны. Обновите кабинет.</p>');
+    }
+    var threshold=money(coverage.threshold_rub);
+    var below=coverage.points.filter(function(p){return p.covered!==true;});
+    var covered=coverage.points.filter(function(p){return p.covered===true;});
+    var description=(coverage.period==='month'?'Этот месяц (с начала месяца)':'Последние 30 дней')+
+      ' · '+shortDate(coverage.date_from)+'–'+shortDate(coverage.date_to)+
+      ' · норматив '+threshold;
+    function group(label,items){
+      if(!items.length)return '';
+      return '<details open style="margin-top:12px"><summary class="founder-subhead" style="cursor:pointer;padding:8px 0">'+
+        clean(label+' ('+items.length+')')+'</summary>'+
+        items.map(function(p){
+          return row(p.name,money(p.revenue),p.covered===true?
+            '🟢 Норматив достигнут':'🔴 До норматива '+money(p.missing_rub));
+        }).join('')+'</details>';
+    }
+    var html='<div class="work-stats">'+
+      card('🟢 Окупают по нормативу',n(covered.length),'Из '+n(coverage.points.length)+' действующих')+
+      card('🔴 Ниже норматива',n(below.length),'Требуется увеличить продажи')+'</div>'+
+      callout('Оплаченная выручка за вычетом возвратов. Порог отражает только норматив сопровождения, а не чистую прибыль и окупаемость стойки.')+
+      (coverage.period==='month'?callout('Текущий месяц ещё может быть не завершён: статус показывает выполнение полного месячного норматива на сегодня.'):'')+
+      group('🔴 Ниже 2 000 ₽',below)+group('🟢 Норматив достигнут',covered)+
+      (!coverage.points.length?'<p class="work-note">Нет действующих торговых точек.</p>':'');
+    return section(name,html,description);
+  }
   function render(data,token) {
     accessToken=String(token||'');
     orderDrilldown=null;
@@ -245,6 +279,7 @@
       card('Средний чек',rub(sales.avg_check),'По оплаченным заказам') +
       card('Расчётный результат',rub(finance.estimated_result),'Оценка, не чистая прибыль') +
       '</div>';
+    html += renderSupportCoverage(net.support_coverage);
     html += section('📈 Выручка по месяцам',bars(history),'Последние шесть календарных месяцев, ₽');
     html += section('🏪 Сеть минимаркетов',
       '<div class="work-stats">' +

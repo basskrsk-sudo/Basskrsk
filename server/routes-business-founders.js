@@ -290,6 +290,26 @@ function getCachedFounderStrategy(now=new Date()) {
     bsc:founderScorecard(date),
   })));
 }
+// Monthly operating target, not equipment payback or accounting profit.
+// Reuse the complete active retail point list and the already streamed net
+// paid sales. No new query, timer, write or per-point database lookup.
+const POINT_SUPPORT_TARGET_KOPECKS=200000;
+function pointSupportCoverage(pointRows,pointSales,bounds){
+  if(!['30d','month'].includes(bounds.key))return null;
+  const points=pointRows.map(p=>{
+    const kopecks=Math.max(0,Math.round(safeNumber(pointSales.get(p.id)?.revenue)*100));
+    return {
+      id:p.id,name:p.name,revenue:kopecks/100,
+      covered:kopecks>=POINT_SUPPORT_TARGET_KOPECKS,
+      missing_rub:Math.max(0,POINT_SUPPORT_TARGET_KOPECKS-kopecks)/100,
+    };
+  }).sort((a,b)=>a.revenue-b.revenue||String(a.name).localeCompare(String(b.name),'ru'));
+  const covered=points.filter(p=>p.covered).length;
+  return {period:bounds.key,threshold_rub:POINT_SUPPORT_TARGET_KOPECKS/100,
+    date_from:bounds.date_from,date_to:bounds.date_to,
+    total_points:points.length,covered_points:covered,
+    below_target_points:points.length-covered,points};
+}
 function collectSharedFounderNetwork(bounds,date){
   const pointSettings=getUnitEconomicsSettings();
   const streamed=trackSync('founder_paid_sales_batches',()=>
@@ -320,6 +340,7 @@ function collectSharedFounderNetwork(bounds,date){
     point_economics:pointEconomics,
     network:{
       active_points:pointRows.length,
+      support_coverage:pointSupportCoverage(pointRows,streamed.pointSales,bounds),
       sold_points_period:soldPointRows.length,
       top_points:soldPointRows.slice(0,7),
       silent_points_count:silentPointRows.length,

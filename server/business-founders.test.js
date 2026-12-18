@@ -295,6 +295,9 @@ test('founder counts ALL silent active salons, even past the previous 50-point r
  assert.ok(dashboard.network.silent_points_count>=60);
  assert.equal(dashboard.network.silent_points.length,7,'only list preview is capped');
  assert.equal(dashboard.network.silent_points.some(p=>p.name==='Удалённая тестовая точка'),false);
+ assert.equal(dashboard.network.support_coverage.points.length,currentPoints,'support report is not capped at seven or fifty');
+ assert.ok(dashboard.network.support_coverage.points.some(p=>p.id==='founder-silent-59'&&p.revenue===0&&p.missing_rub===2000&&!p.covered));
+ assert.ok(!dashboard.network.support_coverage.points.some(p=>p.id==='founder-inactive'));
 });
 
 test('large founder period uses bounded batches and matches legacy revenue and profit',()=>{
@@ -461,5 +464,55 @@ test('founder ranking reuses bounded paid sales and one live owner-rate snapshot
   }finally{
     db.prepare=original;
     db.exec('ROLLBACK TO founder_rank_reuse; RELEASE founder_rank_reuse');
+  }
+});
+
+
+test('monthly support coverage includes every active retail point, exact boundary and net paid refunds',()=>{
+  const now=new Date('2026-12-19T12:00:00Z');
+  const bounds=periodBounds('month',now);
+  db.exec('SAVEPOINT founder_support_coverage');
+  const original=db.prepare,sql=[];
+  try{
+    const addPoint=original.call(db,'INSERT INTO points(id,name,addr,icon,active,is_hub) VALUES(?,?,?,?,?,?)');
+    for(const [id,active,hub] of [['zero',1,0],['under',1,0],['exact',1,0],['above',1,0],['inactive',0,0],['hub',1,1]]){
+      addPoint.run('support-'+id,'Support '+id,'Test','P',active,hub);
+    }
+    const add=original.call(db,
+      'INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,subtotal,total,payment_method,status,commission_rate,refund_status,refunded_amount,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    function sale(code,point,total,status='paid',refund='none',returned=0,created='2026-12-18 10:00:00'){
+      add.run('SUPPORT-COVERAGE-'+code,'Test','70000000000',point,'support-'+point,total,total,'sbp',status,0.15,refund,returned,created);
+    }
+    sale('under','under',1999.99);
+    sale('exact','exact',2500,'paid','refunded',500);
+    sale('above','above',2600.5);
+    sale('pending','zero',5000,'pending');
+    sale('full-refund','zero',3000,'paid','refunded',3000);
+    sale('old','zero',1000,'paid','none',0,'2026-11-25 10:00:00');
+    sale('future','zero',4000,'paid','none',0,bounds.to);
+    sale('inactive','inactive',6000);
+    sale('hub','hub',7000);
+    db.prepare=function(q){sql.push(String(q));return Reflect.apply(original,this,[q]);};
+    const founder=getFounder(1);
+    const d=collectFounderDashboard(founder,'month',now);
+    const coverage=d.network.support_coverage;
+    assert.equal(coverage.threshold_rub,2000);
+    assert.equal(coverage.period,'month');
+    assert.equal(coverage.date_from,'2026-12-01');
+    assert.equal(coverage.total_points,d.network.active_points);
+    assert.equal(coverage.covered_points+coverage.below_target_points,coverage.total_points);
+    assert.deepEqual(coverage.points.filter(p=>p.id.startsWith('support-')).map(p=>[p.id,p.revenue,p.covered,p.missing_rub]),[
+      ['support-zero',0,false,2000],['support-under',1999.99,false,0.01],
+      ['support-exact',2000,true,0],['support-above',2600.5,true,0],
+    ]);
+    assert.ok(!sql.some(q=>/support_coverage/i.test(q)));
+    const rolling=collectFounderDashboard(founder,'30d',now).network.support_coverage;
+    assert.equal(rolling.period,'30d');
+    assert.equal(rolling.points.find(p=>p.id==='support-zero').revenue,1000);
+    assert.equal(collectFounderDashboard(founder,'year',now).network.support_coverage,null,
+      'do not compare annual sales to a monthly target');
+  }finally{
+    db.prepare=original;
+    db.exec('ROLLBACK TO founder_support_coverage; RELEASE founder_support_coverage');
   }
 });

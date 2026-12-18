@@ -165,3 +165,37 @@ test('ordinary founder overview has no fake zero strategy or automatic network c
  assert.match(panel.innerHTML,/72\/100/);
  assert.doesNotMatch(panel.innerHTML,/founder-private-token/);
 });
+
+
+test('shared founder mobile view shows every point against the monthly operating target without a new request',()=>{
+  const view=loadFounder();
+  const data={
+    founder:{full_name:'Тест',share_percent:45},
+    sales:{revenue:4499.99,orders:3,avg_check:1500,previous:{},last_six_months:[]},
+    network:{support_coverage:{period:'30d',threshold_rub:2000,date_from:'2026-11-19',date_to:'2026-12-19',
+      points:[
+        {id:'zero',name:'Новая <точка>',revenue:0,covered:false,missing_rub:2000},
+        {id:'under',name:'Почти норматив',revenue:1999.99,covered:false,missing_rub:0.01},
+        {id:'exact',name:'Ровно порог',revenue:2000,covered:true,missing_rub:0},
+        {id:'above',name:'Лидер',revenue:2500,covered:true,missing_rub:0},
+      ]}},
+  };
+  const page=view.render(data,'private-founder-session').replace(/[\u00a0\u202f]/g,' ');
+  for(const label of ['Окупаемость сопровождения точек','Окупают по нормативу','Ниже норматива',
+    'Последние 30 дней','Новая &lt;точка&gt;','До норматива 0,01 ₽',
+    'Ровно порог','Лидер','Норматив достигнут','Оплаченная выручка за вычетом возвратов']){
+    assert.ok(page.includes(label),label);
+  }
+  assert.ok(page.indexOf('Новая &lt;точка&gt;')<page.indexOf('Ровно порог'));
+  assert.doesNotMatch(page,/private-founder-session|Новая <точка>/);
+  view.setPeriod('month');
+  data.network.support_coverage.period='month';
+  assert.match(view.render(data),/Текущий месяц ещё может быть не завершён/);
+  view.setPeriod('year');
+  data.network.support_coverage=null;
+  assert.match(view.render(data),/Норматив 2 000 ₽ применяется к месяцу, а не к году/);
+  assert.match(view.render(data),/data-founder-period="month">Этот месяц →/);
+  const maxHtml=fs.readFileSync(path.join(__dirname,'../public/max-miniapp.html'),'utf8');
+  assert.match(maxHtml,/data-hm-lazy="founder" data-src="\/miniapp-founder\.js"/);
+  assert.match(html,/src="\/miniapp-founder\.js"/);
+});
