@@ -2,6 +2,7 @@
 // Формируется по запросу администратора, сохраняется в /data/reports и
 // возвращает два файла: Excel-совместимую книгу SpreadsheetML и PDF.
 'use strict';
+const {managerCommissionRateAt}=require('./manager-compensation-policy');
 
 const db = require('./db');
 const fs = require('node:fs');
@@ -170,7 +171,7 @@ function collectMetrics(start, end, periodForExpenses, commissionRates) {
   ));
   const {managerRates,ownerRates}=commissionRates||weeklyCommissionRates();
   const managerCommission = Math.round(paidOrders.reduce(
-    (total, order) => total + effectiveRevenue(order) * Number(managerRates.get(String(order.point_id)) || 0), 0
+    (total, order) => total + effectiveRevenue(order) * managerCommissionRateAt(order.created_at,managerRates.get(String(order.point_id))), 0
   ));
   const ownerCommission = Math.round(paidOrders.reduce(
     (total, order) => total + effectiveRevenue(order) * Number(ownerRates.get(String(order.point_id)) || 0), 0

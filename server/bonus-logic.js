@@ -1,8 +1,5 @@
-// Общий бюджет премии за запуск точки: 2 000 ₽ при 2 000 ₽ оплаченной выручки.
-// Без пригласившего менеджеру начисляется 2 000 ₽. При зафиксированном
-// пригласившем: 1 000 ₽ менеджеру и отдельно 1 000 ₽ пригласившему
-// при выполнении условий его реферальной программы.
-// Для всех рекомендателей порог един: 1 000 ₽ оплаченной выручки за вычетом возвратов.
+// Менеджер работает за часы. Новые премии за запуск не начисляются.
+// Реферальные 1 000 ₽ партнёрам сохраняются; старые обязательства не переписываем.
 'use strict';
 
 const db = require('./db');
@@ -16,8 +13,8 @@ const { sendTelegram } = require('./telegram');
 // В прогнозе используем консервативную карточную ставку.
 const FEE_RATE = { card: 0.025, bank_card: 0.025, sbp: 0.007, yookassa: 0.025 };
 
-const LAUNCH_BONUS = 2000; // бюджет премии менеджеру и пригласившему вместе
-const MANAGER_REVENUE_THRESHOLD = 2000; // оплаченная выручка за всё время
+const LAUNCH_BONUS = 2000; // Legacy compatibility for historical payouts only.
+const MANAGER_REVENUE_THRESHOLD = 2000; // Legacy compatibility only.
 const {REFERRAL_REVENUE_THRESHOLD,REFERRAL_SPLIT,computeReferralRevenue}=require('./referral-policy');
 
 // Прямая прибыль компании с точки за ВСЁ время (без квартальных накладных —
@@ -87,25 +84,9 @@ async function checkAndPayManagerBonus(pointId) {
     if(groomerId)groomerReferrer=db.prepare('SELECT id,full_name FROM partners WHERE id=?').get(groomerId)||null;
     if(ownerId)ownerReferrer=db.prepare('SELECT id,full_name FROM salon_owners WHERE id=?').get(ownerId)||null;
   }
-  // Reserve the second half of the launch budget as soon as the inviter is
-  // recorded. The owner referral can accrue after the manager's threshold.
-  const hasReferrer = !!(groomerReferrer || ownerReferrer || alreadyAccruedReferral);
-  const managerBonusAmount = hasReferrer ? LAUNCH_BONUS - REFERRAL_SPLIT : LAUNCH_BONUS;
-  // If an inviter was attached AFTER manager accrual, correct only an UNPAID
-  // amount (including older split values). Never rewrite a transfer or snapshot.
-  if (hasReferrer && mgrPoint.bonus_paid && Number(mgrPoint.bonus_manager_amount ?? LAUNCH_BONUS) !== managerBonusAmount) {
-    db.prepare(
-      "UPDATE manager_points SET bonus_manager_amount=? WHERE id=? AND bonus_paid=1 " +
-      "AND COALESCE(bonus_manager_amount,?)<>? " +
-      "AND NOT EXISTS (SELECT 1 FROM manager_launch_bonus_payouts bp WHERE bp.manager_point_id=manager_points.id)"
-    ).run(managerBonusAmount,mgrPoint.id,LAUNCH_BONUS,managerBonusAmount);
-  }
-  const managerPending=!mgrPoint.bonus_paid;
+  // No manager accrual or adjustment is created under the hourly policy.
   const referralPossible=!!(groomerReferrer||ownerReferrer)&&!alreadyAccruedReferral;
-  // Once all possible accruals are settled, do not aggregate a growing
-  // lifetime sales history on every payment. Keep the unpaid split
-  // correction above, even when revenue is below either threshold.
-  if(!managerPending&&!referralPossible)return;
+  if(!referralPossible)return;
 
   function referralBudgetAvailable(){
     const referralBudgetUsed=!!db.prepare(`SELECT 1 FROM manager_launch_bonus_payouts bp
@@ -116,26 +97,11 @@ async function checkAndPayManagerBonus(pointId) {
     return !db.prepare(`SELECT 1 FROM manager_points
       WHERE point_id=? AND id<>? AND (referred_groomer_id IS NOT NULL OR referred_owner_id IS NOT NULL) LIMIT 1`).get(pointId,mgrPoint.id);
   }
-  // With only a referral left, a spent budget can also rule out a
-  // revenue scan. For pending managers defer these checks until needed.
-  if(!managerPending&&!referralBudgetAvailable())return;
+  if(!referralBudgetAvailable())return;
   const revenueSoFar = computePointRevenueSoFar(pointId);
-  const managerIsDue = managerPending && revenueSoFar >= MANAGER_REVENUE_THRESHOLD;
-  const referralIsDue = referralPossible && revenueSoFar >= REFERRAL_REVENUE_THRESHOLD &&
-    (!managerPending||referralBudgetAvailable());
-  if (!managerIsDue && !referralIsDue) return;
-
-  let managerAccrued = false;
+  const referralIsDue = revenueSoFar >= REFERRAL_REVENUE_THRESHOLD;
+  if (!referralIsDue) return;
   let referralAccrued = false;
-  // Independent thresholds, but a shared 2k launch budget: manager receives
-  // 1k when an inviter is registered, independently of the referral threshold.
-  if (managerIsDue) {
-    const result = db.prepare(
-      "UPDATE manager_points SET bonus_paid=1,bonus_manager_amount=?," +
-      "bonus_accrued_at=datetime('now') WHERE id=? AND bonus_paid=0"
-    ).run(managerBonusAmount,mgrPoint.id);
-    managerAccrued = !!result.changes;
-  }
   if (referralIsDue) {
     const result = db.prepare(
       "UPDATE manager_points SET referred_groomer_id=?,referred_groomer_amount=?," +
@@ -149,16 +115,8 @@ async function checkAndPayManagerBonus(pointId) {
       mgrPoint.id);
     referralAccrued = !!result.changes;
   }
-  if (!managerAccrued && !referralAccrued) return;
-
-  const manager = managerAccrued ? db.prepare('SELECT full_name FROM managers WHERE id=?').get(mgrPoint.manager_id) : null;
+  if (!referralAccrued) return;
   const lines = ['🎉 <b>Начисления за точку «' + mgrPoint.point_name + '»</b>', ''];
-  if (managerAccrued) {
-    lines.push('✅ Накопленная оплаченная выручка: ' + Math.round(revenueSoFar) +
-      ' ₽ (порог ' + MANAGER_REVENUE_THRESHOLD + ' ₽).');
-    lines.push('🌟 Менеджеру ' + (manager ? manager.full_name : '№' + mgrPoint.manager_id) +
-      ': <b>' + managerBonusAmount + ' ₽</b> за запуск — начислено к выплате.');
-  }
   if (referralAccrued) {
     lines.push('✅ Оплаченная выручка новой точки за вычетом возвратов: ' + Math.round(revenueSoFar) +
       ' ₽ (порог ' + REFERRAL_REVENUE_THRESHOLD + ' ₽).');

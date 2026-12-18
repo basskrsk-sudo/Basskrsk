@@ -401,7 +401,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label">Начислено за период (7%)</div>
+          <div class="kpi-label">Историческая комиссия за период</div>
           <div class="kpi-value" style="color:var(--amber)" id="h-residual">—</div>
           <div class="kpi-delta delta-up" id="h-residual-d"></div>
         </div>
@@ -424,7 +424,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 
       <div class="grid-2">
         <div class="card">
-          <div class="card-title">Residual по дням</div>
+          <div class="card-title">Историческая комиссия по дням</div>
           <div style="position:relative;height:180px;"><canvas id="chartHomeRes"></canvas></div>
         </div>
         <div class="card">
@@ -460,7 +460,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
           <thead>
             <tr>
               <th>Точка</th><th>Тип</th><th>Контакт</th>
-              <th class="r">Оборот</th><th class="r">Мой residual (7%)</th>
+              <th class="r">Оборот</th><th class="r">Комиссия сейчас</th>
               <th>Статус</th><th>Бонус</th><th></th>
             </tr>
           </thead>
@@ -537,8 +537,8 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
         <div class="payout-title">К выплате</div>
         <div class="payout-amount" id="earn-payout">—</div>
         <div class="payout-sub">
-          Residual 7% с оборота активных точек<br>
-          + разовые бонусы за запущенные точки<br>
+          Исторические начисления до перехода на почасовую оплату<br>
+          Текущая оплата — 250 ₽/ч по фактическим часам<br>
           Следующая выплата: <strong data-next-payout-date>—</strong>
           (<span data-next-payout-countdown></span>)<br>
           График: 9-го и 24-го числа каждого месяца
@@ -552,20 +552,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
           <div style="position:relative;height:180px;"><canvas id="chartEarnBreak"></canvas></div>
         </div>
         <div class="card">
-          <div class="card-title">Прогноз роста при + точках</div>
-          <div style="font-size:.8rem;color:var(--muted);margin-bottom:.75rem;line-height:1.7;">
-            При среднем обороте точки <strong style="color:var(--text);">35 000 ₽/мес</strong>
-          </div>
-          <table class="tbl">
-            <thead><tr><th>Точек</th><th class="r">Residual/мес</th><th class="r">+ бонусы</th></tr></thead>
-            <tbody>
-              <tr><td>1</td><td class="r">≈ 1 050 ₽</td><td class="r">+ 2 000 ₽</td></tr>
-              <tr><td>3 <span style="font-size:.7rem;color:var(--muted);">(текущий)</span></td><td class="r" style="font-weight:600;color:var(--amber);">≈ 3 150 ₽</td><td class="r">+&nbsp;—</td></tr>
-              <tr><td>5</td><td class="r">≈ 5 250 ₽</td><td class="r">+ 4 000 ₽</td></tr>
-              <tr><td>10</td><td class="r">≈ 10 500 ₽</td><td class="r">+ 4 000 ₽</td></tr>
-              <tr><td>20</td><td class="r">≈ 21 000 ₽</td><td class="r">+ 4 000 ₽</td></tr>
-            </tbody>
-          </table>
+          <div class="card-title">Почасовая оплата</div><p>250 ₽ за час работы.</p><p style="font-size:.85rem;color:var(--muted);">40 часов — 10 000 ₽; 80 часов — 20 000 ₽. Фактическая сумма определяется по отработанным часам.</p>
         </div>
       </div>
 
@@ -602,8 +589,8 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
           <div class="onboard-step"><div class="step-num">1</div><div><div class="step-title">Найдите груминг-салон, ветклинику или кинологический центр</div><div class="step-desc">Подходят заведения с постоянным потоком владельцев собак и кошек: груминг-салоны, ветклиники, кинологические центры, центры дрессировки и зоогостиницы. <a href="docs/Скрипт_звонка_грумер-салонам.pdf" target="_blank" style="color:var(--purple);font-weight:600;text-decoration:underline;">📞 Скрипт первого звонка</a> — как договориться о встрече.</div></div></div>
           <div class="onboard-step"><div class="step-num">2</div><div><div class="step-title">Проведите встречу, объясните условия</div><div class="step-desc">Стойка бесплатно, товар на консигнации, оплата онлайн по QR, никаких вложений с их стороны. Владельцу — 5% с выручки точки автоматически; тому, кто реально помогает стойке (сам владелец или сотрудник) — отдельно от 15%. <a href="docs/Путь_покупателя.pdf" target="_blank" style="color:var(--purple);font-weight:600;text-decoration:underline;">🛍️ Путь покупателя</a> — покажите на встрече, как это выглядит для клиента. <a href="docs/Встреча_с_владельцем_и_регистрация.pdf" target="_blank" style="color:var(--purple);font-weight:600;text-decoration:underline;">📋 Разговор и регистрация на месте</a> — пример диалога плюс скриншоты формы.</div></div></div>
           <div class="onboard-step"><div class="step-num">3</div><div><div class="step-title">Дайте код MGR-2025-001</div><div class="step-desc">Грумер регистрируется на хвостмаркет.рф/register и вводит ваш код — точка автоматически закрепляется за вами навсегда.</div></div></div>
-          <div class="onboard-step"><div class="step-num">4</div><div><div class="step-title">Помогите точке выйти на первые продажи</div><div class="step-desc">После 2 000 ₽ оплаченной выручки новой точки менеджеру начисляется 2 000 ₽, если пригласившего партнёра нет, либо 1 000 ₽, если приглашение закреплено за партнёром. Пригласившему партнёру (грумеру, владельцу или рекомендателю) отдельно начисляется 1 000 ₽ после 1 000 ₽ оплаченной выручки за вычетом возвратов. Помогите точке сделать первые продажи — расскажите как рекомендовать товар клиентам. <a href="docs/Хвостомат_как_купить_А4.pdf" target="_blank" style="color:var(--purple);font-weight:600;text-decoration:underline;">🖨️ Плакат «Как купить» (А4)</a> — распечатайте и повесьте прямо у стойки, чтобы покупателю не пришлось объяснять на словах.</div></div></div>
-          <div class="onboard-step"><div class="step-num">5</div><div><div class="step-title">Следите за активностью</div><div class="step-desc">Residual капает пока точка активна (≥1 продажа/мес): единая ставка 7% на все ваши точки, без градаций. Спящую точку реанимируйте — напомните грумеру или договоритесь о встрече.</div></div></div>
+          <div class="onboard-step"><div class="step-num">4</div><div><div class="step-title">Помогите точке выйти на первые продажи</div><div class="step-desc">Менеджер получает оплату только за фактически отработанные часы. Пригласившему партнёру (грумеру, владельцу или рекомендателю) отдельно начисляется 1 000 ₽ после 1 000 ₽ оплаченной выручки за вычетом возвратов. Помогите точке сделать первые продажи — расскажите как рекомендовать товар клиентам. <a href="docs/Хвостомат_как_купить_А4.pdf" target="_blank" style="color:var(--purple);font-weight:600;text-decoration:underline;">🖨️ Плакат «Как купить» (А4)</a> — распечатайте и повесьте прямо у стойки, чтобы покупателю не пришлось объяснять на словах.</div></div></div>
+          <div class="onboard-step"><div class="step-num">5</div><div><div class="step-title">Следите за активностью</div><div class="step-desc">Сопровождение оплачивается по фактически отработанным часам. Спящую точку реанимируйте — напомните грумеру или договоритесь о встрече.</div></div></div>
         </div>
       </div>
 
@@ -751,11 +738,11 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
         </div>
         <div class="field" id="calc-mgr-tier-wrap">
           <label>Тариф менеджера</label>
-          <div style="padding:.6rem;background:var(--cream,#F7F3EC);border-radius:8px;font-size:.9rem;">7% — с любой курируемой точки</div>
+          <div style="padding:.6rem;background:var(--cream,#F7F3EC);border-radius:8px;font-size:.9rem;">250 ₽/ч — за фактически отработанное время</div>
         </div>
         <div class="field" id="calc-mgr-points-wrap">
-          <label>Сколько точек курируете (включая эту)</label>
-          <input type="number" id="calc-mgr-points" placeholder="1" value="1" min="1" oninput="renderCalculator()">
+          <label>Планируемые рабочие часы за месяц</label>
+          <input type="number" id="calc-mgr-points" placeholder="40" value="40" min="0" step="0.25" oninput="renderCalculator()">
         </div>
 
         <div class="field" style="display:flex;align-items:center;gap:.6rem;">
@@ -771,14 +758,8 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
           </select>
         </div>
 
-        <div class="field">
-          <label>Сколько новых точек планируете запустить (бонус менеджеру после 2 000 ₽ оплаченной выручки каждой)</label>
-          <input type="number" id="calc-referrals" placeholder="0" value="0" min="0" oninput="renderCalculator()">
-        </div>
-        <div class="field">
-          <label>Из них точек, которые пригласил другой партнёр (ваш бонус за такую точку — 1 000 ₽)</label>
-          <input type="number" id="calc-shared-referrals" placeholder="0" value="0" min="0" oninput="renderCalculator()">
-        </div>
+        
+        
 
         <div id="calc-result" style="background:var(--cream,#F7F3EC);border-radius:10px;padding:1.2rem 1.4rem;margin-top:1rem;"></div>
       </div>
@@ -2059,46 +2040,24 @@ function pluralRu(n, one, few, many) {
 }
 
 function renderCalculator() {
-  const revenue = parseFloat(document.getElementById('calc-revenue').value) || 0;
+  const revenue = Math.max(0,parseFloat(document.getElementById('calc-revenue').value) || 0);
   const isPartner = document.getElementById('calc-is-partner').checked;
   const isManager = document.getElementById('calc-is-manager').checked;
-  const partnerRate = parseFloat(document.getElementById('calc-partner-tier').value);
-  const mgrPoints = Math.max(1, parseInt(document.getElementById('calc-mgr-points').value) || 1);
-  const newPoints = Math.max(0,parseInt(document.getElementById('calc-referrals').value) || 0);
-  const sharedReferrals = Math.min(newPoints, Math.max(0,parseInt(document.getElementById('calc-shared-referrals').value) || 0));
-  const mgrRate = 0.07; // единственный тариф менеджера
-
+  const partnerRate = parseFloat(document.getElementById('calc-partner-tier').value) || 0;
+  const hours = Math.max(0,parseFloat(document.getElementById('calc-mgr-points').value) || 0);
   document.getElementById('calc-partner-tier-wrap').style.display = isPartner ? 'block' : 'none';
   document.getElementById('calc-mgr-tier-wrap').style.display = isManager ? 'block' : 'none';
   document.getElementById('calc-mgr-points-wrap').style.display = isManager ? 'block' : 'none';
-
   const partnerIncome = isPartner ? revenue * partnerRate : 0;
-  // Доход менеджера считается с ожидаемой выручки ОДНОЙ точки, умноженной на
-  // число точек, которые он курирует — так честнее отражает реальный доход
-  // менеджера с несколькими точками одновременно.
-  const mgrIncome = isManager ? revenue * mgrRate * mgrPoints : 0;
-  const bonus = (newPoints - sharedReferrals) * 2000 + sharedReferrals * 1000;
-  const total = partnerIncome + mgrIncome;
-  const totalWithBonus = total + bonus;
-
-  const fmt = (n) => Math.round(n).toLocaleString('ru-RU');
-
-  document.getElementById('calc-result').innerHTML = `
-    <div style="font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:.7rem;">Расчёт в месяц</div>
-    ${isManager ? `<div style="display:flex;justify-content:space-between;margin-bottom:.4rem;"><span>Как менеджер (${Math.round(mgrRate*100)}% × ${mgrPoints} ${pluralRu(mgrPoints,'точку','точки','точек')})</span><strong>${fmt(mgrIncome)} ₽</strong></div>` : ''}
-    ${isPartner ? `<div style="display:flex;justify-content:space-between;margin-bottom:.4rem;"><span>Как партнёр (${Math.round(partnerRate*100)}%)</span><strong>${fmt(partnerIncome)} ₽</strong></div>` : ''}
-    <div style="border-top:1px solid var(--border);margin:.6rem 0;padding-top:.6rem;display:flex;justify-content:space-between;font-size:1.05rem;">
-      <span>Итого в месяц</span><strong style="color:var(--deep);">${fmt(total)} ₽</strong>
-    </div>
-    ${newPoints > 0 ? `
-    <div style="display:flex;justify-content:space-between;margin-top:.6rem;color:var(--amber,#D4872A);">
-      <span>+ Разовый бонус менеджеру за ${newPoints} нов${newPoints===1?'ую точку':'ых точек'}${sharedReferrals ? ' (из них '+sharedReferrals+' с пригласившим партнёром по 1 000 ₽)' : ''} после порога 2 000 ₽ оплаченной выручки каждой</span><strong>${fmt(bonus)} ₽</strong>
-    </div>
-    <div style="display:flex;justify-content:space-between;margin-top:.4rem;font-size:1.1rem;">
-      <span>Итого с бонусом</span><strong style="color:var(--deep);">${fmt(totalWithBonus)} ₽</strong>
-    </div>` : ''}
-    ${!isPartner && !isManager ? '<p style="color:var(--muted);">Отметьте хотя бы одну роль, чтобы увидеть расчёт.</p>' : ''}
-  `;
+  const mgrIncome = isManager ? hours * 250 : 0;
+  const fmt = n => n.toLocaleString('ru-RU',{maximumFractionDigits:2});
+  const line = (label,value) => '<div style="display:flex;justify-content:space-between;margin-bottom:.4rem;"><span>'+label+'</span><strong>'+fmt(value)+' ₽</strong></div>';
+  document.getElementById('calc-result').innerHTML =
+    '<div style="font-size:.8rem;color:var(--muted);margin-bottom:.7rem;">Плановый расчёт в месяц</div>'+
+    (isManager ? line('Менеджер ('+fmt(hours)+' ч × 250 ₽)',mgrIncome) : '')+
+    (isPartner ? line('Партнёр ('+Math.round(partnerRate*100)+'%)',partnerIncome) : '')+
+    '<div style="border-top:1px solid var(--border);padding-top:.6rem;">'+line('Итого',partnerIncome+mgrIncome)+'</div>'+
+    '<p style="color:var(--muted);font-size:.8rem;">Расчёт не создаёт начисление. Оплата менеджера определяется фактическими часами; процент с продаж и премия за запуск не начисляются.</p>';
 }
 
 // Заявки покупателей, относящиеся только к точкам данного менеджера.
@@ -2524,8 +2483,8 @@ function renderPoints(){
           <div class="point-stat-lbl">Оборот</div>
         </div>
         <div class="point-stat-item">
-          <div class="point-stat-val" style="color:var(--amber)">${Math.round(p.rev*p.rate).toLocaleString('ru-RU')} ₽</div>
-          <div class="point-stat-lbl">Мой residual</div>
+          <div class="point-stat-val" style="color:var(--amber)">0%</div>
+          <div class="point-stat-lbl">Комиссия сейчас</div>
         </div>
         <div class="point-stat-item">
           <div class="point-stat-val">${p.bonusPaid?'✓':(p.bonusAccrued?'₽':'—')}</div>
@@ -2542,7 +2501,7 @@ function renderPoints(){
     <td>${p.type}</td>
     <td style="font-size:.78rem;color:var(--muted)">${p.contact}</td>
     <td class="r">${p.rev.toLocaleString('ru-RU')} ₽</td>
-    <td class="r" style="font-weight:600;color:var(--amber)">${Math.round(p.rev*p.rate).toLocaleString('ru-RU')} ₽</td>
+    <td class="r" style="font-weight:600;color:var(--amber)">0%</td>
     <td><span class="pill ${pillClass[p.status]}">${statusLabel[p.status]}</span></td>
     <td><span class="pill ${p.bonusPaid?'pill-green':'pill-amber'}">${p.bonusPaid?'✓ Выплачен':(p.bonusAccrued?'К выплате':'Ещё не начислен')}</span></td>
     <td>${p.pointId ? '<button class="row-btn" onclick="openSalonPageModal(\'' + p.pointId + '\')">🏠 Страница</button>' : ''}</td>

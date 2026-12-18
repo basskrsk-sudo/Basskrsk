@@ -3,6 +3,7 @@
 // Время продаж — Красноярск (UTC+7), расходы — по дате expense_date.
 // Не заменяет бухгалтерский отчёт: комиссии менеджеров и владельцев оценочные.
 'use strict';
+const {MANAGER_HOURLY_FROM_UTC}=require('./manager-compensation-policy');
 
 const db = require('./db');
 
@@ -121,6 +122,7 @@ function collectBusinessYearReport(requestedYear, now = new Date()) {
            COALESCE(SUM(o.total - COALESCE(o.refunded_amount,0)),0) AS revenue,
            COALESCE(SUM((o.total - COALESCE(o.refunded_amount,0)) *
              COALESCE(o.commission_rate,0)),0) AS partner_commission_raw,
+           COALESCE(SUM(CASE WHEN o.created_at < '${MANAGER_HOURLY_FROM_UTC}' THEN o.total-COALESCE(o.refunded_amount,0) ELSE 0 END),0) AS manager_revenue_raw,
            COALESCE(SUM(COALESCE(o.refunded_amount,0)),0) AS refunds
     FROM orders o
     WHERE ${VALID_SALE} AND o.created_at >= ? AND o.created_at < ?
@@ -144,7 +146,7 @@ function collectBusinessYearReport(requestedYear, now = new Date()) {
     month.partner_commission += number(sale.partner_commission_raw);
     if (sale.point_id) {
       const point = String(sale.point_id);
-      month.manager_commission += revenue * (managerRates.get(point) || 0);
+      month.manager_commission += number(sale.manager_revenue_raw) * (managerRates.get(point) || 0);
       month.owner_commission += revenue * (ownerRates.get(point) || 0);
       if (!legacyDemoIds.has(point)) {
         monthlyPointSets.get(month.key).add(point);

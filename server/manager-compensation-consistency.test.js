@@ -224,3 +224,19 @@ test('staff order history reads selected item batches and manager roster preserv
  assert.equal(partners.find(p=>p.id===emptyId).active,false);
  assert.equal(call('/api/managers/me/partners','partner',groomerId).status,401);
 });
+
+
+test('hourly transition stops new sales commissions while preserving old debt and paid history',()=>{
+  const {MANAGER_HOURLY_FROM_UTC,managerCommissionRateAt}=require('./manager-compensation-policy');
+  const before=getManagerUnpaidSummary(angelina);
+  sale('HOURLY-BOUNDARY','main-point',2000,MANAGER_HOURLY_FROM_UTC);
+  sale('HOURLY-AFTER','main-point',2500,'2026-12-19 12:00:00');
+  assert.deepEqual(getManagerUnpaidSummary(angelina),before);
+  assert.ok(!getManagerUnpaidOrders(angelina).some(o=>o.order_code.startsWith('HOURLY-')));
+  assert.equal(managerCommissionRateAt('2026-12-18 22:13:22',0.07),0.07);
+  assert.equal(managerCommissionRateAt(MANAGER_HOURLY_FROM_UTC,0.07),0);
+  assert.equal(require('./routes-managers').computeManagerCommissionRate(),0);
+  const recent=getManagerPeriodAccrual(angelina,1,new Date('2026-12-19T13:00:00Z'));
+  assert.equal(recent.period_residual,0);
+  assert.equal(db.prepare('SELECT commission_amount FROM manager_commission_payout_items WHERE order_id=?').get(paidOrder).commission_amount,42);
+});

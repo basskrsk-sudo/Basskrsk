@@ -2808,7 +2808,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         <p style="font-size:.82rem;color:var(--muted);margin-bottom:.8rem;line-height:1.5;">
           В карточке точки выберите рекомендателя: грумера, владельца салона или рекомендателя без стойки. После 1 000 ₽ оплаченной выручки
           точки (за вычетом возвратов) пригласившему автоматически начисляется разовый бонус 1 000 ₽.
-          Премия менеджеру за запуск рассчитывается отдельно.
+          Менеджер получает оплату по отработанным часам; процент с продаж и премия за запуск не включаются в модель.
         </p>
         <p id="referral-control-summary" style="font-size:.85rem;font-weight:600;color:var(--forest);margin-bottom:.75rem;"></p>
         <p id="referral-control-error" role="alert" style="font-size:.8rem;color:var(--red-text);"></p>
@@ -4031,13 +4031,11 @@ const UNIT_ECON_FIELDS = [
   { key:'gross_margin_percent', label:'Валовая маржа', suffix:'%', step:'0.1' },
   { key:'groomer_commission_percent', label:'Вознаграждение грумеру', suffix:'%', step:'0.1' },
   { key:'self_selected_orders_percent', label:'Заказы «Выбрал всё сам»', suffix:'%', step:'0.1' },
-  { key:'manager_commission_percent', label:'Вознаграждение менеджеру', suffix:'%', step:'0.1' },
   { key:'owner_commission_percent', label:'Вознаграждение владельцу точки', suffix:'%', step:'0.1' },
   { key:'acquiring_percent', label:'Эквайринг', suffix:'%', step:'0.1' },
   { key:'logistics_percent', label:'Логистика', suffix:'%', step:'0.1' },
   { key:'tax_percent', label:'Налоговый резерв', suffix:'%', step:'0.1' },
   { key:'launch_cost', label:'Запуск новой точки', suffix:'₽', step:'100' },
-  { key:'manager_launch_bonus', label:'Бонус менеджеру за запуск', suffix:'₽', step:'100' },
 ];
 
 function unitMoney(value) {
@@ -4059,7 +4057,7 @@ function calculateUnitEconomicsClient(a) {
   const effectiveGroomerRate = a.groomer_commission_percent * (1 - a.self_selected_orders_percent / 100);
   const costs = {
     groomer_commission: revenue * effectiveGroomerRate / 100,
-    manager_commission: revenue * a.manager_commission_percent / 100,
+    manager_commission: 0,
     owner_commission: revenue * a.owner_commission_percent / 100,
     acquiring: revenue * a.acquiring_percent / 100,
     logistics: revenue * a.logistics_percent / 100,
@@ -4068,7 +4066,7 @@ function calculateUnitEconomicsClient(a) {
   const afterProduct = Object.values(costs).reduce(function(sum, value) { return sum + value; }, 0);
   const contribution = revenue - productCost - afterProduct;
   const monthlyContribution = contribution * a.monthly_orders_per_point;
-  const launchInvestment = a.launch_cost + a.manager_launch_bonus;
+  const launchInvestment = a.launch_cost;
   return {
     revenue_per_order: revenue,
     product_cost_per_order: productCost,
@@ -4078,7 +4076,7 @@ function calculateUnitEconomicsClient(a) {
     total_variable_costs_per_order: productCost + afterProduct,
     contribution_per_order: contribution,
     contribution_margin_percent: revenue ? contribution / revenue * 100 : 0,
-    break_even_gross_margin_percent: effectiveGroomerRate + a.manager_commission_percent + a.owner_commission_percent + a.acquiring_percent + a.logistics_percent + a.tax_percent,
+    break_even_gross_margin_percent: effectiveGroomerRate + a.owner_commission_percent + a.acquiring_percent + a.logistics_percent + a.tax_percent,
     monthly_revenue_per_point: revenue * a.monthly_orders_per_point,
     monthly_contribution_per_point: monthlyContribution,
     launch_investment: launchInvestment,
@@ -4100,7 +4098,7 @@ function renderUnitEconomicsResults(results) {
     unitEconResultCard('С точки в месяц', unitMoney(results.monthly_contribution_per_point), contributionColor) +
     unitEconResultCard('Окупаемость запуска', results.payback_months === null ? 'не окупается' : Number(results.payback_months).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' мес.', contributionColor);
   const costLabels = {
-    groomer_commission:'Грумер (эффективно ' + Number(results.effective_groomer_rate_percent).toLocaleString('ru-RU', { maximumFractionDigits:2 }) + '%)', manager_commission:'Менеджер', owner_commission:'Владелец точки',
+    groomer_commission:'Грумер (эффективно ' + Number(results.effective_groomer_rate_percent).toLocaleString('ru-RU', { maximumFractionDigits:2 }) + '%)', owner_commission:'Владелец точки',
     acquiring:'Эквайринг', logistics:'Логистика', tax:'Налоговый резерв'
   };
   let rows = pnlRow('Выручка заказа', results.revenue_per_order);

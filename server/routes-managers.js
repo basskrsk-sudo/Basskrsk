@@ -77,9 +77,8 @@ function safeMgr(a) {
   return { ...rest, telegram_connected: !!telegram_chat_id, max_connected: !!max_chat_id };
 }
 
-// Вознаграждение менеджера — постоянная ставка 7% со всех точек, без
-// ступеней по числу привлечённых точек.
-const MANAGER_COMMISSION_RATE = 0.07;
+// New assignments have no sales commission. Historical rates remain stored.
+const MANAGER_COMMISSION_RATE = 0;
 
 function computeManagerCommissionRate() {
   return MANAGER_COMMISSION_RATE;
@@ -537,6 +536,9 @@ function registerManagerRoutes(router) {
       launch_bonus_unpaid: launchUnpaid,
       paid_launch_bonus_count: paidBonuses.count,
       total_unpaid: commissionUnpaid + launchUnpaid,
+      compensation_mode: 'hourly',
+      hourly_rate_rub: require('./manager-compensation-policy').MANAGER_HOURLY_RATE_RUB,
+      hourly_from_utc: require('./manager-compensation-policy').MANAGER_HOURLY_FROM_UTC,
     });
   });
 

@@ -98,8 +98,11 @@ test('isolated 30/100/500/1000 point scale and consistent backups',{timeout:1200
     assert.equal(summary.partner.size,size);assert.equal(summary.owner.size,size);
     assert.ok([...summary.partner.values()].every(s=>s.orders_count===19&&s.amount===18*Math.round(500*.15)+Math.round(450*.15)));
     assert.ok([...summary.owner.values()].every(s=>s.orders_count===19&&s.amount===18*Math.round(500*.05)+Math.round(450*.05)));
-    assert.equal(summary.manager.get(managerId).orders_count,size*19);
-    assert.equal(summary.manager.get(managerId).amount,size*(18*Math.round(500*.07)+Math.round(450*.07)));
+    // The synthetic 2040 sales are after the hourly transition. Keep the
+    // old 7% assignment rows deliberately: they must not generate new debt.
+    assert.deepEqual(summary.manager.get(managerId),{amount:0,revenue:0,orders_count:0});
+    assert.equal(result.sales.financeTotals.manager,0);
+    assert.ok(points.every(p=>p.profit_manager_est===0));
     const catalog=measurement(size,'public_storefront',source=>buildCatalog(source.prepare('SELECT * FROM products WHERE id=?').all(productId),false,false,new Map(),source,true));
     assert.equal(catalog.length,1);assert.equal(catalog[0].variants.length,12);
     assert.equal(Object.keys(catalog[0].variants[0].stock).filter(p=>p.startsWith('scale-point-')).length,size);

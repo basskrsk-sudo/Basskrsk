@@ -1,4 +1,5 @@
 'use strict';
+const {MANAGER_HOURLY_FROM_UTC}=require('./manager-compensation-policy');
 
 // Lifetime = commission recorded in payment ledgers + commission on yet-unpaid
 // paid orders + all accrued referral/launch bonuses (paid and pending).
@@ -27,7 +28,8 @@ const UNPAID = {
     FROM orders o JOIN points p ON p.id=o.point_id
     JOIN manager_points mp ON mp.point_id=p.id AND mp.manager_id=p.manager_id
     LEFT JOIN manager_commission_payout_items i ON i.order_id=o.id
-    WHERE p.manager_id=? AND o.status='paid' AND i.id IS NULL`,
+    WHERE p.manager_id=? AND o.status='paid' AND i.id IS NULL
+      AND o.created_at < '${MANAGER_HOURLY_FROM_UTC}'`,
 };
 
 const {netPaidRevenue}=require('./net-paid-revenue');

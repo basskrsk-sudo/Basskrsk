@@ -1,4 +1,5 @@
 'use strict';
+const {managerCommissionRateAt}=require('./manager-compensation-policy');
 // One paid-order management estimate. Shared between the private superadmin
 // Telegram message and the on-demand admin order drilldown. NO writes.
 // Assumptions match point-period-finance.js (tax 7%, fallback COGS 50%).
@@ -62,13 +63,14 @@ function loadSaleProfitEstimate(database,order,assumptions=null,{includeFounderS
   const salonCommission=rates.salon_paid!=null?num(rates.salon_paid):
     rates.salon_rate!=null?payout(net*salonRate):0;
   const tax=rub(net*POINT_SALES_TAX_RATE);
-  const manager=rub(net*PCT(setting.manager_commission_percent));
+  const managerRate=managerCommissionRateAt(order.created_at,PCT(setting.manager_commission_percent));
+  const manager=rub(net*managerRate);
   const acquiring=rub(net*PCT(setting.acquiring_percent));
   const logistics=rub(net*PCT(setting.logistics_percent));
   // Compute in raw precision before one final rounding; do not add
   // suspended write-off/IT reserves or invented overhead allocations.
   const profit=rub(net-cogs-tax-partnerCommission-salonCommission-
-    net*(PCT(setting.manager_commission_percent)+PCT(setting.acquiring_percent)+
+    net*(managerRate+PCT(setting.acquiring_percent)+
          PCT(setting.logistics_percent)));
   const totalShares=shares.reduce((acc,f)=>acc+num(f.share_percent),0);
   const splitValid=shares.length>0&&Math.abs(totalShares-100)<0.00001;
@@ -90,7 +92,7 @@ function loadSaleProfitEstimate(database,order,assumptions=null,{includeFounderS
     partner_rate_percent:rub(rate*100),salon_commission:rub(salonCommission),
     salon_rate_percent:rub(salonRate*100),
     tax_est:tax,tax_rate_percent:rub(POINT_SALES_TAX_RATE*100),
-    manager_est:manager,manager_rate_percent:rub(num(setting.manager_commission_percent)),
+    manager_est:manager,manager_rate_percent:rub(managerRate*100),
     acquiring_est:acquiring,acquiring_rate_percent:rub(num(setting.acquiring_percent)),
     logistics_est:logistics,logistics_rate_percent:rub(num(setting.logistics_percent)),
     founder_profit_est:profit,founder_shares:owners,founder_split_available:splitValid,
