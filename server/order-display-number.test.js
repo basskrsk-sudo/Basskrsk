@@ -62,12 +62,14 @@ test('display number is assigned within the existing checkout transaction before
   const app=source('server/routes-payment.js');
   assert.match(app,/return withImmediateTransaction\(\(\) => \{/);
   assert.match(app,/assignDisplayNumber\(db, orderRowId\)/);
-  assert.match(app,/const orderRowId = Number\(info\.lastInsertRowid\)/);
+  assert.match(app,/const orderRowId = Number\(info\.id\)/);
   assert.match(app,/orderCode: orderId/,'YooKassa metadata must keep the technical code');
   assert.match(app,/paymentReturnUrl\(req, orderId, returnPath\)/,'bank return URLs must not change');
   assert.match(app,/display_number: order\.display_number \|\| null/);
-  assert.match(app,/SELECT display_number,reservation_expires_at FROM orders WHERE id=\?/,
-    'one read supplies public number and unchanged reservation expiry');
+  assert.match(app,/RETURNING id,created_at,reservation_expires_at/);
+  assert.match(app,/return \{id:orderRowId,display_number:displayNumber,created_at:info\.created_at,/);
+  assert.doesNotMatch(app,/SELECT display_number,reservation_expires_at FROM orders WHERE id=\?/,
+    'committed reservation already supplies the display number and expiry');
   assert.match(app,/display_number: paymentSummary\?\.display_number/,
     'YooKassa checkout still returns the assigned public number');
   const recovery=source('server/order-recovery.js');

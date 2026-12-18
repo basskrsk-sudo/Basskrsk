@@ -138,7 +138,11 @@ test('both stock APIs use atomic helper; payment creation reuses one order summa
   assert.match(warehouse,/approveStockMovement\(db,ctx\.params\.id,payload\.login\)/);
   assert.match(alternate,/approveStockMovement\(db,ctx\.params\.id,payload\.login\)/);
   assert.match(warehouse,/receiveWarehouseStock\(db,/);
-  assert.match(checkout,/SELECT display_number,reservation_expires_at FROM orders WHERE id=\?/);
+  assert.match(checkout,/RETURNING id,created_at,reservation_expires_at/);
+  assert.match(checkout,/return \{id:orderRowId,display_number:displayNumber,created_at:info\.created_at,/);
+  assert.match(checkout,/paymentSummary = createReservedOrder\(/);
+  assert.match(checkout,/orderRowId=paymentSummary\.id/);
+  assert.doesNotMatch(checkout,/SELECT display_number,reservation_expires_at FROM orders WHERE id=\?/);
   assert.doesNotMatch(checkout,/SELECT reservation_expires_at FROM orders WHERE id = \?/);
   const approval=warehouse.split("router.put('/api/stock-movements/:id/approve'")[1].split('router.put(\'/api/stock-movements/:id/reject\'')[0];
   assert.doesNotMatch(approval,/INSERT OR REPLACE INTO stock \(variant_id, point_id, qty\)/);

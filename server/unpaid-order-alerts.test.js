@@ -615,3 +615,33 @@ test('background unpaid scheduler aligns healthy empty reads but wakes immediate
   }finally{scheduler.stop();}
   assert.equal(timer,null);
 });
+
+test('committed creation time schedules a two-minute reminder without an immediate extra read',async()=>{
+  let now=Date.parse('2026-12-18T00:01:00Z'),timer=null,reads=0,release;
+  const stamp=ms=>new Date(ms).toISOString().slice(0,19).replace('T',' ');
+  const scheduler=createUnpaidAlertScheduler({
+    database:{prepare(){throw Error('deadline hint must not read SQLite');}},
+    backgroundRead:()=>{reads++;return new Promise(resolve=>{release=resolve;});},
+    now:()=>now,setTimer:(fn,delay)=>{timer={fn,delay,unref(){}};return timer;},
+    clearTimer:t=>{if(timer===t)timer=null;}
+  });
+  try{
+    scheduler.start();scheduler.wakeForCreatedAt(stamp(now));
+    assert.equal(timer.delay,3000,'startup read retains priority');
+    now+=3000;const t=timer;timer=null;t.fn();
+    assert.equal(reads,1);
+    scheduler.wakeForCreatedAt(stamp(now));
+    scheduler.wakeForCreatedAt(stamp(now-30000));
+    scheduler.wakeForCreatedAt(stamp(now+1000));
+    assert.equal(timer,null);
+    now+=5000;release([]);await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(timer.delay,86000);
+    scheduler.wakeForCreatedAt(stamp(now));
+    assert.equal(timer.delay,86000,'a later order must not postpone the earlier alert');
+    scheduler.wakeForCreatedAt(stamp(now-60000));
+    assert.equal(timer.delay,61000);
+    assert.equal(reads,1);
+    scheduler.wakeForCreatedAt('invalid');
+    assert.equal(timer.delay,0);
+  }finally{scheduler.stop();}
+});

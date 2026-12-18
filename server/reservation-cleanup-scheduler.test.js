@@ -193,3 +193,37 @@ test('verified cancellation details only expose allowlisted public reason codes'
   for(const payment of [{status:'pending',cancellation_details:{reason:'expired_on_confirmation'}},{status:'canceled',cancellation_details:{reason:'secret customer data'}},null])
     assert.equal(cancellationReason(payment),'ЮKassa подтвердила отмену платежа');
 });
+
+test('committed expiry schedules only the earliest deadline, including hints during a read',async()=>{
+  let now=Date.parse('2026-12-18T00:01:00Z'),timer=null,reads=0,release=null;
+  const stamp=ms=>new Date(ms).toISOString().slice(0,19).replace('T',' ');
+  const scheduler=createReservationCleanupScheduler({
+    database:{prepare(){throw Error('deadline hint must not read SQLite');}},
+    readExpiry:()=>{reads++;return new Promise(resolve=>{release=resolve;});},
+    run:async()=>assert.fail('no overdue rows in this test'),now:()=>now,
+    setTimer:(fn,delay)=>{timer={fn,delay,unref(){}};return timer;},
+    clearTimer:t=>{if(timer===t)timer=null;},
+  });
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  function fire(){const t=timer;assert.ok(t);timer=null;t.fn();}
+  try{
+    scheduler.start();
+    scheduler.wakeForExpiry(stamp(now+60000));
+    assert.equal(timer.delay,FIRST_RUN_MS,'startup recovery is never postponed');
+    now+=FIRST_RUN_MS;fire();
+    assert.equal(reads,1);
+    scheduler.wakeForExpiry(stamp(now+60000));
+    scheduler.wakeForExpiry(stamp(now+30000));
+    scheduler.wakeForExpiry(stamp(now+300000));
+    assert.equal(timer,null,'do not stack reads during the current worker');
+    now+=5000;release(null);await flush();
+    assert.equal(timer.delay,26000,'elapsed worker time is deducted from the earliest deadline');
+    scheduler.wakeForExpiry(stamp(now+300000));
+    assert.equal(timer.delay,26000,'payment attachment must not postpone older reconciliation');
+    scheduler.wakeForExpiry(stamp(now+10000));
+    assert.equal(timer.delay,11000);
+    assert.equal(reads,1,'no reader started merely because checkout committed');
+    scheduler.wakeForExpiry('legacy-invalid');
+    assert.equal(timer.delay,0,'invalid timestamp triggers immediate reconciliation');
+  }finally{scheduler.stop();}
+});

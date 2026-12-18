@@ -698,3 +698,46 @@ test('10, 50 and 100 concurrent buyers with catalog, founder dashboard and snaps
     }));
   }
 });
+
+test('concurrent idempotent provider replies reuse a durable payment even while another writer holds the lock',{timeout:15000},async()=>{
+  const {DatabaseSync}=require('node:sqlite');
+  const p=await point('stress-duplicate-attachment'),body=orderBody(p);
+  const oldFetch=global.fetch;
+  let entered,release,first,lock=null;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  let intercepted=false;
+  global.fetch=async(url,options)=>{
+    const response=await oldFetch(url,options);
+    if(!intercepted&&options?.method==='POST'&&JSON.parse(options.body).metadata?.order_code===body.orderId){
+      intercepted=true;entered();await gate;
+    }
+    return response;
+  };
+  try{
+    first=post(body);await started;
+    assert.equal(order(body).yookassa_payment_id,null);
+    const recovered=await untilResponse(()=>post(body),r=>r.status===200&&!!r.body.payment_id);
+    assert.equal(order(body).yookassa_payment_id,recovered.body.payment_id);
+    // A different connection can now hold RESERVED (not EXCLUSIVE).
+    // The delayed first reply must use an authoritative read, not a second
+    // BEGIN IMMEDIATE or redundant UPDATE of the already committed ID.
+    lock=new DatabaseSync(db.DB_PATH);
+    lock.exec('BEGIN IMMEDIATE');
+    release();
+    const delayed=await first;
+    assert.equal(delayed.status,201,JSON.stringify(delayed.body));
+    assert.equal(delayed.body.payment_id,recovered.body.payment_id);
+    assert.equal(delayed.body.reservation_expires_at,recovered.body.reservation_expires_at);
+    assert.equal(delayed.body.payment_deadline_ms,recovered.body.payment_deadline_ms);
+    lock.exec('ROLLBACK');lock.close();lock=null;
+    checkReserved(p,body);
+    assert.equal(new Set(postCalls.filter(x=>x.code===body.orderId).map(x=>x.key)).size,1);
+    await settlePaid(body);checkPaid(p,body);
+  }finally{
+    release();
+    if(lock){try{lock.exec('ROLLBACK');}finally{lock.close();}}
+    if(first)await first.catch(()=>{});
+    global.fetch=oldFetch;
+  }
+});

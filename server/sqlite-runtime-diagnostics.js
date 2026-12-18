@@ -7,6 +7,21 @@ const {performance}=require('node:perf_hooks');
 const path=require('node:path');
 const SLOW_SQLITE_MS=500;
 const MAX_SQLITE_EVENTS=32;
+const CHECKOUT_STAGES=Object.freeze({
+  reserve_order:'резервирование товара',
+  attach_payment:'привязка платежа',
+  confirm_paid:'фиксация продажи',
+  confirm_legacy_paid:'фиксация старого заказа',
+  release_reservation:'возврат резерва',
+  recover_payment_id:'восстановление ID платежа'
+});
+const TRANSACTION_PHASES=Object.freeze({begin:'BEGIN IMMEDIATE',body:'операции транзакции',
+  commit:'COMMIT',rollback:'ROLLBACK'});
+function checkoutTransactionLabel(row){
+  if(!Object.hasOwn(CHECKOUT_STAGES,row?.checkout_stage)||
+     !Object.hasOwn(TRANSACTION_PHASES,row?.transaction_phase))return '';
+  return CHECKOUT_STAGES[row.checkout_stage]+' / '+TRANSACTION_PHASES[row.transaction_phase];
+}
 const OPERATIONS=new Set(['sqlite_prepare','sqlite_exec','sqlite_get','sqlite_all',
   'sqlite_run','sqlite_iterate','sqlite_next','sqlite_return','sqlite_open',
   'sqlite_close','sqlite_apply_changeset','sqlite_load_extension']);
@@ -27,9 +42,18 @@ function createSqliteDiagnostics({now=()=>performance.now(),wallNow=Date.now,
     !Number.isInteger(maxEvents)||maxEvents<1||maxEvents>MAX_SQLITE_EVENTS)
     throw new RangeError('Invalid SQLite diagnostic bounds');
   const recent=[],instrumented=new WeakSet();
+  let context=null;
+  // SQLite transactions here are synchronous. Restore the previous context
+  // even when an operation throws; never retain an arbitrary caller label.
+  function withTransactionPhase(stage,phase,fn){
+    const previous=context;
+    context=Object.hasOwn(CHECKOUT_STAGES,stage)&&Object.hasOwn(TRANSACTION_PHASES,phase)?
+      {checkout_stage:stage,transaction_phase:phase}:null;
+    try{return fn();}finally{context=previous;}
+  }
   function observe(name,fn){
     if(!OPERATIONS.has(name))throw new TypeError('Unknown SQLite operation');
-    const started=now();
+    const started=now(),operationContext=context;
     try{return fn();}
     finally{
       const elapsed=now()-started;
@@ -39,7 +63,8 @@ function createSqliteDiagnostics({now=()=>performance.now(),wallNow=Date.now,
           const at=wallNow(),location=getSource();
           const source=typeof location==='string'&&/^[a-zA-Z0-9_.-]{1,100}\.js:\d{1,8}$/.test(location)?location:null;
           recent.push({name,duration_ms:Math.round(elapsed),source,
-            started_at:new Date(at-elapsed).toISOString(),at:new Date(at).toISOString()});
+            started_at:new Date(at-elapsed).toISOString(),at:new Date(at).toISOString(),
+            ...(operationContext||{})});
           if(recent.length>maxEvents)recent.shift();
         }catch(_){}
       }
@@ -77,7 +102,8 @@ function createSqliteDiagnostics({now=()=>performance.now(),wallNow=Date.now,
     instrumented.add(database);
     return database;
   }
-  return {observe,instrument,snapshot:()=>recent.slice().reverse().map(row=>({...row}))};
+  return {observe,instrument,withTransactionPhase,
+    snapshot:()=>recent.slice().reverse().map(row=>({...row}))};
 }
 // Compare the SQL operation's actual interval with the observed stall
 // window. Without an exact stall, use the current histogram's time window.
@@ -99,6 +125,7 @@ function selectSqliteOperation(entries,stall,nowMs=Date.now(),windowMs=70000){
   return best;
 }
 const shared=createSqliteDiagnostics();
-module.exports={createSqliteDiagnostics,selectSqliteOperation,
+module.exports={createSqliteDiagnostics,selectSqliteOperation,checkoutTransactionLabel,
   instrumentSqlite:shared.instrument,observeSqlite:shared.observe,
+  withCheckoutTransactionPhase:shared.withTransactionPhase,
   snapshotSlowSqlite:shared.snapshot,SLOW_SQLITE_MS,MAX_SQLITE_EVENTS};

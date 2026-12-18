@@ -434,7 +434,7 @@ function createUnpaidAlertScheduler({
   now = Date.now,
 } = {}) {
   let started = false, running = false, timer = null, dueAt = Infinity;
-  let wakeRequested = false;
+  let wakeRequestedAt = Infinity;
   function schedule(delayMs) {
     if (!started) return;
     const delay = Math.max(0, Math.round(delayMs));
@@ -448,9 +448,14 @@ function createUnpaidAlertScheduler({
     }, delay);
     timer?.unref?.();
   }
+  function requestWake(delay){
+    if(!started)return;
+    if(running)wakeRequestedAt=Math.min(wakeRequestedAt,now()+delay);
+    else schedule(delay);
+  }
   async function tick() {
     if (!started) return;
-    if (running) { wakeRequested = true; return; }
+    if (running) { requestWake(0); return; }
     running = true;
     let delay = POLL_INTERVAL_MS;
     try {
@@ -477,9 +482,9 @@ function createUnpaidAlertScheduler({
       running = false;
     }
     if (!started) return;
-    const wake = wakeRequested;
-    wakeRequested = false;
-    schedule(wake ? 0 : delay);
+    const wakeAt=wakeRequestedAt;
+    wakeRequestedAt=Infinity;
+    schedule(Math.min(delay,Math.max(0,wakeAt-now())));
   }
   return {
     start() {
@@ -487,27 +492,33 @@ function createUnpaidAlertScheduler({
       started = true;
       schedule(3000); // Recover work quickly after a restart.
     },
-    wake() {
-      if (!started) return;
-      if (running) wakeRequested = true;
-      else schedule(0);
+    wake(){requestWake(0);},
+    wakeForCreatedAt(createdAt){
+      // Exact committed SQLite UTC timestamp; missing/legacy invalid dates
+      // keep the previous immediate wake. Do not send before 2 minutes.
+      const createdMs=Date.parse(String(createdAt||'').replace(' ','T')+'Z');
+      const delay=Number.isFinite(createdMs)?
+        Math.max(0,Math.min(IDLE_INTERVAL_MS,createdMs+ALERT_DELAY_MINUTES*60000-now()+1000)):0;
+      requestWake(delay);
     },
     stop() {
-      started = false; wakeRequested = false;
+      started = false; wakeRequestedAt=Infinity;
       if (timer) clearTimer(timer);
       timer = null; dueAt = Infinity;
     },
   };
 }
-// The payment handler still wakes this scheduler immediately on reservation.
+// The payment handler supplies the committed reminder deadline. The startup
+// scan and explicit immediate wake remain available for other callers.
 const unpaidAlertScheduler = createUnpaidAlertScheduler({
   backgroundRead: () => readSharedPendingAlertRows(db.DB_PATH),
 });
 function scheduleUnpaidOrderAlerts() {
   unpaidAlertScheduler.start();
 }
-function wakeUnpaidOrderAlertScheduler() {
-  unpaidAlertScheduler.wake();
+function wakeUnpaidOrderAlertScheduler(createdAt=null) {
+  if(createdAt===null)unpaidAlertScheduler.wake();
+  else unpaidAlertScheduler.wakeForCreatedAt(createdAt);
 }
 function stopUnpaidOrderAlerts() {
   unpaidAlertScheduler.stop();

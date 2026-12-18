@@ -122,3 +122,26 @@ test('real slow statement records source and preserves the native error',()=>{
     assert.doesNotMatch(JSON.stringify(rows),/SELECT FROM|SELECT 1/);
   }finally{db.close();}
 });
+
+test('slow payment SQLite operations identify the exact transaction and phase without retaining payloads',()=>{
+  const {createSqliteDiagnostics,checkoutTransactionLabel}=require('./sqlite-runtime-diagnostics');
+  let clock=0;
+  const d=createSqliteDiagnostics({now:()=>clock,wallNow:()=>10000,thresholdMs:500,getSource:()=> 'reservations.js:38'});
+  d.withTransactionPhase('reserve_order','commit',()=>d.observe('sqlite_exec',()=>{clock+=6354;}));
+  assert.equal(checkoutTransactionLabel(d.snapshot()[0]),'резервирование товара / COMMIT');
+  assert.equal(d.snapshot()[0].duration_ms,6354);
+  d.withTransactionPhase('attach_payment','begin',()=>{
+    assert.throws(()=>d.withTransactionPhase('confirm_paid','commit',()=>d.observe('sqlite_exec',()=>{
+      clock+=800;throw Error('private order');
+    })),/private order/);
+    d.observe('sqlite_exec',()=>{clock+=600;});
+  });
+  assert.equal(d.snapshot()[0].checkout_stage,'attach_payment');
+  assert.equal(d.snapshot()[0].transaction_phase,'begin');
+  assert.equal(d.snapshot()[1].checkout_stage,'confirm_paid');
+  d.observe('sqlite_run',()=>{clock+=700;});
+  assert.equal(d.snapshot()[0].checkout_stage,undefined,'context restored after nested errors');
+  d.withTransactionPhase('private-order-token','commit',()=>d.observe('sqlite_exec',()=>{clock+=700;}));
+  assert.equal(d.snapshot()[0].checkout_stage,undefined);
+  assert.doesNotMatch(JSON.stringify(d.snapshot()),/private order|private-order-token/);
+});
