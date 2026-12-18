@@ -60,6 +60,8 @@ test('photo conversion does not block unrelated timers and overlapping review ba
   try{
     const first=save([png]);
     await started;
+    assert.deepEqual(fs.readdirSync(directory),[],
+      'review source and partial WebP must not be written to persistent storage');
     await new Promise(resolve=>setImmediate(resolve));
     await assert.rejects(save([png]),e=>e.statusCode===503);
     release();
@@ -175,4 +177,28 @@ test('review deletion commits before waiting for slow storage and only removes i
 test('review runtime has no synchronous filesystem calls',()=>{
   const source=fs.readFileSync(path.join(__dirname,'routes-reviews.js'),'utf8');
   assert.doesNotMatch(source,/fs\.\w+Sync\(/);
+});
+
+test('review storage cap rejects the converted image before any new persistent file is written',async()=>{
+  const directory=fs.mkdtempSync(path.join(process.env.DATA_DIR,'review-quota-'));
+  const original=fs.promises.copyFile;
+  let copies=0;
+  fs.promises.copyFile=async function(source,target,...rest){
+    if(path.dirname(target)===directory)copies++;
+    return original.call(this,source,target,...rest);
+  };
+  try{
+    const save=createReviewPhotoSaver(async args=>{
+      assert.ok(args.includes('-strip'));
+      const input=args[6];
+      assert.equal(path.basename(path.dirname(input)).startsWith('hm-image-'),true);
+      assert.equal(path.dirname(input),path.dirname(args.at(-1)));
+      assert.ok(!input.startsWith(process.env.DATA_DIR+path.sep));
+      assert.deepEqual(fs.readdirSync(directory),[]);
+      await fs.promises.writeFile(args.at(-1),'too large');
+    },{directory,diskCap:4});
+    await assert.rejects(save([png]),error=>error.statusCode===507);
+    assert.equal(copies,0,'quota must be verified before touching the persistent volume');
+    assert.deepEqual(fs.readdirSync(directory),[]);
+  }finally{fs.promises.copyFile=original;fs.rmSync(directory,{recursive:true,force:true});}
 });

@@ -6,7 +6,7 @@ const db = require('./db');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { convertImage } = require('./image-converter');
+const { convertImage, storeUploadedImage } = require('./image-converter');
 const { PAID_PHONE_KEY_SQL } = require('./report-phone-key');
 const { sendJson } = require('./http-utils');
 const { requireAuth, tryAuth } = require('./routes-auth');
@@ -80,27 +80,27 @@ function createReviewPhotoSaver(convert=convertImage,{directory=REVIEW_PHOTO_DIR
         throw photoInputError('Формат фотографии не соответствует содержимому файла.');
       }
       const id = crypto.randomBytes(16).toString('hex');
-      const temp = path.join(directory, 'temp-' + id + '.' + (match[1] === 'jpeg' ? 'jpg' : match[1]));
       const name = 'review-' + id + '.webp';
       const dest = path.join(directory, name);
       try {
-        await fs.promises.writeFile(temp, bytes, { flag: 'wx', mode: 0o600 });
-        const args = ['-limit', 'memory', '64MiB', '-limit', 'map', '128MiB',
-          temp, '-auto-orient', '-strip', '-resize', '1280x1280>', '-quality', '80', dest];
-        await convert(args);
-        const size = (await fs.promises.stat(dest)).size;
-        if (!size || existingBytes + size > diskCap) {
-          throw photoInputError('Хранилище фотографий заполнено.', 507);
-        }
-        existingBytes += size;
+        if(existingBytes>=diskCap)throw photoInputError('Хранилище фотографий заполнено.',507);
+        // Keep original images and conversions off /data. Enforce the
+        // existing quota against the local WebP before publishing; never
+        // preserve an unprocessed original or its EXIF metadata.
+        const stored=await storeUploadedImage(bytes,{
+          extension:match[1]==='jpeg'?'jpg':match[1],destination:dest,
+          resize:'1280x1280>',quality:'80',stripMetadata:true,
+          maxOutputBytes:diskCap-existingBytes,
+          convert:args=>convert(['-limit','memory','64MiB','-limit','map','128MiB',...args])
+        });
+        existingBytes += stored.sizeBytes;
         saved.push(name);
       } catch (err) {
-        try { await fs.promises.unlink(dest); } catch (_) {}
+        // The shared publisher removes its own staging file on failure.
+        // Earlier photos from this batch are removed by the outer catch.
         if (err.statusCode) throw err;
         console.warn('Не удалось обработать фотографию отзыва:', err.message);
         throw photoInputError('Не удалось обработать фотографию. Используйте JPG, PNG или WebP.', 415);
-      } finally {
-        try { await fs.promises.unlink(temp); } catch (_) {}
       }
     }
     return saved;
