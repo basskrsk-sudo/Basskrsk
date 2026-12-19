@@ -7,6 +7,8 @@ on:
       - '.github/workflows/analytics-pdf-pilot.yml'
       - 'scripts/analytics_pdf_cloud_trial.py'
       - 'scripts/test_analytics_pdf_cloud_trial.py'
+      - 'scripts/owner_pdf_cloud_deploy.py'
+      - 'scripts/test_owner_pdf_cloud_deploy.py'
       - 'server/owner-pdf-contract.cjs'
       - 'server/owner-pdf-cloud.cjs'
       - 'server/owner-pdf-cloud.test.cjs'
@@ -15,6 +17,10 @@ on:
     inputs:
       cloud_trial:
         description: 'I verified free-tier headroom for one private 512 MiB / 30 s invocation; create and delete only a disposable pilot'
+        type: boolean
+        default: false
+      owner_deploy:
+        description: 'I verified free-tier headroom; deploy one private owner PDF function and dedicated invoker (no key, Amvera stays local)'
         type: boolean
         default: false
 
@@ -33,7 +39,9 @@ jobs:
         with:
           node-version: '22'
       - name: Test disposable cloud trial guards with mock API (no cloud calls)
-        run: python3 -m unittest discover -s scripts -p 'test_analytics_pdf_cloud_trial.py'
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_analytics_pdf_cloud_trial.py'
+          python3 -m unittest discover -s scripts -p 'test_owner_pdf_cloud_deploy.py'
       - name: Install build-only font and PDF verification tools
         run: |
           sudo apt-get update -qq
@@ -63,6 +71,7 @@ jobs:
           cp owner-entry.cjs index.js
           zip -q -r "${RUNNER_TEMP}/analytics-pdf-owner-candidate.zip" index.js owner-pdf-contract.cjs render.cjs owner-month-layout.cjs package.json package-lock.json fonts
           sha256sum "${RUNNER_TEMP}/analytics-pdf-owner-candidate.zip"
+          node -e 'const r=require("./synthetic.cjs").syntheticReport(); r.generated_at=new Date(r.generated_at).toISOString(); const a={points:r.points.map(x=>x.name),products:r.products.map(x=>x.name),weights:r.products.map(x=>x.weight),expenses:r.expenses.map(x=>x.category)};const c=require("./owner-pdf-contract.cjs");process.stdout.write(JSON.stringify({action:"owner-month-v1",requestId:require("node:crypto").randomUUID(),report:c.projectReport(r,c.parseApproved(JSON.stringify(a)))}));' > "$RUNNER_TEMP/owner-fixture.json"
           test "$(stat -c %s "${RUNNER_TEMP}/analytics-pdf-owner-candidate.zip")" -lt 3500000
       - uses: actions/upload-artifact@v4
         with:
@@ -78,16 +87,17 @@ jobs:
           path: |
             ${{ runner.temp }}/analytics-pdf-owner-candidate.zip
             ${{ runner.temp }}/synthetic-owner-candidate.pdf
+            ${{ runner.temp }}/owner-fixture.json
           retention-days: 7
           if-no-files-found: error
 
   cloud-trial:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.cloud_trial && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.cloud_trial && !inputs.owner_deploy && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
     concurrency:
-      group: hm-analytics-pdf-disposable-cloud-trial
+      group: hm-analytics-pdf-cloud-operation
       cancel-in-progress: false
     permissions:
       contents: read
@@ -117,5 +127,44 @@ jobs:
         with:
           name: analytics-pdf-cloud-synthetic
           path: ${{ runner.temp }}/cloud-synthetic.pdf
+          retention-days: 7
+          if-no-files-found: error
+
+  owner-deploy:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_deploy && !inputs.cloud_trial && github.run_attempt == 1
+    needs: verify-and-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: hm-analytics-pdf-cloud-operation
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: analytics-pdf-owner-candidate-disabled
+          path: ${{ runner.temp }}/owner-pdf-input
+      - name: First private deployment and one artificial acceptance call
+        env:
+          HM_OWNER_PDF_DEPLOY_CONFIRMED: ${{ inputs.owner_deploy }}
+          HM_PDF_TRIAL_CONFIRMED: ${{ inputs.cloud_trial }}
+        run: python3 scripts/owner_pdf_cloud_deploy.py
+      - name: Verify the artificial PDF text
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          pdfinfo "$RUNNER_TEMP/owner-cloud-fixture.pdf" | grep -Eq '^Pages:[[:space:]]+6$'
+          pdftotext -layout "$RUNNER_TEMP/owner-cloud-fixture.pdf" "$RUNNER_TEMP/owner-cloud-fixture.txt"
+          grep -q 'Тестовая точка А' "$RUNNER_TEMP/owner-cloud-fixture.txt"
+          grep -q 'Лёгкое говяжье' "$RUNNER_TEMP/owner-cloud-fixture.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analytics-pdf-owner-cloud-fixture
+          path: ${{ runner.temp }}/owner-cloud-fixture.pdf
           retention-days: 7
           if-no-files-found: error
