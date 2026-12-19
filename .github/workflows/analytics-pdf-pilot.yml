@@ -1,11 +1,18 @@
-name: Analytics PDF pilot (no cloud changes)
+name: Analytics PDF pilot
 
 on:
   pull_request:
     paths:
       - 'cloud/analytics-pdf/**'
       - '.github/workflows/analytics-pdf-pilot.yml'
+      - 'scripts/analytics_pdf_cloud_trial.py'
+      - 'scripts/test_analytics_pdf_cloud_trial.py'
   workflow_dispatch:
+    inputs:
+      cloud_trial:
+        description: 'I verified free-tier headroom for one private 512 MiB / 30 s invocation; create and delete only a disposable pilot'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +28,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Test disposable cloud trial guards with mock API (no cloud calls)
+        run: python3 -m unittest discover -s scripts -p 'test_analytics_pdf_cloud_trial.py'
       - name: Install build-only font and PDF verification tools
         run: |
           sudo apt-get update -qq
@@ -50,5 +59,44 @@ jobs:
           path: |
             ${{ runner.temp }}/analytics-pdf-pilot.zip
             ${{ runner.temp }}/synthetic-owner-month.pdf
+          retention-days: 7
+          if-no-files-found: error
+
+  cloud-trial:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.cloud_trial && github.run_attempt == 1
+    needs: verify-and-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: hm-analytics-pdf-disposable-cloud-trial
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: analytics-pdf-pilot-synthetic-only
+          path: ${{ runner.temp }}/analytics-pdf-input
+      - name: Execute exactly one disposable synthetic trial and cleanup
+        env:
+          HM_PDF_TRIAL_CONFIRMED: ${{ inputs.cloud_trial }}
+        run: python3 scripts/analytics_pdf_cloud_trial.py
+      - name: Verify the cloud-generated PDF
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          pdfinfo "$RUNNER_TEMP/cloud-synthetic.pdf" | grep -Eq '^Pages:[[:space:]]+6$'
+          pdftotext -layout "$RUNNER_TEMP/cloud-synthetic.pdf" "$RUNNER_TEMP/cloud-synthetic.txt"
+          grep -q 'ХвостМаркет' "$RUNNER_TEMP/cloud-synthetic.txt"
+          grep -q 'Тестовая точка А' "$RUNNER_TEMP/cloud-synthetic.txt"
+          grep -q 'Лёгкое говяжье' "$RUNNER_TEMP/cloud-synthetic.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analytics-pdf-cloud-synthetic
+          path: ${{ runner.temp }}/cloud-synthetic.pdf
           retention-days: 7
           if-no-files-found: error
