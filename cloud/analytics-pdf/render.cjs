@@ -5,13 +5,13 @@ const MAX_PDF_BYTES=1024*1024;
 const MAX_PAGES=8;
 const FONT=path.join(__dirname,'fonts','DejaVuSans.ttf');
 const SCALE=595.28/1240;
-async function renderSyntheticMonth(report,{font=FONT}={}){
+async function renderSyntheticMonth(report,{font=FONT,synthetic=true}={}){
   const pdfkit=require('pdfkit');
   const PDFDocument=pdfkit.PDFDocument||pdfkit;
   const pages=buildMonthPages(report);
   if(!Array.isArray(pages)||pages.length<1||pages.length>MAX_PAGES)throw Error('page_limit');
   const doc=new PDFDocument({autoFirstPage:false,margin:0,compress:true,
-    info:{Title:'ХвостМаркет — тестовый PDF',Author:'HvostMarket',Subject:'Синтетические данные'}});
+    info:{Title:synthetic?'ХвостМаркет — тестовый PDF':'ХвостМаркет — отчёт собственникам',Author:'HvostMarket',Subject:synthetic?'Синтетические данные':'Внутренний отчёт'}});
   const chunks=[];let total=0;
   const completed=new Promise((resolve,reject)=>{
     doc.on('data',chunk=>{
