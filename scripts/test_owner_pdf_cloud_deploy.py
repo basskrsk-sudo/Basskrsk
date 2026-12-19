@@ -5,13 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from owner_pdf_cloud_deploy import (
-    deploy, approved_run, NAME, ACCOUNT_NAME, ACCOUNTS, FOLDER, FUNCTIONS, RM, ORG,
-    TAG, ROLE, TrialError, labels_for, ENV,
+    deploy, approved_run, NAME, FOLDER, FUNCTIONS,
+    TAG, TrialError, labels_for, ENV,
 )
-from analytics_pdf_cloud_trial import REPO, WORKFLOW, QUOTA, CloudHTTPError
+from analytics_pdf_cloud_trial import REPO, WORKFLOW, QUOTA, CloudHTTPError, RM
 
 FID="d4e"+"f"*17
-SID="aje"+"s"*17
 VID="d4e"+"v"*17
 CID="b1g"+"c"*17
 OID="bpf"+"o"*17
@@ -22,7 +21,7 @@ FIXTURE={"action":"owner-month-v1","requestId":"fixture",
 
 class Cloud:
     def __init__(self):
-        self.f=None;self.a=None;self.v=None;self.bindings=[];self.calls=[]
+        self.f=None;self.v=None;self.bindings=[];self.calls=[]
         self.full=False;self.public=False;self.bad=False;self.existing=False;self.denied=False
     def __call__(self,url,data=None,method=None,label=None):
         self.calls.append((url,data,method))
@@ -35,15 +34,8 @@ class Cloud:
         if url.startswith(FUNCTIONS+"/functions?"):
             return {"functions":([{"id":FID,"name":NAME,"folderId":FOLDER}] if self.existing else [])+
                     ([self.f] if self.f else [])}
-        if url.startswith(ACCOUNTS+"?"):return {"serviceAccounts":[self.a] if self.a else []}
-        if url==ACCOUNTS and data:
-            if self.denied:raise CloudHTTPError(label,403)
-            self.a={"id":SID,**data}
-            return {"done":True,"response":self.a}
-        if url==ACCOUNTS+"/"+SID:
-            if method=="DELETE":self.a=None;return {"done":True,"response":{}}
-            return self.a
         if url==FUNCTIONS+"/functions" and data:
+            if self.denied:raise CloudHTTPError(label,403)
             self.f={"id":FID,**data}
             return {"done":True,"response":self.f}
         if url==FUNCTIONS+"/functions/"+FID:
@@ -53,9 +45,6 @@ class Cloud:
             self.v={"id":VID,"status":"ACTIVE","tags":[TAG],**data}
             return {"done":True,"response":self.v}
         if url.startswith(FUNCTIONS+"/versions:byTag?"):return self.v
-        if url==FUNCTIONS+"/functions/"+FID+":updateAccessBindings":
-            self.bindings=[x["accessBinding"] for x in data["accessBindingDeltas"]]
-            return {"done":True,"response":{}}
         if url.startswith("https://functions.yandexcloud.net/"):
             return {"statusCode":200,"body":json.dumps({"ok":True,"synthetic":False,"requestId":data["requestId"],
                 "period":"2026-11","pages":6,"bytes":len(PDF),
@@ -79,16 +68,17 @@ class Tests(unittest.TestCase):
         for k,v in [("HM_OWNER_PDF_DEPLOY_CONFIRMED","false"),("HM_PDF_TRIAL_CONFIRMED","true"),
                     ("GITHUB_RUN_ATTEMPT","2"),("GITHUB_REF","refs/heads/other")]:
             with self.assertRaises(TrialError):approved_run({**env,k:v})
-    def test_new_private_function_one_invoker_no_key_one_test(self):
+    def test_new_private_function_no_iam_writes_one_test(self):
         c=Cloud()
-        self.assertEqual(self.deploy(c),(FID,SID))
+        self.assertEqual(self.deploy(c),FID)
         self.assertEqual(c.f["labels"],labels_for("123"))
-        self.assertEqual(c.bindings,[{"roleId":ROLE,"subject":{"id":SID,"type":"serviceAccount"}}])
+        self.assertEqual(c.bindings,[])
         self.assertEqual(c.v["environment"],ENV)
         self.assertNotIn("serviceAccountId",c.v)
-        self.assertEqual(len(c.writes()),5)
+        self.assertEqual(len(c.writes()),3)
         self.assertEqual(self.output.read_bytes(),PDF)
-        self.assertFalse(any("keys" in x[0] for x in c.calls))
+        self.assertFalse(any("/serviceAccounts" in x[0] or "keys" in x[0] or ":updateAccessBindings" in x[0] for x in c.calls))
+        self.assertEqual(len([x for x in c.calls if x[0].startswith("https://functions.yandexcloud.net/")]),1)
     def test_public_quota_existing_resources_block_all_writes(self):
         for k in ("full","public","existing"):
             c=Cloud();setattr(c,k,True)
@@ -101,13 +91,18 @@ class Tests(unittest.TestCase):
     def test_failed_acceptance_cleans_only_new_resources(self):
         c=Cloud();c.bad=True
         with self.assertRaises(TrialError):self.deploy(c)
-        self.assertIsNone(c.a);self.assertIsNone(c.f)
+        self.assertIsNone(c.f)
         self.assertEqual([x[0] for x in c.calls if x[2]=="DELETE"],
-                         [FUNCTIONS+"/functions/"+FID,ACCOUNTS+"/"+SID])
-    def test_account_permission_denial_does_not_create_function(self):
+                         [FUNCTIONS+"/functions/"+FID])
+    def test_function_create_permission_denial_does_not_retry(self):
         c=Cloud();c.denied=True
         with self.assertRaises(TrialError):self.deploy(c)
         self.assertEqual(len(c.writes()),1)
         self.assertIsNone(c.f)
+    def test_unexpected_direct_access_never_invokes_or_assigns_roles(self):
+        c=Cloud();c.bindings=[{"roleId":"functions.functionInvoker","subject":{"id":"a"*20,"type":"serviceAccount"}}]
+        with self.assertRaises(TrialError):self.deploy(c)
+        self.assertIsNone(c.f)
+        self.assertFalse(any(x[0].startswith("https://functions.yandexcloud.net/") or ":updateAccessBindings" in x[0] for x in c.calls))
 
 if __name__=="__main__":unittest.main()
