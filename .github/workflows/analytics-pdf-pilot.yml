@@ -7,6 +7,10 @@ on:
       - '.github/workflows/analytics-pdf-pilot.yml'
       - 'scripts/analytics_pdf_cloud_trial.py'
       - 'scripts/test_analytics_pdf_cloud_trial.py'
+      - 'server/owner-pdf-contract.cjs'
+      - 'server/owner-pdf-cloud.cjs'
+      - 'server/owner-pdf-cloud.test.cjs'
+      - 'server/owner-month-report.js'
   workflow_dispatch:
     inputs:
       cloud_trial:
@@ -39,6 +43,7 @@ jobs:
         run: |
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          cp ../../server/owner-pdf-contract.cjs ./owner-pdf-contract.cjs
           mkdir -p fonts
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf fonts/
           cp /usr/share/doc/fonts-dejavu-core/copyright fonts/LICENSE
@@ -46,19 +51,33 @@ jobs:
         working-directory: cloud/analytics-pdf
         env:
           HM_PDF_SAMPLE_PATH: ${{ runner.temp }}/synthetic-owner-month.pdf
-        run: node --test pilot.test.cjs
+          HM_OWNER_SAMPLE_PATH: ${{ runner.temp }}/synthetic-owner-candidate.pdf
+        run: node --test pilot.test.cjs owner-entry.test.cjs ../../server/owner-pdf-cloud.test.cjs
       - name: Build deployment source archive (no credentials or node_modules)
         working-directory: cloud/analytics-pdf
         run: |
           zip -q -r "${RUNNER_TEMP}/analytics-pdf-pilot.zip" index.js render.cjs owner-month-layout.cjs synthetic.cjs package.json package-lock.json fonts
           test "$(stat -c %s "${RUNNER_TEMP}/analytics-pdf-pilot.zip")" -lt 3500000
           sha256sum "${RUNNER_TEMP}/analytics-pdf-pilot.zip"
+          # Production candidate is a separate archive. It is never invoked by the pilot.
+          cp owner-entry.cjs index.js
+          zip -q -r "${RUNNER_TEMP}/analytics-pdf-owner-candidate.zip" index.js owner-pdf-contract.cjs render.cjs owner-month-layout.cjs package.json package-lock.json fonts
+          sha256sum "${RUNNER_TEMP}/analytics-pdf-owner-candidate.zip"
+          test "$(stat -c %s "${RUNNER_TEMP}/analytics-pdf-owner-candidate.zip")" -lt 3500000
       - uses: actions/upload-artifact@v4
         with:
           name: analytics-pdf-pilot-synthetic-only
           path: |
             ${{ runner.temp }}/analytics-pdf-pilot.zip
             ${{ runner.temp }}/synthetic-owner-month.pdf
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analytics-pdf-owner-candidate-disabled
+          path: |
+            ${{ runner.temp }}/analytics-pdf-owner-candidate.zip
+            ${{ runner.temp }}/synthetic-owner-candidate.pdf
           retention-days: 7
           if-no-files-found: error
 

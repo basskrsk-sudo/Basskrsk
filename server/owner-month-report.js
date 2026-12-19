@@ -67,6 +67,7 @@ function createOwnerMonthSender({
   collect=period=>readOwnerMonthReport(require('./db').DB_PATH,period),
   render=(report,filePath,options)=>require('./owner-month-report-pdf').renderMonthPdf(report,filePath,options),
   upload=uploadMonthPdf,
+  selectCloud=()=>require('./owner-pdf-cloud.cjs').selectCloud(),
   acquirePdf=()=>require('./pdf-resource-gate').acquirePdfSlot('owner-month'),
   acquireMaintenance=()=>require('./maintenance-gate').maintenanceGate.tryAcquire('owner_month_report'),
   now=()=>new Date(),
@@ -86,15 +87,23 @@ function createOwnerMonthSender({
     try{
       releaseMaintenance=acquireMaintenance();
       if(!releaseMaintenance)throw Object.assign(new Error('Выполняется обслуживание системы. Повторите /ownerpdf позднее.'),{publicMessage:true});
-      slot=acquirePdf();
+      const cloud=selectCloud();
+      if(cloud)await cloud.reserve();
+      else slot=acquirePdf();
       const report=await collect(period);
       const fileName='HvostMarket_Otchet_Sobstvennikam_'+period.key+'.pdf';
       directory=await fs.promises.mkdtemp(path.join(os.tmpdir(),'hm-owner-month-'));
       const output=path.join(directory,fileName);
-      await render(report,output,{checkpoint:slot.checkpoint});
-      // Let the waiting safety snapshot run while Telegram uploads the file.
-      releaseMaintenance();releaseMaintenance=null;
-      slot.release();slot=null;
+      if(cloud){
+        // No local PDF slot/ImageMagick, and don't hold maintenance during network I/O.
+        releaseMaintenance();releaseMaintenance=null;
+        if(!authorize(chatId,senderId))return {ok:false,message:'🔒 Доступ к отчёту отозван.'};
+        await cloud.render(report,output);
+      }else{
+        await render(report,output,{checkpoint:slot.checkpoint});
+        releaseMaintenance();releaseMaintenance=null;
+        slot.release();slot=null;
+      }
       // Re-check permissions before delivery, not merely when work starts.
       if(!authorize(chatId,senderId))return {ok:false,message:'🔒 Доступ к отчёту отозван.'};
       const receipt=await upload(chatId,output,period);
