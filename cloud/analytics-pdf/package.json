@@ -1,0 +1,11 @@
+{
+  "name": "hvostmarket-analytics-pdf-pilot",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "pdfkit": "0.21.0"
+  }
+}
