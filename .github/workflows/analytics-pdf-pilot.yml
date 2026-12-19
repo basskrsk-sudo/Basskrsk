@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       owner_deploy:
-        description: 'I verified free-tier headroom; deploy one private owner PDF function and dedicated invoker (no key, Amvera stays local)'
+        description: 'I verified free-tier headroom; deploy one private owner PDF function only (no IAM changes, Amvera stays local)'
         type: boolean
         default: false
 
