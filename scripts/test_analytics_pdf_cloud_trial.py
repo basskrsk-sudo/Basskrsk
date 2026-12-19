@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from analytics_pdf_cloud_trial import (trial, run_identity, validate_pdf, TrialError,
-    REPO, WORKFLOW, FOLDER, FUNCTIONS, RM, ORG, QUOTA)
+    REPO, WORKFLOW, FOLDER, FUNCTIONS, RM, ORG, QUOTA, CloudHTTPError, inspection_label)
 
 FID="d4e"+"f"*17
 VID="d4e"+"v"*17
@@ -25,15 +25,25 @@ class Mock:
         self.wrong_version=False
         self.fail_invoke=False
         self.fail_identity=False
+        self.quota_status=None
+        self.folder_count=0
+        self.privacy_denied=False
+        self.create_denied=False
     def __call__(self,url,data=None,method=None,label=None):
         self.calls.append((url,data,method))
         if url==RM+"/folders/"+FOLDER:return {"id":FOLDER,"cloudId":CLOUD}
         if url==RM+"/clouds/"+CLOUD:return {"id":CLOUD,"organizationId":ORGID}
         if ":listAccessBindings?" in url:
+            if self.privacy_denied:raise CloudHTTPError(label,403)
             return {"accessBindings":[{"subject":{"id":"allUsers","type":"system"},"roleId":"viewer"}]} if self.public else {}
-        if url.startswith(QUOTA+"?"):return {"quotaId":"serverless.functions.count","limit":10,"usage":10 if self.full else 8}
-        if url.startswith(FUNCTIONS+"/functions?"):return {"functions":[self.row] if self.row else []}
+        if url.startswith(QUOTA+"?"):
+            if self.quota_status:raise CloudHTTPError(label,self.quota_status)
+            return {"quotaId":"serverless.functions.count","limit":10,"usage":10 if self.full else 8}
+        if url.startswith(FUNCTIONS+"/functions?"):
+            rows=[{"id":"d4e"+str(i).zfill(17),"folderId":FOLDER,"name":"existing-"+str(i)} for i in range(self.folder_count)]
+            return {"functions":rows+([self.row] if self.row else [])}
         if url==FUNCTIONS+"/functions" and data:
+            if self.create_denied:raise CloudHTTPError(label,429)
             self.row={"id":FID,**data}
             return {"done":True,"response":self.row}
         if url==FUNCTIONS+"/versions" and data:
@@ -109,6 +119,31 @@ class TrialTests(unittest.TestCase):
         with self.assertRaises(TrialError):self.run_trial(c)
         self.assertEqual(c.invokes(),[])
         self.assertFalse(any(x[2]=="DELETE" for x in c.calls))
+    def test_quota_view_forbidden_only_allows_one_guarded_create(self):
+        c=Mock();c.quota_status=403;c.folder_count=8
+        self.assertTrue(self.run_trial(c)["ok"])
+        self.assertEqual(len([x for x in c.calls if x[0]==FUNCTIONS+"/functions" and x[1]]),1)
+        self.assertEqual(len(c.invokes()),1)
+        self.assertIsNone(c.row)
+    def test_quota_fallback_stops_near_nominal_folder_capacity(self):
+        c=Mock();c.quota_status=403;c.folder_count=9
+        with self.assertRaisesRegex(TrialError,"at least 9"):self.run_trial(c)
+        self.assertEqual(c.writes(),[])
+    def test_provider_rejection_never_retried(self):
+        c=Mock();c.quota_status=403;c.create_denied=True
+        with self.assertRaisesRegex(TrialError,"HTTP 429"):self.run_trial(c)
+        self.assertEqual(len(c.writes()),1)
+        self.assertEqual(c.invokes(),[])
+    def test_other_quota_errors_or_privacy_denials_fail_closed(self):
+        c=Mock();c.quota_status=500
+        with self.assertRaisesRegex(TrialError,"Function-count quota read: HTTP 500"):self.run_trial(c)
+        self.assertEqual(c.writes(),[])
+        c=Mock();c.privacy_denied=True
+        with self.assertRaisesRegex(TrialError,"Folder access bindings: HTTP 403"):self.run_trial(c)
+        self.assertEqual(c.writes(),[])
+    def test_labels_do_not_expose_raw_paths(self):
+        self.assertEqual(inspection_label(QUOTA+"?resource.id=secret"),"Function-count quota read")
+        self.assertEqual(inspection_label(ORG+"secret:listAccessBindings?pageSize=100"),"Organization access bindings")
     def test_bad_pdf_not_accepted(self):
         with self.assertRaises(TrialError):validate_pdf({"statusCode":200,"body":"{}"})
 

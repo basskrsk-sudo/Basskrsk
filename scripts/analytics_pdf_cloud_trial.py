@@ -26,6 +26,12 @@ MAX_BUNDLE = 3500000
 class TrialError(Exception):
     pass
 
+class CloudHTTPError(TrialError):
+    def __init__(self, label, status):
+        self.status=status
+        self.label=label
+        super().__init__(f"{label}: HTTP {status}")
+
 def require(ok, message):
     if not ok:
         raise TrialError(message)
@@ -50,7 +56,7 @@ def request(url, token=None, data=None, *, form=False, method=None, label="API")
         require(isinstance(result,dict),"Unexpected API response")
         return result
     except urllib.error.HTTPError as e:
-        raise TrialError(f"{label}: HTTP {e.code}") from None
+        raise CloudHTTPError(label,e.code) from None
     except Exception as e:
         raise TrialError(f"{label}: {type(e).__name__}") from None
 
@@ -115,14 +121,36 @@ def list_functions(get):
         "Incomplete function inventory")
     return rows
 
+def inspection_label(url):
+    # Fixed labels only: never emit the full URL, response body or credentials.
+    if url.startswith(QUOTA+"?"):return "Function-count quota read"
+    if url.startswith(RM+"/folders/"):return "Folder access bindings" if ":listAccessBindings" in url else "Folder identity"
+    if url.startswith(RM+"/clouds/"):return "Cloud access bindings" if ":listAccessBindings" in url else "Cloud identity"
+    if url.startswith(ORG):return "Organization access bindings"
+    if url.startswith(FUNCTIONS+"/functions?"):return "Function inventory"
+    if url.startswith(FUNCTIONS+"/functions/"):return "Function access bindings" if ":listAccessBindings" in url else "Function identity"
+    if url.startswith(FUNCTIONS+"/versions:byTag?"):return "Pilot version inspection"
+    if url.startswith("https://operation.api.cloud.yandex.net/operations/"):return "Cloud operation status"
+    return "Read-only cloud inspection"
+
 def check_quota(get, cloud):
-    quota=get(QUOTA+"?"+u.urlencode({"resource.id":cloud,"resource.type":"resource-manager.cloud"}))
+    try:
+        quota=get(QUOTA+"?"+u.urlencode({"resource.id":cloud,"resource.type":"resource-manager.cloud"}))
+    except CloudHTTPError as e:
+        if e.status!=403 or e.label!="Function-count quota read":
+            raise
+        # The quota viewer role is distinct from function creation rights.
+        # Do not request it or change quotas. The service still enforces the
+        # actual cloud-wide quota on the one explicitly approved create.
+        print("Function-count quota read forbidden; no quota verified. Conservative single-create fallback may be used.",flush=True)
+        return False
     limit,usage=quota.get("limit"),quota.get("usage")
     require(quota.get("quotaId")=="serverless.functions.count"
         and type(limit) in (int,float) and type(usage) in (int,float)
         and math.isfinite(limit) and math.isfinite(usage) and 0<=usage<=limit and limit-usage>=1,
         "No verified free function slot; existing resources left untouched")
     print(json.dumps({"functionQuota":limit,"functionUsage":usage,"billingVerified":False}),flush=True)
+    return True
 
 def same_function(row, name, labels, fid=None):
     return (row.get("folderId")==FOLDER and row.get("name")==name
@@ -164,13 +192,22 @@ def validate_pdf(response):
                 "billingVerified":False}
 
 def trial(call,bundle,name,output):
-    get=lambda url:call(url,label="Read-only cloud inspection")
+    get=lambda url:call(url,label=inspection_label(url))
     require(re.fullmatch(r"hm-analytics-pdf-pilot-[1-9][0-9]{0,19}",name) is not None,"Unexpected pilot name")
     require(bundle.is_file() and 0<bundle.stat().st_size<=MAX_BUNDLE,"Missing or oversized build bundle")
     labels={"project":"hvostmarket","purpose":"analytics-pdf-pilot","run":name.rsplit("-",1)[1]}
     cloud=inherited_scopes(get)
-    check_quota(get,cloud)
-    require(not any(row["name"]==name for row in list_functions(get)),"Pilot name already exists; no reuse")
+    print("Inherited folder/cloud/organization access verified private",flush=True)
+    quota_verified=check_quota(get,cloud)
+    rows=list_functions(get)
+    require(not any(row["name"]==name for row in rows),"Pilot name already exists; no reuse")
+    if not quota_verified:
+        # Default public quota is 10 functions per cloud; the folder is NOT
+        # a cloud-wide inventory. Stop conservatively at 9 folder functions,
+        # and leave the actual quota decision to the provider, not an estimate.
+        require(len(rows)<=8,"Quota unavailable and at least 9 folder functions; no pilot created")
+        print(json.dumps({"quotaVerified":False,"folderFunctionCount":len(rows),
+                          "maxCreateAttempts":1,"billingVerified":False}),flush=True)
     fid=None
     print("Creating one disposable private function: "+name,flush=True)
     try:
