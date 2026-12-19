@@ -19,6 +19,9 @@ function parse(event){
 function createHandler({render=renderSyntheticMonth}={}){
   return async function handler(event){
     if(process.env.HM_PDF_PILOT_ENABLED!=='1')return reply(503,{ok:false,code:'pilot_disabled'});
+    const expires=process.env.HM_PDF_PILOT_EXPIRES_MS;
+    if(expires!==undefined&&(!/^\d{13}$/.test(expires)||Date.now()>=Number(expires)))
+      return reply(503,{ok:false,code:'pilot_expired'});
     if(!parse(event))return reply(400,{ok:false,code:'synthetic_action_only'});
     const start=performance.now();
     try{

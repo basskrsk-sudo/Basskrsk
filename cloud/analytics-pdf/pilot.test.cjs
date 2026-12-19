@@ -55,3 +55,16 @@ test('generate actual PDF, verify pages, searchable Cyrillic and checksum using 
     console.log(JSON.stringify({synthetic:true,pages:j.pages,bytes:j.bytes,durationMs:j.durationMs,rssMiB:j.rssMiB}));
   }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
+
+test('cloud pilot expires without rendering',async()=>{
+  process.env.HM_PDF_PILOT_ENABLED='1';
+  process.env.HM_PDF_PILOT_EXPIRES_MS=String(Date.now()-1000);
+  let calls=0;
+  try{
+    const h=createHandler({render:async()=>{calls++;throw Error('must not render');}});
+    const r=await h({action:'synthetic-pdf'});
+    assert.equal(r.statusCode,503);
+    assert.deepEqual(JSON.parse(r.body),{ok:false,code:'pilot_expired'});
+    assert.equal(calls,0);
+  }finally{delete process.env.HM_PDF_PILOT_EXPIRES_MS;}
+});
