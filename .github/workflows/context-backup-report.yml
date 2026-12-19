@@ -1,0 +1,34 @@
+name: HvostMarket context backup report
+
+on:
+  # 05:45 Krasnoyarsk (UTC+7), after the 05:00 ChatGPT archive job.
+  schedule:
+    - cron: '45 22 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hvostmarket-context-backup-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify the monitor without contacting Amvera or Telegram
+        run: node --test scripts/context-backup-monitor.test.js
+      - name: Check archive metadata and send one Telegram report
+        run: node scripts/context-backup-monitor.js
+        env:
+          HM_MONITOR_TELEGRAM_TOKEN: ${{ secrets.HM_MONITOR_TELEGRAM_TOKEN }}
+          HM_MONITOR_CHAT_ID: ${{ secrets.HM_MONITOR_CHAT_ID }}
