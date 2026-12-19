@@ -1,0 +1,48 @@
+name: HvostMarket partner reminder
+
+on:
+  # 10:17 Krasnoyarsk (UTC+7), on the 10th, 20th and 30th.
+  schedule:
+    - cron: '17 3 10,20,30 * *'
+    - cron: '17 3 28,29 2 *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/partner-reminder.yml'
+      - 'scripts/partner-reminder*'
+      - 'scripts/site-uptime-monitor.js'
+      - 'server/partner-ten-day-report*'
+      - 'server/report-approvals.js'
+      - 'server/telegram-login-poller.js'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: partner-reminder-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test date boundaries, report and reminder without network
+        run: |
+          node --check server/telegram-login-poller.js
+          node --check server/report-approvals.js
+          node --test scripts/partner-reminder.test.js server/partner-ten-day-report.test.js
+      - name: Send only the reminder to the private bot chat
+        if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.run_attempt == 1
+        run: node scripts/partner-reminder.js
+        env:
+          HM_MONITOR_TELEGRAM_TOKEN: ${{ secrets.HM_MONITOR_TELEGRAM_TOKEN }}
+          HM_MONITOR_CHAT_ID: ${{ secrets.HM_MONITOR_CHAT_ID }}
+          HM_PARTNER_REMINDER_CHAT_ID: ${{ secrets.HM_PARTNER_REMINDER_CHAT_ID }}
+          HM_REMINDER_MANUAL: ${{ github.event_name == 'workflow_dispatch' }}

@@ -7,6 +7,7 @@ const { sendToChat } = require('./telegram');
 const {adminCanReadSales,mayReadOwnerReport,assigneeByTelegram}=require('./report-access');
 const REPORTS = Object.freeze({
   salesweek: {title:'Продажи за 7 дней',role:'admin'},
+  partner10: {title:'Итоги 10 дней для рассылки партнёрам',role:'admin'},
   business: {title:'Бизнес за год',role:'admin'},
   businesspoints: {title:'Реестр точек · CSV',role:'admin'},
   stock: {title:'Остатки центрального склада',role:'admin'},
@@ -29,7 +30,7 @@ const REPORTS = Object.freeze({
 // Seven report families in the bot. Legacy type IDs remain valid for
 // existing messages, commands and pending one-use Telegram confirmations.
 const REPORT_GROUPS = Object.freeze([
-  {id:'sales', title:'📈 Продажи', types:['salesweek','nogroomer']},
+  {id:'sales', title:'📈 Продажи', types:['salesweek','partner10','nogroomer']},
   {id:'finance', title:'💰 Финансы и выплаты', types:['business','payouts','debts']},
   {id:'network', title:'🏪 Сеть и точки', types:['businesspoints']},
   {id:'stock', title:'📦 Остатки', types:['stock']},
