@@ -1,0 +1,54 @@
+name: Analytics PDF pilot (no cloud changes)
+
+on:
+  pull_request:
+    paths:
+      - 'cloud/analytics-pdf/**'
+      - '.github/workflows/analytics-pdf-pilot.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install build-only font and PDF verification tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core poppler-utils zip
+      - name: Prepare isolated dependency lock and licensed font
+        working-directory: cloud/analytics-pdf
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          mkdir -p fonts
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf fonts/
+          cp /usr/share/doc/fonts-dejavu-core/copyright fonts/LICENSE
+      - name: Verify actual PDF and reject all production inputs
+        working-directory: cloud/analytics-pdf
+        env:
+          HM_PDF_SAMPLE_PATH: ${{ runner.temp }}/synthetic-owner-month.pdf
+        run: node --test pilot.test.cjs
+      - name: Build deployment source archive (no credentials or node_modules)
+        working-directory: cloud/analytics-pdf
+        run: |
+          zip -q -r "${RUNNER_TEMP}/analytics-pdf-pilot.zip" index.js render.cjs owner-month-layout.cjs synthetic.cjs package.json package-lock.json fonts
+          test "$(stat -c %s "${RUNNER_TEMP}/analytics-pdf-pilot.zip")" -lt 3500000
+          sha256sum "${RUNNER_TEMP}/analytics-pdf-pilot.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analytics-pdf-pilot-synthetic-only
+          path: |
+            ${{ runner.temp }}/analytics-pdf-pilot.zip
+            ${{ runner.temp }}/synthetic-owner-month.pdf
+          retention-days: 7
+          if-no-files-found: error
