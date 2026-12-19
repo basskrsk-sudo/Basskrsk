@@ -6,13 +6,16 @@ const PAID="o.status='paid' AND COALESCE(o.refund_status,'none')!='refunded' "+
 const NET='COALESCE(SUM(o.total-COALESCE(o.refunded_amount,0)),0)';
 const POINT="COALESCE(NULLIF(o.point_id,''),NULLIF(o.pickup_point,''))";
 function period(now=new Date()){
-  const end=Math.floor((+now+OFFSET)/DAY)*DAY-OFFSET;
+  // Two adjacent, equal 240-hour windows ending at the time of the request.
+  // Today is included up to that moment, never projected as a completed day.
+  const end=Math.floor(+now/1000)*1000;
+  if(!Number.isFinite(end))throw new RangeError('Некорректная дата отчёта');
   const start=end-10*DAY,prev=start-10*DAY;
   const sql=t=>new Date(t).toISOString().slice(0,19).replace('T',' ');
-  const local=t=>new Date(t+OFFSET).toISOString().slice(0,10);
+  const local=t=>new Date(t+OFFSET).toISOString().slice(0,19).replace('T',' ');
   return {start:sql(start),end:sql(end),prev:sql(prev),
-    firstDay:local(start),lastDay:local(end-DAY),
-    previousFirstDay:local(prev),previousLastDay:local(start-DAY)};
+    firstDay:local(start),lastDay:local(end),
+    previousFirstDay:local(prev),previousLastDay:local(start)};
 }
 function collectPartnerReport(now=new Date(),db=require('./db')){
   const p=period(now);
@@ -32,9 +35,10 @@ const change=(a,b)=>Number(b)>0?((a-b)/b*100>0?'+':'')+((a-b)/b*100).toFixed(1)+
 function formatPartnerReport(r){
   const c=r.current,b=r.previous;
   return [
-    '📊 ХвостМаркет — итоги 10 завершённых дней',
+    '📊 ХвостМаркет — итоги последних 10 суток',
     r.period.firstDay+' — '+r.period.lastDay+' (Красноярск)',
     'Сравнение: '+r.period.previousFirstDay+' — '+r.period.previousLastDay,
+    'Текущий день учтён до момента запроса. Окна сравнения равны (по 240 часов). Оплаченные заказы отобраны по дате создания.',
     '',
     'Выручка после возвратов: '+rub(c.revenue)+' ('+change(c.revenue,b.revenue)+')',
     'Оплаченные заказы без полных возвратов: '+c.sales+' ('+change(c.sales,b.sales)+')',
