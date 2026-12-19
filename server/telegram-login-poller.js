@@ -254,7 +254,7 @@ function buildWelcomeMessage() {
     '',
     'Сотрудникам: /tasks откроет список задач, /taskpdf пришлёт PDF-сводку, /newtask создаст задачу, а /expense запишет трату бизнеса.',
     'Менеджерам и администраторам: /contact ссылка — контакт из Яндекс Карт или 2ГИС с согласованием. /2gis также работает.',
-    'Администраторам: /reports — единое меню из 7 разделов, отчёты создаются после подтверждения. Прежние команды /salesweek, /business, /businesspoints, /stock, /nogroomer и /payouts продолжают работать. /debts — вся задолженность за всё время.',
+    'Администраторам: /reports — единое меню из 7 разделов, отчёты создаются после подтверждения. Прежние команды /salesweek, /business, /businesspoints, /stock, /nogroomer и /payouts продолжают работать. /debts — вся задолженность за всё время. /partner10 — итоги 10 завершённых дней для рассылки.',
     'Супер-администратору: /ownerpdf — PDF-итоги завершённого месяца; /ownerpdf 2026-11 — выбранный месяц; /ownerpdf_archive — архив от 16.11.2026; /newproduct — рассылка новинки; /tierapprovals — заявки на снижение процента грумеров.',
     'Администраторам: ответьте /edit на сообщение бота в Клубе партнёров, затем пришлите новый текст боту лично.',
     '',
@@ -817,6 +817,11 @@ async function executeApprovedReport({chatId,type,params}) {
     return;
   }
   if(type==='salesweek')return sendSalesWeekReport(chatId);
+  if(type==='partner10'){
+    const report=require('./partner-ten-day-report');
+    await replyToChat(chatId,report.formatPartnerReport(report.collectPartnerReport()));
+    return;
+  }
   if(type==='business')return sendBusinessYearReport(chatId,params.year);
   if(type==='businesspoints')return sendBusinessPointsOnly(chatId,params.year);
   if(type==='stock')return sendWarehouseStockReport(chatId,params.citySelector||'');
@@ -1653,6 +1658,10 @@ async function processUpdate(update) {
     } else {
       await requestBotReport(msg.chat.id,'business',arg?{year:Number(arg)}:{});
     }
+    return;
+  }
+  if (/^\/partner10(?:@\w+)?$/i.test(text)) {
+    if(msg.chat.type==='private')await requestBotReport(msg.chat.id,'partner10');
     return;
   }
   if (/^\/(?:salesweek|sales_week)(?:@\w+)?$/i.test(text) || /^отч[её]т(?: по продажам)? за неделю$/i.test(text)) {
