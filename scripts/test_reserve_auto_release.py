@@ -641,3 +641,26 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     r.stage_combined(request,None,{"GITHUB_SHA":"b"*40},bundle,env,None,8,lambda *a,**k:None)
                 self.assertEqual(len(calls),2)
+
+
+class RouteIncidentDiagnosticsTests(unittest.TestCase):
+    def test_partial_storage_failure_does_not_mean_checkout_is_down(self):
+        from reserve_auto_release import route_inspection_summary
+        s={"mode":"auto","revision":11,"target":"main","sampleAt":1000,"telemetryFresh":True,
+           "main":"uncertain","mainHealthy":False,"probeCodes":{"first":{"health":"database_or_storage","checkout":"ok"}}}
+        p={"direct":{"result":"confirmed","target":"main","cors":"absent","noStore":True,"checkedAtMs":91000},
+           "legacyOrigin":{"result":"confirmed","target":"main","cors":"match","noStore":True},
+           "deployaOrigin":{"result":"confirmed","target":"main","cors":"match","noStore":True},
+           "productRoute":{"http":302,"redirect":"main"}}
+        result=route_inspection_summary(s,p)
+        self.assertEqual(result["mainEvidence"],"storage_degraded_checkout_ok")
+        self.assertEqual(result["diagnosis"],"public_matches_private")
+        self.assertEqual(result["sampleAgeAtPublicCheckMs"],90000)
+        self.assertTrue(result["publicMatchesPrivate"])
+        bad={**p,"direct":{"result":"unconfirmed","http":503}}
+        self.assertEqual(route_inspection_summary(s,bad,s)["diagnosis"],"public_mismatch_or_unavailable_cause_unconfirmed")
+        self.assertEqual(route_inspection_summary(s,{**bad,"direct":{"result":"unconfirmed","routeStatusHint":"state_read_failed"}},s)["diagnosis"],"public_state_read_failure_reported")
+        self.assertEqual(route_inspection_summary(s,{**bad,"direct":{"result":"unconfirmed","routeStatusHint":"stale_telemetry"}},s)["diagnosis"],"public_stale_telemetry_reported")
+        self.assertEqual(route_inspection_summary({**s,"telemetryFresh":False},bad)["diagnosis"],"private_telemetry_not_fresh")
+        self.assertEqual(route_inspection_summary(s,bad,{**s,"sampleAt":2000})["diagnosis"],"state_changed_during_check")
+        self.assertEqual(route_inspection_summary(None,p,private_issue="http_503")["diagnosis"],"private_status_unavailable")

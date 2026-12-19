@@ -170,11 +170,20 @@ function createController(repository,{now=Date.now,cadenceMinutes=1,verifyManual
  async function status(){const [mode,sample]=await Promise.all([repository.getMode(),repository.getSample()]);return decision(mode,sample,now(),cadenceMinutes);}
  return {
    status,
-   async observe(input){
+   async observe(input,{onCommitted}={}){
      requireOK(input&&int(input.at)&&input.at<=now()+5000&&now()-input.at<=MAX_AGE);
-     const sample=observation(await repository.getSample(),input,cadenceMinutes);
-     if(sample)await repository.insertSample(sample);
-     return status();
+     const previous=await repository.getSample();
+     const sample=observation(previous,input,cadenceMinutes);
+     const inserted=sample?await repository.insertSample(sample):false;
+     const current=await status();
+     // Only the winner of the unique INSERT can notify, and only if the
+     // committed scheduled observation still determines the automatic route.
+     if(inserted===true&&typeof onCommitted==='function'&&previous&&
+        previous.probeProfile===sample.probeProfile&&sample.probeProfile===WARM_PROFILE&&
+        previous.autoTarget!==sample.autoTarget&&current.mode==='auto'&&
+        current.telemetryFresh&&current.sampleAt===sample.at&&current.target===sample.autoTarget)
+       onCommitted({from:previous.autoTarget,to:sample.autoTarget,at:sample.at});
+     return current;
    },
    async setMode(next,expectedRevision){
      requireOK(MODES.has(next)&&int(expectedRevision));

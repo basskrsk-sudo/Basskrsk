@@ -24,9 +24,11 @@ function config(env){
  need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||'')&&['3','5','10'].includes(env.RESERVE_AUTO_CADENCE_MINUTES)&&/^[a-f0-9]{40}$/.test(env.RESERVE_AUTO_SOURCE_SHA||''));
  const cadenceMinutes=Number(env.RESERVE_AUTO_CADENCE_MINUTES);
  const profile=env.RESERVE_AUTO_PROBE_PROFILE;
+ // Future guarded cloud release must explicitly review and enable notices.
+ need(env.RESERVE_AUTO_ROUTE_NOTICES===undefined||(env.RESERVE_AUTO_ROUTE_NOTICES==='1'&&profile===WARM_PROFILE));
  need(cadenceMinutes===WARM_STEP?profile===WARM_PROFILE:profile===undefined||(cadenceMinutes===TEN_STEP&&[SERIAL_PROFILE,COMBINED_PROFILE].includes(profile)));
  need(env.RESERVE_AUTO_REQUEST_PROBE===undefined||(env.RESERVE_AUTO_REQUEST_PROBE==='1'&&profile===SERIAL_PROFILE));
- return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,sourceSha:env.RESERVE_AUTO_SOURCE_SHA,requestProbe:env.RESERVE_AUTO_REQUEST_PROBE==='1',payload:profile===WARM_PROFILE?WARM_PAYLOAD:profile===COMBINED_PROFILE?COMBINED_PAYLOAD:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
+ return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,sourceSha:env.RESERVE_AUTO_SOURCE_SHA,routeNotices:env.RESERVE_AUTO_ROUTE_NOTICES==='1',requestProbe:env.RESERVE_AUTO_REQUEST_PROBE==='1',payload:profile===WARM_PROFILE?WARM_PAYLOAD:profile===COMBINED_PROFILE?COMBINED_PAYLOAD:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
 }
 const isHttp=e=>!!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));
 function timerEvent(e,c,now){
@@ -148,10 +150,13 @@ function statusOrigin(event){
 }
 function publicStatus(status,event,requestCheck=false){
  const headers=statusOrigin(event);
- // An instruction to use the exact QR gateway, not an assertion of health.
- if(requestCheck)return json(200,{ok:true,target:'check'},headers);
- if(!status.telemetryFresh)return status.target==='hold'?json(503,{ok:false,target:'hold'},headers):json(503,{ok:false},headers);
- return json(200,{ok:true,target:status.target},headers);
+ // Fixed diagnostic header only. Legacy public JSON stays unchanged.
+ if(requestCheck)return json(200,{ok:true,target:'check'},{...headers,'X-HM-Route-Status':'request_check'});
+ if(!status.telemetryFresh){
+   const stale={...headers,'X-HM-Route-Status':'stale_telemetry'};
+   return status.target==='hold'?json(503,{ok:false,target:'hold'},stale):json(503,{ok:false},stale);
+ }
+ return json(200,{ok:true,target:status.target},{...headers,'X-HM-Route-Status':'confirmed'});
 }
 const mainCheckout=async()=>{const p=await probe(PROBES.find(x=>x[0]==='checkout'));return p.state==='ok';};
 function chosen(checked,target){
@@ -204,7 +209,12 @@ function createRequestProbe({clock=Date.now,verifyMain,inspect,waitMs=REQUEST_BU
 }
 // Shared by the actual timer and isolated trial. The trial substitutes
 // its exact test namespace and a read-only retention query.
-async function runObservationCycle(resource,context,at,{clock=Date.now,started=clock(),inspect=readObservation,profile,cadenceMinutes,requirePrune=false}={}){
+function routeNoticeText(change){
+ need(change&&int(change.at)&&['main','reserve'].includes(change.from)&&['main','reserve'].includes(change.to)&&change.from!==change.to);
+ return (change.to==='reserve'?'🟠 ХвостМаркет: QR-маршрутизатор переключился на резервную оплату.':'🟢 ХвостМаркет: QR-маршрутизатор вернул покупателей на основной сайт.')+
+   '\nПодтверждённое решение автоматического мониторинга. Это не подтверждение успешной оплаты.\nВремя замера (UTC): '+new Date(change.at).toISOString();
+}
+async function runObservationCycle(resource,context,at,{clock=Date.now,started=clock(),inspect=readObservation,profile,cadenceMinutes,requirePrune=false,notifyTransition}={}){
  const controller=createController(resource.repo,{now:clock,cadenceMinutes});
  const previous=await resource.repo.getSample();
  if(previous&&previous.slot>=Math.floor(at/MINUTE))return {duplicate:true};
@@ -212,12 +222,24 @@ async function runObservationCycle(resource,context,at,{clock=Date.now,started=c
  const observation=await inspect(resource,context,at,{clock,includeProbeCodes:[TEN_STEP,WARM_STEP].includes(cadenceMinutes),includeDiagnostics:serial||combined||warm,serialReads:serial,combinedReads:combined,warmReads:warm});
  const durationMs=clock()-started;
  need(int(durationMs)&&durationMs<=60000);
- const status=await controller.observe({...observation,durationMs,...(serial||combined||warm?{probeProfile:profile}:{})});
+ let transition=null;
+ const status=await controller.observe({...observation,durationMs,...(serial||combined||warm?{probeProfile:profile}:{})},
+   {onCommitted:change=>{transition=change;}});
  try{
    if(requirePrune)need(typeof resource.prune==='function');
    if(resource.prune)await resource.prune(clock());
  }catch(e){if(requirePrune)throw e;console.log('reserve_auto_sample_prune_failed');}
- return {status,...(warm?{maintenanceEvidence:observation.maintenanceEvidence}:{})};
+ // At most one send attempt for a committed transition, in the existing
+ // timer invocation. A lost MAX response is ambiguous; do not resend.
+ // Keep a 12s margin for bounded transport verification and delivery.
+ let notice;
+ if(transition&&typeof notifyTransition==='function'){
+   if(clock()-started>48000)notice='skipped_budget';
+   else try{notice=await notifyTransition(transition)===true?'delivered':'unconfirmed';}
+   catch{notice='unconfirmed';}
+   console.info('reserve_route_notice',notice);
+ }
+ return {status,...(warm?{maintenanceEvidence:observation.maintenanceEvidence}:{}),...(notice?{notice}:{})};
 }
 function createHandler({env=process.env,clock=Date.now,open=openResource,inspect=readObservation,verifyMain=mainCheckout,verifyManual=manual.health,transportFactory=createPrivateTransport}={}){
  const requestProbe=createRequestProbe({clock,verifyMain,inspect});
@@ -239,7 +261,7 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
          if(event.httpMethod!=='GET'||Object.keys(event.queryStringParameters||{}).length||Object.keys(event.multiValueQueryStringParameters||{}).length||event.rawQueryString)return json(400,{ok:false},statusOrigin(event));
          try{const status=await createController((await openProfile()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status();
            return publicStatus(status,event,c.requestProbe&&requiresRequestProbe(status,clock()));}
-         catch{return json(503,{ok:false},statusOrigin(event));}
+         catch{return json(503,{ok:false},{...statusOrigin(event),'X-HM-Route-Status':'state_read_failed'});}
        }
        const checked=manual.qrPath(event);
        if(checked?.statusCode!==302)return checked||json(404,{ok:false});
@@ -278,8 +300,9 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
        return json(200,{ok:true,status:{...status,...(c.profile?{probeProfile:c.profile}:{}),...([COMBINED_PROFILE,WARM_PROFILE].includes(c.profile)?{sourceSha:c.sourceSha}:{})}});
      }
      const started=clock(),at=timerEvent(event,c,started),resource=await openProfile();
-     const result=await runObservationCycle(resource,context,at,{clock,started,inspect,profile:c.profile,cadenceMinutes:c.cadenceMinutes});
-     return json(200,result.duplicate?{ok:true,duplicate:true}:{ok:true,status:result.status});
+     const result=await runObservationCycle(resource,context,at,{clock,started,inspect,profile:c.profile,cadenceMinutes:c.cadenceMinutes,
+       notifyTransition:c.routeNotices?async change=>transportFactory({token:c.token,reviewer:c.reviewer}).deliver({text:routeNoticeText(change)}):undefined});
+     return json(200,result.duplicate?{ok:true,duplicate:true}:{ok:true,status:result.status,...(result.notice?{notice:result.notice}:{})});
    }catch{return json(503,{ok:false,stage:'auto_router'});}
  };
 }

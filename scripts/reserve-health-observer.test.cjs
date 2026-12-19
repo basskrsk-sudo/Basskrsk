@@ -243,3 +243,11 @@ test('warm-first retries transient reserve timeout once',async()=>{
  assert.equal(r.decision,'keep_main');assert.equal(r.first.reserve.state,'ok');assert.equal(r.first.reserve.initialCode,'timeout');assert.equal(f.calls.length,4);
  const bad=combinedFixture({firstReserve:timeout,independent:[{...healthy,reserve:timeout}]});const b=await observeWarmFirst({...bad});assert.equal(b.first.reserve.state,'unknown');assert.equal(bad.calls.length,4);
 });
+
+test('storage probe degraded while checkout is healthy: no false reserve switch after repeat observation',async()=>{
+ const mixed={...healthy,health:[503,{status:'degraded',checks:{database:'error',storage:'error'}}]};
+ const {r}=await run([mixed,mixed]);
+ assert.equal(r.decision,'hold');
+ assert.equal(r.main_classification,'uncertain');
+ assert.equal(r.first.checkout.code,'ok');
+});

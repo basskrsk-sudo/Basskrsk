@@ -298,3 +298,43 @@ test('v6 maintenance evidence retries only transient reads and requires a comple
  const previousFailure=await readMaintenance({maintenance:async()=>({heartbeat:{...h,stage:'outbox_failed',ok:false},trace:{...trace,stage:'received',at:t}})},{clock:()=>t,retry:true,sleep:async()=>a.fail('known failure')});
  a.equal(previousFailure.ready,false);a.equal(previousFailure.retried,false);
 });
+
+test('status reasons distinguish stale telemetry and failed state reads without changing the JSON contract',async()=>{
+ const stale=publicStatus({telemetryFresh:false,target:'main'},{});
+ a.equal(stale.headers['X-HM-Route-Status'],'stale_telemetry');
+ a.deepEqual(JSON.parse(stale.body),{ok:false});
+ const h=createHandler({env,clock:()=>t,open:async()=>{throw Error('private storage detail');}});
+ const failed=await h({httpMethod:'GET',path:'/q/status',queryStringParameters:{}});
+ a.equal(failed.headers['X-HM-Route-Status'],'state_read_failed');
+ a.deepEqual(JSON.parse(failed.body),{ok:false});
+ a.doesNotMatch(JSON.stringify(failed),/private storage detail/);
+});
+test('opt-in private notices follow committed v6 automatic route changes, not mixed evidence, duplicates or manual overrides',async()=>{
+ const {WARM_PROFILE,WARM_PAYLOAD}=require('./reserve-auto-router.cjs');
+ const warmEnv={...env,RESERVE_AUTO_CADENCE_MINUTES:'3',RESERVE_AUTO_PROBE_PROFILE:WARM_PROFILE,RESERVE_AUTO_ROUTE_NOTICES:'1'};
+ let now=t,mode={rev:9,mode:'auto',at:t,actor:'owner'},sample=null,main='healthy',messages=[];
+ const clean={live:'ok',health:'ok',checkout:'ok',reserve:'form_available'};
+ const partial={...clean,health:'database_or_storage'};
+ const failed={...partial,checkout:'db_read_error'};
+ const repo={getMode:async()=>mode,getSample:async()=>sample,insertSample:async s=>{if(sample&&s.slot<=sample.slot)return false;sample=s;return true;}};
+ const handler=createHandler({env:warmEnv,clock:()=>now,open:async()=>({repo}),
+   transportFactory:()=>({deliver:async body=>{messages.push(body.text);return messages.length===1;}}),
+   inspect:async(_r,_c,at)=>({at,main,reserveReady:true,
+     probeCodes:{first:main==='healthy'?clean:main==='uncertain'?partial:failed,second:main==='down'?failed:null},
+     readiness:{form:true,catalog:true,maintenance:true},warmFallback:main!=='healthy',...(main==='down'?{outageClass:'main_storage_failure'}:{})})});
+ async function step(m){main=m;now+=3*MINUTE;const r=await handler(event(now,trigger,WARM_PAYLOAD));a.equal(r.statusCode,200);return JSON.parse(r.body);}
+ await step('healthy');
+ for(let i=0;i<3;i++)a.equal((await step('uncertain')).status.target,'main');
+ a.equal(messages.length,0);
+ a.equal((await step('down')).status.target,'main');
+ const switched=await step('down');a.equal(switched.status.target,'reserve');a.equal(switched.notice,'delivered');
+ a.match(messages[0],/переключился на резервную/);
+ a.equal(JSON.parse((await handler(event(now,trigger,WARM_PAYLOAD))).body).duplicate,true);
+ a.equal(messages.length,1);
+ for(let i=0;i<5;i++)a.equal((await step('healthy')).status.target,'reserve');
+ const recovered=await step('healthy');a.equal(recovered.status.target,'main');a.equal(recovered.notice,'unconfirmed');
+ a.match(messages[1],/вернул покупателей/);
+ await step('healthy');a.equal(messages.length,2);
+ mode={rev:10,mode:'force_main',at:now,actor:'owner'};
+ await step('down');await step('down');a.equal(messages.length,2);
+});
