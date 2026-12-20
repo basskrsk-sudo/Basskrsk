@@ -10,6 +10,41 @@ function gitBlob(data){
   return crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
 }
 
+// Permit only the reviewed payout-mode hunks. Preserve the existing rollback hashes.
+const PAYOUT_MODE_TG_SHELL=[
+  [
+    "<script src=\"/telegram-20261127/miniapp-network-map.js?v=1\"></script>\n<script src=\"/miniapp-leads.js?v=3\"></script>\n<script src=\"/manual-bonus-admin.js?v=20261205\"></script>\n<script src=\"/payout-mode.js?v=20261220\"></script>\n<script src=\"/telegram-20261127/miniapp-work.js?v=payout-mode-20261220\"></script>\n<script src=\"/miniapp-customer.js\"></script>\n<script>\n(function(){",
+    "<script src=\"/telegram-20261127/miniapp-network-map.js?v=1\"></script>\n<script src=\"/miniapp-leads.js?v=3\"></script>\n<script src=\"/manual-bonus-admin.js?v=20261205\"></script>\n<script src=\"/telegram-20261127/miniapp-work.js?v=manual-bonus-20261205-stock-20261215\"></script>\n<script src=\"/miniapp-customer.js\"></script>\n<script>\n(function(){"
+  ]
+];
+const PAYOUT_MODE_MAX_SHELL=[
+  [
+    "<script defer src=\"/config.js\"></script>\n<script type=\"application/json\" data-hm-lazy=\"network-map\" data-src=\"/partner-network-map.js?v=10\"></script>\n<script defer src=\"/miniapp-module-loader.js\"></script>\n <script defer src=\"/payout-mode.js?v=20261220\"></script>\n<script defer src=\"/miniapp-work.js?v=payout-mode-20261220\"></script>\n<script defer src=\"/max-miniapp.js?v=20261212-vpn\"></script>\n</head>\n<body>",
+    "<script defer src=\"/config.js\"></script>\n<script type=\"application/json\" data-hm-lazy=\"network-map\" data-src=\"/partner-network-map.js?v=10\"></script>\n<script defer src=\"/miniapp-module-loader.js\"></script>\n <script defer src=\"/miniapp-work.js?v=max-founder-20261217\"></script>\n<script defer src=\"/max-miniapp.js?v=20261212-vpn\"></script>\n</head>\n<body>"
+  ]
+];
+const PAYOUT_MODE_WORK=[
+  [
+    "    var id = 'workPayout-' + role;\n    var label = role === 'partner' ? 'грумера' : 'владельца';\n    return surface('💳 Способ получения выплат ' + label,\n      (window.HvostPayoutMode&&user.partner_type!=='referrer'?window.HvostPayoutMode.markup(role,user.payout_preference):'')+\n      '<form data-payout-role=\"' + role + '\" id=\"workPayoutForm-' + role + '\">' +\n      '<label class=\"work-register-label\" for=\"' + id + '\">Способ выплаты накопленного вознаграждения</label>' +\n      '<select class=\"work-register-input\" id=\"' + id + '\" name=\"payout_method\" required>' +\n      payoutOptionsMarkup(user.payout_method || '') + '</select>' +\n      '<p class=\"work-note\">Выберите способ. Реквизиты согласуем отдельно; полные номера банковских карт не нужны.</p>' +",
+    "    var id = 'workPayout-' + role;\n    var label = role === 'partner' ? 'грумера' : 'владельца';\n    return surface('💳 Способ получения выплат ' + label,\n      '<form data-payout-role=\"' + role + '\" id=\"workPayoutForm-' + role + '\">' +\n      '<label class=\"work-register-label\" for=\"' + id + '\">Способ получения вознаграждения</label>' +\n      '<select class=\"work-register-input\" id=\"' + id + '\" name=\"payout_method\" required>' +\n      payoutOptionsMarkup(user.payout_method || '') + '</select>' +\n      '<p class=\"work-note\">Выберите способ. Реквизиты согласуем отдельно; полные номера банковских карт не нужны.</p>' +"
+  ],
+  [
+    "    if (action === 'full') return openFullCabinet(activeRole);\n  });\n  root.addEventListener('submit', function(e) {\n    if(e.target&&e.target.dataset&&e.target.dataset.hmPayoutMode&&window.HvostPayoutMode){\n      e.preventDefault();\n      var form=e.target,role=form.dataset.hmPayoutMode,token=getToken(role),requestSerial=serial;\n      var valid=function(){return ['partner','owner'].includes(role)&&!!token&&getToken(role)===token&&serial===requestSerial&&(activeRole===role||activeRole==='salon')&&root.contains(form);};\n      return window.HvostPayoutMode.submit(form,function(url,body){\n        return fetchJSON(url,token,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});\n      },valid,function(pref){if(activeRole===role&&currentUser)currentUser.payout_preference=pref;});\n    }\n    if (e.target && e.target.dataset && e.target.dataset.payoutRole) { e.preventDefault(); return saveWorkPayoutMethod(e.target); }\n    if (e.target.id === 'workLoginForm') { e.preventDefault(); login(); }\n    if (e.target.id === 'workRestockForm') { e.preventDefault(); sendRestock(); }",
+    "    if (action === 'full') return openFullCabinet(activeRole);\n  });\n  root.addEventListener('submit', function(e) {\n    if (e.target && e.target.dataset && e.target.dataset.payoutRole) { e.preventDefault(); return saveWorkPayoutMethod(e.target); }\n    if (e.target.id === 'workLoginForm') { e.preventDefault(); login(); }\n    if (e.target.id === 'workRestockForm') { e.preventDefault(); sendRestock(); }"
+  ],
+  [
+    "    }\n  });\n  root.addEventListener('change', function(e) {\n    if(e.target&&e.target.closest&&window.HvostPayoutMode){var modeForm=e.target.closest('form[data-hm-payout-mode]');if(modeForm)window.HvostPayoutMode.change(modeForm);}\n    if (e.target && e.target.id === 'workAdminPointReferralLead' && activeRole === 'admin') {\n      var opt=(adminRegistrationOptions&&adminRegistrationOptions.referral_leads||[]).find(function(x){\n        return String(x.id)===String(e.target.value);",
+    "    }\n  });\n  root.addEventListener('change', function(e) {\n    if (e.target && e.target.id === 'workAdminPointReferralLead' && activeRole === 'admin') {\n      var opt=(adminRegistrationOptions&&adminRegistrationOptions.referral_leads||[]).find(function(x){\n        return String(x.id)===String(e.target.value);"
+  ]
+];
+function undoPayoutMode(source,changes){
+  for(const [after,before] of changes){
+    assert.equal(source.split(after).length,2,'Exactly one reviewed payout-mode hunk: '+after.slice(0,100));
+    source=source.replace(after,()=>before);
+  }
+  return source;
+}
+
 function undoFullStock(work,telegram){
   function exact(after,before){
     assert.equal(work.split(after).length,2,'Exactly one reviewed stock change: '+after.slice(0,80));
@@ -31,7 +66,10 @@ function undoFullStock(work,telegram){
 }
 
 test('Telegram uses November 27 pre-optimization shell with isolated scripts and the manual bonus addition',()=>{
-  const html=fs.readFileSync(path.join(root,'miniapp.html'),'utf8');
+  const currentHtml=fs.readFileSync(path.join(root,'miniapp.html'),'utf8');
+  assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
+  assert.match(currentHtml,/src="\/telegram-20261127\/miniapp-work\.js\?v=payout-mode-20261220"/);
+  const html=undoPayoutMode(currentHtml,PAYOUT_MODE_TG_SHELL);
   assert.match(html,/src="\/telegram-20261127\/miniapp-work\.js\?v=manual-bonus-20261205-stock-20261215"/);
   assert.match(html,/src="\/telegram-20261127\/partner-network-map\.js\?v=10"/);
   assert.match(html,/src="\/telegram-20261127\/miniapp-network-map\.js\?v=1"/);
@@ -147,7 +185,7 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
     'partner-network-map.js':'dc91d09e8d7aff95c5548affaba56d10e5620b77'
   })){
     const bytes=fs.readFileSync(path.join(root,'telegram-20261127',name));
-    assert.equal(gitBlob(name==='miniapp-work.js'?undoFullStock(bytes.toString('utf8'),true):bytes),sha);
+    assert.equal(gitBlob(name==='miniapp-work.js'?undoFullStock(undoPayoutMode(bytes.toString('utf8'),PAYOUT_MODE_WORK),true):bytes),sha);
   }
 });
 // The approved MAX founder feature has a small exact allowlist. Undo only
@@ -194,7 +232,10 @@ const MAX_FOUNDER_WORK_CHANGES=[
 ];
 
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
-  const html=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
+  const currentHtml=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
+  assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
+  assert.match(currentHtml,/src="\/miniapp-work\.js\?v=payout-mode-20261220"/);
+  const html=undoPayoutMode(currentHtml,PAYOUT_MODE_MAX_SHELL);
   assert.doesNotMatch(html,/telegram-20261127|telegram-20261203/);
   assert.match(html,/miniapp-work\.js\?v=max-founder-20261217/);
   assert.match(html,/data-hm-lazy="founder"/);
@@ -206,7 +247,7 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
   // Only explicitly tested MAX optimizations may differ from the baseline.
-  const work=undoFullStock(undoMaxFounderChanges(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),MAX_FOUNDER_WORK_CHANGES),false);
+  const work=undoFullStock(undoMaxFounderChanges(undoPayoutMode(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),PAYOUT_MODE_WORK),MAX_FOUNDER_WORK_CHANGES),false);
   const guard="      // A verified referrer has no salon or sales commission. Their dashboard\n      // already uses currentUser.referrals from the authenticated profile.\n      var urls=role==='partner'&&currentUser&&currentUser.partner_type==='referrer'?[]:endpoints[role];\n      var normalCalls=urls.map(function(url) { return fetchJSON(url, token); });";
   assert.ok(work.includes(guard));
   const stockNew="        // The server returns only the six requested pack types and authorized\n        // live points, with the same shared replenishment calculation.\n        var summary=await fetchJSON('/api/staff/key-treat-stock',token);\n        if(!current())return;\n        if(!Array.isArray(summary.rows)||!Array.isArray(summary.missing)||\n          !['need','needsPoints','outPoints'].every(function(key){return Number.isFinite(summary[key])&&summary[key]>=0;}))\n          throw new Error('Данные остатков пока недоступны. Обновите приложение.');\n";
