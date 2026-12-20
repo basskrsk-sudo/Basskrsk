@@ -32,11 +32,11 @@ test('hosted catalog and Mini App use capability only on the intended return pat
  assert.equal(redirectPaymentPath(mini),'/miniapp.html');
  assert.equal(redirectPaymentPath({...mini,payment_return_url:'https://example.test/?payment_return='+miniCode}),null);
 });
-function store(){const m=new Map();return{getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,v),removeItem:k=>m.delete(k),values:()=>Array.from(m.values())};}
+function store(){const m=new Map();return{get length(){return m.size;},key:i=>Array.from(m.keys())[i]??null,getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,v),removeItem:k=>m.delete(k),values:()=>Array.from(m.values())};}
 const source=name=>fs.readFileSync(path.join(__dirname,'../public',name),'utf8');
-function helper(ua='Android Chrome',extra={}){
- const localStorage=store(),sessionStorage=store(),navigations=[];
- const window={navigator:{userAgent:ua,...extra},crypto:webcrypto,localStorage,sessionStorage,location:{origin:'https://example.test',assign:x=>navigations.push(x)}};
+function helper(ua='Android Chrome',extra={},shared={}){
+ const localStorage=shared.localStorage||store(),sessionStorage=store(),navigations=[];
+ const window={navigator:{userAgent:ua,...extra},crypto:webcrypto,localStorage,sessionStorage,document:shared.document,addEventListener:shared.addEventListener,location:{origin:'https://example.test',assign:x=>navigations.push(x)}};
  vm.runInNewContext(source('android-payment.js'),{window,Date,URL,Uint8Array});
  return{api:window.HvostAndroidPayment,window,localStorage,sessionStorage,navigations};
 }
@@ -381,7 +381,7 @@ test('Checkout uses one prominent concise VPN notice per visible screen and keep
  }
  assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
  assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
- assert.match(source('pay.html'),/payment-handoff\.js\?v=20261220-vpn-notice/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261220-pending-orders/);
 });
 
 
@@ -503,4 +503,75 @@ test('VPN notice is hidden after confirmed payment and shown for pending and can
  const h=harness([{data:{status:'pending',confirmation_url:payment.confirmation.confirmation_url}},{data:{status:'paid',paid:true,return_path:'/p/salon/lung?payment_return='+code}}]);
  await flush();assert.equal(h.els.vpnNotice.hidden,false);
  h.els.check.onclick();await flush();assert.equal(h.els.vpnNotice.hidden,true);
+});
+
+test('saved order list survives closing all tabs, keeps distinct orders, and excludes personal data and payment URLs',()=>{
+ const first=helper('iPhone Safari'),a=first.api,c=a.newCode('TG'),d=a.newCode('TMA');
+ a.remember(c,'catalog',{orderId:c,confirmationMode:'redirect',amount:90,customerPhone:'+79990000000',customerName:'Private',deliveryAddress:'Private street'});
+ a.note(c,{display_number:'ХМ-00197',amount:90,confirmation_url:'https://bank.invalid/secret'});
+ a.remember(d,'miniapp',{orderId:d,confirmationMode:'redirect',amount:360});
+ const reopened=helper('iPhone Safari',{}, {localStorage:first.localStorage});
+ assert.equal(reopened.api.snapshot(c),null);
+ assert.deepEqual(Array.from(reopened.api.orders(),v=>v.code).sort(),[c,d].sort());
+ const receipt=reopened.api.orders().find(v=>v.code===c);
+ assert.equal(receipt.display_number,'ХМ-00197');assert.equal(receipt.amount,90);
+ assert.equal(reopened.api.pending('catalog').code,c);
+ assert.equal(reopened.api.pending('miniapp').code,d);
+ const raw=first.localStorage.values().join('');
+ assert.doesNotMatch(raw,/79990000000|Private|bank\.invalid|confirmation_url|cartItems/);
+ reopened.api.note(c,{status:'paid',paid:true});
+ assert.equal(first.api.orders().length,1);assert.equal(first.api.pending().code,d);
+ reopened.api.clear(d);assert.equal(first.api.pending(),null);
+});
+test('legacy saved order remains visible and expired or malformed records never appear',()=>{
+ const h=helper(),key='hm_android_payment_v1',c=h.api.newCode('TG');
+ h.localStorage.setItem(key,JSON.stringify({code:c,flow:'catalog',at:Date.now()}));
+ assert.equal(h.api.orders()[0].code,c);
+ const old=h.api.newCode('TMA');
+ h.localStorage.setItem(key+':saved:'+old,JSON.stringify({code:old,flow:'miniapp',at:Date.now()-25*60*60*1000}));
+ h.localStorage.setItem(key+':saved:bad',JSON.stringify({code:'javascript:bad',flow:'qr',at:Date.now()}));
+ assert.equal(h.api.orders().length,1);
+ assert.equal(h.localStorage.getItem(key+':saved:'+old),null);
+ assert.equal(h.localStorage.getItem(key+':saved:bad'),null);
+});
+test('verified hosted status remembers the existing order in a different browser and retry preserves other saved orders',()=>{
+ const h=helper(),a=h.api,other=a.newCode('TMA'),next=retryPaymentCode({...order,status:'failed',reservation_status:'released'});
+ a.note(code,{status:'pending',return_path:'/p/salon/lung?payment_return='+code,display_number:'ХМ-00017',amount:850});
+ assert.equal(a.pending('qr').code,code);
+ a.remember(other,'miniapp');
+ a.note(code,{status:'failed',retry_order_code:next,return_path:'/p/salon/lung?payment_return='+code});
+ assert.equal(a.orders().find(v=>v.code===code).retryable,true);
+ a.followRetry(code,next,'/p/salon/lung?payment_return='+code);
+ assert.deepEqual(Array.from(a.orders(),v=>v.code).sort(),[next,other].sort());
+ assert.equal(a.orders().find(v=>v.code===next).amount,850);
+ assert.equal(a.orders().find(v=>v.code===next).display_number,undefined);
+ assert.deepEqual(h.navigations,['/pay.html?order='+next]);
+});
+test('order button is local-only, survives navigation, and opens an exact saved capability',()=>{
+ const events={},windowEvents={},elements=[];
+ function element(tag){
+   return {tagName:tag,children:[],style:{},hidden:false,textContent:'',open:false,
+     appendChild(node){this.children.push(node);elements.push(node);},setAttribute(k,v){this[k]=v;},
+     querySelector(selector){return selector==='[data-hm-pending-count]'?this.badge:null;},
+     addEventListener(name,fn){this[name]=fn;},showModal(){this.open=true;},remove(){this.open=false;}};
+ }
+ const button=element('button');button.badge=element('span');
+ const document={body:element('body'),querySelectorAll:()=>[button],addEventListener:(name,fn)=>events[name]=fn,
+   createElement:element,getElementById:id=>elements.find(x=>x.id===id)||null};
+ const h=helper('iPhone Safari',{}, {document,addEventListener:(name,fn)=>windowEvents[name]=fn});
+ assert.equal(button.hidden,true);
+ const c=h.api.newCode('TG');h.api.remember(c,'catalog',{orderId:c,amount:90});
+ assert.equal(button.hidden,false);assert.equal(button.badge.textContent,'1');
+ events.click({target:{closest:()=>button},preventDefault(){}});
+ const dialog=elements.find(x=>x.id==='hmPendingOrdersDialog');
+ assert.ok(dialog&&dialog.open);assert.ok(elements.find(x=>x.tagName==='a'&&x.href==='/pay.html?order='+c));
+ assert.deepEqual(h.navigations,[]);
+ h.api.clear(c);windowEvents.pageshow();assert.equal(button.hidden,true);
+});
+test('storefront, QR and miniapp expose the same saved-order control and updated assets',()=>{
+ for(const file of ['index.html','p.html','miniapp.html']){
+   assert.match(source(file),/data-hm-pending-orders[^>]*aria-haspopup="dialog"/,file);
+   assert.match(source(file),/android-payment\.js\?v=20261220-pending-orders/,file);
+ }
+ assert.match(source('index.html'),/Продолжить неоплаченный заказ/);
 });

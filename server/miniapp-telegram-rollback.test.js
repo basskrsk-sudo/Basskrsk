@@ -40,7 +40,26 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
   // Undo the five exact reviewed payment-retry changes first. Keep the
   // original Telegram shell hash and all unrelated rollback checks intact.
   // Undo the five exact notice-only changes before checking the immutable shell.
-  let noticeBaseline=html;
+  // Undo the three exact saved-orders presentation/metadata changes.
+  let savedOrdersBaseline=html;
+  for(const [after,before] of [
+  [
+    "android-payment.js?v=20261220-pending-orders",
+    "android-payment.js?v=20261220-retry"
+  ],
+  [
+    "if(androidHosted)window.HvostAndroidPayment.note(orderCode,data);state.pendingPublicNumber=data.display_number||null;state.paymentUncertain=false;",
+    "state.pendingPublicNumber=data.display_number||null;state.paymentUncertain=false;"
+  ],
+  [
+    "    </button>\n    <button type=\"button\" data-hm-pending-orders hidden aria-haspopup=\"dialog\" style=\"display:none;align-items:center;justify-content:center;gap:8px;width:100%;margin:12px 0;padding:14px;border:1px solid #E8C379;border-radius:12px;background:#FFF4D6;color:#704600;font:700 16px system-ui;cursor:pointer\">🧾 Неоплаченные заказы <span data-hm-pending-count style=\"display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;background:white;color:#744600;border-radius:12px;font-size:12px;font-weight:800\">0</span></button>\n  </header>",
+    "    </button>\n  </header>"
+  ]
+]){
+    assert.equal(savedOrdersBaseline.split(after).length,2,'Exactly one reviewed saved-orders change expected');
+    savedOrdersBaseline=savedOrdersBaseline.replace(after,()=>before);
+  }
+  let noticeBaseline=savedOrdersBaseline;
   for(const [after,before] of [
   [
     "<div id=\"checkoutError\" class=\"error hide\"></div><p class=\"checkout-vpn-notice\" style=\"background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;\">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p><button class=\"btn btn-gold\"",
