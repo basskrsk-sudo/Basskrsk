@@ -1012,6 +1012,8 @@
     .nav-logo-word span { margin-top: .18rem; }
     nav { padding: 0 3vw; }
     .nav-cart { padding: .4rem .6rem; font-size: .76rem; gap: .3rem; }
+    .pending-orders-label { display:none; }
+    [data-hm-pending-orders].nav-cart {padding:6px;min-width:44px;}
     #nav-account-btn { display: none !important; }
     .hamburger { display: flex; }
     .mobile-bottom-nav {
@@ -1208,6 +1210,7 @@
     <button class="nav-cart" id="nav-account-btn" onclick="showPage('account')" style="background:transparent;color:rgba(255,255,255,.85);border:1.5px solid rgba(255,255,255,.25);margin-right:.5rem;">
       <span id="nav-account-label">👤 Кабинет</span>
     </button>
+    <button type="button" class="nav-cart" data-hm-pending-orders hidden aria-haspopup="dialog" aria-label="Незавершённые заказы" style="display:none;align-items:center;gap:5px;flex-shrink:0;background:#FFF4D6;color:#704600;min-height:44px;padding:7px 9px;"><span aria-hidden="true">🧾</span><span class="pending-orders-label">Заказы</span><span data-hm-pending-count style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;background:white;color:#744600;border-radius:12px;font-size:12px;font-weight:800">0</span></button>
     <button class="nav-cart" onclick="showPage('cart')">
       🛒 Корзина <span class="cart-count" id="cartCount">0</span>
     </button>
@@ -1844,6 +1847,7 @@
 <div class="page" id="page-cart">
   <div class="cart-wrap">
     <h1>🛒 Корзина</h1>
+    <button type="button" data-hm-pending-orders hidden aria-haspopup="dialog" style="display:none;align-items:center;justify-content:center;gap:8px;width:100%;margin:12px 0;padding:14px;border:1px solid #E8C379;border-radius:12px;background:#FFF4D6;color:#704600;font:700 16px system-ui;cursor:pointer">🧾 Продолжить неоплаченный заказ <span data-hm-pending-count style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;background:white;color:#744600;border-radius:12px;font-size:12px;font-weight:800">0</span></button>
     <div id="cartContent"></div>
   </div>
 </div>
@@ -2756,7 +2760,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
-<script src="/android-payment.js?v=20261220-retry"></script>
+<script src="/android-payment.js?v=20261220-pending-orders"></script>
 <script src="/payment-countdown.js?v=1"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script>
@@ -6482,6 +6486,7 @@ async function launchYooKassaPaymentImpl() {
         window.HvostAndroidPayment.remember(orderId,'catalog',paymentBody);
         res=await fetchWithTimeout('/api/create-payment',requestOptions,12000);
         try{data=JSON.parse(res.body||'null');}catch(_){data=null;}
+        if(res.status===202&&data)window.HvostAndroidPayment.note?.(orderId,data);
         if(!data||!res.status||res.status>=500||res.status===202){window.HvostAndroidPayment.go(orderId);return;}
       }else{res=await fetch('/api/create-payment',requestOptions);data=await res.json();}
       if(res.ok||data?.code!=='STOCK_CONFIRMATION_REQUIRED'||round===3)break;
@@ -6552,6 +6557,7 @@ async function launchYooKassaPaymentImpl() {
 
     // Keep technical orderId in the bank return URL and attribution events;
     // the short public number is strictly for customer-facing displays.
+    if(androidHosted)window.HvostAndroidPayment.note?.(orderId,data);
     lastPaidCheckoutDisplayNumber = data.display_number || '';
     savePendingSuccess(orderId, { ...(readPendingSuccess(orderId) || {}),
       display_number: lastPaidCheckoutDisplayNumber });

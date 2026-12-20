@@ -135,7 +135,8 @@
 <div class="wrap">
   <header>
     <a class="logo" href="/">Хвост<span>Маркет</span></a>
-    <div class="point-chip" id="pointChip" style="display:none"></div>
+    <div class="point-chip" id="pointChip" style="display:none;min-width:0"></div>
+    <button type="button" data-hm-pending-orders hidden aria-haspopup="dialog" aria-label="Незавершённые заказы" style="display:none;align-items:center;justify-content:center;gap:5px;flex-shrink:0;min-height:44px;border:1px solid #E8C379;border-radius:10px;background:#FFF4D6;color:#704600;padding:7px 9px;font:700 14px system-ui;cursor:pointer"><span aria-hidden="true">🧾</span><span data-hm-pending-count style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;background:white;color:#744600;border-radius:12px;font-size:12px;font-weight:800">0</span></button>
   </header>
   <main id="app"><div class="state"><div class="em">⏳</div><h2>Открываем товар…</h2></div></main>
   <footer>ХвостМаркет · оплата через ЮKassa · <a href="/privacy-policy.html">конфиденциальность</a></footer>
@@ -143,7 +144,7 @@
 
 <script src="/config.js"></script>
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
-<script src="/android-payment.js?v=20261220-retry"></script>
+<script src="/android-payment.js?v=20261220-pending-orders"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/qr-cart.js"></script>
 <script src="/qr-cart-scanner.js"></script>
@@ -401,6 +402,7 @@ async function runQrPayment(saved) {
       if(androidQrHandoff())window.HvostAndroidPayment.remember(saved.orderId,'qr',saved.body);
       result=await qrPaymentFetch(saved.body);response=result.response;data=result.data||{};
     }
+    if(androidQrHandoff()&&response.ok)window.HvostAndroidPayment.note?.(saved.orderId,data);
     if (data.paid === true && response.ok) {
       if(saved.cartRevision&&typeof window!=='undefined')window.HvostQrCart.clearPaid(CTX.pointId,saved.cartRevision);
       clearPendingQrPayment(saved.orderId);
