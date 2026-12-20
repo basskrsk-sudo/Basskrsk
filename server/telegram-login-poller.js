@@ -801,7 +801,7 @@ function rememberChatForAccount(record, chatId) {
 
 async function sendMonthlyOwnerPdf(chatId,senderId,month){
   const result=await require('./owner-month-report').sendOwnerMonthReport(chatId,senderId,month);
-  await replyToChat(chatId,result.message);
+  await replyToChat(chatId,result.message,undefined,result.parseMode);
 }
 function launchMonthlyOwnerPdf(chatId,senderId,month){
   // The explicitly requested job has its own single-flight/resource gates;

@@ -158,3 +158,59 @@ test('exhausted budget does not read database; remote failures or revoked rights
     assert.deepEqual(calls,mode==='budget'?['reserve','release']:mode==='revoked'?['reserve','collect','release']:['reserve','collect','release','cloud']);
   }
 });
+
+test('local setup proposes exact labels, escapes Telegram HTML and validates key syntax without approving anything',async t=>{
+  const {prepareOwnerPdfSetup,proposeLabels}=require('./owner-pdf-setup.cjs');
+  const r=fixture();
+  r.points[0].name='Точка А & Б <товары>';
+  const settings=env(await tmp(t),{HM_OWNER_PDF_MODE:'local',HM_OWNER_PDF_APPROVED_LABELS:'',HM_OWNER_PDF_APPROVED_MONTH:''});
+  const result=prepareOwnerPdfSetup(r,settings,now);
+  assert.equal(result.ok,true);
+  assert.equal(result.parseMode,'HTML');
+  assert.match(result.message,/Точка А &amp; Б &lt;товары&gt;/);
+  assert.match(result.message,/Локальная проверка формата ключа и настроек пройдена/);
+  assert.doesNotMatch(result.message,/79999999999|secret-order|secret-point|PRIVATE KEY|9000/);
+  assert.equal(result.message.includes(settings.HM_OWNER_PDF_SA_KEY_B64),false);
+  assert.equal(settings.HM_OWNER_PDF_MODE,'local');
+  assert.equal(settings.HM_OWNER_PDF_APPROVED_MONTH,'');
+  assert.equal(settings.HM_OWNER_PDF_APPROVED_LABELS,'');
+  const raw=proposeLabels(r);
+  assert.equal(JSON.parse(raw).points.includes(r.points[0].name),true);
+  assert.deepEqual(validateReport(projectReport(r,parseApproved(raw))),projectReport(r,parseApproved(raw)));
+  assert.match(prepareOwnerPdfSetup(r,{...settings,HM_OWNER_PDF_SA_KEY_B64:'invalid'},now).message,/ещё не подтверждены/);
+  r.points[0].name='79999999999';
+  assert.throws(()=>proposeLabels(r),{code:'OWNER_PDF_SETUP_DTO'});
+});
+test('setup preview shares the local read gate, respects permissions and never reserves or renders PDF',async()=>{
+  const calls=[];let authorized=true;
+  const sender=createOwnerMonthSender({
+    authorize:()=>authorized,now:()=>new Date(now),
+    selectCloud:()=>{throw Error('Cloud selection forbidden in setup');},
+    collect:async period=>{calls.push('collect:'+period.key);return fixture();},
+    prepareSetup:(report,at)=>{calls.push('preview');assert.equal(at,now);return {ok:true,message:'labels',parseMode:'HTML'};},
+    acquireMaintenance:()=>{calls.push('gate');return ()=>calls.push('release');},
+    acquirePdf:()=>{throw Error('Local PDF slot forbidden in setup');},
+    render:()=>{throw Error('Render forbidden in setup');},
+    upload:()=>{throw Error('Upload forbidden in setup');}
+  });
+  const result=await sender('1','1','labels 2026-11');
+  assert.equal(result.ok,true);
+  assert.equal(result.parseMode,'HTML');
+  assert.deepEqual(calls,['gate','collect:2026-11','release','preview']);
+  authorized=false;
+  assert.equal((await sender('1','1','labels')).ok,false);
+  assert.equal(calls.length,4);
+});
+test('setup preview does not reveal labels if authorization is revoked during collection',async()=>{
+  let authorized=true;
+  const sender=createOwnerMonthSender({
+    authorize:()=>authorized,now:()=>new Date(now),
+    acquireMaintenance:()=>()=>{},
+    collect:async()=>{authorized=false;return fixture();},
+    prepareSetup:()=>{throw Error('Preview must not be called after revocation');},
+    selectCloud:()=>{throw Error('Cloud selection forbidden');}
+  });
+  const result=await sender('1','1','labels');
+  assert.equal(result.ok,false);
+  assert.match(result.message,/отозван/);
+});
