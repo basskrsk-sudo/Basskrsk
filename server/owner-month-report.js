@@ -66,17 +66,21 @@ function createOwnerMonthSender({
   authorize=mayReadOwnerReport,
   collect=period=>readOwnerMonthReport(require('./db').DB_PATH,period),
   render=(report,filePath,options)=>require('./owner-month-report-pdf').renderMonthPdf(report,filePath,options),
-  upload=uploadMonthPdf,
+  upload=(chatId,filePath,period)=>uploadMonthPdf(chatId,filePath,period),
   selectCloud=()=>require('./owner-pdf-cloud.cjs').selectCloud(),
   prepareSetup=(report,at)=>require('./owner-pdf-setup.cjs').prepareOwnerPdfSetup(report,process.env,at),
   acquirePdf=()=>require('./pdf-resource-gate').acquirePdfSlot('owner-month'),
   acquireMaintenance=()=>require('./maintenance-gate').maintenanceGate.tryAcquire('owner_month_report'),
   now=()=>new Date(),
+  channelLabel='Telegram',
+  allowSetup=true,
 }={}){
   let active=false,lastDelivered=null;
-  return async function sendOwnerMonthReport(chatId,senderId,requestedMonth){
-    if(!authorize(chatId,senderId))return {ok:false,message:'🔒 PDF для собственников доступен только привязанному супер-администратору ХвостМаркета в личном Telegram-чате.'};
+  return async function sendOwnerMonthReport(chatId,senderId,requestedMonth,identity){
+    const canRead=()=>authorize(chatId,senderId,identity);
+    if(!canRead())return {ok:false,message:'🔒 PDF для собственников доступен только привязанному супер-администратору ХвостМаркета в личном чате '+channelLabel+'.'};
     const setup=typeof requestedMonth==='string'&&/^labels(?:\s+(.+))?$/i.exec(requestedMonth.trim());
+    if(setup&&!allowSetup)return {ok:false,message:'Настройка облачного PDF доступна в личном чате бота MAX: /ownerpdf labels.'};
     let period;
     try{period=resolveOwnerMonth(setup?setup[1]:requestedMonth,now());}
     catch(error){return {ok:false,message:'⚠️ '+error.message};}
@@ -92,7 +96,7 @@ function createOwnerMonthSender({
       if(setup){
         const report=await collect(period);
         releaseMaintenance();releaseMaintenance=null;
-        if(!authorize(chatId,senderId))return {ok:false,message:'🔒 Доступ к отчёту отозван.'};
+        if(!canRead())return {ok:false,message:'🔒 Доступ к отчёту отозван.'};
         return prepareSetup(report,now().getTime());
       }
       const cloud=selectCloud();
@@ -105,7 +109,7 @@ function createOwnerMonthSender({
       if(cloud){
         // No local PDF slot/ImageMagick, and don't hold maintenance during network I/O.
         releaseMaintenance();releaseMaintenance=null;
-        if(!authorize(chatId,senderId))return {ok:false,message:'🔒 Доступ к отчёту отозван.'};
+        if(!canRead())return {ok:false,message:'🔒 Доступ к отчёту отозван.'};
         await cloud.render(report,output);
       }else{
         await render(report,output,{checkpoint:slot.checkpoint});
@@ -113,13 +117,13 @@ function createOwnerMonthSender({
         slot.release();slot=null;
       }
       // Re-check permissions before delivery, not merely when work starts.
-      if(!authorize(chatId,senderId))return {ok:false,message:'🔒 Доступ к отчёту отозван.'};
-      const receipt=await upload(chatId,output,period);
-      if(!receipt?.message_id)throw new Error('Telegram delivery not confirmed');
+      if(!canRead())return {ok:false,message:'🔒 Доступ к отчёту отозван.'};
+      const receipt=await upload(chatId,output,period,senderId,canRead);
+      if(!receipt?.message_id)throw new Error('Owner PDF delivery not confirmed');
       lastDelivered={key,at:now().getTime()};
       return {ok:true,message:'✅ Отчёт собственникам за '+period.label+' ('+period.start_local+' — '+period.end_local+') отправлен в этот чат PDF-файлом.'};
     }catch(error){
-      console.warn('[ownerpdf-month] failed:',error.code||error.message);
+      console.warn('[ownerpdf-month] failed:',error.code||'unknown');
       return {ok:false,message:error.publicMessage?'⚠️ '+error.message:'⚠️ Не удалось сформировать или доставить отчёт. Повторите /ownerpdf позднее.'};
     }finally{
       try{slot?.release();}finally{
@@ -131,5 +135,14 @@ function createOwnerMonthSender({
     }
   };
 }
-const sendOwnerMonthReport=createOwnerMonthSender();
-module.exports={readMonthWorker,readOwnerMonthReport,mayReadOwnerReport,createOwnerMonthSender,sendOwnerMonthReport,uploadMonthPdf,resolveOwnerMonth};
+function createTelegramOwnerMonthSender({env=process.env,...options}={}){
+  return createOwnerMonthSender({...options,channelLabel:'Telegram',allowSetup:false,selectCloud:()=>{
+    // Preserve legacy local reports before activation; never route cloud PDF
+    // or an automatic local fallback through Telegram after the switch.
+    if((env.HM_OWNER_PDF_MODE||'local')!=='local')
+      throw Object.assign(Error('Облачный отчёт доступен в личном чате бота MAX: /ownerpdf.'),{code:'OWNER_PDF_MAX_ONLY',publicMessage:true});
+    return null;
+  }});
+}
+const sendOwnerMonthReport=createTelegramOwnerMonthSender();
+module.exports={readMonthWorker,readOwnerMonthReport,mayReadOwnerReport,createOwnerMonthSender,createTelegramOwnerMonthSender,sendOwnerMonthReport,uploadMonthPdf,resolveOwnerMonth};
