@@ -108,6 +108,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 <script src="/telegram-login-polling.js?v=1"></script>
 <script src="telegram-connect.js?v=38"></script>
 <script src="max-connect.js?v=41"></script>
+<script src="/payout-mode.js?v=20261220"></script>
 <link rel="stylesheet" href="/notification-settings.css">
 </head>
 <body>
@@ -186,7 +187,8 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
       </div>
       <div class="card" id="owner-payout-preferences">
         <div class="card-title">💳 Способ получения вознаграждения</div>
-        <p style="font-size:.8rem;color:var(--muted);margin-bottom:.8rem;">Выберите, как вам удобнее получать вознаграждение за продажи салона. Реквизиты согласуем отдельно, полные данные банковских карт не требуются.</p>
+        <div id="owner-payout-mode"></div>
+        <p style="font-size:.8rem;color:var(--muted);margin-bottom:.8rem;">Выберите способ обычной выплаты накопленных вознаграждений. Полные данные банковских карт не требуются.</p>
         <label for="owner-payout-method" style="display:block;font-size:.78rem;margin-bottom:.35rem;">Формат выплаты</label>
         <select id="owner-payout-method" style="width:100%;padding:.65rem;border:1.5px solid var(--border);border-radius:var(--r);font:inherit;background:#fff;">
           <option value="">— Выберите способ —</option>
@@ -389,6 +391,7 @@ async function doLogin() {
 
 function doLogout() {
   clearToken();
+  document.getElementById('owner-payout-mode').textContent='';
   document.getElementById('app').style.display = 'none';
   document.getElementById('login-screen').style.display = 'flex';
   document.getElementById('login-password').value = '';
@@ -517,7 +520,12 @@ async function saveOwnerSalonPage() {
 async function showApp() {
   document.getElementById('login-screen').style.display = 'none';
   document.getElementById('app').style.display = 'block';
-  await Promise.all([loadDashboard(), loadOwnerTelegramConnect()]);
+  const modeToken=getToken();
+  const mode=window.HvostPayoutMode?window.HvostPayoutMode.mount(document.getElementById('owner-payout-mode'),'owner',async(url,body)=>{
+    const r=await authFetch(url,body===undefined?{cache:'no-store'}:{method:'PUT',body});
+    const x=await r.json();if(!r.ok)throw Error(x.error||'Ошибка сервера');return x;
+  },()=>!!modeToken&&getToken()===modeToken):Promise.resolve();
+  await Promise.all([loadDashboard(), loadOwnerTelegramConnect(), mode]);
 }
 
 async function saveOwnerPayoutMethod() {

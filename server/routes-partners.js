@@ -430,6 +430,8 @@ function registerPartnerRoutes(router) {
     }
   });
 
+  require('./payout-mode-preferences').registerPayoutModeRoutes(router,'partner',{db,requireAuth,sendJson});
+
   // PUT /api/partners/me/payout-method — only the authenticated groomer can edit
   // their own payout channel. Does not alter balances, commissions or pay-outs.
   router.put('/api/partners/me/payout-method', (req, res, ctx) => {
@@ -624,6 +626,7 @@ function registerPartnerRoutes(router) {
     ).get(partner.point_id) : null;
     sendJson(res, 200, { partner: {
       ...safePartner(partner),
+      payout_preference:require('./payout-mode-preferences').state(db,'partner',partner.id,Number(partner.active)===1&&partner.partner_type!=='referrer'),
       referrals: referralProgram.referralSummary('partner',partner.id),
       city_id: point ? point.city_id : null,
       current_point: point || null,

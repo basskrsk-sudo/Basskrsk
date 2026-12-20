@@ -279,6 +279,8 @@ function registerOwnerRoutes(router) {
     sendJson(res, 200, { ok: true, new_password: newPassword });
   });
 
+  require('./payout-mode-preferences').registerPayoutModeRoutes(router,'owner',{db,requireAuth,sendJson});
+
   // PUT /api/owner/me/payout-method — only authenticated owner updates their own channel.
   router.put('/api/owner/me/payout-method', (req, res, ctx) => {
     const payload = requireAuth(['owner'])(req, res, ctx);
@@ -300,6 +302,7 @@ function registerOwnerRoutes(router) {
     const owner = db.prepare('SELECT * FROM salon_owners WHERE id = ?').get(payload.id);
     if (!owner) return sendJson(res, 404, { error: 'Не найдено' });
     sendJson(res, 200, { owner: { ...safeOwner(owner),
+      payout_preference:require('./payout-mode-preferences').state(db,'owner',owner.id,Number(owner.active)===1),
       referrals:referralProgram.referralSummary('owner',owner.id) } });
   });
 

@@ -44,7 +44,7 @@ function createAutoPilot({now=Date.now,authorize,findPending,execute,notify}){
     // Keep only identifiers required to match the one authorized order.
     armed={id:o.id,code:o.order_code,display,chat,expiresAt:now()+TTL};
     return {status:'armed',message:'🧪 Автотест разрешён только для заказа '+display+
-      ' на 15 минут. Теперь оплатите его обычным способом. После подтверждения оплаты бот пришлёт результаты тестовых выплат. Реальные вознаграждения не перечисляются. /payoutautooff — отмена.'};
+      ' на 15 минут. Теперь оплатите его обычным способом. После подтверждения оплаты бот проверит только роли, выбравшие ЮKassa в своём кабинете, и пришлёт результат. Остальные — накопление. Реальные вознаграждения не перечисляются. /payoutautooff — отмена.'};
   }
   async function onPaid(order){
     // Fast path for every unrelated sale: memory only, no DB/network/formatting.
@@ -81,7 +81,7 @@ const singleton=createAutoPilot({
   },
   execute(orderId,chat){
     return require('./sandbox-order-payouts').handleOrderCommand({
-      action:'order',selector:String(orderId),chatId:chat,senderId:chat,chatType:'private',isSuperAdmin:authorize});
+      action:'order',selector:String(orderId),chatId:chat,senderId:chat,chatType:'private',isSuperAdmin:authorize,onlyOptedIn:true});
   },
   notify(chat,message){
     const {escapeTelegramHtml}=require('./telegram-formatting');
