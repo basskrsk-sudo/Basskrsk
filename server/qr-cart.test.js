@@ -187,3 +187,19 @@ test('acknowledged QR opens and checkouts survive reloads but failed events and 
   await load().recordQrEvent('open');
   assert.equal(calls.length,78);
 });
+
+
+test('QR checkout respects explicit local dismissal but keeps unrelated orders and supports missing payment helper',()=>{
+  const shared=storage(),session=storage();
+  const context={CTX:{pointId:'salon',productSlug:'lung'},location:{pathname:'/p/salon/lung'},localStorage:shared,sessionStorage:session,Date,window:{}};
+  const helpers=page.slice(page.indexOf('var QR_PAYMENT_STORAGE_KEY ='),page.indexOf('function newQrPaymentCode()'));
+  vm.createContext(context);vm.runInContext(helpers,context);
+  const a={orderId:'TG-test-a',pointId:'salon',productSlug:'lung',createdAt:Date.now(),body:{cartItems:[{variantId:5,qty:2}]}};
+  context.savePendingQrPayment(a);
+  assert.equal(context.readPendingQrPayment().orderId,a.orderId);
+  context.window.HvostAndroidPayment={wasDismissed:code=>code===a.orderId};
+  assert.equal(context.readPendingQrPayment(),null);
+  const b={...a,orderId:'TG-test-b'};
+  context.savePendingQrPayment(b);
+  assert.equal(context.readPendingQrPayment().orderId,b.orderId);
+});
