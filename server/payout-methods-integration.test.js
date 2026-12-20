@@ -82,3 +82,39 @@ test('legacy owner can select a payout method later',async()=>{
   assert.equal(result.status,200);
   assert.equal(db.prepare('SELECT payout_method FROM salon_owners WHERE id=?').get(ownerId).payout_method,'sbp');
 });
+
+
+test('separate payout timing: accumulation, self-only selection, private wallet, reversible choice',async()=>{
+  const p=db.prepare("SELECT id,login,payout_method FROM partners WHERE login='payout-groomer'").get();
+  const o=db.prepare("SELECT id,login,payout_method FROM salon_owners WHERE login='payout-owner'").get();
+  const pa={role:'partner',id:p.id,login:p.login},oa={role:'owner',id:o.id,login:o.login};
+  const pp='/api/partners/me/payout-mode',op='/api/owner/me/payout-mode';
+  assert.equal((await invoke('GET',pp,pa)).body.payout_preference.mode,'accumulate');
+  assert.equal((await invoke('GET',op,oa)).body.payout_preference.mode,'accumulate');
+  assert.equal((await invoke('PUT',pp,oa,{mode:'yookassa',wallet:'410011234567890',wallet_confirmed:true})).status,401);
+  assert.equal((await invoke('GET',op,pa)).status,401);
+  for(const body of [{mode:'bad'},{mode:'yookassa',wallet:'123',wallet_confirmed:true},{mode:'yookassa',wallet:'410011234567890'}])
+    assert.equal((await invoke('PUT',pp,pa,body)).status,400);
+  const number='410011234567890';
+  const saved=await invoke('PUT',pp,pa,{mode:'yookassa',wallet:number,wallet_confirmed:true,recipient_id:o.id,live_enabled:true});
+  assert.equal(saved.status,200);
+  assert.equal(saved.body.payout_preference.mode,'yookassa');
+  assert.equal(saved.body.payout_preference.wallet_masked,'•••• 7890');
+  assert.equal(saved.body.payout_preference.live_enabled,false);
+  assert.equal(saved.body.payout_preference.wallet_verified,false);
+  assert.ok(!JSON.stringify(saved.body).includes(number));
+  const me=(await invoke('GET','/api/partners/me',pa)).body.partner;
+  assert.equal(me.payout_preference.mode,'yookassa');assert.ok(!JSON.stringify(me).includes(number));
+  assert.equal((await invoke('GET',op,oa)).body.payout_preference.mode,'accumulate');
+  assert.equal((await invoke('PUT',op,oa,{mode:'yookassa',wallet:'410011234567891',wallet_confirmed:true})).status,200);
+  assert.equal((await invoke('PUT',pp,pa,{mode:'yookassa',wallet:'',wallet_confirmed:true})).status,200);
+  assert.equal((await invoke('PUT',pp,pa,{mode:'accumulate'})).body.payout_preference.mode,'accumulate');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM payout_mode_preferences WHERE role='partner' AND recipient_id=?").get(p.id).n,0);
+  assert.equal(db.prepare('SELECT payout_method FROM partners WHERE id=?').get(p.id).payout_method,p.payout_method);
+  assert.equal(db.prepare('SELECT payout_method FROM salon_owners WHERE id=?').get(o.id).payout_method,o.payout_method);
+  assert.equal((await invoke('GET',op,oa)).body.payout_preference.mode,'yookassa');
+  db.prepare('UPDATE salon_owners SET active=0 WHERE id=?').run(o.id);
+  assert.equal((await invoke('PUT',op,oa,{mode:'accumulate'})).status,404);
+  db.prepare('UPDATE salon_owners SET active=1 WHERE id=?').run(o.id);
+  await invoke('PUT',op,oa,{mode:'accumulate'});
+});

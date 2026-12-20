@@ -105,8 +105,9 @@
     var id = 'workPayout-' + role;
     var label = role === 'partner' ? 'грумера' : 'владельца';
     return surface('💳 Способ получения выплат ' + label,
+      (window.HvostPayoutMode&&user.partner_type!=='referrer'?window.HvostPayoutMode.markup(role,user.payout_preference):'')+
       '<form data-payout-role="' + role + '" id="workPayoutForm-' + role + '">' +
-      '<label class="work-register-label" for="' + id + '">Способ получения вознаграждения</label>' +
+      '<label class="work-register-label" for="' + id + '">Способ выплаты накопленного вознаграждения</label>' +
       '<select class="work-register-input" id="' + id + '" name="payout_method" required>' +
       payoutOptionsMarkup(user.payout_method || '') + '</select>' +
       '<p class="work-note">Выберите способ. Реквизиты согласуем отдельно; полные номера банковских карт не нужны.</p>' +
@@ -2130,6 +2131,14 @@
     if (action === 'full') return openFullCabinet(activeRole);
   });
   root.addEventListener('submit', function(e) {
+    if(e.target&&e.target.dataset&&e.target.dataset.hmPayoutMode&&window.HvostPayoutMode){
+      e.preventDefault();
+      var form=e.target,role=form.dataset.hmPayoutMode,token=getToken(role),requestSerial=serial;
+      var valid=function(){return ['partner','owner'].includes(role)&&!!token&&getToken(role)===token&&serial===requestSerial&&(activeRole===role||activeRole==='salon')&&root.contains(form);};
+      return window.HvostPayoutMode.submit(form,function(url,body){
+        return fetchJSON(url,token,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      },valid,function(pref){if(activeRole===role&&currentUser)currentUser.payout_preference=pref;});
+    }
     if (e.target && e.target.dataset && e.target.dataset.payoutRole) { e.preventDefault(); return saveWorkPayoutMethod(e.target); }
     if (e.target.id === 'workLoginForm') { e.preventDefault(); login(); }
     if (e.target.id === 'workRestockForm') { e.preventDefault(); sendRestock(); }
@@ -2148,6 +2157,7 @@
     }
   });
   root.addEventListener('change', function(e) {
+    if(e.target&&e.target.closest&&window.HvostPayoutMode){var modeForm=e.target.closest('form[data-hm-payout-mode]');if(modeForm)window.HvostPayoutMode.change(modeForm);}
     if (e.target && e.target.id === 'workAdminPointReferralLead' && activeRole === 'admin') {
       var opt=(adminRegistrationOptions&&adminRegistrationOptions.referral_leads||[]).find(function(x){
         return String(x.id)===String(e.target.value);

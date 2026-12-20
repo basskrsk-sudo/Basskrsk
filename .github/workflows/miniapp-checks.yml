@@ -264,6 +264,9 @@ jobs:
           node --check server/sandbox-order-payouts.test.js
           node --check server/sandbox-auto-payout.js
           node --check server/sandbox-auto-payout.test.js
+          node --check server/payout-mode-preferences.js
+          node --check server/payout-mode-ui.test.js
+          node --check public/payout-mode.js
           node --check server/routes-admin-referrals.js
           node --check server/admin-referral-control.test.js
           node --check server/referral-only-partners.test.js
@@ -449,7 +452,7 @@ jobs:
       - name: Verify invite-a-partner threshold, linkage, payouts and refund safeguards
         run: node --test --test-concurrency=1 server/referral-flow.test.js server/admin-referral-control.test.js server/referral-only-partners.test.js
       - name: Verify payout preference registration and role-limited updates
-        run: node --test --test-concurrency=1 server/payout-methods.test.js server/payout-methods-integration.test.js server/yookassa-payout-pilot.test.js server/sandbox-order-payouts.test.js server/sandbox-auto-payout.test.js
+        run: node --test --test-concurrency=1 server/payout-methods.test.js server/payout-methods-integration.test.js server/yookassa-payout-pilot.test.js server/sandbox-order-payouts.test.js server/sandbox-auto-payout.test.js server/payout-mode-ui.test.js
       - name: Verify two groomer sign-in paths, without SMS
         run: node --test server/groomer-login-options.test.js
       - name: Verify secure groomer MAX website sign-in and UI

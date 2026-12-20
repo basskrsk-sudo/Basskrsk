@@ -142,3 +142,30 @@ test('actual sandbox HTTP contract: fixed test wallet, amount and opaque operati
     assert.equal(f.calls.length,0);
   }
 });
+
+
+test('automatic pilot respects each role preference and never contacts the provider for accumulation',async()=>{
+  const db=fixture(),p=pilot(),options={onlyOptedIn:true};
+  assert.deepEqual(planFor(db,order10(db),options).roles.map(r=>r.state),['accumulate','accumulate']);
+  assert.deepEqual(await runOrderTest(db,order10(db),p,options),[]);
+  assert.equal(p.checks.length,0);assert.equal(p.calls.length,0);
+  db.exec("CREATE TABLE payout_mode_preferences(role TEXT,recipient_id INTEGER,wallet TEXT,PRIMARY KEY(role,recipient_id)); INSERT INTO payout_mode_preferences VALUES('partner',1,'410011234567890')");
+  const rows=await runOrderTest(db,order10(db),p,options);
+  assert.deepEqual(p.calls.map(c=>c.amount),[53]);
+  assert.equal(rows.length,1);assert.equal(rows[0].role,'partner');
+  assert.ok(!JSON.stringify(p.calls).includes('410011234567890'));
+  db.exec("DELETE FROM payout_mode_preferences; INSERT INTO payout_mode_preferences VALUES('owner',1,'410011234567891')");
+  await runOrderTest(db,order10(db),p,options);
+  assert.deepEqual(p.calls.map(c=>c.amount),[53,18]);
+  assert.equal(readJournal(db,10).length,2);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM partner_payout_items').get().n,0);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM owner_payout_items').get().n,0);
+  db.close();
+});
+test('automatic sandbox rechecks preference after the provider check, before claiming the role',async()=>{
+  const db=fixture();
+  db.exec("CREATE TABLE payout_mode_preferences(role TEXT,recipient_id INTEGER,wallet TEXT,PRIMARY KEY(role,recipient_id)); INSERT INTO payout_mode_preferences VALUES('partner',1,'410011234567890')");
+  const p=pilot();p.check=async()=>db.exec('DELETE FROM payout_mode_preferences');
+  assert.deepEqual(await runOrderTest(db,order10(db),p,{onlyOptedIn:true}),[]);
+  assert.equal(p.calls.length,0);db.close();
+});

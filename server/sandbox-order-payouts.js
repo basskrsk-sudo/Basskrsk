@@ -26,7 +26,7 @@ function selectOrder(db,selector,latest=false){
   return db.prepare('SELECT '+ORDER_FIELDS+' FROM orders WHERE id=?').get(Number(raw));
 }
 const selectorFor=o=>o.display_number||String(o.id);
-function planFor(db,order){
+function planFor(db,order,{onlyOptedIn=false}={}){
   const sale=netOrder(order);
   const partner=order.partner_id==null?null:db.prepare(
     'SELECT id,active,commission_rate FROM partners WHERE id=?').get(order.partner_id);
@@ -46,6 +46,7 @@ function planFor(db,order){
     else if(order.refund_status==='refunded'||Number(order.refunded_amount)>0)row.state='refund_review';
     else if(role==='owner'&&owners.length>1)row.state='multiple_owners';
     else if(!recipient||Number(recipient.active)!==1)row.state='no_active_recipient';
+    else if(onlyOptedIn&&!require('./payout-mode-preferences').optedIn(db,role,recipient.id))row.state='accumulate';
     else if(!validRate)row.state='invalid_rate';
     else if(amount<1)row.state='zero';
     else if(!Number.isSafeInteger(amount)||amount>MAX)row.state='outside_pilot_limit';
@@ -73,12 +74,12 @@ function ensureJournal(db){
 function readJournal(db,id){
   return tableExists(db)?db.prepare('SELECT * FROM '+TABLE+' WHERE order_id=? ORDER BY role').all(id):[];
 }
-function claim(db,orderId,role,gatewayId){
+function claim(db,orderId,role,gatewayId,options){
   // No network request while holding the SQLite write lock.
   db.exec('BEGIN IMMEDIATE');
   try{
     const order=selectOrder(db,String(orderId));
-    const current=order&&planFor(db,order).roles.find(r=>r.role===role);
+    const current=order&&planFor(db,order,options).roles.find(r=>r.role===role);
     let result=null;
     if(current?.state==='eligible'){
       const op=randomUUID().replace(/-/g,'');
@@ -111,13 +112,14 @@ function checkedGateway(pilot){
   if(!/^\d{1,24}$/.test(id))throw Object.assign(Error('not_configured'),{code:'not_configured'});
   return id;
 }
-async function runOrderTest(db,order,pilot){
+async function runOrderTest(db,order,pilot,options={}){
+  if(options.onlyOptedIn&&!planFor(db,order,options).roles.some(r=>r.state==='eligible'&&!readJournal(db,order.id).some(x=>x.role===r.role)))return readJournal(db,order.id);
   await pilot.check(); // no journal creation or claims if credentials fail
   const gateway=checkedGateway(pilot);
   ensureJournal(db);
   for(const role of ROLES){
     if(readJournal(db,order.id).some(r=>r.role===role))continue;
-    const row=claim(db,order.id,role,gateway);
+    const row=claim(db,order.id,role,gateway,options);
     if(!row)continue;
     // The durable claim is committed BEFORE POST. On ambiguous failure or
     // restart, never create a second payout, even after idempotence expires.
@@ -157,7 +159,7 @@ async function refreshOrderTest(db,order,pilot,{role,providerId}={}){
 const REASONS={eligible:'готово к тесту',not_paid:'заказ не оплачен',already_paid:'уже учтено в реальных выплатах',
   refund_review:'возврат — ручная проверка',multiple_owners:'несколько активных владельцев — ручная проверка',
   no_active_recipient:'нет активного получателя',invalid_rate:'некорректная ставка',
-  zero:'сумма меньше 1 ₽',outside_pilot_limit:'выше лимита пилота',refund_debt_review:'есть корректировки по возвратам — ручная проверка'};
+  accumulate:'выбрано накопление — автотест не выполняется',zero:'сумма меньше 1 ₽',outside_pilot_limit:'выше лимита пилота',refund_debt_review:'есть корректировки по возвратам — ручная проверка'};
 const STATES={succeeded:'успешно (succeeded)',canceled:'отменено (canceled)',pending:'в обработке (pending)',
   submitting:'результат не установлен',unknown:'результат не установлен'};
 function format(plan,rows=[],warnings=[]){
@@ -185,7 +187,7 @@ function format(plan,rows=[],warnings=[]){
 }
 let busy=false;
 async function handleOrderCommand({action,selector,role,providerId,chatId,senderId,chatType,isSuperAdmin,
-  dbFactory=()=>require('./db'),pilotFactory=createPilot}){
+  dbFactory=()=>require('./db'),pilotFactory=createPilot,onlyOptedIn=false}){
   if(!allowedChat({chatId,senderId,chatType,isSuperAdmin}))return {status:'forbidden'};
   if(!['preview','order','orderstatus'].includes(action))return {status:'forbidden'};
   if(busy)return {status:'busy',message:'Тест выплат уже выполняется.'};
@@ -196,15 +198,16 @@ async function handleOrderCommand({action,selector,role,providerId,chatId,sender
   try{
     const db=dbFactory(),order=selectOrder(db,selector,action==='preview');
     if(!order)return {status:'not_found',message:'Заказ не найден. Укажите номер ХМ-00000 или числовой ID.'};
-    const plan=planFor(db,order);
+    const options={onlyOptedIn};
+    const plan=planFor(db,order,options);
     if(action==='preview')return {status:'ok',message:format(plan,readJournal(db,order.id))};
     if(action==='order'){
       // Do not even connect to YooKassa if no new eligible role remains.
       const existing=readJournal(db,order.id);
       if(!plan.roles.some(r=>r.state==='eligible'&&!existing.some(x=>x.role===r.role)))
         return {status:'ok',message:format(plan,existing)};
-      const rows=await runOrderTest(db,order,pilotFactory());
-      return {status:'ok',message:format(planFor(db,selectOrder(db,String(order.id))||order),rows)};
+      const rows=await runOrderTest(db,order,pilotFactory(),options);
+      return {status:'ok',message:format(planFor(db,selectOrder(db,String(order.id))||order,options),rows)};
     }
     const existing=readJournal(db,order.id);
     if(!existing.length)return {status:'ok',message:format(plan,[])};

@@ -302,6 +302,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 <script src="/groomer-max-login.js?v=1"></script>
 <script src="max-connect.js?v=41"></script>
 <script src="cabinet-navigation.js?v=46"></script>
+<script src="/payout-mode.js?v=20261220"></script>
 <link rel="stylesheet" href="/notification-settings.css">
 </head>
 <body data-groomer-payout-schedule>
@@ -822,7 +823,8 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
           </div>
           <div class="card">
             <div class="card-title">💳 Получение вознаграждения</div>
-            <p style="font-size:.78rem;color:var(--muted);margin-bottom:.8rem;line-height:1.5;">Выберите способ получения выплат. Мы согласуем реквизиты отдельно — полные номера карт на сайте не запрашиваем.</p>
+            <div id="partner-payout-mode"></div>
+            <p style="font-size:.78rem;color:var(--muted);margin-bottom:.8rem;line-height:1.5;">Для накопленных вознаграждений выберите способ обычной выплаты. Полные номера карт на сайте не запрашиваем.</p>
             <label for="prof-payout-method" style="display:block;font-size:.78rem;margin-bottom:.3rem;">Способ выплаты</label>
             <select id="prof-payout-method" style="width:100%;padding:.65rem;border:1.5px solid var(--border);border-radius:var(--r);background:white;margin-bottom:.75rem;font:inherit;">
               <option value="">— Выберите способ —</option>
@@ -1461,6 +1463,7 @@ function doLogout(){
   window.HvostGroomerMaxLogin?.stop();
   if (partnerTgPollTimer) { partnerTgPollTimer.stop(); partnerTgPollTimer = null; }
   clearPartnerToken();
+  document.getElementById('partner-payout-mode').textContent='';
   document.getElementById('app').style.display='none';
   document.getElementById('login-screen').style.display='flex';
   document.getElementById('l-login').value='';
@@ -1768,6 +1771,11 @@ function renderProfile() {
   document.getElementById('profile-format-error').style.display = 'none';
   document.getElementById('prof-payout-method').value = currentPartnerUser.payout_method || '';
   document.getElementById('profile-payout-status').textContent = '';
+  const modeToken=getPartnerToken();
+  if(window.HvostPayoutMode)void window.HvostPayoutMode.mount(document.getElementById('partner-payout-mode'),'partner',async (url,body)=>{
+    const r=await authFetch(url,body===undefined?{cache:'no-store'}:{method:'PUT',body});
+    const x=await r.json();if(!r.ok)throw Error(x.error||'Ошибка сервера');return x;
+  },()=>!!modeToken&&getPartnerToken()===modeToken);
 }
 
 async function savePayoutMethod() {
