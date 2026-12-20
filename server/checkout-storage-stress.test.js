@@ -285,16 +285,24 @@ test('confirmed cancellation creates one successor across concurrent requests an
   assert.equal([...byKey.values()].filter(r=>r.body.metadata.order_code===target).length,1);
 });
 test('retry revalidates availability before creating a successor',async()=>{
-  const p=await point('retry-inactive'),body=orderBody(p);
-  assert.equal((await post(body)).status,201);
-  providerStatus(body.orderId,'canceled');await hook(body);
-  const canceled=await poll(body);
-  await fixtureWrite(()=>db.prepare('UPDATE points SET active=0 WHERE id=?').run(p.id));
-  const calls=postCalls.length;
-  const retry=await request('POST','/api/redirect-payment/'+body.orderId+'/retry');
-  assert.equal(retry.status,400);assert.equal(retry.body.code,'POINT_UNAVAILABLE');
-  assert.equal(orderCount({orderId:canceled.body.retry_order_code}),0);assert.equal(postCalls.length,calls);
-  assert.deepEqual(quantities(p),[20,20]);
+  // The promo policy checks active points before the general checkout
+  // availability check. Both exact rejection paths must be fail-closed.
+  for(const withPromo of [true,false]){
+    const p=await point('retry-inactive-'+withPromo),body=orderBody(p);
+    if(!withPromo){body.promoCode=null;body.amount=800;}
+    const created=await post(body);assert.equal(created.status,201,JSON.stringify(created.body));
+    providerStatus(body.orderId,'canceled');await hook(body);
+    const canceled=await poll(body);
+    assert.equal(canceled.body.status,'failed');
+    assert.match(canceled.body.retry_order_code,/^TG-\d{13}-[a-f0-9]{16}$/);
+    await fixtureWrite(()=>db.prepare('UPDATE points SET active=0 WHERE id=?').run(p.id));
+    const calls=postCalls.length;
+    const retry=await request('POST','/api/redirect-payment/'+body.orderId+'/retry');
+    assert.equal(retry.status,withPromo?409:400,JSON.stringify(retry.body));
+    assert.equal(retry.body.code,withPromo?'FIRST_PURCHASE_PROMO_INVALID':'POINT_UNAVAILABLE');
+    assert.equal(orderCount({orderId:canceled.body.retry_order_code}),0);assert.equal(postCalls.length,calls);
+    assert.deepEqual(quantities(p),[20,20]);
+  }
 });
 test('a legacy demo flag cannot turn a missing YooKassa configuration into a paid order',async()=>{
   const gateway=require('./yookassa');
