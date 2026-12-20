@@ -611,6 +611,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 </style>
 <script src="config.js"></script>
 <script src="payout-schedule.js"></script>
+<script src="/payout-mode.js?v=20261220-admin"></script>
 <script src="/expense-evidence.js"></script>
 <script src="/telegram-login-polling.js?v=1"></script>
 <script src="telegram-connect.js?v=38"></script>
@@ -2204,7 +2205,8 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           </select>
         </div>
         <div class="admin-field"><label for="ape-inn">ИНН</label><input type="text" id="ape-inn" inputmode="numeric" autocomplete="off"></div>
-        <div class="admin-field"><label for="ape-payout-method">Способ получения вознаграждения</label>
+        <div id="ape-payout-mode" style="display:none;"></div>
+        <div class="admin-field"><label for="ape-payout-method">Способ обычной выплаты накопленного вознаграждения</label>
           <select id="ape-payout-method" class="pm-select">
             <option value="">— Выберите способ —</option>
         <option value="sbp">СБП на номер телефона</option>
@@ -6447,6 +6449,8 @@ let accountEditGroomerSequence = 0;
 function closeAccountProfileEditor() {
   accountProfileEditState = null;
   accountEditGroomerSequence++;
+  const mode=document.getElementById('ape-payout-mode');
+  mode.textContent='';mode.style.display='none';
   document.getElementById('account-profile-edit-modal').style.display = 'none';
 }
 
@@ -6454,6 +6458,25 @@ function showAccountProfileError(message) {
   const el = document.getElementById('ape-error');
   el.textContent = String(message || 'Не удалось сохранить');
   el.style.display = 'block';
+}
+
+function mountAdminPayoutMode(editor){
+  const container=document.getElementById('ape-payout-mode');
+  container.textContent='';container.style.display='none';
+  if(!editor||currentAdminRole!=='super'||!adminToken||!window.HvostPayoutMode||
+      !Number(editor.person.active)||editor.person.partner_type==='referrer')return;
+  const token=adminToken,role=editor.role,id=Number(editor.person.id);
+  if(!Number.isSafeInteger(id)||id<1)return;
+  const endpoint='/api/admin/'+(role==='partner'?'partners':'salon-owners')+'/'+id+'/payout-mode';
+  const valid=()=>accountProfileEditState===editor&&adminToken===token&&currentAdminRole==='super';
+  container.style.display='block';
+  void window.HvostPayoutMode.mount(container,role,async(_url,body)=>{
+    if(!valid())throw Error('Форма уже закрыта');
+    const response=await authFetch(endpoint,body===undefined?{cache:'no-store'}:{method:'PUT',body});
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'Не удалось сохранить режим выплат');
+    return data;
+  },valid,{admin:true});
 }
 
 async function openAccountProfileEditor(role, id) {
@@ -6485,6 +6508,7 @@ async function openAccountProfileEditor(role, id) {
   noPoint.textContent = '— Точка не назначена —';
   select.appendChild(noPoint);
   document.getElementById('account-profile-edit-modal').style.display = 'flex';
+  mountAdminPayoutMode(accountProfileEditState);
   try {
     const response = await authFetch('/api/points?all=1');
     if (!response.ok) throw new Error('Не удалось получить список точек');
@@ -8198,6 +8222,7 @@ async function authFetch(url, options) {
   const res = await fetch(url, options);
   if (res.status === 401) {
     // Токен истёк/невалиден — возвращаем на экран входа
+    closeAccountProfileEditor();
     adminToken = null;
     localStorage.removeItem('taiga_admin_token');
     localStorage.removeItem('taiga_admin_role');
@@ -8210,6 +8235,7 @@ async function authFetch(url, options) {
 // Выход по собственному желанию (в отличие от автоматического сброса выше
 // при истёкшем токене) — та же очистка, просто вызывается вручную по кнопке.
 function doAdminLogout() {
+  closeAccountProfileEditor();
   adminToken = null;
   localStorage.removeItem('taiga_admin_token');
   localStorage.removeItem('taiga_admin_role');

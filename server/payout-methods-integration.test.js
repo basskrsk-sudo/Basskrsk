@@ -17,7 +17,7 @@ for (const verb of ['get','post','put','delete']) {
 }
 registerPartnerRoutes(router);
 registerOwnerRoutes(router);
-async function invoke(verb,url,actor,body={}) {
+async function invoke(verb,url,actor,body={},params={}) {
   const handler=routes.get(verb+' '+url);
   assert.ok(handler,'missing '+verb+' '+url);
   const response={
@@ -27,7 +27,7 @@ async function invoke(verb,url,actor,body={}) {
   };
   const token=actor?signToken(actor):'';
   await handler({headers:{authorization:token?'Bearer '+token:''}},response,
-    {params:{},query:{},body});
+    {params,query:{},body});
   return response;
 }
 
@@ -117,4 +117,64 @@ test('separate payout timing: accumulation, self-only selection, private wallet,
   assert.equal((await invoke('PUT',op,oa,{mode:'accumulate'})).status,404);
   db.prepare('UPDATE salon_owners SET active=1 WHERE id=?').run(o.id);
   await invoke('PUT',op,oa,{mode:'accumulate'});
+});
+
+
+test('only active superadmin can edit selected recipient payout mode, with consent and atomic redacted audit',async()=>{
+  const p=db.prepare("SELECT id,login,payout_method FROM partners WHERE login='payout-groomer'").get();
+  const o=db.prepare("SELECT id,login,payout_method FROM salon_owners WHERE login='payout-owner'").get();
+  const makeAdmin=(login,role,active)=>({role:'admin',adminRole:role,login,id:Number(db.prepare(
+    'INSERT INTO admins(login,password_hash,role,active) VALUES(?,?,?,?)').run(login,'hash',role,active).lastInsertRowid)});
+  const superAdmin=makeAdmin('payout-super-admin','super',1);
+  const ordinary=makeAdmin('payout-ordinary-admin','admin',1);
+  const inactive=makeAdmin('payout-disabled-admin','super',0);
+  const pp='/api/admin/partners/:id/payout-mode',op='/api/admin/salon-owners/:id/payout-mode';
+  const params={id:String(p.id)},ownerParams={id:String(o.id)};
+  const wallet='410011234567890',otherWallet='410019999997890';
+  const patch={mode:'yookassa',wallet,partner_consent_confirmed:true};
+  const pa={role:'partner',id:p.id,login:p.login},oa={role:'owner',id:o.id,login:o.login};
+  for(const a of [ordinary,{...ordinary,adminRole:'super'},inactive]){
+    assert.equal((await invoke('GET',pp,a,{},params)).status,403);
+    assert.equal((await invoke('PUT',pp,a,patch,params)).status,403);
+  }
+  assert.equal((await invoke('PUT',pp,pa,patch,params)).status,401);
+  assert.equal((await invoke('GET',op,oa,{},ownerParams)).status,401);
+  assert.equal((await invoke('GET',pp,superAdmin,{},params)).body.payout_preference.mode,'accumulate');
+  assert.equal((await invoke('PUT',pp,superAdmin,{...patch,partner_consent_confirmed:false,wallet_confirmed:true},params)).status,400);
+  assert.equal((await invoke('PUT',pp,superAdmin,patch,{id:'0x1'})).status,404);
+  assert.equal((await invoke('PUT',pp,superAdmin,patch,{id:'999999999'})).status,404);
+  const before=db.prepare('SELECT count(*) n FROM account_profile_change_log').get().n;
+  const ok=await invoke('PUT',pp,superAdmin,{...patch,recipient_id:o.id,live_enabled:true},params);
+  assert.equal(ok.status,200,ok.body?.error);
+  assert.equal(ok.body.payout_preference.mode,'yookassa');
+  assert.equal(ok.body.payout_preference.wallet_masked,'•••• 7890');
+  assert.equal(ok.body.payout_preference.wallet_verified,false);
+  assert.equal(ok.body.payout_preference.live_enabled,false);
+  assert.ok(!JSON.stringify(ok.body).includes(wallet));
+  assert.equal((await invoke('GET','/api/partners/me/payout-mode',pa)).body.payout_preference.mode,'yookassa');
+  assert.equal((await invoke('GET',op,superAdmin,{},ownerParams)).body.payout_preference.mode,'accumulate');
+  assert.equal((await invoke('PUT',pp,superAdmin,{...patch,wallet:otherWallet},params)).status,200);
+  assert.equal((await invoke('PUT',op,superAdmin,patch,ownerParams)).status,200);
+  assert.equal((await invoke('GET','/api/owner/me/payout-mode',oa)).body.payout_preference.mode,'yookassa');
+  const log=db.prepare('SELECT * FROM account_profile_change_log WHERE admin_id=? ORDER BY id').all(superAdmin.id);
+  assert.equal(log.length,3);
+  assert.equal(db.prepare('SELECT count(*) n FROM account_profile_change_log').get().n,before+3);
+  assert.equal(log[0].subject_id,p.id);assert.equal(log[0].subject_type,'partner');
+  assert.deepEqual(JSON.parse(log[0].changes_json).payout_mode,{old:'accumulate',new:'yookassa'});
+  assert.equal(JSON.parse(log[1].changes_json).payout_wallet.new,'изменён');
+  assert.equal(log[2].subject_type,'owner');
+  assert.ok(!JSON.stringify(log).includes(wallet));
+  assert.ok(!JSON.stringify(log).includes(otherWallet));
+  // An audit storage failure must roll back the preference update.
+  db.exec("CREATE TRIGGER fail_payout_mode_audit BEFORE INSERT ON account_profile_change_log BEGIN SELECT RAISE(ABORT,'audit failure'); END");
+  assert.equal((await invoke('PUT',pp,superAdmin,{mode:'accumulate'},params)).status,500);
+  assert.equal((await invoke('GET','/api/partners/me/payout-mode',pa)).body.payout_preference.mode,'yookassa');
+  db.exec('DROP TRIGGER fail_payout_mode_audit');
+  assert.equal((await invoke('PUT',pp,superAdmin,{mode:'accumulate'},params)).body.payout_preference.mode,'accumulate');
+  db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(superAdmin.id);
+  assert.equal((await invoke('PUT',op,superAdmin,{mode:'accumulate'},ownerParams)).status,403);
+  assert.equal((await invoke('GET','/api/owner/me/payout-mode',oa)).body.payout_preference.mode,'yookassa');
+  assert.equal(db.prepare('SELECT payout_method FROM partners WHERE id=?').get(p.id).payout_method,p.payout_method);
+  assert.equal(db.prepare('SELECT payout_method FROM salon_owners WHERE id=?').get(o.id).payout_method,o.payout_method);
+  await invoke('PUT','/api/owner/me/payout-mode',oa,{mode:'accumulate'});
 });
