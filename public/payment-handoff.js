@@ -70,7 +70,7 @@
     // No continuation after expiry, explicit 404, mismatch or terminal status.
     if(!canRetainBankLink())return false;
     el('title').textContent='Не удалось обновить статус';
-    el('message').textContent='Можно открыть ранее полученную ссылку на этот же платёж до истечения времени. Если деньги уже списаны, не платите повторно — проверьте статус. Если основная кнопка оплаты не сработала, откройте оплату в новой вкладке или скопируйте ссылку. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.';
+    el('message').textContent='Можно открыть ранее полученную ссылку на этот же платёж до истечения времени. Если деньги уже списаны, не платите повторно — проверьте статус. Если основная кнопка оплаты не сработала, откройте оплату в новой вкладке или скопируйте ссылку.';
     return true;
   }
   function stopCountdown(){
@@ -102,7 +102,7 @@
     clearBankLink();showDirect(valid);show('recover',false);show('result',false);
     el('title').textContent='Не удалось подтвердить статус';
     el('message').textContent=message;
-    show('check',valid);show('browserHelp',valid);
+    show('check',valid);show('browserHelp',valid);show('vpnNotice',valid);
   }
   function render(data){
     // A provider read failed, but the server still confirms this same
@@ -119,7 +119,7 @@
     if(!el('amount').hidden)el('amount').textContent=data.amount.toLocaleString('ru-RU')+' ₽';
     el('orderNumber').textContent='Заказ '+(data.display_number||code);
     show('payLink',false);show('recover',false);show('result',false);
-    show('check',true);show('browserHelp',true);show('emergencyLink',false);showDirect(data.status==='pending'&&data.reservation_expired!==true&&data.continuation_error!=='payment_mismatch');
+    show('vpnNotice',data.paid!==true);show('check',true);show('browserHelp',true);show('emergencyLink',false);showDirect(data.status==='pending'&&data.reservation_expired!==true&&data.continuation_error!=='payment_mismatch');
     if(data.paid===true||['failed','canceled','cancelled'].indexOf(data.status)>=0){
       finished=true;
       retryTarget=!data.paid&&window.HvostAndroidPayment.codeValid(data.retry_order_code)&&data.retry_order_code!==code?data.retry_order_code:null;
@@ -137,7 +137,7 @@
     el('message').textContent=link?'На защищённой странице ЮKassa выберите СБП и свой банк или оплату картой. После оплаты вернитесь сюда.':
       'Подтверждения пока нет. Если вы уже оплатили в банке, не платите повторно — проверьте этот заказ.';
     if(link&&data.status==='pending'&&data.reservation_expired!==true){setBankLink(link,data);}
-    else if(data.status==='pending'&&data.continuation_error){el('message').textContent='Пока не удалось получить ссылку ЮKassa. Нажмите «Проверить оплату». Новый заказ не создавайте. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.';}
+    else if(data.status==='pending'&&data.continuation_error){el('message').textContent='Пока не удалось получить ссылку ЮKassa. Нажмите «Проверить оплату». Новый заказ не создавайте.';}
     show('recover',data.can_recover===true&&!link&&data.reservation_expired!==true);
     if(data.reservation_expired===true)showExpired();
     startCountdown(data);
@@ -165,10 +165,10 @@
       }
       if(result.status!==200){
         if(([408,429].includes(result.status)||result.status>=500)&&temporaryStatusFailure())return;
-        error('Не удалось получить статус. Повторите проверку этого заказа. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');return;
+        error('Не удалось получить статус. Повторите проверку этого заказа.');return;
       }
       render(result.data||{});
-    }catch(_){if(!temporaryStatusFailure())error('Проверьте интернет и повторите проверку этого заказа. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');}
+    }catch(_){if(!temporaryStatusFailure())error('Проверьте интернет и повторите проверку этого заказа.');}
     finally{
       busy=false;el('check').disabled=false;el('recover').disabled=false;el('retry').disabled=false;el('check').textContent='Проверить оплату';
       if(queuedCheck){queuedCheck=false;if(!finished)await check(true);}

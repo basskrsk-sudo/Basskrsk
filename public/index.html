@@ -2603,8 +2603,8 @@
         </label>
       </div>
       <div id="checkout-step-error" role="alert" hidden style="background:#FFF0ED;color:#9B2335;border:1px solid #E6B7AE;border-radius:10px;padding:.7rem .85rem;margin-bottom:.75rem;font-size:.84rem;line-height:1.45;"></div>
+      <p class="checkout-vpn-notice" style="background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>
       <button class="submit-btn" id="checkout-next-btn" type="button" onclick="goToPayment()">Перейти к оплате →</button>
-      <p class="small" style="font-size:.78rem;color:var(--muted);line-height:1.45;margin-top:.65rem;">При проблемах с оформлением проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.</p>
     </div>
 
     <!-- ШАГ 2: итог перед оплатой -->
@@ -2615,6 +2615,7 @@
         <span style="font-size:1.1rem;flex-shrink:0;">🔒</span>
         <span>Оплата проходит в защищённой форме ЮKassa. Доступные способы оплаты покажет ЮKassa; платёжные данные не передаются на наш сервер.</span>
       </div>
+      <p class="checkout-vpn-notice" style="background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>
       <button class="submit-btn" id="pay-btn" onclick="launchYooKassaPayment()" style="display:flex;align-items:center;justify-content:center;gap:.6rem;">
         <span>Оплатить</span><span id="pay-amount" style="opacity:.85;font-weight:400;font-size:.9rem;"></span>
       </button>
@@ -2627,7 +2628,7 @@
       <div id="payment-reservation-note" style="display:none;background:#FDF3DC;border-radius:var(--radius);padding:.75rem .9rem;margin-top:.8rem;font-size:.82rem;color:var(--deep);line-height:1.5;"></div>
       <div style="background:var(--cream);border-radius:var(--radius);padding:.8rem 1rem;margin-top:1rem;font-size:.82rem;color:var(--muted);display:flex;gap:.6rem;align-items:flex-start;">
         <span style="font-size:1.05rem;flex-shrink:0;">🙋</span>
-        <span>Не получается оплатить? Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа. Обратитесь к сотруднику площадки или свяжитесь с ХвостМаркетом.</span>
+        <span>Если оплата уже начата, сначала проверьте статус этого же заказа. Обратитесь к сотруднику площадки или свяжитесь с ХвостМаркетом.</span>
       </div>
       <button onclick="backToStep1()" style="width:100%;margin-top:.75rem;background:none;border:none;color:var(--muted);font-size:.85rem;cursor:pointer;font-family:'Manrope',sans-serif;">← Изменить данные</button>
     </div>
@@ -2640,6 +2641,7 @@
     <div style="font-size:3rem;margin-bottom:1rem;">⏳</div>
     <h1 id="payment-result-title" style="color:var(--deep);margin-bottom:1rem;">Подтверждаем оплату…</h1>
     <p id="payment-result-message" style="color:var(--muted);line-height:1.8;">Проверяем статус заказа на сервере. Дождитесь результата.</p>
+    <p class="checkout-vpn-notice" style="background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>
     <button id="payment-result-retry" class="btn-primary" style="display:none;margin-top:1rem;">Проверить оплату</button>
     <button class="btn-outline" style="margin-top:1rem;color:var(--forest);border-color:var(--forest);" onclick="showPage('catalog')">Открыть каталог</button>
   </div>
@@ -5872,7 +5874,7 @@ async function checkPointGroomers(pointId, force = false) {
       state.ready = false;
       wrap.style.display = 'block';
       groomerSel.disabled = true;
-      linkHint.textContent = 'Не удалось загрузить грумеров этой точки. Нажмите «Перейти к оплате», чтобы повторить проверку. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.';
+      linkHint.textContent = 'Не удалось загрузить грумеров.';
       linkHint.style.display = 'block';
       return false;
     } finally { state.pending = false; }
@@ -6014,7 +6016,7 @@ async function goToPayment() {
   try {
     await goToPaymentImpl(run);
   } catch (e) {
-    if (checkoutStepRun === run) setCheckoutStepError('Не удалось проверить заказ. Проверьте интернет и нажмите кнопку ещё раз. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');
+    if (checkoutStepRun === run) setCheckoutStepError('Не удалось проверить заказ. Проверьте интернет и нажмите кнопку ещё раз.');
   } finally {
     if (checkoutStepRun === run) {
       checkoutStepRun = null;
@@ -6051,7 +6053,8 @@ async function goToPaymentImpl(run) {
     if (!state || state.pointId !== pickupSel || !state.ready) {
       const ready = await checkPointGroomers(pickupSel);
       if (checkoutStepRun !== run || document.getElementById('oPickupSelect').value !== pickupSel) return;
-      setCheckoutStepError(ready ? 'Список грумеров обновлён. Проверьте выбор и нажмите «Перейти к оплате» ещё раз.' : 'Не удалось проверить список грумеров. Повторите попытку или обратитесь к сотруднику. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');
+      if (!ready) document.getElementById('oGroomerLinkHint').style.display = 'none';
+      setCheckoutStepError(ready ? 'Список грумеров обновлён. Проверьте выбор и нажмите «Перейти к оплате» ещё раз.' : 'Не удалось загрузить список грумеров.');
       return;
     }
     if (document.getElementById('oGroomerWrap').style.display !== 'none' && !document.getElementById('oGroomerSelect').value) {
@@ -6512,7 +6515,10 @@ async function launchYooKassaPaymentImpl() {
           setCheckoutStepError('Список грумеров изменился. Обновляем его…');
           const selectedPoint = document.getElementById('oPickupSelect').value;
           const ready = await checkPointGroomers(selectedPoint, true);
-          if (document.getElementById('oPickupSelect').value === selectedPoint) setCheckoutStepError(ready ? 'Проверьте грумера и повторно подтвердите заказ.' : 'Не удалось обновить грумеров. Повторите проверку. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');
+          if (document.getElementById('oPickupSelect').value === selectedPoint) {
+            if (!ready) document.getElementById('oGroomerLinkHint').style.display = 'none';
+            setCheckoutStepError(ready ? 'Проверьте грумера и повторно подтвердите заказ.' : 'Не удалось загрузить список грумеров.');
+          }
         }
         return;
       }
@@ -6728,7 +6734,7 @@ async function launchYooKassaPaymentImpl() {
     payBtn.style.display = 'flex';
     payBtn.disabled = false; payBtn.innerHTML = originalBtnHtml;
     trackGoal('payment_create_error', { scenario: 'catalog', source: checkoutOrigin, order_id: orderId });
-    showToast('Не удалось открыть оплату. Проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата, сначала проверьте статус этого же заказа.');
+    showToast('Не удалось открыть оплату. Проверьте интернет. Если оплата уже начата, сначала проверьте статус этого же заказа.');
   }
 }
 
@@ -6825,7 +6831,7 @@ async function handleRedirectPaymentReturn() {
   }
 
   document.getElementById('payment-result-title').textContent = 'Платёж ещё обрабатывается';
-  document.getElementById('payment-result-message').textContent = 'Подтверждение пока не получено. Проверьте статус ещё раз; повторно оплачивать заказ не нужно. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.';
+  document.getElementById('payment-result-message').textContent = 'Подтверждение пока не получено. Проверьте статус ещё раз; повторно оплачивать заказ не нужно.';
   retryButton.style.display = 'inline-flex';
   } finally {
     window._paymentReturnCheckRunning = false;

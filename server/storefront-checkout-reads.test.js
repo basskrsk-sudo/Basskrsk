@@ -156,6 +156,19 @@ test('checkout button explains missing consent without network calls and retries
   assert.notEqual(ctx.reachedSummary,true);
   await ctx.goToPayment();assert.equal(ctx.reachedSummary,true);
 });
+test('failed explicit advisor retry shows one short error without duplicating the VPN notice',async()=>{
+  const {ctx,nodes,calls,flush}=catalogForm();
+  nodes.oConsentPD.checked=true;
+  const initial=ctx.checkPointGroomers('salon-a');await flush();
+  calls[0].fail();assert.equal(await initial,false);
+  assert.match(nodes.oGroomerLinkHint.textContent,/Не удалось загрузить грумеров/);
+  const retry=ctx.goToPayment();await flush();calls[1].fail();await retry;
+  assert.equal(nodes.oGroomerLinkHint.style.display,'none');
+  assert.equal(nodes['checkout-step-error'].textContent,'Не удалось загрузить список грумеров.');
+  assert.equal(nodes['checkout-step-error'].hidden,false);
+  assert.equal(nodes['checkout-next-btn'].disabled,false);
+  assert.equal(calls.length,2);
+});
 test('empty advisor list is accepted only from a valid response; close invalidates pending state',async()=>{
   const {ctx,nodes,calls,flush}=catalogForm();
   nodes.oConsentPD.checked=true;
