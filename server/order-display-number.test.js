@@ -113,7 +113,7 @@ test('all purchase pages show the short number while preserving private payment 
   assert.match(site,/o\.display_number \|\| o\.order_code/);
   assert.match(site,/Технический код заказа/);
   assert.match(mini,/state\.pendingPublicNumber=data\.display_number\|\|null/);
-  assert.match(mini,/showResult\(d\.paid\?'paid':d\.status==='failed'\?'failed':'pending',code,d\.display_number\|\|null\)/);
+  assert.match(mini,/showResult\(d\.paid\?'paid':d\.status==='failed'\?'failed':'pending',code,d\.display_number\|\|null,!!window\.HvostAndroidPayment\?\.codeValid\(d\.retry_order_code\)\)/);
   assert.match(qr,/QR_PUBLIC_NUMBER = data\.display_number \|\| ''/);
   assert.match(qr,/showSuccess\(result\.order_code \|\| orderCode,.*result\.display_number, result\.items\|\|/);
   assert.match(admin,/escapeOrderCell\(o\.display_number \|\| o\.order_code\)/);

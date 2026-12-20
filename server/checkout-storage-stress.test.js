@@ -224,7 +224,7 @@ test('checkout and retry expose one server-clock deadline without extending the 
   assert.equal(created.status,201,JSON.stringify(created.body));
   assert.ok(Number.isFinite(created.body.server_now_ms));
   const deadline=created.body.payment_deadline_ms;
-  assert.ok(deadline-created.body.server_now_ms>295000&&deadline-created.body.server_now_ms<=300000);
+  assert.ok(deadline-created.body.server_now_ms>895000&&deadline-created.body.server_now_ms<=900000);
   const status=await poll(body);
   assert.equal(status.status,200);
   assert.equal(status.body.payment_deadline_ms,deadline);
@@ -236,6 +236,74 @@ test('checkout and retry expose one server-clock deadline without extending the 
   assert.equal(orderCount(body),1);
 });
 
+test('expired active payment resumes the same provider ID, never a new charge',async()=>{
+  const p=await point('resume-expired'),body=orderBody(p);
+  const created=await post(body);assert.equal(created.status,201);
+  const oldId=created.body.payment_id;
+  await fixtureWrite(()=>db.prepare("UPDATE orders SET reservation_expires_at='2000-01-01 00:00:00' WHERE order_code=?").run(body.orderId));
+  const expired=await poll(body);assert.equal(expired.body.reservation_expired,true);assert.equal(expired.body.confirmation_url,null);
+  const calls=postCalls.length;
+  const path='/api/redirect-payment/'+body.orderId;
+  assert.equal((await request('POST',path+'/retry')).status,409);
+  const resumed=await request('POST',path+'/resume');assert.equal(resumed.status,200,JSON.stringify(resumed.body));
+  const status=await poll(body);assert.equal(status.body.reservation_expired,false);
+  assert.equal(status.body.confirmation_url,gatewayPayment(body.orderId).payment.confirmation.confirmation_url);
+  assert.ok(status.body.payment_deadline_ms-status.body.server_now_ms>895000);
+  assert.equal(order(body).yookassa_payment_id,oldId);assert.equal(postCalls.length,calls);
+  checkReserved(p,body);
+  await settlePaid(body);checkPaid(p,body);
+  assert.equal((await request('POST',path+'/retry')).status,409);
+});
+test('confirmed cancellation creates one successor across concurrent requests and preserves promo and stock',async()=>{
+  const p=await point('retry-canceled'),body=orderBody(p);
+  assert.equal((await post(body)).status,201);
+  providerStatus(body.orderId,'canceled');await hook(body);
+  const canceled=await poll(body);assert.equal(canceled.body.status,'failed');
+  assert.equal(order(body).reservation_status,'released');assert.deepEqual(quantities(p),[20,20]);
+  assert.equal(promoCount(body),0);assert.equal(canceled.body.retry_created,false);
+  const target=canceled.body.retry_order_code;
+  assert.match(target,/^TG-\d{13}-[a-f0-9]{16}$/);assert.notEqual(target,body.orderId);
+  const route='/api/redirect-payment/'+body.orderId+'/retry';
+  // A local failed flag is insufficient if the provider cannot confirm
+  // the exact canceled payment. No new order may be reserved in this case.
+  const old=gatewayPayment(body.orderId).payment,amount=old.amount;
+  old.amount={...amount,value:'1.00'};
+  try{assert.equal((await request('POST',route)).status,409);assert.equal(orderCount({orderId:target}),0);}
+  finally{old.amount=amount;}
+  const responses=await Promise.all([request('POST',route,{amount:1,customerPhone:'untrusted'}),request('POST',route)]);
+  assert.ok(responses.every(r=>[200,201,202].includes(r.status)),JSON.stringify(responses));
+  const next={...body,orderId:target};
+  assert.equal(order(next).customer_phone,order(body).customer_phone);
+  assert.equal(order(next).partner_id,p.partner);
+  assert.equal(order(next).promo_code,order(body).promo_code);
+  checkReserved(p,next);
+  const oldStatus=await poll(body);assert.equal(oldStatus.body.retry_created,true);
+  assert.equal((await request('POST',route)).body.order_code,target);
+  await settlePaid(next);checkPaid(p,next);
+  assert.equal(order(body).status,'failed');
+  assert.equal((await request('POST',route)).body.order_code,target);
+  assert.equal([...byKey.values()].filter(r=>r.body.metadata.order_code===target).length,1);
+});
+test('retry revalidates availability before creating a successor',async()=>{
+  // The promo policy checks active points before the general checkout
+  // availability check. Both exact rejection paths must be fail-closed.
+  for(const withPromo of [true,false]){
+    const p=await point('retry-inactive-'+withPromo),body=orderBody(p);
+    if(!withPromo){body.promoCode=null;body.amount=800;}
+    const created=await post(body);assert.equal(created.status,201,JSON.stringify(created.body));
+    providerStatus(body.orderId,'canceled');await hook(body);
+    const canceled=await poll(body);
+    assert.equal(canceled.body.status,'failed');
+    assert.match(canceled.body.retry_order_code,/^TG-\d{13}-[a-f0-9]{16}$/);
+    await fixtureWrite(()=>db.prepare('UPDATE points SET active=0 WHERE id=?').run(p.id));
+    const calls=postCalls.length;
+    const retry=await request('POST','/api/redirect-payment/'+body.orderId+'/retry');
+    assert.equal(retry.status,withPromo?409:400,JSON.stringify(retry.body));
+    assert.equal(retry.body.code,withPromo?'FIRST_PURCHASE_PROMO_INVALID':'POINT_UNAVAILABLE');
+    assert.equal(orderCount({orderId:canceled.body.retry_order_code}),0);assert.equal(postCalls.length,calls);
+    assert.deepEqual(quantities(p),[20,20]);
+  }
+});
 test('a legacy demo flag cannot turn a missing YooKassa configuration into a paid order',async()=>{
   const gateway=require('./yookassa');
   const original=gateway.isConfigured;

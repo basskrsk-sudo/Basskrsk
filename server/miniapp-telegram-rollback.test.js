@@ -37,8 +37,36 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
   assert.match(html,/src="\/telegram-20261127\/miniapp-network-map\.js\?v=1"/);
   assert.doesNotMatch(html,/data-hm-lazy=|miniapp-module-loader\.js/);
   assert.match(html,/src="\/manual-bonus-admin\.js\?v=20261205"/);
+  // Undo the five exact reviewed payment-retry changes first. Keep the
+  // original Telegram shell hash and all unrelated rollback checks intact.
+  let retryBaseline=html;
+  for(const [after,before] of [
+  [
+    "<script src=\"/android-payment.js?v=20261220-retry\"></script>",
+    "<script src=\"/android-payment.js?v=20261214-hosted\"></script>"
+  ],
+  [
+    "function showResult(status,code,displayNumber,retryAvailable){",
+    "function showResult(status,code,displayNumber){"
+  ],
+  [
+    " if(paid||(failed&&!retryAvailable)){window.HvostAndroidPayment?.clear(code);state.paymentUncertain=false;if(paid)state.cart=[];}",
+    " if(paid||failed){window.HvostAndroidPayment?.clear(code);state.paymentUncertain=false;if(paid)state.cart=[];}"
+  ],
+  [
+    "   failed?((retryAvailable&&window.HvostAndroidPayment?.codeValid(code)?'<a class=\"btn btn-gold\" href=\"'+esc(window.HvostAndroidPayment.url(code))+'\">Повторить оплату</a>':'')+'<button class=\"btn btn-light\" type=\"button\" data-action=\"shop\">Вернуться в магазин</button>'):",
+    "   failed?'<button class=\"btn btn-gold\" type=\"button\" data-action=\"shop\">Вернуться в магазин</button>':"
+  ],
+  [
+    "async function checkPaymentReturn(code){if(!code||miniPaymentStatusRunning)return;miniPaymentStatusRunning=true;try{setView('result');el('resultPage').innerHTML='<div class=\"empty\" style=\"margin-top:40px\">⏳ Проверяем оплату…</div>';try{var d=await api('/api/order-payment-status/'+encodeURIComponent(code));if(d.retry_created&&window.HvostAndroidPayment?.codeValid(d.retry_order_code)){window.HvostAndroidPayment.followRetry(code,d.retry_order_code,d.return_path);return;}if(d.status==='canceled'||d.status==='cancelled')d.status='failed';state.paymentUncertain=!d.paid&&d.status!=='failed';state.pendingCode=state.paymentUncertain?code:'';showResult(d.paid?'paid':d.status==='failed'?'failed':'pending',code,d.display_number||null,!!window.HvostAndroidPayment?.codeValid(d.retry_order_code))}catch(e){state.pendingCode=code;state.paymentUncertain=true;showResult('pending',code);toast(e.message)}}finally{miniPaymentStatusRunning=false;}}",
+    "async function checkPaymentReturn(code){if(!code||miniPaymentStatusRunning)return;miniPaymentStatusRunning=true;try{setView('result');el('resultPage').innerHTML='<div class=\"empty\" style=\"margin-top:40px\">⏳ Проверяем оплату…</div>';try{var d=await api('/api/order-payment-status/'+encodeURIComponent(code));if(d.status==='canceled'||d.status==='cancelled')d.status='failed';state.paymentUncertain=!d.paid&&d.status!=='failed';state.pendingCode=state.paymentUncertain?code:'';showResult(d.paid?'paid':d.status==='failed'?'failed':'pending',code,d.display_number||null)}catch(e){state.pendingCode=code;state.paymentUncertain=true;showResult('pending',code);toast(e.message)}}finally{miniPaymentStatusRunning=false;}}"
+  ]
+]){
+    assert.equal(retryBaseline.split(after).length,2,'Exactly one reviewed payment-retry change expected');
+    retryBaseline=retryBaseline.replace(after,()=>before);
+  }
   // Allow only the four exact checkout changes; preserve every other byte.
-  let vpnBaseline=html.replace('manual-bonus-20261205-stock-20261215','manual-bonus-20261205');
+  let vpnBaseline=retryBaseline.replace('manual-bonus-20261205-stock-20261215','manual-bonus-20261205');
   for(const [after,before] of [["/android-payment.js?v=20261214-hosted","/android-payment.js?v=20261124-5"],["<details class=\"hint\" style=\"margin-top:8px\"><summary style=\"cursor:pointer;min-height:44px;padding:12px 0\">Экстренная оплата при сбое</summary><p>Только если прежний платёж не начат или точно отменён. Скидки и бонусы могут не учитываться.</p><a href=\"https://pay.хвостмаркет.рф/\" rel=\"noreferrer\" onclick=\"return allowMiniEmergency(event)\" style=\"display:block;width:fit-content;margin:10px auto 0;padding:10px 8px;min-height:44px;font-size:13px;font-weight:500;color:#76511f;text-decoration:underline;text-align:center\">Открыть резервный магазин</a></details>",""],["function allowMiniEmergency(event){if(miniPayRunning||state.paymentUncertain){event.preventDefault();return false;}return window.HvostAndroidPayment?.allowEmergency(event,false)!==false;}\n",""],["<a class=\"btn btn-light\" style=\"width:88%;margin:10px auto;font-size:14px;padding:11px\" href=\"'+esc(window.HvostAndroidPayment.url(code))+'\">Открыть здесь, если браузер не открылся</a>","<a class=\"btn btn-light\" href=\"'+esc(window.HvostAndroidPayment.url(code))+'\">Открыть здесь, если браузер не открылся</a>"]]){
     assert.equal(vpnBaseline.split(after).length,2,'Exactly one reviewed checkout change expected');
     vpnBaseline=vpnBaseline.replace(after,()=>before);

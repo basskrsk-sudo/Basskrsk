@@ -1,4 +1,5 @@
 'use strict';
+const {createHash}=require('node:crypto');
 
 // Only opaque order codes explicitly issued for a hosted redirect checkout
 // can act as capabilities. Never expose a bank link via a short public number
@@ -26,8 +27,32 @@ function paymentMatchesOrder(order,payment){
     payment.amount?.currency==='RUB'&&Math.round(Number(payment.amount.value)*100)===Math.round(Number(order.total)*100)&&
     (!order.yookassa_payment_id||payment.id===order.yookassa_payment_id));
 }
+// A failed, released order may be retried only after the provider confirms
+// cancellation in the explicit retry endpoint. The same predecessor always
+// has one successor, including across tabs, devices and lost responses.
+function retryPaymentCode(order){
+  if(!redirectPaymentPath(order)||order.status!=='failed'||order.reservation_status!=='released'||!order.yookassa_payment_id)return null;
+  return order.order_code.replace(/[a-f0-9]{16}$/,createHash('sha256').update('hm-payment-retry-v1:'+order.order_code).digest('hex').slice(0,16));
+}
+function retryCheckoutBody(order,items){
+  const code=retryPaymentCode(order),path=redirectPaymentPath(order);
+  if(!code||!Array.isArray(items)||!items.length||items.length>50||
+    !Number.isSafeInteger(order.total)||order.total<1||!order.customer_phone||!order.pickup_point||
+    !['pickup','home_delivery'].includes(order.fulfillment_type)||
+    (order.fulfillment_type==='pickup'&&!order.point_id)||
+    (order.fulfillment_type==='home_delivery'&&(!order.delivery_address||order.inventory_source_type!=='warehouse'||!order.inventory_source_id))||
+    items.some(i=>i.is_custom||!Number.isSafeInteger(i.variant_id)||i.variant_id<1||!Number.isSafeInteger(i.qty)||i.qty<1||i.qty>99))return null;
+  return {orderId:code,amount:order.total,method:order.payment_method,confirmationMode:'redirect',returnPath:path,
+    customerPhone:order.customer_phone,customerEmail:order.customer_email,customerName:order.customer_name,
+    customerLname:order.customer_lname,pickupPoint:order.pickup_point,pointId:order.point_id,
+    partnerId:order.partner_id,advisorSelection:order.partner_id?null:'self',comment:order.comment,
+    promoCode:order.promo_code,referralCode:order.referral_code,bonesUsed:Number(order.bones_used||0),
+    fulfillmentType:order.fulfillment_type,deliveryAddress:order.delivery_address,
+    cityId:order.fulfillment_type==='home_delivery'?order.inventory_source_id:null,
+    cartItems:items.map(i=>({variantId:i.variant_id,qty:i.qty}))};
+}
 // SQLite timestamps are UTC. Only an attached, active payment has a
-// customer-facing five-minute payment deadline (not the initial stock hold).
+// customer-facing payment deadline (not the initial stock hold).
 function paymentTiming(order,now=Date.now()){
   const expiry=Date.parse(String(order?.reservation_expires_at||'').replace(' ','T')+'Z');
   const active=order?.status==='pending'&&order.reservation_status==='active'&&!!order.yookassa_payment_id;
@@ -43,7 +68,7 @@ function redirectContinuation(order,payment,now=Date.now()){
   return {return_path:path+'?payment_return='+encodeURIComponent(order.order_code),
     confirmation_url:url||null,reservation_expires_at:order.reservation_expires_at||null,
     reservation_expired:order.status==='pending'&&Number.isFinite(expiry)&&expiry<=now,
-    can_recover:!!(active&&!order.yookassa_payment_id),...paymentTiming(order,now)};
+    can_recover:!!(active&&!order.yookassa_payment_id),retry_order_code:retryPaymentCode(order),...paymentTiming(order,now)};
 }
 // Report only server-observed problems for an existing active hosted order.
 function hostedContinuationIssue(order,payment,continuation,failure=null,now=Date.now()){
@@ -55,4 +80,4 @@ function hostedContinuationIssue(order,payment,continuation,failure=null,now=Dat
   if(payment.status!=='pending')return null; // Terminal/other provider states are not a missing pending link.
   return 'confirmation_missing';
 }
-module.exports={redirectPaymentPath,safeProviderUrl,paymentMatchesOrder,redirectContinuation,paymentTiming,hostedContinuationIssue};
+module.exports={redirectPaymentPath,safeProviderUrl,paymentMatchesOrder,redirectContinuation,paymentTiming,hostedContinuationIssue,retryPaymentCode,retryCheckoutBody};

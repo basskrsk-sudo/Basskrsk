@@ -25,6 +25,7 @@
     <a id="bankTab" class="btn secondary" hidden target="_blank" rel="noopener noreferrer"><small>Если основная кнопка не сработала</small>Открыть оплату в новой вкладке ↗</a>
     <!-- HM_DIRECT_PAGE -->
     <noscript><p class="small">JavaScript отключён. Используйте прямую ссылку выше, если она доступна. Не платите повторно; если срок резерва истёк, уточните статус заказа.</p></noscript>
+    <button id="retry" class="btn primary" hidden>Повторить оплату</button>
     <button id="recover" class="btn primary" hidden>Восстановить этот платёж</button>
     <button id="check" class="btn tertiary">Проверить оплату</button>
     <a id="result" class="btn" hidden>Вернуться к заказу →</a>
@@ -40,9 +41,9 @@
   </section>
 </main>
 <!-- HM_PAYMENT_SEED -->
-<script src="/android-payment.js?v=20261214-hosted"></script>
+<script src="/android-payment.js?v=20261220-retry"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/payment-countdown.js?v=1"></script>
-<script src="/payment-handoff.js?v=20261214-direct-help"></script>
+<script src="/payment-handoff.js?v=20261220-retry"></script>
 </body>
 </html>
