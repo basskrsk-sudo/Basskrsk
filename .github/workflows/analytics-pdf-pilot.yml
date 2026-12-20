@@ -13,6 +13,7 @@ on:
       - 'scripts/test_owner_pdf_bind_invoker.py'
       - 'server/owner-pdf-contract.cjs'
       - 'server/owner-pdf-cloud.cjs'
+      - 'server/owner-pdf-setup.cjs'
       - 'server/owner-pdf-cloud.test.cjs'
       - 'server/owner-month-report.js'
   workflow_dispatch:

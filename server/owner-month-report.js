@@ -68,6 +68,7 @@ function createOwnerMonthSender({
   render=(report,filePath,options)=>require('./owner-month-report-pdf').renderMonthPdf(report,filePath,options),
   upload=uploadMonthPdf,
   selectCloud=()=>require('./owner-pdf-cloud.cjs').selectCloud(),
+  prepareSetup=(report,at)=>require('./owner-pdf-setup.cjs').prepareOwnerPdfSetup(report,process.env,at),
   acquirePdf=()=>require('./pdf-resource-gate').acquirePdfSlot('owner-month'),
   acquireMaintenance=()=>require('./maintenance-gate').maintenanceGate.tryAcquire('owner_month_report'),
   now=()=>new Date(),
@@ -75,18 +76,25 @@ function createOwnerMonthSender({
   let active=false,lastDelivered=null;
   return async function sendOwnerMonthReport(chatId,senderId,requestedMonth){
     if(!authorize(chatId,senderId))return {ok:false,message:'🔒 PDF для собственников доступен только привязанному супер-администратору ХвостМаркета в личном Telegram-чате.'};
+    const setup=typeof requestedMonth==='string'&&/^labels(?:\s+(.+))?$/i.exec(requestedMonth.trim());
     let period;
-    try{period=resolveOwnerMonth(requestedMonth,now());}
+    try{period=resolveOwnerMonth(setup?setup[1]:requestedMonth,now());}
     catch(error){return {ok:false,message:'⚠️ '+error.message};}
     const key=String(chatId)+'/'+period.key;
     if(active)return {ok:false,message:'⏳ Отчёт уже формируется. Повторный запуск не требуется.'};
-    if(lastDelivered?.key===key&&now().getTime()-lastDelivered.at<45000)
+    if(!setup&&lastDelivered?.key===key&&now().getTime()-lastDelivered.at<45000)
       return {ok:true,skipped:true,message:'✅ Отчёт за '+period.label+' уже отправлен недавно. Для обновления данных повторите команду позднее.'};
     active=true;
     let directory,slot,releaseMaintenance;
     try{
       releaseMaintenance=acquireMaintenance();
       if(!releaseMaintenance)throw Object.assign(new Error('Выполняется обслуживание системы. Повторите /ownerpdf позднее.'),{publicMessage:true});
+      if(setup){
+        const report=await collect(period);
+        releaseMaintenance();releaseMaintenance=null;
+        if(!authorize(chatId,senderId))return {ok:false,message:'🔒 Доступ к отчёту отозван.'};
+        return prepareSetup(report,now().getTime());
+      }
       const cloud=selectCloud();
       if(cloud)await cloud.reserve();
       else slot=acquirePdf();
