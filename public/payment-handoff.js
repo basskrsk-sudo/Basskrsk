@@ -99,7 +99,7 @@
   }
   function error(message){
     stopCountdown();
-    retryMode=null;show('retry',false);
+    retryMode=null;show('retry',false);show('dismissOrder',false);
     clearBankLink();showDirect(valid);show('recover',false);show('result',false);
     el('title').textContent='Не удалось подтвердить статус';
     el('message').textContent=message;
@@ -115,7 +115,7 @@
     window.HvostAndroidPayment.note?.(code,data);
     stopCountdown();
     clearBankLink();
-    missing=false;retryMode=null;retryTarget=null;retryCreated=false;retryPath=null;show('retry',false);el('recover').textContent='Восстановить этот платёж';
+    missing=false;retryMode=null;retryTarget=null;retryCreated=false;retryPath=null;show('retry',false);show('dismissOrder',false);el('recover').textContent='Восстановить этот платёж';
     var path=safePath(data.return_path),link=providerLink(data.confirmation_url);
     show('amount',Number.isSafeInteger(data.amount)&&data.amount>0);
     if(!el('amount').hidden)el('amount').textContent=data.amount.toLocaleString('ru-RU')+' ₽';
@@ -126,7 +126,7 @@
       finished=true;
       retryTarget=!data.paid&&window.HvostAndroidPayment.codeValid(data.retry_order_code)&&data.retry_order_code!==code?data.retry_order_code:null;
       retryCreated=!!retryTarget&&data.retry_created===true;retryPath=path;
-      if(retryTarget){retryMode='canceled';el('retry').textContent=retryCreated?'Продолжить повторную оплату':'Повторить оплату';show('retry',true);}
+      if(retryTarget){retryMode='canceled';el('retry').textContent=retryCreated?'Продолжить повторную оплату':'Повторить оплату';show('retry',true);show('dismissOrder',data.retry_created===false&&window.HvostAndroidPayment.canDiscard?.(code));}
       else window.HvostAndroidPayment.clear(code);
       showDirect(false);show('emergencyLink',!data.paid&&!retryTarget&&data.emergency_allowed===true);show('emergencyHelp',!data.paid&&!retryTarget);
       el('title').textContent=data.paid?'✅ Оплата подтверждена':'Платёж отменён';
@@ -158,10 +158,12 @@
       var result=await request('/api/order-payment-status/'+encodeURIComponent(code));
       if(result.status===404){
         missing=true;
+        window.HvostAndroidPayment.markMissing?.(code);
         var original=window.HvostAndroidPayment.snapshot(code);
         error(original?'Заказ пока не найден. Возможно, создание ещё не завершилось. Можно повторить запрос с тем же номером заказа.':
           'Заказ пока не найден, а данные покупки остались в исходной вкладке. Вернитесь туда (в том числе в Telegram) и откройте оплату в ней. Если вы уже оплатили, не создавайте новый заказ — проверьте статус ещё раз.');
-        showDirect(false);
+        showDirect(false);show('emergencyHelp',false);
+        show('dismissOrder',window.HvostAndroidPayment.canDiscard?.(code));
         if(original){el('recover').textContent='Повторить запрос этого заказа';show('recover',true);}
         return;
       }
@@ -256,6 +258,16 @@
     finally{busy=false;el('retry').disabled=false;}
   }
   el('check').onclick=function(){check(true);};el('recover').onclick=recover;el('retry').onclick=retry;
+  el('dismissOrder').onclick=function(){
+    if(busy||!window.HvostAndroidPayment.confirmDiscard?.(code))return;
+    finished=true;queuedCheck=false;retryMode=null;retryTarget=null;stopCountdown();clearBankLink();
+    for(var id of ['dismissOrder','recover','retry','check','browserHelp','vpnNotice','emergencyHelp','foot'])show(id,false);
+    showDirect(false);
+    el('title').textContent='Заказ убран из списка';
+    el('message').textContent='Удалена только запись в этом браузере. Платёж не отменён. Если обнаружите списание, обратитесь в поддержку.';
+    var p='/';try{if(retryPath)p=new URL(retryPath,location.origin).pathname;}catch(_){}
+    el('result').href=p;el('result').textContent='Вернуться в магазин →';show('result',true);
+  };
   function followBankLink(event){
     if(countdown)countdown.refresh();
     if(!bankLinkUsable()){if(event)event.preventDefault();return;}

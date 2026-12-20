@@ -1,7 +1,7 @@
 /* Shared hosted checkout; legacy export and key retained for existing orders. */
 (function(root){
   'use strict';
-  var key='hm_android_payment_v1',savedPrefix=key+':saved:',maxAge=24*60*60*1000;
+  var key='hm_android_payment_v1',savedPrefix=key+':saved:',dismissedPrefix=key+':dismissed:',maxAge=24*60*60*1000;
   function android(){return /Android/i.test(root.navigator&&root.navigator.userAgent||'');}
   function ios(){
     var n=root.navigator||{};
@@ -19,6 +19,20 @@
   // from overwriting another unfinished purchase. The legacy pointer is
   // retained for compatibility. Only non-personal receipt hints persist.
   function read(store,k){try{return JSON.parse(store.getItem(k)||'null');}catch(_){return null;}}
+  // A local dismissal is not a payment cancellation. Keep a short-lived
+  // marker to suppress legacy pointers/snapshots in other open tabs.
+  function wasDismissed(code){
+    if(!codeValid(code))return false;
+    function marked(store){
+      if(!store)return false;
+      var at=read(store,dismissedPrefix+code);
+      if(Number.isFinite(at)&&at<=Date.now()+60000&&Date.now()-at<maxAge)return true;
+      if(at!==null)try{store.removeItem(dismissedPrefix+code);}catch(_){}
+      return false;
+    }
+    try{if(marked(root.localStorage))return true;}catch(_){}
+    try{return marked(root.sessionStorage);}catch(_){return false;}
+  }
   function clean(value){
     if(!value||!codeValid(value.code)||!['qr','catalog','miniapp'].includes(value.flow)||
       !Number.isFinite(value.at)||Date.now()-value.at>=maxAge||value.at>Date.now()+60000)return null;
@@ -26,6 +40,8 @@
     if(typeof value.display_number==='string'&&/^ХМ-\d{5,16}$/.test(value.display_number))v.display_number=value.display_number;
     if(Number.isSafeInteger(value.amount)&&value.amount>0)v.amount=value.amount;
     if(value.retryable===true)v.retryable=true;
+    if(value.missing===true){v.missing=true;delete v.retryable;}
+    if(value.can_discard===true)v.can_discard=true;
     return v;
   }
   function orders(flow){
@@ -35,7 +51,9 @@
       var legacy=clean(read(store,key));
       if(legacy&&!found.has(legacy.code))found.set(legacy.code,legacy);
       for(var i=store.length-1;i>=0;i--){
-        var k=store.key(i);if(!k||k.indexOf(savedPrefix)!==0)continue;
+        var k=store.key(i);if(!k)continue;
+        if(k.indexOf(dismissedPrefix)===0){var at=read(store,k);if(!Number.isFinite(at)||at>Date.now()+60000||Date.now()-at>=maxAge)store.removeItem(k);continue;}
+        if(k.indexOf(savedPrefix)!==0)continue;
         var v=clean(read(store,k));
         if(!v||k!==savedPrefix+v.code){store.removeItem(k);continue;}
         var old=found.get(v.code);
@@ -44,7 +62,7 @@
     }
     try{collect(root.localStorage);}catch(_){}
     try{collect(root.sessionStorage);}catch(_){}
-    return Array.from(found.values()).filter(v=>!flow||v.flow===flow).sort((a,b)=>b.at-a.at);
+    return Array.from(found.values()).filter(v=>(!flow||v.flow===flow)&&!wasDismissed(v.code)).sort((a,b)=>b.at-a.at);
   }
   function saveRecord(value,writePointer){
     var v=clean(value);if(!v)return;
@@ -56,7 +74,7 @@
     }catch(_){try{root.sessionStorage.setItem(k,record);if(writePointer)root.sessionStorage.setItem(key,pointer);}catch(_){}}
   }
   function remember(code,flow,body){
-    if(!codeValid(code)||!['qr','catalog','miniapp'].includes(flow))return;
+    if(!codeValid(code)||!['qr','catalog','miniapp'].includes(flow)||wasDismissed(code))return;
     var old=orders().find(v=>v.code===code),v={...old,code:code,flow:flow,at:Date.now()};
     if(body&&body.orderId===code&&Number.isSafeInteger(body.amount)&&body.amount>0)v.amount=body.amount;
     saveRecord(v,true);
@@ -82,6 +100,8 @@
   function note(code,data){
     if(!codeValid(code)||!data||typeof data!=='object')return;
     if(data.paid===true||data.status==='paid'){clear(code);return;}
+    // Do not resurrect a dismissed local record from an old tab or response.
+    if(wasDismissed(code))return;
     var terminal=['failed','canceled','cancelled'].includes(data.status);
     var retryable=terminal&&codeValid(data.retry_order_code)&&data.retry_order_code!==code;
     if(terminal&&!retryable){clear(code);return;}
@@ -95,12 +115,44 @@
     if(!old)return;
     if(typeof data.display_number==='string'&&/^ХМ-\d{5,16}$/.test(data.display_number))old.display_number=data.display_number;
     if(Number.isSafeInteger(data.amount)&&data.amount>0)old.amount=data.amount;
-    if(retryable)old.retryable=true;
-    if(data.status==='pending')delete old.retryable;
+    if(retryable){old.retryable=true;delete old.missing;old.can_discard=data.retry_created===false;}
+    if(data.status==='pending'){delete old.retryable;delete old.missing;delete old.can_discard;}
     saveRecord(old,false);refreshOrderButtons();
   }
+  // Explicit API 404 is a missing lookup, NOT proof of no charge. Keep
+  // the receipt and recovery snapshot until the buyer decides to dismiss it.
+  function markMissing(code){
+    var old=orders().find(v=>v.code===code);if(!old)return;
+    old.missing=true;delete old.retryable;delete old.can_discard;
+    saveRecord(old,false);refreshOrderButtons();
+  }
+  function canDiscard(code){
+    var old=orders().find(v=>v.code===code);
+    return !!old&&(old.missing===true||old.can_discard===true);
+  }
+  function discard(code,confirmed){
+    if(confirmed!==true||!canDiscard(code))return false;
+    // Keep an explicit marker across reloads. If storage is unavailable,
+    // clear only this tab; no server changes or payment POST is performed.
+    var k=dismissedPrefix+code,at=JSON.stringify(Date.now());
+    try{root.localStorage.setItem(k,at);}catch(_){try{root.sessionStorage.setItem(k,at);}catch(_){}}
+    function clearQr(store){
+      for(var i=store.length-1;i>=0;i--){
+        var key=store.key(i);if(!key||!(/^(hm_qr_pending_v1:|hvost_qr_payment:)/.test(key)))continue;
+        var saved=read(store,key);if(saved&&saved.orderId===code)store.removeItem(key);
+      }
+    }
+    try{clearQr(root.localStorage);}catch(_){}
+    try{clearQr(root.sessionStorage);root.sessionStorage.removeItem('hvostmarket_success_'+code);}catch(_){}
+    clear(code);return true;
+  }
+  function confirmDiscard(code){
+    if(!canDiscard(code)||typeof root.confirm!=='function')return false;
+    if(!root.confirm('Уберите заказ только если вы проверили банк и деньги за него не списаны. Запись исчезнет из этого браузера, но сам платёж не отменяется. Если деньги списаны, сохраните заказ и обратитесь в поддержку. Убрать запись?'))return false;
+    return discard(code,true);
+  }
   function snapshot(code){
-    if(!codeValid(code))return null;
+    if(!codeValid(code)||wasDismissed(code))return null;
     try{var body=JSON.parse(root.sessionStorage.getItem(key+':'+code)||'null');return body&&body.orderId===code&&body.confirmationMode==='redirect'?body:null;}catch(_){return null;}
   }
   function clear(code){
@@ -173,7 +225,7 @@
       if(style)node.style.cssText=style;parent.appendChild(node);return node;
     }
     var heading=add(dialog,'h2','Незавершённые заказы','font-size:21px;font-weight:800;margin:0 0 8px');heading.id='hmPendingOrdersHeading';
-    add(dialog,'p','Заказы сохранены в этом браузере. Статус оплаты проверяется при открытии.','font-size:14px;color:#51675c;margin:0 0 14px');
+    add(dialog,'p','Заказы сохранены в этом браузере. Откройте заказ, чтобы проверить статус оплаты. Старые недоступные или отменённые записи можно убрать после проверки банка.','font-size:14px;color:#51675c;margin:0 0 14px');
     var list=add(dialog,'div',null,'display:grid;gap:10px');
     records.forEach(function(record){
       var card=add(list,'div',null,'border:1px solid #dfe8dc;border-radius:12px;padding:12px');
@@ -181,8 +233,16 @@
       var number=record.display_number?'Заказ '+record.display_number:'Сохранённый заказ';
       add(card,'strong',number+(record.amount?' · '+record.amount.toLocaleString('ru-RU')+' ₽':''),'font-size:16px;display:block');
       add(card,'small',time,'color:#51675c;display:block;margin:4px 0 8px');
-      var a=add(card,'a',record.retryable?'Повторить оплату →':'Проверить и продолжить оплату →','display:block;text-align:center;padding:12px 8px;border-radius:10px;background:#0a4a38;color:white;font-size:15px;font-weight:700;text-decoration:none');
+      if(record.missing)add(card,'p','Заказ не найден на сервере. Статус оплаты не подтверждён.','font-size:13px;color:#76511f;margin:6px 0');
+      var a=add(card,'a',record.missing?'Проверить статус →':record.retryable?'Повторить оплату →':'Проверить и продолжить оплату →','display:block;text-align:center;padding:12px 8px;border-radius:10px;background:#0a4a38;color:white;font-size:15px;font-weight:700;text-decoration:none');
       a.href=url(record.code);a.rel='noreferrer';
+      if(record.missing||record.can_discard){
+        var remove=add(card,'button','Убрать из списка','width:100%;margin-top:8px;padding:10px;border:0;background:transparent;color:#76511f;font:600 14px system-ui;text-decoration:underline;cursor:pointer');
+        remove.type='button';remove.addEventListener('click',function(){
+          if(!confirmDiscard(record.code))return;
+          dialog.close();if(orders().length)openOrders();
+        });
+      }
     });
     var closeButton=add(dialog,'button','Закрыть','width:100%;margin-top:14px;padding:12px;border:1px solid #cfe3d2;border-radius:10px;background:#edf5ee;color:#0a4a38;font:700 15px system-ui;cursor:pointer');
     closeButton.type='button';closeButton.addEventListener('click',function(){dialog.close();});
@@ -199,12 +259,12 @@
     if(typeof root.addEventListener==='function'){
       root.addEventListener('pageshow',refreshOrderButtons);
       root.addEventListener('storage',function(event){
-        if(!event.key||event.key===key||event.key.indexOf(savedPrefix)===0)refreshOrderButtons();
+        if(!event.key||event.key===key||event.key.indexOf(savedPrefix)===0||event.key.indexOf(dismissedPrefix)===0)refreshOrderButtons();
       });
     }
     doc.addEventListener('visibilitychange',function(){if(!doc.hidden)refreshOrderButtons();});
     refreshOrderButtons();
   }
-  root.HvostAndroidPayment={android:android,ios:ios,hosted:hosted,allowEmergency:allowEmergency,codeValid:codeValid,newCode:newCode,url:url,remember:remember,pending:pending,orders:orders,note:note,snapshot:snapshot,clear:clear,go:go,followRetry:followRetry,external:external,openOrders:openOrders,refreshOrderButtons:refreshOrderButtons};
+  root.HvostAndroidPayment={android:android,ios:ios,hosted:hosted,allowEmergency:allowEmergency,codeValid:codeValid,newCode:newCode,url:url,remember:remember,pending:pending,orders:orders,note:note,snapshot:snapshot,clear:clear,markMissing:markMissing,canDiscard:canDiscard,discard:discard,confirmDiscard:confirmDiscard,wasDismissed:wasDismissed,go:go,followRetry:followRetry,external:external,openOrders:openOrders,refreshOrderButtons:refreshOrderButtons};
   bindOrderButtons();
 })(window);

@@ -36,7 +36,7 @@ function store(){const m=new Map();return{get length(){return m.size;},key:i=>Ar
 const source=name=>fs.readFileSync(path.join(__dirname,'../public',name),'utf8');
 function helper(ua='Android Chrome',extra={},shared={}){
  const localStorage=shared.localStorage||store(),sessionStorage=store(),navigations=[];
- const window={navigator:{userAgent:ua,...extra},crypto:webcrypto,localStorage,sessionStorage,document:shared.document,addEventListener:shared.addEventListener,location:{origin:'https://example.test',assign:x=>navigations.push(x)}};
+ const window={navigator:{userAgent:ua,...extra},crypto:webcrypto,localStorage,sessionStorage,document:shared.document,addEventListener:shared.addEventListener,confirm:shared.confirm,location:{origin:'https://example.test',assign:x=>navigations.push(x)}};
  vm.runInNewContext(source('android-payment.js'),{window,Date,URL,Uint8Array});
  return{api:window.HvostAndroidPayment,window,localStorage,sessionStorage,navigations};
 }
@@ -54,7 +54,7 @@ test('Android detection, opaque IDs, tab-local request, matching cleanup and Tel
  a.clear(c);assert.equal(a.pending(),null);assert.equal(a.snapshot(c),null);
 });
 function harness(responses,withSnapshot=false,ua='Android Chrome',extra={}){
- const h=helper(ua),els={},events={},requests=[];
+ const h=helper(ua,{}, {confirm:extra.confirm}),els={},events={},requests=[];
  const document={hidden:false,getElementById(id){return els[id]||(els[id]={hidden:true,disabled:false,textContent:'',href:'',focus(){},select(){}});},addEventListener:(name,fn)=>events[name]=fn};
  h.window.addEventListener=(name,fn)=>events[name]=fn;
  const body={orderId:code,confirmationMode:'redirect',bonesUsed:0,cartItems:[{variantId:1,qty:2}],...extra.body};
@@ -600,4 +600,65 @@ test('failed status check hides expired hint when retry is no longer available',
  h.els.check.onclick();await flush();
  assert.equal(h.els.paymentExpiredHint.hidden,true);assert.equal(h.els.retry.hidden,true);
  assert.deepEqual(h.requests.map(r=>r.method),['GET','GET']);
+});
+
+
+test('missing saved order changes retry label; explicit local dismissal clears only this order and matching QR snapshots',()=>{
+ const h=helper('iPhone Safari'),a=h.api,c=a.newCode('TG'),d=a.newCode('TMA');
+ const body={orderId:c,confirmationMode:'redirect',cartItems:[{variantId:1,qty:1}]};
+ a.remember(c,'qr',body);a.note(c,{status:'failed',retry_order_code:d,display_number:'ХМ-00200',amount:250});
+ a.remember(d,'miniapp');
+ h.localStorage.setItem('hm_qr_pending_v1:old',JSON.stringify({orderId:c,body}));
+ h.localStorage.setItem('hm_qr_pending_v1:other',JSON.stringify({orderId:d}));
+ h.sessionStorage.setItem('hvost_qr_payment:/p/old/item',JSON.stringify({orderId:c}));
+ h.localStorage.setItem('basket','keep');
+ assert.equal(a.canDiscard(c),false); // legacy retry hint is not proof of no successor
+ a.markMissing(c);
+ let saved=a.orders().find(v=>v.code===c);
+ assert.equal(saved.missing,true);assert.equal(saved.retryable,undefined);
+ assert.ok(a.snapshot(c));assert.equal(a.discard(c,false),false);
+ assert.equal(a.discard(c,true),true);
+ assert.deepEqual(Array.from(a.orders(),v=>v.code),[d]);
+ assert.equal(h.localStorage.getItem('hm_qr_pending_v1:old'),null);
+ assert.ok(h.localStorage.getItem('hm_qr_pending_v1:other'));
+ assert.equal(h.sessionStorage.getItem('hvost_qr_payment:/p/old/item'),null);
+ assert.equal(h.localStorage.getItem('basket'),'keep');assert.equal(a.snapshot(c),null);
+ assert.equal(a.wasDismissed(c),true);
+ a.remember(c,'qr',body);a.note(c,{status:'pending',return_path:'/p/old/item?payment_return='+c});
+ assert.deepEqual(Array.from(a.orders(),v=>v.code),[d]);
+ assert.equal(a.discard(d,true),false);
+});
+test('404 without a tab snapshot offers dismissal, preserves order without confirmation, never sends a POST',async()=>{
+ let confirm=false,calls=0;
+ const h=harness([{status:404}],false,'iPhone Safari',{confirm:()=>{calls++;return confirm;},seed(h){
+   h.api.note(code,{status:'failed',retry_order_code:retryPaymentCode({...order,status:'failed',reservation_status:'released'}),display_number:'ХМ-00200',amount:250});
+ }});
+ await flush();
+ assert.equal(h.els.dismissOrder.hidden,false);assert.equal(h.els.retry.hidden,true);
+ assert.equal(h.api.pending().missing,true);assert.equal(h.els.emergencyHelp.hidden,true);
+ h.els.dismissOrder.onclick();assert.equal(h.api.pending().code,code);
+ confirm=true;h.els.dismissOrder.onclick();
+ assert.equal(calls,2);assert.equal(h.api.pending(),null);
+ assert.equal(h.els.title.textContent,'Заказ убран из списка');
+ assert.equal(h.els.result.hidden,false);assert.equal(h.els.result.href,'/');
+ assert.deepEqual(h.requests.map(r=>r.method),['GET']);
+});
+test('network failure and active payment do not permit dismissal; canceled retry can be dismissed only with no known successor',async()=>{
+ const h=harness([{status:503},{data:{status:'pending',confirmation_url:payment.confirmation.confirmation_url}},{data:{status:'failed',retry_order_code:retryPaymentCode({...order,status:'failed',reservation_status:'released'}),retry_created:false}}],false,'iPhone Safari',{confirm:()=>true});
+ await flush();assert.equal(h.els.dismissOrder.hidden,true);assert.equal(h.api.discard(code,true),false);
+ h.els.check.onclick();await flush();assert.equal(h.els.dismissOrder.hidden,true);assert.equal(h.api.discard(code,true),false);
+ h.els.check.onclick();await flush();assert.equal(h.els.dismissOrder.hidden,false);
+ h.els.dismissOrder.onclick();assert.equal(h.api.pending(),null);
+ assert.deepEqual(h.requests.map(r=>r.method),['GET','GET','GET']);
+ const x=harness([{data:{status:'failed',retry_order_code:retryPaymentCode({...order,status:'failed',reservation_status:'released'}),retry_created:true}}],false,'iPhone Safari',{confirm:()=>true});
+ await flush();assert.equal(x.els.dismissOrder.hidden,true);assert.equal(x.api.discard(code,true),false);
+});
+test('dismissed local pointer stays gone across tabs and reloads but other orders survive',()=>{
+ const h=helper(),other=helper('iPhone Safari',{}, {localStorage:h.localStorage}),a=h.api;
+ const c=a.newCode('TG'),d=a.newCode('TMA');
+ a.remember(c,'qr');other.sessionStorage.setItem('hm_android_payment_v1',JSON.stringify({code:c,flow:'qr',at:Date.now()}));
+ a.remember(d,'miniapp');a.markMissing(c);
+ assert.equal(a.discard(c,true),true);assert.equal(other.api.wasDismissed(c),true);
+ assert.deepEqual(Array.from(other.api.orders(),v=>v.code),[d]);assert.equal(other.api.snapshot(c),null);
+ assert.match(source('p.html'),/wasDismissed\?\.\(data\.orderId\)/);
 });
