@@ -9,6 +9,8 @@ on:
       - 'scripts/test_analytics_pdf_cloud_trial.py'
       - 'scripts/owner_pdf_cloud_deploy.py'
       - 'scripts/test_owner_pdf_cloud_deploy.py'
+      - 'scripts/owner_pdf_bind_invoker.py'
+      - 'scripts/test_owner_pdf_bind_invoker.py'
       - 'server/owner-pdf-contract.cjs'
       - 'server/owner-pdf-cloud.cjs'
       - 'server/owner-pdf-cloud.test.cjs'
@@ -23,12 +25,17 @@ on:
         description: 'I verified free-tier headroom; deploy one private owner PDF function only (no IAM changes, Amvera stays local)'
         type: boolean
         default: false
+      owner_bind:
+        description: 'Grant only the manually created hm-owner-pdf-invoker access to the existing owner PDF function; no key or function invocation'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   verify-and-package:
+    if: github.event_name != 'workflow_dispatch' || !inputs.owner_bind
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -42,6 +49,7 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p 'test_analytics_pdf_cloud_trial.py'
           python3 -m unittest discover -s scripts -p 'test_owner_pdf_cloud_deploy.py'
+          python3 -m unittest discover -s scripts -p 'test_owner_pdf_bind_invoker.py'
       - name: Install build-only font and PDF verification tools
         run: |
           sudo apt-get update -qq
@@ -92,7 +100,7 @@ jobs:
           if-no-files-found: error
 
   cloud-trial:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.cloud_trial && !inputs.owner_deploy && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -131,7 +139,7 @@ jobs:
           if-no-files-found: error
 
   owner-deploy:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_deploy && !inputs.cloud_trial && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_deploy && !inputs.cloud_trial && !inputs.owner_bind && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -168,3 +176,26 @@ jobs:
           path: ${{ runner.temp }}/owner-cloud-fixture.pdf
           retention-days: 7
           if-no-files-found: error
+
+  owner-bind:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_bind && !inputs.cloud_trial && !inputs.owner_deploy && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: hm-analytics-pdf-cloud-operation
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test exact role assignment guards without cloud calls
+        run: python3 -m unittest discover -s scripts -p 'test_owner_pdf_bind_invoker.py'
+      - name: Grant one existing account access only to the deployed PDF function
+        env:
+          HM_OWNER_PDF_BIND_CONFIRMED: ${{ inputs.owner_bind }}
+          HM_OWNER_PDF_DEPLOY_CONFIRMED: ${{ inputs.owner_deploy }}
+          HM_PDF_TRIAL_CONFIRMED: ${{ inputs.cloud_trial }}
+        run: python3 scripts/owner_pdf_bind_invoker.py
