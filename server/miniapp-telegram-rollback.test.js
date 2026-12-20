@@ -39,7 +39,34 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
   assert.match(html,/src="\/manual-bonus-admin\.js\?v=20261205"/);
   // Undo the five exact reviewed payment-retry changes first. Keep the
   // original Telegram shell hash and all unrelated rollback checks intact.
-  let retryBaseline=html;
+  // Undo the five exact notice-only changes before checking the immutable shell.
+  let noticeBaseline=html;
+  for(const [after,before] of [
+  [
+    "<div id=\"checkoutError\" class=\"error hide\"></div><p class=\"checkout-vpn-notice\" style=\"background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;\">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p><button class=\"btn btn-gold\"",
+    "<div id=\"checkoutError\" class=\"error hide\"></div><button class=\"btn btn-gold\""
+  ],
+  [
+    "Если оплата уже начата",
+    "При сбое оплаты проверьте интернет. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть. Если оплата уже начата"
+  ],
+  [
+    "Связь прервалась. Проверьте статус заказа перед новой оплатой.",
+    "Связь прервалась. Проверьте статус заказа перед новой оплатой. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть."
+  ],
+  [
+    "Если создание платежа прервалось, не нажимайте оплату повторно: сначала проверьте статус этого заказа.",
+    "Если создание платежа прервалось, не нажимайте оплату повторно: сначала проверьте статус этого заказа. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть."
+  ],
+  [
+    "+'</div>'+(!paid?'<p class=\"checkout-vpn-notice\" style=\"background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;\">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>':'')+action+'</div>';",
+    "+'</div>'+action+'</div>';"
+  ]
+]){
+    assert.equal(noticeBaseline.split(after).length,2,'Exactly one reviewed VPN notice change expected');
+    noticeBaseline=noticeBaseline.replace(after,()=>before);
+  }
+  let retryBaseline=noticeBaseline;
   for(const [after,before] of [
   [
     "<script src=\"/android-payment.js?v=20261220-retry\"></script>",

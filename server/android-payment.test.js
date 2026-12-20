@@ -353,8 +353,24 @@ test('hosted payment diagnostics are bounded, fixed labels, and single-flight Te
  assert.doesNotMatch(JSON.stringify(s),/customer phone|bank URL|https:/);
 });
 
-test('VPN guidance is conditional across checkout and recovery surfaces',()=>{
- for(const file of ['index.html','p.html','pay.html','payment-handoff.js','miniapp.html','miniapp-reliability.js','max-miniapp.js','purchase-guide.html']){
+test('Checkout uses one prominent concise VPN notice per visible screen and keeps payment safety guidance',()=>{
+ const notice=/⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз\./;
+ for(const file of ['index.html','p.html','pay.html','miniapp.html']){
+   const html=source(file);
+   assert.match(html,notice,file);
+   const banners=html.match(/<p(?: id="[^"]+")? class="checkout-vpn-notice"[^>]*>⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз\.<\/p>/g)||[];
+   assert.equal(banners.length,{'index.html':3,'p.html':4,'pay.html':1,'miniapp.html':2}[file],file);
+   for(const banner of banners)assert.match(banner,/font-size:18px;font-weight:750/,file);
+   assert.doesNotMatch(html,/Если включён VPN, попробуйте временно отключить его/,file);
+ }
+ const site=source('index.html');
+ for(const id of ['checkout-next-btn','pay-btn','payment-result-retry']){
+   assert.match(site,new RegExp('попробуйте ещё раз\\.</p>\\s*<button[^>]*id="'+id+'"'));
+ }
+ const pay=source('pay.html');
+ assert.equal((pay.match(/id="vpnNotice"/g)||[]).length,1);
+ assert.doesNotMatch(source('payment-handoff.js'),/Если включён VPN, попробуйте временно отключить его/);
+ for(const file of ['miniapp-reliability.js','max-miniapp.js','purchase-guide.html']){
    assert.match(source(file),/Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть\./,file);
  }
  for(const file of ['index.html','p.html','pay.html','miniapp.html','purchase-guide.html']){
@@ -365,7 +381,7 @@ test('VPN guidance is conditional across checkout and recovery surfaces',()=>{
  }
  assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
  assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
- assert.match(source('pay.html'),/payment-handoff\.js\?v=20261220-retry/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261220-vpn-notice/);
 });
 
 
@@ -481,4 +497,10 @@ test('definitive retry validation error returns to the editable purchase, not th
  assert.equal(h.els.result.hidden,false);assert.equal(h.els.result.href,'/p/salon/lung');
  assert.equal(h.els.retry.hidden,true);assert.equal(h.api.pending(),null);
  assert.equal(h.localStorage.getItem('hm_qr_pending_v1:salon'),null);
+});
+
+test('VPN notice is hidden after confirmed payment and shown for pending and canceled orders',async()=>{
+ const h=harness([{data:{status:'pending',confirmation_url:payment.confirmation.confirmation_url}},{data:{status:'paid',paid:true,return_path:'/p/salon/lung?payment_return='+code}}]);
+ await flush();assert.equal(h.els.vpnNotice.hidden,false);
+ h.els.check.onclick();await flush();assert.equal(h.els.vpnNotice.hidden,true);
 });
