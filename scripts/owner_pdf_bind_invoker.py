@@ -17,6 +17,8 @@ from reserve_rollout_preflight import access_rows
 FID="d4efheiubajqjon8ie24"
 DEPLOY_RUN="50581859912"
 ACCOUNT_NAME="hm-owner-pdf-invoker"
+# ID confirmed by the owner in the Yandex Cloud console, 20 December 2026.
+INVOKER_ID="aje57ev86nf6p6fihdh3"
 ACCOUNTS="https://iam.api.cloud.yandex.net/iam/v1/serviceAccounts"
 ROLE="functions.functionInvoker"
 
@@ -28,18 +30,13 @@ def approved_run(env):
     run_identity({**env,"HM_PDF_TRIAL_CONFIRMED":"true"})
 
 def find_account(get):
-    r=get(ACCOUNTS+"?"+u.urlencode({"folderId":FOLDER,"pageSize":"100"}))
-    rows=r.get("serviceAccounts",[])
-    require(not r.get("nextPageToken") and isinstance(rows,list) and len(rows)<=100
-            and all(isinstance(a,dict) and valid_id(a.get("id")) and a.get("folderId")==FOLDER for a in rows),
-            "Service account inventory incomplete")
-    matches=[a for a in rows if a.get("name")==ACCOUNT_NAME]
-    require(len(matches)==1,"Exactly one manually created PDF invoker must exist")
-    sid=matches[0]["id"]
-    require(sid!=ACCOUNT,"Refusing deployment identity as invoker")
+    # The folder-wide list may hide identities the caller cannot inspect.
+    # Do not guess or search other folders; read the owner-confirmed resource.
+    sid=INVOKER_ID
+    require(valid_id(sid) and sid!=ACCOUNT,"Invalid or deployment identity as invoker")
     a=get(ACCOUNTS+"/"+sid)
     require(a.get("id")==sid and a.get("folderId")==FOLDER and a.get("name")==ACCOUNT_NAME,
-            "Service account identity not confirmed")
+            "Service account ID, folder or name does not match; no role assigned")
     return sid
 
 def verify_scopes(get,sid):
@@ -53,7 +50,7 @@ def verify_scopes(get,sid):
 
 def bind(call):
     def get(url):
-        return call(url,label="Read owner PDF invoker" if url.startswith(ACCOUNTS) else inspection_label(url))
+        return call(url,label="Read owner-confirmed PDF invoker by ID" if url.startswith(ACCOUNTS) else inspection_label(url))
     direct=FUNCTIONS+"/functions/"+FID
     access_url=direct+":listAccessBindings?pageSize=100"
     require(same(get(direct),NAME,labels_for(DEPLOY_RUN),FID),"Unexpected PDF function identity")
