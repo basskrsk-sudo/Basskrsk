@@ -48,7 +48,7 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
     "android-payment.js?v=20261220-retry"
   ],
   [
-    "if(androidHosted)window.HvostAndroidPayment.note(orderCode,data);state.pendingPublicNumber=data.display_number||null;state.paymentUncertain=false;",
+    "if(androidHosted)window.HvostAndroidPayment.note?.(orderCode,data);state.pendingPublicNumber=data.display_number||null;state.paymentUncertain=false;",
     "state.pendingPublicNumber=data.display_number||null;state.paymentUncertain=false;"
   ],
   [

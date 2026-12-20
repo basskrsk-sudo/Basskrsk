@@ -402,7 +402,7 @@ async function runQrPayment(saved) {
       if(androidQrHandoff())window.HvostAndroidPayment.remember(saved.orderId,'qr',saved.body);
       result=await qrPaymentFetch(saved.body);response=result.response;data=result.data||{};
     }
-    if(androidQrHandoff()&&response.ok)window.HvostAndroidPayment.note(saved.orderId,data);
+    if(androidQrHandoff()&&response.ok)window.HvostAndroidPayment.note?.(saved.orderId,data);
     if (data.paid === true && response.ok) {
       if(saved.cartRevision&&typeof window!=='undefined')window.HvostQrCart.clearPaid(CTX.pointId,saved.cartRevision);
       clearPendingQrPayment(saved.orderId);

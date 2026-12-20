@@ -6486,7 +6486,7 @@ async function launchYooKassaPaymentImpl() {
         window.HvostAndroidPayment.remember(orderId,'catalog',paymentBody);
         res=await fetchWithTimeout('/api/create-payment',requestOptions,12000);
         try{data=JSON.parse(res.body||'null');}catch(_){data=null;}
-        if(res.status===202&&data)window.HvostAndroidPayment.note(orderId,data);
+        if(res.status===202&&data)window.HvostAndroidPayment.note?.(orderId,data);
         if(!data||!res.status||res.status>=500||res.status===202){window.HvostAndroidPayment.go(orderId);return;}
       }else{res=await fetch('/api/create-payment',requestOptions);data=await res.json();}
       if(res.ok||data?.code!=='STOCK_CONFIRMATION_REQUIRED'||round===3)break;
@@ -6557,7 +6557,7 @@ async function launchYooKassaPaymentImpl() {
 
     // Keep technical orderId in the bank return URL and attribution events;
     // the short public number is strictly for customer-facing displays.
-    if(androidHosted)window.HvostAndroidPayment.note(orderId,data);
+    if(androidHosted)window.HvostAndroidPayment.note?.(orderId,data);
     lastPaidCheckoutDisplayNumber = data.display_number || '';
     savePendingSuccess(orderId, { ...(readPendingSuccess(orderId) || {}),
       display_number: lastPaidCheckoutDisplayNumber });

@@ -79,13 +79,13 @@ test('Mini App loads reliability before auth and prevents blind payment retries'
 });
 test('Mini App only resubmits the same payment after explicit physical-stock confirmation',async()=>{
  const payment=html.slice(html.indexOf('async function payImpl()'),html.indexOf('function showCheckoutError('));
- for(const scenario of ['yes','no','network']){
-  const calls=[],views=[],results=[],remembered=[],cleared=[];
+ for(const hasNote of [false,true])for(const scenario of ['yes','no','network']){
+  const calls=[],views=[],results=[],remembered=[],cleared=[],noted=[];
   const fields={buyerName:{value:'Test'},buyerPhone:{value:'+79990001122'},advisorSelect:{value:'self'},promoInput:{value:''},payButton:{}};
   const state={verified:true,pointId:'salon',cart:[{variantId:1,qty:2}],email:'',pendingCode:'',paymentUncertain:false};
   const code='TMA-1795670000000-abcdef1234567890';
   const error=Object.assign(Error('Stock mismatch'),{code:'STOCK_CONFIRMATION_REQUIRED',details:{pointId:'salon',items:[{variantId:1,requestedQty:2,name:'Test'}]}});
-  const context={state,window:{HvostAndroidPayment:{hosted:()=>true,newCode:()=>code,remember:(id,flow,body)=>remembered.push({id,flow,body}),clear:id=>cleared.push(id)},HvostPhysicalStock:{resolve:async(data,body)=>{
+  const context={state,window:{HvostAndroidPayment:{hosted:()=>true,newCode:()=>code,remember:(id,flow,body)=>remembered.push({id,flow,body}),clear:id=>cleared.push(id),...(hasNote?{note:(id,data)=>noted.push({id,data})}:{})},HvostPhysicalStock:{resolve:async(data,body)=>{
    assert.equal(data.code,'STOCK_CONFIRMATION_REQUIRED');
    return scenario==='yes'?{...body,physicalStockConfirmation:{pointId:'salon',items:[{variantId:1,qty:2}]}}:null;
   }}},currentPoint:()=>({id:'salon',name:'Salon'}),el:id=>fields[id],
@@ -98,6 +98,8 @@ test('Mini App only resubmits the same payment after explicit physical-stock con
   vm.createContext(context);vm.runInContext(payment,context);await context.payImpl();
   assert.equal(calls.length,scenario==='yes'?2:1);
   assert.equal(calls[0].orderId,code);
+  assert.equal(noted.length,hasNote&&scenario==='yes'?1:0);
+  if(noted.length){assert.equal(noted[0].id,code);assert.equal(noted[0].data.display_number,'HM-1');}
   if(scenario==='yes'){
    assert.equal(calls[1].orderId,code);
    assert.equal(calls[1].amount,calls[0].amount);

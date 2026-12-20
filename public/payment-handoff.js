@@ -111,7 +111,7 @@
     if(data.status==='pending'&&data.paid!==true&&data.reservation_expired!==true&&
        data.continuation_error==='provider_unavailable'&&data.payment_deadline_ms===verifiedDeadline&&
        Number.isFinite(data.server_now_ms)&&data.server_now_ms<verifiedDeadline&&temporaryStatusFailure())return;
-    window.HvostAndroidPayment.note(code,data);
+    window.HvostAndroidPayment.note?.(code,data);
     stopCountdown();
     clearBankLink();
     missing=false;retryMode=null;retryTarget=null;retryCreated=false;retryPath=null;show('retry',false);el('recover').textContent='Восстановить этот платёж';
