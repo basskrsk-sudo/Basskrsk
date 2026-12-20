@@ -1330,6 +1330,16 @@ async function processUpdate(update) {
 
   const msg = update.message;
   if (!msg) return;
+  // Sandbox payout diagnostics: explicitly requested in the superadmin's own chat.
+  const pilotCommand=typeof msg.text==='string'&&msg.text.trim().match(/^\/(payoutcheck|payouttest|payoutstatus)(?:@\w+)?(?:\s+(\S+))?$/i);
+  if(pilotCommand){
+    const action=pilotCommand[1].toLowerCase().slice(6),arg=pilotCommand[2];
+    void require('./yookassa-payout-pilot').handlePilotCommand({action,scenario:action==='test'?(arg||'success'):'success',id:arg,
+      chatId:msg.chat?.id,senderId:msg.from?.id,chatType:msg.chat?.type,isSuperAdmin:mayReadOwnerReport}).then(result=>{
+      if(msg.chat?.type==='private')return replyToChat(msg.chat.id,result.message||'🔒 Только для личного чата привязанного суперадминистратора.');
+    }).catch(()=>console.warn('[payout-pilot] command failed'));
+    return;
+  }
   // The moderator can verify the exact production delivery path without sending a post.
   if(typeof msg.text==='string'&&/^\/partnerremindertest(?:@\w+)?$/i.test(msg.text.trim())){
     const result=await testPrivateReminder({chatId:msg.chat?.id,senderId:msg.from?.id,
