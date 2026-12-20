@@ -1,6 +1,6 @@
 // routes-payment.js — создание платежа в ЮKassa, вебхук подтверждения,
 // проверка статуса. Заказ создаётся сразу (status='pending'), товар и
-// косточки резервируются на 1 минуту до платежа (5 минут после его создания),
+// косточки резервируются на 1 минуту до платежа (15 минут после его создания),
 // а уведомление уходит только после
 // подтверждения реальной оплаты вебхуком — не по клиентскому колбэку.
 'use strict';
@@ -20,7 +20,7 @@ const { resolveCheckoutGroomer } = require('./auto-groomer');
 const yookassa = require('./yookassa');
 const { matchesQrPaymentRetry } = require('./qr-payment-retry');
 const { storedQrPaymentArgs } = require('./qr-payment-recovery');
-const { redirectPaymentPath, paymentMatchesOrder, redirectContinuation, paymentTiming, hostedContinuationIssue } = require('./redirect-payment-capability');
+const { redirectPaymentPath, paymentMatchesOrder, redirectContinuation, paymentTiming, hostedContinuationIssue, retryPaymentCode, retryCheckoutBody } = require('./redirect-payment-capability');
 const { hostedPaymentDiagnostics } = require('./hosted-payment-diagnostics');
 const {codeValid:hostedCodeValid,hostedDirectPayment,renderDirectPage,sendPaymentHtml}=require('./hosted-direct-payment');
 const { sendTelegram, buildOrderMessage } = require('./telegram');
@@ -320,7 +320,7 @@ async function finalizePaidOrder(orderId) {
   return true;
 }
 
-const PAYMENT_ACTIVE_RESERVATION_MINUTES = 5;
+const PAYMENT_ACTIVE_RESERVATION_MINUTES = 15;
 function attachQrPayment(order, payment) {
   if (!payment?.id) throw new Error('ЮKassa не вернула ID платежа');
   const expiry = new Date(Date.now() + PAYMENT_ACTIVE_RESERVATION_MINUTES * 60000)
@@ -400,7 +400,7 @@ async function reconcileExpiredReservations() {
         if(latest.yookassa_payment_id&&latest.yookassa_payment_id!==payment.id)
           throw Error('Несовпадение ID восстановленного платежа');
         // A concurrent customer resume may have attached the payment and
-        // started its five-minute window. Do not cancel that fresh attempt.
+        // started its payment window. Do not cancel that fresh attempt.
         if(payment.status!=='succeeded'&&latest.reservation_expires_at>new Date().toISOString().slice(0,19).replace('T',' '))continue;
         if(!latest.yookassa_payment_id){
           // Retain the already verified ID without restarting the expired
@@ -483,7 +483,7 @@ function registerPaymentRoutes(router) {
   });
 
   // POST /api/create-payment — создаёт заказ (pending) и платёж в ЮKassa
-  router.post('/api/create-payment', async (req, res, ctx) => {
+  const createPaymentHandler = async (req, res, ctx) => {
     const {
       amount, orderId, method, customerPhone, customerEmail,
       customerName, customerLname, pickupPoint, pointId, partnerId, comment,
@@ -810,7 +810,7 @@ function registerPaymentRoutes(router) {
         returnUrl: exactPaymentReturnUrl,
       });
       console.log(`[create-payment] Заказ ${orderId}: платёж создан, payment_id=${payment.id}`);
-      // Five minutes for bank confirmation; one minute before creation.
+      // Fifteen minutes for bank confirmation; one minute before creation.
       const attachedResult = attachQrPayment({id:orderRowId,order_code:orderId,total:authoritativeAmount,
         display_number:paymentSummary?.display_number,status:'pending',reservation_status:'active',
         payment_method:method||'yookassa',payment_return_url:exactPaymentReturnUrl}, payment);
@@ -846,7 +846,8 @@ function registerPaymentRoutes(router) {
       releaseFailedOrderAndAlert(orderRowId, 'ЮKassa отклонила платёж: ' + e.message);
       return sendJson(res, e.statusCode || 502, { error:e.message });
     }
-  });
+  };
+  router.post('/api/create-payment', createPaymentHandler);
 
   // GET /api/payment-status/:id — фронтенд перепроверяет статус после события
   // success виджета. Если вебхук ещё не успел прийти, сами сверяем платёж с
@@ -921,6 +922,7 @@ function registerPaymentRoutes(router) {
       if(order.status!=='pending'||order.reservation_status!=='active'||continuation.reservation_expired===true||failure==='payment_mismatch')hostedDirectPayment.forget(order.order_code);
       else if(payment)hostedDirectPayment.remember(order,payment);
     }
+    const retryCreated=continuation.retry_order_code?!!db.prepare('SELECT id FROM orders WHERE order_code=?').get(continuation.retry_order_code):false;
     const issue=qrReceipt?hostedContinuationIssue(order,payment,continuation,failure):null;
     if(issue)hostedPaymentDiagnostics.record(issue);
     const paidItems=order.status==='paid'?db.prepare('SELECT name,weight,qty FROM order_items WHERE order_id=? ORDER BY id LIMIT ?').all(order.id,qrReceipt?50:1):[];
@@ -929,7 +931,7 @@ function registerPaymentRoutes(router) {
       display_number:order.display_number||null,is_partner_self_order:!!order.is_partner_self_order,
       item:paidItems[0]||null,items:paidItems,
       ...(qrReceipt?{...continuation,amount:order.total,fulfillment_type:order.fulfillment_type,
-        emergency_allowed:order.status==='failed'&&payment?.status==='canceled'&&paymentMatchesOrder(order,payment),...(issue?{continuation_error:issue}:{})}:{}),
+        retry_created:retryCreated,emergency_allowed:!retryCreated&&order.status==='failed'&&payment?.status==='canceled'&&paymentMatchesOrder(order,payment),...(issue?{continuation_error:issue}:{})}:{}),
     });
   });
 
@@ -958,16 +960,40 @@ function registerPaymentRoutes(router) {
   });
 
   // Explicit user action after a lost provider response, including another
-  // Android browser. Never creates another order, changes totals or extends
-  // an already attached payment. Uses the original YooKassa idempotence key.
+  // Android browser. Never creates another order or changes totals. For an
+  // expired timer, only explicit customer action can reopen an independently
+  // verified, still-pending payment with an intact stock reservation.
   const redirectRecoveries=new Map();
   router.post('/api/redirect-payment/:orderCode/resume',async(req,res,ctx)=>{
     res.setHeader('Cache-Control','no-store, private');
     const order=db.prepare('SELECT * FROM orders WHERE order_code=?').get(ctx.params.orderCode);
     if(!redirectPaymentPath(order))return sendJson(res,404,{error:'Заказ не найден'});
-    if(order.status!=='pending'||order.yookassa_payment_id)return sendJson(res,200,{status:order.status});
+    if(order.status!=='pending'||order.reservation_status!=='active')return sendJson(res,200,{status:order.status});
+    if(order.yookassa_payment_id){
+      const expiry=paymentTiming(order).payment_deadline_ms;
+      if(!Number.isFinite(expiry)||expiry>Date.now())return sendJson(res,200,{status:order.status});
+      try{
+        const payment=await yookassa.getPayment(order.yookassa_payment_id);
+        if(!paymentMatchesOrder(order,payment))throw Error('Несовпадение платежа и заказа');
+        if(payment.status==='succeeded')await finalizePaidOrder(order.id);
+        else if(payment.status==='canceled')releaseFailedOrderAndAlert(order.id,cancellationReason(payment));
+        else if(payment.status==='pending'&&payment.paid!==true&&payment.confirmation?.type==='redirect'&&
+          redirectContinuation({...order,reservation_expires_at:'2999-01-01 00:00:00'},payment).confirmation_url){
+          const nextExpiry=new Date(Date.now()+PAYMENT_ACTIVE_RESERVATION_MINUTES*60000).toISOString().slice(0,19).replace('T',' ');
+          const changed=withImmediateTransaction(()=>db.prepare(
+            "UPDATE orders SET reservation_expires_at=? WHERE id=? AND status='pending' AND reservation_status='active' AND yookassa_payment_id=? AND reservation_expires_at<=datetime('now')"
+          ).run(nextExpiry,order.id,payment.id),'resume_payment');
+          if(changed.changes){
+            reservationPaymentBackoff.clear(order.id);invalidatePendingOrderSnapshot();
+            reservationCleanupScheduler.wakeForExpiry(nextExpiry);
+            try{hostedDirectPayment.remember({...order,reservation_expires_at:nextExpiry},payment);}catch(_){}
+          }
+        }
+        return sendJson(res,200,{status:'checked'});
+      }catch(_){return sendJson(res,202,{status:'initializing',error:'Не удалось проверить прежний платёж. Повторите проверку.'});}
+    }
     const age=Date.now()-Date.parse(String(order.created_at||'').replace(' ','T')+'Z');
-    if(!redirectContinuation(order,null).can_recover||!Number.isFinite(age)||age>30*60*1000||!yookassa.isConfigured())
+    if(!Number.isFinite(age)||age>30*60*1000||!yookassa.isConfigured())
       return sendJson(res,202,{status:'initializing',error:'Проверяем предыдущий платёж. Не оплачивайте повторно.'});
     let job=redirectRecoveries.get(order.id);
     if(!job){
@@ -988,6 +1014,30 @@ function registerPaymentRoutes(router) {
     try{await job;sendJson(res,200,{status:'checked'});}
     catch(e){console.warn('[redirect-resume] '+order.order_code+': '+e.message);sendJson(res,202,{status:'initializing',error:'Связь с ЮKassa нестабильна. Проверьте этот же заказ.'});}
     finally{if(redirectRecoveries.get(order.id)===job)redirectRecoveries.delete(order.id);}
+  });
+
+  // A canceled checkout has exactly one successor. Reuse normal authoritative
+  // pricing, promo, authentication, inventory and idempotent payment creation.
+  // Never create a successor for an expired-but-pending, paid or unknown payment.
+  router.post('/api/redirect-payment/:orderCode/retry',async(req,res,ctx)=>{
+    res.setHeader('Cache-Control','no-store, private');
+    const order=db.prepare('SELECT * FROM orders WHERE order_code=?').get(ctx.params.orderCode);
+    const code=retryPaymentCode(order);
+    if(!code)return sendJson(res,409,{code:'RETRY_NOT_CONFIRMED',error:'Предыдущий платёж не подтверждён как отменённый. Проверьте его статус.'});
+    const existing=()=>db.prepare('SELECT id FROM orders WHERE order_code=?').get(code);
+    if(existing())return sendJson(res,200,{order_code:code});
+    let payment;
+    try{payment=await yookassa.getPayment(order.yookassa_payment_id);}
+    catch(_){return sendJson(res,503,{code:'RETRY_STATUS_UNAVAILABLE',error:'Не удалось проверить отмену платежа в ЮKassa. Повторите попытку.'});}
+    if(!paymentMatchesOrder(order,payment)||payment.status!=='canceled'||payment.paid===true)
+      return sendJson(res,409,{code:'RETRY_NOT_CONFIRMED',error:'Отмена платежа не подтверждена. Не оплачивайте повторно; обратитесь в поддержку.'});
+    if(existing())return sendJson(res,200,{order_code:code});
+    const latest=db.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+    if(retryPaymentCode(latest)!==code||latest.yookassa_payment_id!==payment.id)
+      return sendJson(res,409,{code:'RETRY_NOT_CONFIRMED',error:'Статус прежнего заказа изменился. Проверьте оплату.'});
+    const body=retryCheckoutBody(latest,db.prepare('SELECT * FROM order_items WHERE order_id=? ORDER BY id').all(order.id));
+    if(!body)return sendJson(res,409,{code:'RETRY_CHECKOUT_REQUIRED',error:'Вернитесь к покупке, чтобы уточнить её состав.'});
+    return createPaymentHandler(req,res,{...ctx,body});
   });
 
   // POST /api/yookassa-webhook — ЮKassa уведомляет о смене статуса платежа

@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {webcrypto}=require('node:crypto');
-const {redirectPaymentPath,redirectContinuation,paymentMatchesOrder,paymentTiming,hostedContinuationIssue}=require('./redirect-payment-capability');
+const {redirectPaymentPath,redirectContinuation,paymentMatchesOrder,paymentTiming,hostedContinuationIssue,retryPaymentCode,retryCheckoutBody}=require('./redirect-payment-capability');
 const {createHostedPaymentDiagnostics,COOLDOWN_MS}=require('./hosted-payment-diagnostics');
 const code='TG-1795194600000-abcdef1234567890';
 const now=Date.parse('2026-11-24T12:00:00Z');
@@ -365,7 +365,7 @@ test('VPN guidance is conditional across checkout and recovery surfaces',()=>{
  }
  assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
  assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
- assert.match(source('pay.html'),/payment-handoff\.js\?v=20261214-direct-help/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261220-retry/);
 });
 
 
@@ -417,4 +417,57 @@ test('fallback payment labels explain when to use the smaller button',()=>{
  assert.doesNotMatch(html,/ЮKassa напрямую/);
  const {renderHandoff}=require('./hosted-direct-payment');
  assert.match(renderHandoff(html,code,null),/Если оплата не открывается<\/small>Открыть запасную страницу оплаты/);
+});
+
+
+test('retry checkout preserves server-owned purchase and uses one successor per canceled order',()=>{
+ const failed={...order,status:'failed',reservation_status:'released',customer_phone:'+79990000000',
+   pickup_point:'Salon',point_id:'salon',partner_id:9,promo_code:'HV15',bones_used:0,fulfillment_type:'pickup'};
+ const next=retryPaymentCode(failed);
+ assert.match(next,/^TG-\d{13}-[a-f0-9]{16}$/);assert.notEqual(next,code);assert.equal(retryPaymentCode(failed),next);
+ assert.equal(retryPaymentCode(order),null);assert.equal(retryPaymentCode({...failed,status:'paid'}),null);
+ assert.equal(retryPaymentCode({...failed,yookassa_payment_id:null}),null);
+ const body=retryCheckoutBody(failed,[{variant_id:8,qty:1,is_custom:0}]);
+ assert.equal(body.orderId,next);assert.equal(body.amount,850);assert.equal(body.partnerId,9);assert.equal(body.promoCode,'HV15');
+ assert.deepEqual(body.cartItems,[{variantId:8,qty:1}]);assert.equal(body.returnPath,'/p/salon/lung');
+ assert.equal(retryCheckoutBody(failed,[{variant_id:8,qty:1,is_custom:1}]),null);
+ const miniCode=code.replace(/^TG-/,'TMA-');
+ assert.match(retryPaymentCode({...failed,order_code:miniCode,payment_return_url:'https://example.test/miniapp.html?payment_return='+miniCode}),/^TMA-\d{13}-[a-f0-9]{16}$/);
+});
+test('expired payment has a user-triggered resume without creating another order',async()=>{
+ const h=harness([{data:{status:'pending',reservation_expired:true}},{data:{status:'checked'}},{data:{status:'pending',confirmation_url:payment.confirmation.confirmation_url}}]);
+ await flush();assert.equal(h.els.retry.hidden,false);assert.equal(h.requests.length,1);
+ await h.els.retry.onclick();assert.deepEqual(h.requests.map(r=>r.method),['GET','POST','GET']);
+ assert.equal(h.requests[1].url,'/api/redirect-payment/'+code+'/resume');assert.equal(h.els.payLink.hidden,false);
+});
+test('confirmed cancellation retries once and transfers the pointer to a deterministic successor',async()=>{
+ const target=retryPaymentCode({...order,status:'failed',reservation_status:'released'});
+ const h=harness([{data:{status:'failed',retry_order_code:target,return_path:'/p/salon/lung?payment_return='+code}},{status:201,data:{}}],true,'iPhone Safari',{
+   body:{pointId:'salon',returnPath:'/p/salon/lung',promoCode:'HV15'},seed(h,body){
+     h.localStorage.setItem('hm_qr_pending_v1:salon',JSON.stringify({orderId:code,body}));
+   }
+ });
+ await flush();assert.equal(h.requests.length,1);assert.equal(h.els.retry.hidden,false);
+ await Promise.all([h.els.retry.onclick(),h.els.retry.onclick()]);
+ assert.deepEqual(h.requests.map(r=>r.method),['GET','POST']);assert.equal(h.requests[1].url,'/api/redirect-payment/'+code+'/retry');
+ assert.deepEqual(h.navigations,['/pay.html?order='+target]);assert.equal(h.api.pending().code,target);
+ assert.equal(h.api.snapshot(target).promoCode,'HV15');assert.equal(JSON.parse(h.localStorage.getItem('hm_qr_pending_v1:salon')).orderId,target);
+});
+test('already created successor opens without a second creation request',async()=>{
+ const target=retryPaymentCode({...order,status:'failed',reservation_status:'released'});
+ const h=harness([{data:{status:'failed',retry_order_code:target,retry_created:true,return_path:'/p/salon/lung?payment_return='+code}}]);
+ await flush();assert.equal(h.els.result.hidden,true);
+ await h.els.retry.onclick();assert.deepEqual(h.requests.map(r=>r.method),['GET']);assert.deepEqual(h.navigations,['/pay.html?order='+target]);
+});
+test('ambiguous retry does not expose a new manual checkout or discard the old pointer',async()=>{
+ const target=retryPaymentCode({...order,status:'failed',reservation_status:'released'});
+ const h=harness([{data:{status:'failed',retry_order_code:target,return_path:'/p/salon/lung?payment_return='+code}},{error:'lost response'}],true);
+ await flush();await h.els.retry.onclick();assert.equal(h.els.result.hidden,true);assert.equal(h.api.pending().code,code);
+ assert.deepEqual(h.navigations,[]);assert.equal(h.els.retry.hidden,false);
+});
+test('active payment window is fifteen minutes; initial reservation policy stays separate',()=>{
+ const src=fs.readFileSync(path.join(__dirname,'routes-payment.js'),'utf8');
+ assert.match(src,/const PAYMENT_ACTIVE_RESERVATION_MINUTES = 15;/);
+ assert.match(src,/payment.status!=='canceled'\|\|payment.paid===true/);
+ assert.match(src,/reservation_status='active' AND yookassa_payment_id=\? AND reservation_expires_at<=datetime\('now'\)/);
 });

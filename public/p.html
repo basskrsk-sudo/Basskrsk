@@ -143,7 +143,7 @@
 
 <script src="/config.js"></script>
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
-<script src="/android-payment.js?v=20261214-hosted"></script>
+<script src="/android-payment.js?v=20261220-retry"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/qr-cart.js"></script>
 <script src="/qr-cart-scanner.js"></script>
@@ -1077,10 +1077,20 @@ async function handlePaymentReturn(orderCode) {
         showSuccess(result.order_code || orderCode, receipt?receipt.phone:(androidQrHandoff()?'':(knownPhone() === '+7' ? '' : knownPhone())), !!result.is_partner_self_order, result.display_number, result.items||(result.item?[result.item]:[]),receipt);
         return;
       }
+      if(response.ok&&result.retry_created&&window.HvostAndroidPayment?.codeValid(result.retry_order_code)){
+        window.HvostAndroidPayment.followRetry(orderCode,result.retry_order_code,result.return_path);return;
+      }
+      if(response.ok&&result.status==='pending'&&result.reservation_expired&&window.HvostAndroidPayment?.codeValid(orderCode)){
+        window.HvostAndroidPayment.go(orderCode);return;
+      }
       if (response.ok && (result.status === 'failed' || result.status === 'canceled')) {
         trackGoalOnce('payment_cancelled', orderCode, {
           scenario: 'qr', order_id: orderCode, status: result.status,
         });
+        if(window.HvostAndroidPayment?.codeValid(result.retry_order_code)&&window.HvostAndroidPayment.codeValid(orderCode)){
+          state('<div class="panel"><h2>Оплата не прошла</h2><p>Можно повторить оплату сохранённого заказа.</p><a class="cta" href="'+esc(window.HvostAndroidPayment.url(orderCode))+'">Повторить оплату</a><button class="cta" id="editCanceledQr" style="margin-top:16px">Вернуться к покупке</button></div>');
+          document.getElementById('editCanceledQr').onclick=function(){clearPendingQrPayment(orderCode);location.replace(location.pathname);};return;
+        }
         clearPendingQrPayment(orderCode);
         state('<div class="panel"><h2>Оплата не прошла</h2><p>Корзина сохранена. Проверьте заказ и попробуйте ещё раз.</p><button class="cta" style="margin-top:16px" onclick="location.replace(location.pathname)">Вернуться к покупке</button></div>');
         return;

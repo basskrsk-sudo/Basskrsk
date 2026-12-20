@@ -6,6 +6,7 @@
   var valid=window.HvostAndroidPayment.codeValid(code);
   var busy=false,finished=false,lastCheck=0,left=false,missing=false,queuedCheck=false;
   var activeBankLink=null,verifiedDeadline=null;
+  var retryMode=null,retryTarget=null,retryCreated=false,retryPath=null;
   var countdown=window.HvostPaymentCountdown&&window.HvostPaymentCountdown.create();
   // Only explicit validation failures known to occur before creating a payment.
   var editCodes=['ORDER_TOTAL_CHANGED','FIRST_PURCHASE_PROMO_INVALID','STOCK_UNAVAILABLE','STOCK_CONFIRMATION_REQUIRED','VARIANT_NOT_FOUND','VARIANT_INACTIVE','POINT_UNAVAILABLE','ADVISOR_SELECTION_ERROR','ADVISOR_SELECTION_REQUIRED','PARTNER_POINT_MISMATCH','INVALID_QUANTITY','INVALID_CATALOG_PRICE','AMBIGUOUS_VARIANT','EMPTY_CART','TOO_MANY_LINES','CUSTOM_ITEM_NOT_ALLOWED','INVALID_ORDER_TOTAL','SELF_ORDER_BONES_FORBIDDEN'];
@@ -37,9 +38,9 @@
   function providerLink(url){
     try{var u=new URL(url);return u.protocol==='https:'&&!u.username&&!u.password?u.href:null;}catch(_){return null;}
   }
-  async function request(url,method){
+  async function request(url,method,headers){
     var ac=new AbortController(),timer=setTimeout(function(){ac.abort();},12000);
-    try{var res=await fetch(url,{method:method||'GET',cache:'no-store',credentials:'same-origin',signal:ac.signal,referrerPolicy:'no-referrer'});
+    try{var res=await fetch(url,{method:method||'GET',cache:'no-store',credentials:'same-origin',headers:headers||{},signal:ac.signal,referrerPolicy:'no-referrer'});
       return {status:res.status,data:await res.json()};}finally{clearTimeout(timer);}
   }
   // A URL is used only from the server-verified existing payment. Keep it
@@ -78,8 +79,9 @@
   }
   function showExpired(){
     clearBankLink();showDirect(false);show('recover',false);
+    retryMode='expired';retryTarget=null;show('retry',true);el('retry').textContent='Повторить оплату';
     el('title').textContent='Время резерва истекло';
-    el('message').textContent='Время оплаты истекло. Проверяем окончательный статус платежа. Если деньги уже списаны, не платите повторно. Нажмите «Проверить оплату». Новый заказ можно оформить после подтверждённой отмены.';
+    el('message').textContent='Нажмите «Повторить оплату»: проверим прежний платёж и, если он ещё действителен, откроем его снова. Если деньги списаны, новый платёж не создаётся.';
   }
   function startCountdown(data){
     if(!countdown)return;
@@ -96,6 +98,7 @@
   }
   function error(message){
     stopCountdown();
+    retryMode=null;show('retry',false);
     clearBankLink();showDirect(valid);show('recover',false);show('result',false);
     el('title').textContent='Не удалось подтвердить статус';
     el('message').textContent=message;
@@ -110,7 +113,7 @@
        Number.isFinite(data.server_now_ms)&&data.server_now_ms<verifiedDeadline&&temporaryStatusFailure())return;
     stopCountdown();
     clearBankLink();
-    missing=false;el('recover').textContent='Восстановить этот платёж';
+    missing=false;retryMode=null;retryTarget=null;retryCreated=false;retryPath=null;show('retry',false);el('recover').textContent='Восстановить этот платёж';
     var path=safePath(data.return_path),link=providerLink(data.confirmation_url);
     show('amount',Number.isSafeInteger(data.amount)&&data.amount>0);
     if(!el('amount').hidden)el('amount').textContent=data.amount.toLocaleString('ru-RU')+' ₽';
@@ -118,10 +121,15 @@
     show('payLink',false);show('recover',false);show('result',false);
     show('check',true);show('browserHelp',true);show('emergencyLink',false);showDirect(data.status==='pending'&&data.reservation_expired!==true&&data.continuation_error!=='payment_mismatch');
     if(data.paid===true||['failed','canceled','cancelled'].indexOf(data.status)>=0){
-      finished=true;window.HvostAndroidPayment.clear(code);showDirect(false);show('emergencyLink',!data.paid&&data.emergency_allowed===true);show('emergencyHelp',!data.paid);
+      finished=true;
+      retryTarget=!data.paid&&window.HvostAndroidPayment.codeValid(data.retry_order_code)&&data.retry_order_code!==code?data.retry_order_code:null;
+      retryCreated=!!retryTarget&&data.retry_created===true;retryPath=path;
+      if(retryTarget){retryMode='canceled';el('retry').textContent=retryCreated?'Продолжить повторную оплату':'Повторить оплату';show('retry',true);}
+      else window.HvostAndroidPayment.clear(code);
+      showDirect(false);show('emergencyLink',!data.paid&&!retryTarget&&data.emergency_allowed===true);show('emergencyHelp',!data.paid&&!retryTarget);
       el('title').textContent=data.paid?'✅ Оплата подтверждена':'Платёж отменён';
-      el('message').textContent=data.paid?'Оплата проверена на сервере. Откройте заказ, чтобы увидеть результат.':'Этот платёж не состоялся. Можно вернуться к покупке.';
-      if(path){el('result').href=path;show('result',true);}
+      el('message').textContent=data.paid?'Оплата проверена на сервере. Откройте заказ, чтобы увидеть результат.':retryTarget?'Этот платёж не состоялся. Можно повторить оплату сохранённого заказа.':'Этот платёж не состоялся. Можно вернуться к покупке.';
+      if(path&&!retryCreated){el('result').href=path;show('result',true);}
       show('check',false);show('browserHelp',false);show('foot',false);
       return;
     }
@@ -138,7 +146,7 @@
     if(!valid||finished)return;
     if(busy){if(queueIfBusy)queuedCheck=true;return;}
     if(!force&&Date.now()-lastCheck<2000)return;
-    busy=true;lastCheck=Date.now();el('check').disabled=true;el('recover').disabled=true;
+    busy=true;lastCheck=Date.now();el('check').disabled=true;el('recover').disabled=true;el('retry').disabled=true;
     el('check').textContent='Проверяем статус…';
     // Do not flicker or remove the valid bank link on focus/pageshow/online.
     // A pending check does not revoke a previously verified payment.
@@ -162,13 +170,13 @@
       render(result.data||{});
     }catch(_){if(!temporaryStatusFailure())error('Проверьте интернет и повторите проверку этого заказа. Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть.');}
     finally{
-      busy=false;el('check').disabled=false;el('recover').disabled=false;el('check').textContent='Проверить оплату';
+      busy=false;el('check').disabled=false;el('recover').disabled=false;el('retry').disabled=false;el('check').textContent='Проверить оплату';
       if(queuedCheck){queuedCheck=false;if(!finished)await check(true);}
     }
   }
   async function recover(){
     if(!valid||busy||finished)return;
-    busy=true;el('recover').disabled=true;el('check').disabled=true;
+    busy=true;el('recover').disabled=true;el('check').disabled=true;el('retry').disabled=true;
     var skipFollowup=false;
     try{
       if(missing){
@@ -210,12 +218,35 @@
     }
     catch(_){}
     finally{
-      busy=false;el('recover').disabled=false;el('check').disabled=false;
+      busy=false;el('recover').disabled=false;el('check').disabled=false;el('retry').disabled=false;
       var followup=queuedCheck||!skipFollowup;queuedCheck=false;
       if(followup&&!finished)await check(true);
     }
   }
-  el('check').onclick=function(){check(true);};el('recover').onclick=recover;
+  async function retry(){
+    if(!valid||busy||!retryMode)return;
+    if(retryMode==='expired'){await recover();return;}
+    var target=retryTarget,path=retryPath;
+    if(!target)return;
+    if(retryCreated){window.HvostAndroidPayment.followRetry(code,target,path);return;}
+    busy=true;el('retry').disabled=true;
+    // The old return link must not start another purchase while the result
+    // of this request is uncertain. Repeated clicks use the same successor.
+    show('result',false);
+    try{
+      var token='';try{token=localStorage.getItem('taiga_customer_token')||'';}catch(_){}
+      var r=await request('/api/redirect-payment/'+encodeURIComponent(code)+'/retry','POST',token?{Authorization:'Bearer '+token}:{});
+      if([200,201,202].includes(r.status)){window.HvostAndroidPayment.followRetry(code,target,path);return;}
+      var probe=await request('/api/order-payment-status/'+encodeURIComponent(target));
+      if(probe.status===200){window.HvostAndroidPayment.followRetry(code,target,path);return;}
+      if(probe.status===404&&r.status>=400&&r.status<500&&r.data?.code!=='RETRY_NOT_CONFIRMED'){
+        el('message').textContent=r.data?.error||'Уточните данные покупки и попробуйте снова.';
+        if(path)show('result',true);
+      }else el('message').textContent=r.data?.error||'Не удалось проверить повторную оплату. Повторите проверку этого же заказа.';
+    }catch(_){el('message').textContent='Связь прервалась. Нажмите «Повторить оплату» ещё раз — второй заказ не создастся.';}
+    finally{busy=false;el('retry').disabled=false;}
+  }
+  el('check').onclick=function(){check(true);};el('recover').onclick=recover;el('retry').onclick=retry;
   function followBankLink(event){
     if(countdown)countdown.refresh();
     if(!bankLinkUsable()){if(event)event.preventDefault();return;}

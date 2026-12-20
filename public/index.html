@@ -2754,7 +2754,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
-<script src="/android-payment.js?v=20261214-hosted"></script>
+<script src="/android-payment.js?v=20261220-retry"></script>
 <script src="/payment-countdown.js?v=1"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script>
@@ -6798,10 +6798,13 @@ async function handleRedirectPaymentReturn() {
         window.HvostAndroidPayment?.clear(orderCode);
         return;
       }
-      if(res.ok&&data.status==='pending'&&data.confirmation_url&&window.HvostAndroidPayment?.codeValid(orderCode)){
+      if(res.ok&&data.retry_created&&window.HvostAndroidPayment?.codeValid(data.retry_order_code)){
+        window.HvostAndroidPayment.followRetry(orderCode,data.retry_order_code,data.return_path);return;
+      }
+      if(res.ok&&data.status==='pending'&&(data.confirmation_url||data.reservation_expired)&&window.HvostAndroidPayment?.codeValid(orderCode)){
         document.getElementById('payment-result-title').textContent='Платёж ещё не завершён';
         document.getElementById('payment-result-message').textContent='Проверьте статус или продолжите тот же платёж. Повторную покупку создавать не нужно.';
-        retryButton.style.display='inline-flex';retryButton.textContent='Продолжить этот платёж';retryButton.onclick=()=>window.HvostAndroidPayment.go(orderCode);return;
+        retryButton.style.display='inline-flex';retryButton.textContent=data.reservation_expired?'Повторить оплату':'Продолжить этот платёж';retryButton.onclick=()=>window.HvostAndroidPayment.go(orderCode);return;
       }
       if (res.ok && ['failed', 'cancelled', 'canceled'].includes(data.status)) {
         window.HvostAndroidPayment?.clear(orderCode);
@@ -6810,6 +6813,9 @@ async function handleRedirectPaymentReturn() {
         });
         document.getElementById('payment-result-title').textContent = 'Оплата не завершена';
         document.getElementById('payment-result-message').textContent = 'Платёж отменён. Можно открыть каталог и попробовать оплатить заново.';
+        if(window.HvostAndroidPayment?.codeValid(data.retry_order_code)&&window.HvostAndroidPayment.codeValid(orderCode)){
+          retryButton.style.display='inline-flex';retryButton.textContent='Повторить оплату';retryButton.onclick=()=>window.HvostAndroidPayment.go(orderCode);
+        }
         return;
       }
     } catch (error) {
