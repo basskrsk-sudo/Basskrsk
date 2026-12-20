@@ -65,7 +65,38 @@ function createPilot({config=configFromEnv(),fetchImpl=fetch,now=Date.now}={}){
       description:'HvostMarket sandbox test',metadata:{purpose:'hm_payout_sandbox_v1'}};
     return validate(await request('/payouts','POST',body,key),null,scenario);
   }
-  return {check,run,status};
+  // Separate test purpose and a durable caller-assigned operation ID.
+  // Never transmit a real recipient wallet, order number, phone or name.
+  function orderSpec(amount,operationId){
+    if(!Number.isSafeInteger(amount)||amount<1||amount>10000||
+      !/^[a-f0-9]{32}$/.test(String(operationId||'')))throw failure('invalid_order_test');
+    return {value:amount.toFixed(2),operationId};
+  }
+  function validateOrder(data,spec,id){
+    if(data?.test!==true||!PAYOUT_ID.test(String(data.id||''))||
+      (id&&data.id!==id)||data.amount?.currency!=='RUB'||data.amount?.value!==spec.value||
+      data.payout_destination?.type!=='yoo_money'||data.payout_destination?.account_number!==WALLETS.success||
+      data.metadata?.purpose!=='hm_order_payout_sandbox_v1'||
+      data.metadata?.operation!==spec.operationId||safeStatus(data.status)==='unknown')
+      throw failure('unexpected_order_test_response');
+    return {id:data.id,status:data.status,reason:safeCode(data.cancellation_details?.reason)};
+  }
+  async function runOrder({amount,operationId}){
+    const spec=orderSpec(amount,operationId);
+    await check();
+    const body={amount:{value:spec.value,currency:'RUB'},
+      payout_destination_data:{type:'yoo_money',account_number:WALLETS.success},
+      description:'HvostMarket sandbox order test '+operationId,
+      metadata:{purpose:'hm_order_payout_sandbox_v1',operation:operationId}};
+    return validateOrder(await request('/payouts','POST',body,operationId),spec);
+  }
+  async function orderStatus({amount,operationId,id}){
+    const spec=orderSpec(amount,operationId);
+    if(!PAYOUT_ID.test(String(id||'')))throw failure('invalid_payout_id');
+    await check();
+    return validateOrder(await request('/payouts/'+id),spec,id);
+  }
+  return {check,run,status,gatewayId,runOrder,orderStatus};
 }
 function allowedChat({chatId,senderId,chatType,isSuperAdmin}){
   const id=String(chatId||'');

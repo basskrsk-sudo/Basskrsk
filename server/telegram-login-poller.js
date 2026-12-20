@@ -1330,6 +1330,16 @@ async function processUpdate(update) {
 
   const msg = update.message;
   if (!msg) return;
+  // Manual order-based sandbox pilot; real payout ledgers remain untouched.
+  const orderPilotCommand=typeof msg.text==='string'&&msg.text.trim().match(/^\/(payoutpreview|payoutorderstatus|payoutorder)(?:@\w+)?(?:\s+(\S+))?(?:\s+(\S+)\s+(\S+))?$/i);
+  if(orderPilotCommand){
+    const action=orderPilotCommand[1].toLowerCase().slice(6);
+    void require('./sandbox-order-payouts').handleOrderCommand({action,selector:orderPilotCommand[2],role:orderPilotCommand[3],providerId:orderPilotCommand[4],
+      chatId:msg.chat?.id,senderId:msg.from?.id,chatType:msg.chat?.type,isSuperAdmin:mayReadOwnerReport}).then(result=>{
+      if(msg.chat?.type==='private')return replyToChat(msg.chat.id,result.message||'🔒 Только для личного чата привязанного суперадминистратора.');
+    }).catch(()=>console.warn('[sandbox-order-payouts] command failed'));
+    return;
+  }
   // Sandbox payout diagnostics: explicitly requested in the superadmin's own chat.
   const pilotCommand=typeof msg.text==='string'&&msg.text.trim().match(/^\/(payoutcheck|payouttest|payoutstatus)(?:@\w+)?(?:\s+(\S+))?$/i);
   if(pilotCommand){
