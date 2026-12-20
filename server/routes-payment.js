@@ -25,6 +25,7 @@ const { hostedPaymentDiagnostics } = require('./hosted-payment-diagnostics');
 const {codeValid:hostedCodeValid,hostedDirectPayment,renderDirectPage,sendPaymentHtml}=require('./hosted-direct-payment');
 const { sendTelegram, buildOrderMessage } = require('./telegram');
 const { sendPaidOrderNotifications } = require('./order-notifications');
+const sandboxAutoPayout=require('./sandbox-auto-payout');
 const { sendSuperadminSaleProfit } = require('./superadmin-sale-profit');
 const { sendJson } = require('./http-utils');
 const { requireAuth, tryAuth } = require('./routes-auth');
@@ -314,6 +315,8 @@ async function finalizePaidOrder(orderId) {
     for(const notify of afterCommit){
       try{notify();}catch(error){console.warn('[paid-order] Referral notification:',error.message);}
     }
+    // One explicitly armed sandbox order only; never await in checkout.
+    void sandboxAutoPayout.onPaid(finalized.order).catch(()=>console.warn('[sandbox-auto-payout] test not confirmed'));
     runPaidOrderSideEffects(finalized.order, finalized.items).catch((error) =>
       console.error('[paid-order] Ошибка фоновых уведомлений:', error.message));
   });

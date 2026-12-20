@@ -1330,6 +1330,16 @@ async function processUpdate(update) {
 
   const msg = update.message;
   if (!msg) return;
+  // One-shot sandbox automatic test authorization; private superadmin only.
+  const autoPayoutCommand=typeof msg.text==='string'&&msg.text.trim().match(/^\/(payoutauto|payoutautostatus|payoutautooff)(?:@\w+)?(?:\s+(\S+))?$/i);
+  if(autoPayoutCommand){
+    const action={payoutauto:'arm',payoutautostatus:'status',payoutautooff:'off'}[autoPayoutCommand[1].toLowerCase()];
+    try{
+      const result=require('./sandbox-auto-payout').command({action,selector:autoPayoutCommand[2],chatId:msg.chat?.id,senderId:msg.from?.id,chatType:msg.chat?.type});
+      if(msg.chat?.type==='private')await replyToChat(msg.chat.id,result.message||'🔒 Только для личного чата привязанного суперадминистратора.');
+    }catch(_){if(msg.chat?.type==='private')await replyToChat(msg.chat.id,'⚠️ Автотест не разрешён. Проверьте номер заказа.');}
+    return;
+  }
   // Manual order-based sandbox pilot; real payout ledgers remain untouched.
   const orderPilotCommand=typeof msg.text==='string'&&msg.text.trim().match(/^\/(payoutpreview|payoutorderstatus|payoutorder)(?:@\w+)?(?:\s+(\S+))?(?:\s+(\S+)\s+(\S+))?$/i);
   if(orderPilotCommand){
