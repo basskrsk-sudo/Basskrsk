@@ -28,3 +28,25 @@ test('all four cabinet variants load preference UI and automatic sandbox checks 
   assert.match(read('server/sandbox-auto-payout.js'),/onlyOptedIn:true/);
   assert.doesNotMatch(read('server/payout-mode-preferences.js'),/YOOKASSA_SECRET_KEY|\/payouts|setInterval|setTimeout/);
 });
+
+
+test('superadmin editor renders separate consent and never prechecks partner consent',()=>{
+  const context={window:{}};
+  vm.runInNewContext(read('public/payout-mode.js'),context);
+  const ui=context.window.HvostPayoutMode;
+  const admin=ui.markup('partner',{mode:'yookassa',wallet_masked:'•••• 7890'},{admin:true});
+  assert.match(admin,/hm-admin-payout-mode-partner/);
+  assert.match(admin,/Кошелёк ЮMoney получателя/);
+  assert.match(admin,/Получено согласие партнёра/);
+  assert.doesNotMatch(admin,/name="wallet_confirmed" type="checkbox" checked/);
+  assert.doesNotMatch(admin,/принадлежит мне/);
+  const self=ui.markup('partner',{mode:'yookassa',wallet_masked:'•••• 7890'});
+  assert.match(self,/принадлежит мне/);
+  assert.doesNotMatch(self,/Получено согласие партнёра/);
+  const html=read('public/taiga-admin.html');
+  assert.match(html,/id="ape-payout-mode"/);
+  assert.match(html,/function mountAdminPayoutMode\(editor\)/);
+  assert.match(html,/currentAdminRole!=='super'/);
+  assert.match(html,/mountAdminPayoutMode\(accountProfileEditState\)/);
+  assert.match(html,/valid,\{admin:true\}/);
+});

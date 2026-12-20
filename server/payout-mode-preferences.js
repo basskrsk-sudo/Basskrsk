@@ -3,8 +3,8 @@
 // The wallet is isolated from generic account/profile queries. No real-money client.
 const TABLE='payout_mode_preferences';
 const CONFIG=Object.freeze({
-  partner:{table:'partners',path:'/api/partners/me/payout-mode',condition:" AND COALESCE(partner_type,'groomer')<>'referrer'"},
-  owner:{table:'salon_owners',path:'/api/owner/me/payout-mode',condition:''}
+  partner:{table:'partners',path:'/api/partners/me/payout-mode',adminPath:'/api/admin/partners/:id/payout-mode',condition:" AND COALESCE(partner_type,'groomer')<>'referrer'"},
+  owner:{table:'salon_owners',path:'/api/owner/me/payout-mode',adminPath:'/api/admin/salon-owners/:id/payout-mode',condition:''}
 });
 const WALLET=/^41001[0-9]{7,11}$/;
 function cfg(role){if(!Object.hasOwn(CONFIG,role))throw Error('invalid_role');return CONFIG[role];}
@@ -48,8 +48,47 @@ function save(db,role,id,body){
     .run(role,Number(id),wallet);
   return state(db,role,id);
 }
+// Check the signed role AND the live account. An old superadmin token cannot
+// edit payout destinations after demotion/deactivation. Never trust body IDs.
+function activeSuper(db,actor){
+  if(actor?.role!=='admin'||actor.adminRole!=='super'||!validId(actor.id))return null;
+  return db.prepare("SELECT id,login FROM admins WHERE id=? AND active=1 AND role='super'").get(Number(actor.id))||null;
+}
+function targetId(raw){
+  const value=String(raw??'');
+  return /^[1-9]\d{0,14}$/.test(value)&&validId(value)?Number(value):null;
+}
+function saveAsAdmin(db,role,id,actor,body){
+  // Separate transaction for mode and audit record. On audit failure nothing
+  // is saved. Does not enter the real payout ledger or contact YooKassa.
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const admin=activeSuper(db,actor);
+    if(!admin)throw invalid('Только действующий суперадминистратор может менять режим выплат',403);
+    if(!available(db,role,id))throw invalid('Настройки выплат недоступны',404);
+    if(body?.mode==='yookassa'&&body.partner_consent_confirmed!==true)
+      throw invalid('Подтвердите согласие получателя и принадлежность ему кошелька');
+    const before=state(db,role,id),oldWallet=stored(db,role,id)?.wallet||null;
+    const after=save(db,role,id,{mode:body?.mode,wallet:body?.wallet,
+      wallet_confirmed:body?.partner_consent_confirmed===true});
+    const newWallet=stored(db,role,id)?.wallet||null;
+    const changes={};
+    if(before.mode!==after.mode)changes.payout_mode={old:before.mode,new:after.mode};
+    // Never log a wallet number (not even the mask). Detect same-suffix changes.
+    if(oldWallet!==newWallet)changes.payout_wallet={old:oldWallet?'сохранён':'не указан',
+      new:newWallet?(oldWallet?'изменён':'сохранён'):'удалён'};
+    if(Object.keys(changes).length){
+      if(after.mode==='yookassa')changes.payout_consent={old:null,new:'подтверждено суперадминистратором'};
+      const person=db.prepare('SELECT full_name FROM '+cfg(role).table+' WHERE id=?').get(id);
+      db.prepare('INSERT INTO account_profile_change_log(admin_id,admin_login,subject_type,subject_id,subject_name,changes_json) VALUES(?,?,?,?,?,?)')
+        .run(admin.id,admin.login,role,id,person?.full_name||null,JSON.stringify(changes));
+    }
+    db.exec('COMMIT');
+    return after;
+  }catch(e){try{db.exec('ROLLBACK');}catch(_){}throw e;}
+}
 function registerPayoutModeRoutes(router,role,{db,requireAuth,sendJson}){
-  const path=cfg(role).path;
+  const {path,adminPath}=cfg(role);
   router.get(path,(req,res,ctx)=>{
     const actor=requireAuth([role])(req,res,ctx);if(!actor)return;
     if(!available(db,role,actor.id))return sendJson(res,404,{error:'Настройки выплат недоступны'});
@@ -60,6 +99,22 @@ function registerPayoutModeRoutes(router,role,{db,requireAuth,sendJson}){
     try{return sendJson(res,200,{ok:true,payout_preference:save(db,role,actor.id,ctx.body)});}
     catch(e){return sendJson(res,e.publicMessage?e.statusCode:500,
       {error:e.publicMessage?e.message:'Не удалось сохранить настройки выплат'});}
+  });
+  router.get(adminPath,(req,res,ctx)=>{
+    const actor=requireAuth(['admin'])(req,res,ctx);if(!actor)return;
+    if(!activeSuper(db,actor))return sendJson(res,403,{error:'Только действующий суперадминистратор'});
+    const id=targetId(ctx.params?.id);
+    if(id===null||!available(db,role,id))return sendJson(res,404,{error:'Настройки выплат недоступны'});
+    return sendJson(res,200,{payout_preference:state(db,role,id)});
+  });
+  router.put(adminPath,(req,res,ctx)=>{
+    const actor=requireAuth(['admin'])(req,res,ctx);if(!actor)return;
+    if(!activeSuper(db,actor))return sendJson(res,403,{error:'Только действующий суперадминистратор'});
+    const id=targetId(ctx.params?.id);
+    if(id===null)return sendJson(res,404,{error:'Настройки выплат недоступны'});
+    try{return sendJson(res,200,{ok:true,payout_preference:saveAsAdmin(db,role,id,actor,ctx.body)});}
+    catch(e){return sendJson(res,e.publicMessage?e.statusCode:500,
+      {error:e.publicMessage?e.message:'Не удалось сохранить режим выплат'});}
   });
 }
 module.exports={state,save,optedIn,registerPayoutModeRoutes};
