@@ -147,3 +147,29 @@ test('main MAX bot ignores reserve-only commands and callbacks without replying'
   });
   assert.equal(calls.length,0);
 });
+
+test('MAX routes owner PDF commands only through the dedicated owner handler, never through Telegram',async()=>{
+  const module=require('./max-owner-month-report');
+  const original=module.handleMaxOwnerPdf;
+  const commands=[];
+  module.handleMaxOwnerPdf=async(message,arg,reply)=>{
+    commands.push({message,arg});
+    await reply(message.recipient.chat_id,'owner command test');
+  };
+  try{
+    const calls=await recordMax(async()=>{
+      await bot.processUpdate({update_type:'message_created',message:{body:{text:'/ownerpdf labels'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}});
+      await bot.processUpdate({update_type:'message_created',message:{body:{text:'/ownerpdf 2026-11'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}});
+    });
+    assert.deepEqual(commands.map(x=>x.arg),['labels','2026-11']);
+    assert.equal(calls.length,2);
+    assert.ok(calls.every(x=>x.url==='https://platform-api2.max.ru/messages?chat_id=88111'));
+  }finally{module.handleMaxOwnerPdf=original;}
+});
+test('MAX owner help uses only the linked active super-admin, without a Telegram link',()=>{
+  const id=db.prepare('INSERT INTO admins(login,password_hash,role,active,max_chat_id) VALUES(?,?,?,?,?)').run('max-owner-help','hash','super',1,'88111').lastInsertRowid;
+  try{
+    assert.match(bot.buildMaxHelp('88111').text,/\/ownerpdf labels/);
+    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerpdf/);
+  }finally{db.prepare('DELETE FROM admins WHERE id=?').run(id);}
+});

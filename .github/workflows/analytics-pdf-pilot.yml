@@ -16,6 +16,11 @@ on:
       - 'server/owner-pdf-setup.cjs'
       - 'server/owner-pdf-cloud.test.cjs'
       - 'server/owner-month-report.js'
+      - 'server/max-owner-month-report.js'
+      - 'server/max-owner-month-report.test.js'
+      - 'server/report-access.js'
+      - 'server/max-bot.js'
+      - 'server/max-bot-commands.test.js'
   workflow_dispatch:
     inputs:
       cloud_trial:
@@ -69,7 +74,7 @@ jobs:
         env:
           HM_PDF_SAMPLE_PATH: ${{ runner.temp }}/synthetic-owner-month.pdf
           HM_OWNER_SAMPLE_PATH: ${{ runner.temp }}/synthetic-owner-candidate.pdf
-        run: node --test pilot.test.cjs owner-entry.test.cjs ../../server/owner-pdf-cloud.test.cjs
+        run: node --test pilot.test.cjs owner-entry.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js
       - name: Build deployment source archive (no credentials or node_modules)
         working-directory: cloud/analytics-pdf
         run: |
