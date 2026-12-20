@@ -389,7 +389,7 @@ test('Checkout uses one prominent concise VPN notice per visible screen and keep
  }
  assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
  assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
- assert.match(source('pay.html'),/payment-handoff\.js\?v=20261220-expired-hint/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261220-dismiss-missing/);
 });
 
 
