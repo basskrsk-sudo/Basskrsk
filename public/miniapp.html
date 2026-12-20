@@ -313,7 +313,7 @@ function showResult(status,code,displayNumber,retryAvailable){
  var publicNumber=displayNumber||(state.pendingCode===code?state.pendingPublicNumber:null)||code;
  state.view='result';setView('result');
  var paid=status==='paid',failed=status==='failed';
- if(paid||failed){window.HvostAndroidPayment?.clear(code);state.paymentUncertain=false;if(paid)state.cart=[];}
+ if(paid||(failed&&!retryAvailable)){window.HvostAndroidPayment?.clear(code);state.paymentUncertain=false;if(paid)state.cart=[];}
  renderCartIndicators();
  var title=paid?'Оплата прошла!':failed?'Платёж отменён':'Проверяем оплату';
  var msg=paid?'Спасибо за покупку! Заберите товар с полки выбранного минимаркета.':

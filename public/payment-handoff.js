@@ -239,9 +239,16 @@
       if([200,201,202].includes(r.status)){window.HvostAndroidPayment.followRetry(code,target,path);return;}
       var probe=await request('/api/order-payment-status/'+encodeURIComponent(target));
       if(probe.status===200){window.HvostAndroidPayment.followRetry(code,target,path);return;}
-      if(probe.status===404&&r.status>=400&&r.status<500&&r.data?.code!=='RETRY_NOT_CONFIRMED'){
+      if(probe.status===404&&r.status>=400&&r.status<500&&
+        (editCodes.includes(r.data?.code)||r.data?.code==='RETRY_CHECKOUT_REQUIRED'||r.status===401)){
         el('message').textContent=r.data?.error||'Уточните данные покупки и попробуйте снова.';
-        if(path)show('result',true);
+        if(path){
+          var p=new URL(path,location.origin).pathname,body=window.HvostAndroidPayment.snapshot(code)||{};
+          if(!body.pointId&&/^\/p\//.test(p))body.pointId=decodeURIComponent(p.split('/')[2]);
+          clearRejected(body,p);
+          el('result').href=p;el('result').textContent='Вернуться к покупке →';show('result',true);
+          retryMode=null;show('retry',false);
+        }
       }else el('message').textContent=r.data?.error||'Не удалось проверить повторную оплату. Повторите проверку этого же заказа.';
     }catch(_){el('message').textContent='Связь прервалась. Нажмите «Повторить оплату» ещё раз — второй заказ не создастся.';}
     finally{busy=false;el('retry').disabled=false;}

@@ -413,6 +413,7 @@ async function runQrPayment(saved) {
       return;
     }
     if (!response.ok) {
+      if(androidQrHandoff()&&['PAYMENT_RETRY_REQUIRED','RESERVATION_CLOSED','PAYMENT_RETRY_MISMATCH'].includes(data.code)){window.HvostAndroidPayment.go(saved.orderId);return;}
       if (['PAYMENT_RETRY_REQUIRED','ORDER_TOTAL_CHANGED','FIRST_PURCHASE_PROMO_INVALID','STOCK_UNAVAILABLE','STOCK_CONFIRMATION_REQUIRED','VARIANT_NOT_FOUND','VARIANT_INACTIVE','POINT_UNAVAILABLE','ADVISOR_SELECTION_REQUIRED','PARTNER_POINT_MISMATCH','INVALID_QUANTITY','INVALID_CATALOG_PRICE','PAYMENT_NOT_CONFIGURED'].indexOf(data.code)>=0) {
         clearPendingQrPayment(saved.orderId);
         QR_PAYMENT_PREFILL = saved.body;

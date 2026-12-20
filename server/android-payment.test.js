@@ -471,3 +471,14 @@ test('active payment window is fifteen minutes; initial reservation policy stays
  assert.match(src,/payment.status!=='canceled'\|\|payment.paid===true/);
  assert.match(src,/reservation_status='active' AND yookassa_payment_id=\? AND reservation_expires_at<=datetime\('now'\)/);
 });
+
+test('definitive retry validation error returns to the editable purchase, not the old result loop',async()=>{
+ const target=retryPaymentCode({...order,status:'failed',reservation_status:'released'});
+ const h=harness([{data:{status:'failed',retry_order_code:target,return_path:'/p/salon/lung?payment_return='+code}},{status:409,data:{code:'ORDER_TOTAL_CHANGED'}},{status:404}],true,'iPhone Safari',{
+   body:{pointId:'salon',returnPath:'/p/salon/lung'},seed(h,body){h.localStorage.setItem('hm_qr_pending_v1:salon',JSON.stringify({orderId:code,body}));}
+ });
+ await flush();await h.els.retry.onclick();
+ assert.equal(h.els.result.hidden,false);assert.equal(h.els.result.href,'/p/salon/lung');
+ assert.equal(h.els.retry.hidden,true);assert.equal(h.api.pending(),null);
+ assert.equal(h.localStorage.getItem('hm_qr_pending_v1:salon'),null);
+});
