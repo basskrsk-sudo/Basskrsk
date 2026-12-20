@@ -1092,7 +1092,7 @@ async function generateApprovedClubReport(type,{approved=false,chatId}={}){
   return {ok:true,created:queue(key,selected,result.message),message:result.message};
 }
 
-module.exports={generateApprovedClubReport,registerPartnerClubRoutes,settings,preview,analytics,
+module.exports={generateApprovedClubReport,registerPartnerClubRoutes,settings,preview,analytics,reviewerForClub,
   dailySalesRecords:()=>readClubAnalytics('records'),checkDailySalesRecord,
   report,topProducts,topProductsMessage,recordPaidOrder,welcomeNewPoint,drainPaidClubSales,
   startPartnerClubWorker,stopPartnerClubWorker,handleClubCallback,handleClubEdit,

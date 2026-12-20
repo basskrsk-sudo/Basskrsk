@@ -36,6 +36,13 @@ const {
 const { handleExpenseAttachmentMessage,processPendingExpenseAttachments } = expenseFiles;
 
 const TG_TOKEN = process.env.TG_TOKEN || '';
+const {createPartnerReminderTick,testPrivateReminder}=require('./partner-reminder');
+const reminderRecipient=()=>require('./routes-partner-club').reviewerForClub();
+const sendPrivatePartnerReminder=async(chat,text)=>{
+  const result=await callBotApi('sendMessage',{chat_id:chat,text});
+  return Number.isInteger(result?.message_id)&&result.message_id>0;
+};
+const partnerReminderTick=createPartnerReminderTick({database:db,recipient:reminderRecipient,send:sendPrivatePartnerReminder});
 const { createBotConfigSync } = require('./bot-config-sync');
 const { recordVerifiedTelegramContact } = require('./miniapp-phone-identity');
 const { bindTelegramAccount } = require('./telegram-connection-alerts');
@@ -1323,6 +1330,15 @@ async function processUpdate(update) {
 
   const msg = update.message;
   if (!msg) return;
+  // The moderator can verify the exact production delivery path without sending a post.
+  if(typeof msg.text==='string'&&/^\/partnerremindertest(?:@\w+)?$/i.test(msg.text.trim())){
+    const result=await testPrivateReminder({chatId:msg.chat?.id,senderId:msg.from?.id,
+      chatType:msg.chat?.type,recipient:reminderRecipient,send:sendPrivatePartnerReminder});
+    if(result.status==='forbidden'&&msg.chat?.type==='private')
+      await replyToChat(msg.chat.id,'🔒 Тест доступен только назначенному модератору Клуба партнёров в личном чате.');
+    if(result.status==='unconfirmed')console.warn('[partner-reminder] manual test delivery unconfirmed');
+    return;
+  }
   // Customer /support has priority over any pending administrator editing flow.
   if (msg.chat?.type === 'private' && typeof msg.text === 'string' &&
       /^\/support(?:@\w+)?(?:\s|$)/i.test(msg.text.trim())) {
@@ -1881,7 +1897,10 @@ async function startPolling() {
   require('./telegram-connection-alerts').startBotConnectionAlertWorker();
   await configureBotProfile();
   console.log('Опрос Telegram для входа в личный кабинет запущен');
-  await runTelegramPollLoop();
+  await runTelegramPollLoop({poll:timeout=>{
+    void partnerReminderTick();
+    return pollOnce(timeout);
+  }});
 }
 
 function stopPolling() {
