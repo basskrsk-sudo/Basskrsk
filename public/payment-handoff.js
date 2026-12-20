@@ -75,13 +75,14 @@
   }
   function stopCountdown(){
     if(countdown)countdown.stop();
-    show('paymentCountdown',false);
+    show('paymentCountdown',false);show('paymentExpiredHint',false);
   }
   function showExpired(){
     clearBankLink();showDirect(false);show('recover',false);
     retryMode='expired';retryTarget=null;show('retry',true);el('retry').textContent='Повторить оплату';
+    show('paymentExpiredHint',true);
     el('title').textContent='Время резерва истекло';
-    el('message').textContent='Нажмите «Повторить оплату»: проверим прежний платёж и, если он ещё действителен, откроем его снова. Если деньги списаны, новый платёж не создаётся.';
+    el('message').textContent='Проверим прежний платёж и, если он ещё действителен, откроем его снова. Если деньги списаны, новый платёж не создаётся.';
   }
   function startCountdown(data){
     if(!countdown)return;

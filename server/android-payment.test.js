@@ -257,13 +257,16 @@ test('visible handoff countdown hides expired bank link and checks same order ex
  const pending={status:'pending',confirmation_url:payment.confirmation.confirmation_url,server_now_ms:now,payment_deadline_ms:now+5000,return_path:'/p/salon/lung?payment_return='+code};
  const h=harness([{data:pending},{data:{...pending,server_now_ms:now+5000,reservation_expired:true,confirmation_url:null}},{data:{status:'paid',paid:true,return_path:pending.return_path}}],false,'iPhone Safari',{clock});
  await flush();assert.equal(h.els.paymentCountdown.hidden,false);assert.equal(h.els.paymentCountdownValue.textContent,'00:05');
+ assert.equal(h.els.paymentExpiredHint.hidden,true);
  clock.advance(1000);assert.equal(h.els.paymentCountdownValue.textContent,'00:04');assert.equal(h.requests.length,1);
  clock.advance(4000);await flush();assert.equal(h.els.paymentCountdownValue.textContent,'00:00');
+ assert.equal(h.els.paymentExpiredHint.hidden,false);assert.equal(h.els.retry.hidden,false);
  assert.equal(h.els.payLink.hidden,true);assert.equal(h.els.recover.hidden,true);assert.equal(h.els.result.hidden,true);
  assert.equal(h.api.pending().code,code);assert.equal(h.requests.length,2);assert.equal(clock.pending(),0);
  h.els.check.onclick();await flush();assert.equal(h.requests.length,3);
  assert.ok(h.requests.every(r=>r.method==='GET'&&r.url.endsWith(code)));
  assert.equal(h.els.paymentCountdown.hidden,true);assert.equal(h.els.result.hidden,false);assert.equal(h.api.pending(),null);
+ assert.equal(h.els.paymentExpiredHint.hidden,true);
 });
 test('reopened payment gets remaining time, missing or terminal deadline never starts timer',async()=>{
  const clock=fakeClock();
@@ -274,6 +277,7 @@ test('reopened payment gets remaining time, missing or terminal deadline never s
  assert.equal(clock.pending(),0);
  const missing=harness([{data:{status:'pending',can_recover:true}}],false,'Android Chrome',{clock});
  await flush();assert.equal(missing.els.paymentCountdown.hidden,true);assert.equal(clock.pending(),0);
+ assert.equal(missing.els.paymentExpiredHint.hidden,true);
 });
 test('desktop embedded widget and hosted screen share the same server-based timer',()=>{
  assert.match(source('pay.html'),/id="paymentCountdown"[^>]*role="timer"/);
@@ -355,11 +359,11 @@ test('hosted payment diagnostics are bounded, fixed labels, and single-flight Te
 
 test('Checkout uses one prominent concise VPN notice per visible screen and keeps payment safety guidance',()=>{
  const notice=/⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз\./;
- for(const file of ['index.html','p.html','pay.html','miniapp.html']){
+ for(const file of ['index.html','p.html','miniapp.html']){
    const html=source(file);
    assert.match(html,notice,file);
    const banners=html.match(/<p(?: id="[^"]+")? class="checkout-vpn-notice"[^>]*>⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз\.<\/p>/g)||[];
-   assert.equal(banners.length,{'index.html':3,'p.html':4,'pay.html':1,'miniapp.html':2}[file],file);
+   assert.equal(banners.length,{'index.html':3,'p.html':4,'miniapp.html':2}[file],file);
    for(const banner of banners)assert.match(banner,/font-size:18px;font-weight:750/,file);
    assert.doesNotMatch(html,/Если включён VPN, попробуйте временно отключить его/,file);
  }
@@ -369,6 +373,10 @@ test('Checkout uses one prominent concise VPN notice per visible screen and keep
  }
  const pay=source('pay.html');
  assert.equal((pay.match(/id="vpnNotice"/g)||[]).length,1);
+ assert.ok(pay.includes("<p id=\"vpnNotice\" class=\"checkout-vpn-notice\"><span>⚠️ Если оплата не проходит,</span> <span>отключите VPN и попробуйте ещё раз.</span></p>"));
+ assert.match(pay,/\.checkout-vpn-notice\{[^}]*font-size:clamp\([^;]+;font-weight:750;/);
+ assert.match(pay,/\.checkout-vpn-notice span\{display:block\}/);
+ assert.doesNotMatch(pay,/Если включён VPN, попробуйте временно отключить его/);
  assert.doesNotMatch(source('payment-handoff.js'),/Если включён VPN, попробуйте временно отключить его/);
  for(const file of ['miniapp-reliability.js','max-miniapp.js','purchase-guide.html']){
    assert.match(source(file),/Если включён VPN, попробуйте временно отключить его, если это безопасно, или сменить сеть\./,file);
@@ -381,7 +389,7 @@ test('Checkout uses one prominent concise VPN notice per visible screen and keep
  }
  assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
  assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
- assert.match(source('pay.html'),/payment-handoff\.js\?v=20261220-pending-orders/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261220-expired-hint/);
 });
 
 
@@ -451,10 +459,15 @@ test('retry checkout preserves server-owned purchase and uses one successor per 
  assert.match(retryPaymentCode({...failed,order_code:miniCode,payment_return_url:'https://example.test/miniapp.html?payment_return='+miniCode}),/^TMA-\d{13}-[a-f0-9]{16}$/);
 });
 test('expired payment has a user-triggered resume without creating another order',async()=>{
- const h=harness([{data:{status:'pending',reservation_expired:true}},{data:{status:'checked'}},{data:{status:'pending',confirmation_url:payment.confirmation.confirmation_url}}]);
+ const clock=fakeClock();
+ const h=harness([{data:{status:'pending',reservation_expired:true}},{data:{status:'checked'}},{data:{status:'pending',confirmation_url:payment.confirmation.confirmation_url,server_now_ms:now,payment_deadline_ms:now+900000}}],false,'iPhone Safari',{clock});
  await flush();assert.equal(h.els.retry.hidden,false);assert.equal(h.requests.length,1);
+ assert.equal(h.els.paymentExpiredHint.hidden,false);
  await h.els.retry.onclick();assert.deepEqual(h.requests.map(r=>r.method),['GET','POST','GET']);
  assert.equal(h.requests[1].url,'/api/redirect-payment/'+code+'/resume');assert.equal(h.els.payLink.hidden,false);
+ assert.equal(h.els.paymentCountdownValue.textContent,'15:00');
+ assert.equal(h.els.paymentExpiredHint.hidden,true);assert.equal(h.els.retry.hidden,true);
+ h.events.pagehide();assert.equal(clock.pending(),0);
 });
 test('confirmed cancellation retries once and transfers the pointer to a deterministic successor',async()=>{
  const target=retryPaymentCode({...order,status:'failed',reservation_status:'released'});
@@ -574,4 +587,17 @@ test('storefront, QR and miniapp expose the same saved-order control and updated
    assert.match(source(file),/android-payment\.js\?v=20261220-pending-orders/,file);
  }
  assert.match(source('index.html'),/Продолжить неоплаченный заказ/);
+});
+
+test('expired payment hint follows the timer and precedes the VPN warning',()=>{
+ const html=source('pay.html');
+ assert.ok(html.includes("<p id=\"paymentExpiredHint\" class=\"payment-expired-hint\" hidden>Время оплаты истекло — нажмите «Повторить оплату».</p>"));
+ assert.match(html,/id="paymentCountdown"[^>]*>[^\n]*<\/div>\s*<p id="paymentExpiredHint"[^>]*hidden>[^<]+<\/p>\s*<p id="vpnNotice"/);
+});
+test('failed status check hides expired hint when retry is no longer available',async()=>{
+ const h=harness([{data:{status:'pending',reservation_expired:true}},{status:503,data:{}}]);
+ await flush();assert.equal(h.els.paymentExpiredHint.hidden,false);
+ h.els.check.onclick();await flush();
+ assert.equal(h.els.paymentExpiredHint.hidden,true);assert.equal(h.els.retry.hidden,true);
+ assert.deepEqual(h.requests.map(r=>r.method),['GET','GET']);
 });
