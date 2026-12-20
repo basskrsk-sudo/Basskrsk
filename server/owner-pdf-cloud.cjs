@@ -3,6 +3,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {MAX_REQUEST,MAX_PDF,projectReport,parseApproved,pageCount}=require('./owner-pdf-contract.cjs');
+const {normalizeCloudExpenses}=require('./owner-pdf-expenses.cjs');
 const IAM='https://iam.api.cloud.yandex.net/iam/v1/tokens';
 const ID=/^[a-z0-9]{20}$/;
 const TAG=/^owner-pdf-v[1-9]\d{0,7}$/;
@@ -15,28 +16,58 @@ function assertApproved(config,ms){
   if(config.month!==monthAt(ms)||monthAt(ms+90000)!==config.month)
     throw error('OWNER_PDF_BUDGET_NOT_APPROVED','Лимит облачной аналитики на текущий месяц не подтверждён.');
 }
+// One validator for the live configuration and its local preflight. Only
+// fixed field names and fixed explanations may leave this module in a
+// diagnostic; never expose a credential value, JWT, key ID or parser error.
+function parseConnection(env){
+  const issues=[];
+  const issue=(name,reason)=>issues.push({name,reason});
+  const functionId=env.HM_OWNER_PDF_FUNCTION_ID||'',tag=env.HM_OWNER_PDF_VERSION_TAG||'',sa=env.HM_OWNER_PDF_SA_ID||'';
+  const limit=Number(env.HM_OWNER_PDF_MONTHLY_LIMIT||'30'),dataDir=env.DATA_DIR||'';
+  if(!ID.test(functionId))issue('HM_OWNER_PDF_FUNCTION_ID',functionId?'неверный формат ID функции':'не задана');
+  if(!TAG.test(tag))issue('HM_OWNER_PDF_VERSION_TAG',tag?'неверный тег версии':'не задана');
+  if(!ID.test(sa)||forbiddenAccounts.has(sa))issue('HM_OWNER_PDF_SA_ID',sa?'неверный или запрещённый ID аккаунта':'не задана');
+  if(!Number.isInteger(limit)||limit<1||limit>100)issue('HM_OWNER_PDF_MONTHLY_LIMIT','допустимое целое число от 1 до 100');
+  if(!path.isAbsolute(dataDir)||dataDir==='/')issue('DATA_DIR','нужен абсолютный путь к постоянному хранилищу');
+  const raw=env.HM_OWNER_PDF_SA_KEY_B64||'',name='HM_OWNER_PDF_SA_KEY_B64';
+  let key,privateKey;
+  // iOS Shortcuts may wrap Base64 at 64 or 76 characters. Permit only
+  // ordinary whitespace wrapping, within the original raw input limit.
+  const encoded=typeof raw==='string'?raw.replace(/[ \t\r\n]/g,''):'';
+  if(!raw)issue(name,'секрет не задан');
+  else if(raw.length>24000||!encoded||! /^[A-Za-z0-9+/]+={0,2}$/.test(encoded)||
+      Buffer.from(encoded,'base64').toString('base64')!==encoded)
+    issue(name,'неверный формат Base64');
+  else{
+    try{key=JSON.parse(Buffer.from(encoded,'base64').toString('utf8'));}catch{}
+    if(!key||typeof key!=='object'||Array.isArray(key)||!ID.test(key.id||'')||
+       !ID.test(key.service_account_id||'')||typeof key.private_key!=='string'){
+      issue(name,'нужен JSON авторизованного ключа сервисного аккаунта');
+    }else if(ID.test(sa)&&key.service_account_id!==sa){
+      issue(name,'ключ относится к другому сервисному аккаунту');
+    }else{
+      try{
+        const pem=key.private_key.match(/-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA )?PRIVATE KEY-----/);
+        if(!pem)throw Error();
+        privateKey=crypto.createPrivateKey(pem[0]);
+        if(privateKey.asymmetricKeyType!=='rsa'||privateKey.asymmetricKeyDetails.modulusLength<2048)throw Error();
+      }catch{issue(name,'не удалось прочитать закрытый ключ RSA не менее 2048 бит');}
+    }
+  }
+  return {issues,connection:{functionId,tag,sa,limit,dataDir,keyId:key?.id,privateKey}};
+}
+function diagnoseConnection(env=process.env){return parseConnection(env).issues;}
 function readConfig(env=process.env,now=Date.now()){
   const mode=env.HM_OWNER_PDF_MODE||'local';
   if(mode==='local')return null;
   if(mode!=='cloud')throw error('OWNER_PDF_CONFIG');
-  const functionId=env.HM_OWNER_PDF_FUNCTION_ID||'',tag=env.HM_OWNER_PDF_VERSION_TAG||'',sa=env.HM_OWNER_PDF_SA_ID||'';
-  const limit=Number(env.HM_OWNER_PDF_MONTHLY_LIMIT||'30'),month=env.HM_OWNER_PDF_APPROVED_MONTH||'';
-  const dataDir=env.DATA_DIR||'',raw=env.HM_OWNER_PDF_SA_KEY_B64||'';
-  if(!ID.test(functionId)||!TAG.test(tag)||!ID.test(sa)||forbiddenAccounts.has(sa)||
-     !Number.isInteger(limit)||limit<1||limit>100||!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||
-     !path.isAbsolute(dataDir)||dataDir==='/'||!raw||raw.length>24000||!/^[-A-Za-z0-9+/]+={0,2}$/.test(raw))
-    throw error('OWNER_PDF_CONFIG');
-  let key,approved,privateKey;
-  try{
-    key=JSON.parse(Buffer.from(raw,'base64').toString('utf8'));
-    if(key.service_account_id!==sa||!ID.test(key.id)||typeof key.private_key!=='string')throw Error();
-    const pem=key.private_key.match(/-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA )?PRIVATE KEY-----/);
-    if(!pem)throw Error();
-    privateKey=crypto.createPrivateKey(pem[0]);
-    if(privateKey.asymmetricKeyType!=='rsa'||privateKey.asymmetricKeyDetails.modulusLength<2048)throw Error();
-    approved=parseApproved(env.HM_OWNER_PDF_APPROVED_LABELS);
-  }catch{throw error('OWNER_PDF_CONFIG');}
-  const cfg={functionId,tag,sa,limit,month,dataDir,keyId:key.id,privateKey,approved};
+  const {issues,connection}=parseConnection(env);
+  const month=env.HM_OWNER_PDF_APPROVED_MONTH||'';
+  if(issues.length||!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))throw error('OWNER_PDF_CONFIG');
+  let approved;
+  try{approved=parseApproved(env.HM_OWNER_PDF_APPROVED_LABELS);}
+  catch{throw error('OWNER_PDF_CONFIG');}
+  const cfg={...connection,month,approved};
   assertApproved(cfg,now);return cfg;
 }
 async function reserveAttempt(cfg,now=Date.now()){
@@ -89,7 +120,7 @@ async function post(fetchImpl,url,body,token,timeout,max){
 async function renderCloud(cfg,report,file,{fetchImpl=fetch,now=Date.now}={}){
   assertApproved(cfg,now());
   let dto;
-  try{dto=projectReport(report,cfg.approved);}catch(e){
+  try{dto=projectReport(normalizeCloudExpenses(report),cfg.approved);}catch(e){
     if(e.code==='OWNER_PDF_LABEL_REVIEW')throw error(e.code,'В отчёте появились новые неподтверждённые названия. Облачная отправка остановлена.');
     throw error('OWNER_PDF_DTO','Облачный формат отчёта не подходит для этих данных.');
   }
@@ -119,4 +150,4 @@ function selectCloud(env=process.env){
   if(!cfg)return null;
   return {reserve:()=>reserveAttempt(cfg),render:(report,file)=>renderCloud(cfg,report,file)};
 }
-module.exports={readConfig,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud};
+module.exports={readConfig,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud};

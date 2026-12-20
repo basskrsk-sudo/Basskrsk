@@ -7,14 +7,15 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const {syntheticReport}=require('../cloud/analytics-pdf/synthetic.cjs');
 const {projectReport,validateReport,parseApproved,pageCount}=require('./owner-pdf-contract.cjs');
-const {readConfig,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud}=require('./owner-pdf-cloud.cjs');
+const {readConfig,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud}=require('./owner-pdf-cloud.cjs');
+const {normalizeCloudExpenses}=require('./owner-pdf-expenses.cjs');
 const {createOwnerMonthSender}=require('./owner-month-report');
 const now=Date.parse('2026-12-19T19:00:00Z');
 const testId=s=>s.repeat(20);
 const keys=crypto.generateKeyPairSync('rsa',{modulusLength:2048});
 const pdf=Buffer.concat([Buffer.from('%PDF-1.4\n'),Buffer.alloc(1200,120)]);
 function fixture(){
-  const r=syntheticReport();
+  const r=normalizeCloudExpenses(syntheticReport());
   r.generated_at=new Date(r.generated_at).toISOString();
   r.customer_phone='79999999999';
   r.orders=[{id:'secret-order',phone:'79999999999'}];
@@ -213,4 +214,75 @@ test('setup preview does not reveal labels if authorization is revoked during co
   const result=await sender('1','1','labels');
   assert.equal(result.ok,false);
   assert.match(result.message,/отозван/);
+});
+
+test('cloud expense classification never forwards arbitrary expense descriptions, preserves all values and leaves ledger unchanged',()=>{
+  const r=fixture();
+  r.expenses=[
+    {category:'ЗП Сотруднику А за месяц',amount:100.25},
+    {category:'Зарплата Сотруднику Б за месяц',amount:200.10},
+    {category:'Доставка стоек',amount:51},
+    {category:'Закуп товаров',amount:33.42},
+    {category:'Наклейки для рекламы',amount:22},
+    {category:'Этикетки',amount:5},
+    {category:'Хостинг',amount:1},
+    {category:'Имя, личная информация, +7 (999) 111-22-33',amount:12},
+    {category:null,amount:8},
+    {category:'ЗП correction',amount:-10}
+  ];
+  r.expense_total=422.77;
+  const original=JSON.stringify(r),n=normalizeCloudExpenses(r);
+  const byCategory=Object.fromEntries(n.expenses.map(x=>[x.category,x.amount]));
+  assert.equal(Object.keys(byCategory).length,7);
+  assert.ok(Math.abs(byCategory['Оплата труда']-290.35)<1e-8);
+  assert.equal(byCategory['Логистика'],51);
+  assert.equal(byCategory['Закупки'],33.42);
+  assert.equal(byCategory['Реклама и продвижение'],22);
+  assert.equal(byCategory['Упаковка и маркировка'],5);
+  assert.equal(byCategory['Хостинг и IT'],1);
+  assert.equal(byCategory['Прочие расходы'],20);
+  assert.ok(Math.abs(n.expenses.reduce((sum,e)=>sum+e.amount,0)-r.expenses.reduce((sum,e)=>sum+e.amount,0))<1e-8);
+  assert.equal(n.expense_total,r.expense_total);
+  assert.equal(JSON.stringify(r),original);
+  assert.deepEqual(normalizeCloudExpenses(n),n);
+  assert.doesNotMatch(JSON.stringify(n.expenses),/Сотруднику|личная информация|999|correction/);
+  assert.throws(()=>normalizeCloudExpenses({...r,expenses:[{category:'ЗП',amount:NaN}]}),{code:'OWNER_PDF_DTO_INVALID'});
+});
+test('MAX preview and actual private cloud invocation use the same normalized expense categories',async t=>{
+  const {prepareOwnerPdfSetup,proposeLabels}=require('./owner-pdf-setup.cjs');
+  const dir=await tmp(t),r=fixture();
+  r.expenses=[{category:'Зарплата Сотруднику А',amount:2500},{category:'ЗП Сотруднику Б',amount:1000}];
+  const raw=proposeLabels(r),settings=env(dir,{HM_OWNER_PDF_APPROVED_LABELS:raw});
+  assert.deepEqual(JSON.parse(raw).expenses,['Оплата труда']);
+  const preview=prepareOwnerPdfSetup(r,settings,now,{channel:'max'});
+  assert.match(preview.message,/Оплата труда/);
+  assert.doesNotMatch(preview.message,/Сотруднику|Зарплата/);
+  const cfg=readConfig(settings,now),calls=[],file=path.join(dir,'report.pdf');
+  await renderCloud(cfg,r,file,{fetchImpl:mockFetch(calls),now:()=>now});
+  assert.deepEqual(calls[1].payload.report.expenses,[{category:'Оплата труда',amount:3500}]);
+  assert.doesNotMatch(JSON.stringify(calls[1].payload),/Сотруднику|Зарплата/);
+  const unsafe=readConfig(env(dir,{HM_OWNER_PDF_APPROVED_LABELS:JSON.stringify(labels(r))}),now),blocked=[];
+  await assert.rejects(renderCloud(unsafe,r,path.join(dir,'blocked.pdf'),{fetchImpl:mockFetch(blocked),now:()=>now}),{code:'OWNER_PDF_LABEL_REVIEW'});
+  assert.equal(blocked.length,0);
+});
+test('connection diagnosis pinpoints missing variables, wrong account and malformed keys without exposing values',async t=>{
+  const dir=await tmp(t),settings=env(dir);
+  const b64=settings.HM_OWNER_PDF_SA_KEY_B64;
+  assert.deepEqual(diagnoseConnection(settings),[]);
+  assert.deepEqual(diagnoseConnection({...settings,HM_OWNER_PDF_SA_KEY_B64:b64.match(/.{1,64}/g).join('\r\n')}),[]);
+  assert.equal(readConfig({...settings,HM_OWNER_PDF_SA_KEY_B64:b64.match(/.{1,64}/g).join('\n')},now).sa,settings.HM_OWNER_PDF_SA_ID);
+  assert.deepEqual(diagnoseConnection({...settings,HM_OWNER_PDF_FUNCTION_ID:'',HM_OWNER_PDF_VERSION_TAG:'',HM_OWNER_PDF_SA_ID:''}).map(x=>x.name),
+    ['HM_OWNER_PDF_FUNCTION_ID','HM_OWNER_PDF_VERSION_TAG','HM_OWNER_PDF_SA_ID']);
+  assert.deepEqual(diagnoseConnection({...settings,HM_OWNER_PDF_SA_ID:testId('z')}),[{name:'HM_OWNER_PDF_SA_KEY_B64',reason:'ключ относится к другому сервисному аккаунту'}]);
+  const bad='not-a-real-secret-value';
+  const diagnosis=diagnoseConnection({...settings,HM_OWNER_PDF_SA_KEY_B64:bad});
+  assert.deepEqual(diagnosis,[{name:'HM_OWNER_PDF_SA_KEY_B64',reason:'неверный формат Base64'}]);
+  assert.doesNotMatch(JSON.stringify(diagnosis),/not-a-real-secret-value|PRIVATE KEY/);
+  const {prepareOwnerPdfSetup}=require('./owner-pdf-setup.cjs');
+  const preview=prepareOwnerPdfSetup(fixture(),{...settings,HM_OWNER_PDF_SA_KEY_B64:bad},now,{channel:'max'});
+  assert.match(preview.message,/HM_OWNER_PDF_SA_KEY_B64 — неверный формат Base64/);
+  assert.equal(preview.message.includes(bad),false);
+  assert.equal(preview.message.includes(b64),false);
+  assert.match(preview.message,/Яндекс не вызывался/);
+  assert.throws(()=>readConfig({...settings,HM_OWNER_PDF_SA_KEY_B64:bad},now),{code:'OWNER_PDF_CONFIG'});
 });
