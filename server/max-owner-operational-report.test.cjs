@@ -44,3 +44,17 @@ test('private handler rejects groups, non-super or revoked identity; no automati
   assert.equal((await handleMaxOwnerOperational(message,'/ownerops',reply,{database,send})).denied,true);
   assert.equal(calls.length,1);
 });
+
+test('full and label preview are private, share sender and preview never invokes cloud',async()=>{
+  const database=db(),calls=[],r={summary:fixture(),decade_units:{current:1,previous:0},points:[],products:[]};
+  const sender=createSender({database,env:{HM_OWNER_PDF_CONFIG:'local'},now:()=>now,
+    acquire:()=>()=>calls.push('release'),cloud:()=>{calls.push('cloud');throw Error('Unexpected cloud');},
+    read:async(at,detail)=>{assert.equal(detail,true);calls.push('read');return r;}});
+  const reply=async(...args)=>{calls.push(args);return {ok:true};};
+  const result=await handleMaxOwnerOperational(message,'/ownerops labels',reply,{database,send:sender});
+  assert.equal(result.ok,true);assert.match(result.copyValue,/^local_/);
+  assert.deepEqual(calls.slice(0,2),['read','release']);assert.equal(calls.includes('cloud'),false);assert.equal(calls.length,4);
+  const invoked=[];
+  await handleMaxOwnerOperational(message,'/ownerops full',reply,{database,send:async(...a)=>{invoked.push(a);return {ok:true};}});
+  assert.equal(invoked[0][1],true);assert.equal(invoked[0][2],false);
+});
