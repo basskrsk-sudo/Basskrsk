@@ -1,0 +1,50 @@
+name: One-time legacy QR reserve verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/legacy-reserve-once.yml'
+permissions: {}
+jobs:
+  public-readonly:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/legacy-reserve-20261221' && github.event.action == 'opened' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify published static files and reserve form without payment
+        run: |
+          python3 - <<'PY'
+          import hashlib, http.client, json, ssl, time
+          LEGACY='xn----7sbal3ajopsm.xn--p1ai'
+          SYSTEM='hvostmarket-qr.deploya.online'
+          PAY='pay.xn--80adktilqfjfx.xn--p1ai'
+          SCRIPT='/qr-emergency-20261221.js'
+          EXPECTED='c2faf9a6ae252e28397433a551fd78021c43584e190e2226377e732a814925d6'
+          for label,host,path,kind in (
+              ('reserve_form',PAY,'/','form'),
+              ('legacy_root',LEGACY,'/','html'),
+              ('legacy_query',LEGACY,'/?ref=TEST&product=TEST','html'),
+              ('legacy_path',LEGACY,'/p/TEST/TEST','html'),
+              ('legacy_script',LEGACY,SCRIPT,'js'),
+              ('deploya_root',SYSTEM,'/','html'),
+              ('deploya_script',SYSTEM,SCRIPT,'js')):
+              start=time.monotonic()
+              conn=http.client.HTTPSConnection(host,timeout=8,context=ssl.create_default_context())
+              try:
+                  conn.request('GET',path,headers={'Cache-Control':'no-cache','User-Agent':'HvostMarket-readonly-incident-check'})
+                  response=conn.getresponse()
+                  raw=response.read(524289)
+                  text=raw.decode('utf-8','replace')
+                  result={'check':label,'http':response.status,'elapsed_ms':round((time.monotonic()-start)*1000)}
+                  if kind=='form':
+                      result['formAvailable']=response.status==200 and len(raw)<=524288 and 'Резервная оплата' in text and 'action="/pay"' in text and 'name="point"' in text and 'ТЕСТОВЫЙ МАГАЗИН' not in text
+                  elif kind=='js':
+                      result['exactScript']=response.status==200 and hashlib.sha256(raw).hexdigest()==EXPECTED
+                  else:
+                      result['emergencyPage']=response.status in (200,404) and SCRIPT in text and 'id="continue"' in text
+                  print(json.dumps(result),flush=True)
+              except Exception as exc:
+                  print(json.dumps({'check':label,'error':type(exc).__name__}),flush=True)
+              finally:
+                  conn.close()
+          PY
