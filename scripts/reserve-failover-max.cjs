@@ -1,7 +1,7 @@
 'use strict';
 // Independent MAX ingress contract. Activate only after a real gateway and
 // native subscription acceptance. No provider, DNS or payment APIs here.
-const {createHmac,timingSafeEqual}=require('node:crypto');
+const {createHmac,timingSafeEqual,randomBytes}=require('node:crypto');
 const ROUTE='/api/reserve-control/max-webhook';
 const COMMANDS={'/reserve_on':'force_reserve','/reserve_off':'force_main','/reserve_auto':'auto'};
 const MODES=new Set(Object.values(COMMANDS));
@@ -55,7 +55,89 @@ function statusText(s,active,manualOnly=false){
  const main={healthy:'доступен',down:'недоступен',uncertain:'не подтверждён',unknown:'нет свежей проверки'};
  return (active?'Управление оплатой':'ТЕСТ — управление маршрутизацией не включено')+'\nРежим: '+names[s.mode]+'\nАмвера: '+main[s.main]+'\nРезерв: '+(s.reserveReady?'готов':'не подтверждён')+'\nВыбранный маршрут: '+({main:'основной',reserve:'резервный',hold:'пауза'}[s.target])+'\nВерсия режима: '+s.revision;
 }
-function createWebhook({enabled=false,active=false,manualOnly=false,secret,reviewer,controller,verify,deliver,ack=async()=>{},now=Date.now}={}){
+// Explicit, read-only customer assistance. Not a second ordinary bot.
+// Fixed ring: 8 event-minutes x 16 keyed chat buckets, at most 128 rows.
+// A collision deliberately suppresses a reply; a new request next minute can
+// retry. Do not retry a possibly delivered MAX message. No chat identifiers,
+// message bodies, order identifiers or payment information in the journal.
+const HELP_PREFIX='control:reserve:customer-help:v1:',HELP_SLOTS=16,HELP_RING=8;
+const HELP_COMMANDS=new Set(['/reserve_help','/reserve_pay']);
+function helpAction(update,botId,now){
+ const m=update?.message,at=m?.timestamp,chat=id(m?.recipient?.chat_id),user=id(m?.sender?.user_id);
+ if(update?.update_type!=='message_created'||m?.recipient?.chat_type!=='dialog'||id(m.recipient.user_id)!==botId||
+    m?.sender?.is_bot!==false||!user||user.startsWith('-')||user===botId||!chat||
+    (update.chat_id!=null&&id(update.chat_id)!==chat)||m.link||
+    !Number.isSafeInteger(at)||at<now-TTL||at>now+5000||typeof m.body?.mid!=='string'||!m.body.mid||m.body.mid.length>512||
+    typeof m.body.text!=='string'||!HELP_COMMANDS.has(m.body.text.trim()))return null;
+ return {chat,user,at,command:m.body.text.trim()};
+}
+function createHelpClaim(pool,typed,decode,secret){
+ if(!pool||typeof pool.withSessionRetry!=='function'||typeof typed?.utf8!=='function'||typeof decode!=='function'||!validSecret(secret))throw Error('invalid_help_store');
+ const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
+ async function read(key){
+   const r=await query('DECLARE $k AS Utf8; SELECT payload AS v FROM reserve_events WHERE event_key=$k;',{'$k':key});
+   const set=r?.resultSets?.[0];
+   if(!Array.isArray(set?.rows)||set.rows.length>1||set.truncated)throw Error('help_store_invalid');
+   const rows=decode(set);if(!Array.isArray(rows)||rows.length!==set.rows.length)throw Error('help_store_invalid');
+   if(!rows.length)return null;
+   const v=rows[0].v;
+   if(typeof v!=='string'||!/^\d{1,12}:[a-f0-9]{32}$/.test(v))throw Error('help_store_invalid');
+   return v;
+ }
+ return async({chat,at})=>{
+   if(id(chat)!==chat||!Number.isSafeInteger(at)||at<0)throw Error('invalid_help_claim');
+   const minute=Math.floor(at/60000),slot=createHmac('sha256',secret).update('customer-help:'+chat).digest()[0]%HELP_SLOTS;
+   const key=HELP_PREFIX+(minute%HELP_RING)+':'+slot;
+   const marker=minute+':'+randomBytes(16).toString('hex'),old=await read(key);
+   if(old!==null&&Number(old.split(':')[0])>minute-HELP_RING)return false;
+   try{
+     if(old===null)await query('DECLARE $k AS Utf8; DECLARE $v AS Utf8; INSERT INTO reserve_events (event_key,payload) VALUES ($k,$v);',{'$k':key,'$v':marker});
+     else await query('DECLARE $k AS Utf8; DECLARE $old AS Utf8; DECLARE $v AS Utf8; UPDATE reserve_events SET payload=$v WHERE event_key=$k AND payload=$old;',{'$k':key,'$old':old,'$v':marker});
+   }catch(e){if(![e?.constructor?.status,e?.code,e?.status].includes(400120))throw e;}
+   // Unique nonce readback proves which invocation won, including an SDK
+   // retry after a committed transaction. A lost result fails closed.
+   return await read(key)===marker;
+ };
+}
+function helpText(status,command){
+ const warning='Если платёж уже создан или деньги списаны, не оплачивайте повторно. Проверьте прежний платёж и сохраните чек.';
+ let route='Актуальный маршрут оплаты пока не подтверждён. Не создавайте новый платёж; повторите команду позже.';
+ if(status?.telemetryFresh===true&&status.target==='reserve'&&status.reserveReady===true)
+   route='Резервная оплата доступна: https://pay.хвостмаркет.рф/\nВыберите свою точку и товар. Если вы уже сканировали QR, используйте его, чтобы сохранить выбор.';
+ else if(status?.telemetryFresh===true&&status.target==='main'&&status.mainHealthy===true)
+   route='Основной магазин доступен: https://хвостмаркет.рф/\nИспользуйте QR-код товара для покупки.';
+ return (command==='/reserve_help'?'ХвостМаркет — аварийная помощь\nЭтот канал не меняет заказы и не проверяет списания. Для помощи с уже оплаченным заказом обратитесь к сотруднику точки.\n\n':'ХвостМаркет — маршрут покупки\n\n')+route+'\n\n'+warning;
+}
+function createHelpTransport({token,botId,transport=fetch}){
+ if(typeof token!=='string'||!/^[!-~]{1,512}$/.test(token)||/^\*+$/.test(token)||id(botId)!==botId||botId.startsWith('-'))throw Error('invalid_help_transport');
+ async function request(path,body){
+   const r=await transport('https://platform-api2.max.ru'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:token,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(3500)});
+   if(!r.ok)throw Error('help_transport_unavailable');return r.json();
+ }
+ return async(action,text)=>{
+   const [bot,chat]=await Promise.all([request('/me'),request('/chats/'+encodeURIComponent(action.chat))]);
+   if(bot?.is_bot!==true||id(bot.user_id)!==botId||chat?.type!=='dialog'||chat.status!=='active'||id(chat.chat_id)!==action.chat||id(chat.dialog_with_user?.user_id)!==action.user||chat.dialog_with_user?.is_bot!==false)return false;
+   const r=await request('/messages?chat_id='+encodeURIComponent(action.chat),{text});
+   const m=r?.message;
+   return typeof m?.body?.mid==='string'&&!!m.body.mid&&m.recipient?.chat_type==='dialog'&&id(m.recipient.chat_id)===action.chat&&id(m.recipient.user_id)===action.user;
+ };
+}
+function createPublicHelp({botId,claim,status,deliver,now=Date.now}){
+ if(id(botId)!==botId||botId.startsWith('-')||![claim,status,deliver].every(f=>typeof f==='function'))throw Error('invalid_help_config');
+ return async update=>{
+   const action=helpAction(update,botId,now());
+   if(!action)return {ok:true,ignored:true};
+   try{
+     if(await claim(action)!==true)return {ok:true,limited:true};
+     let s;try{s=await status();}catch{}
+     // A claim is consumed before attempting delivery. No duplicate send,
+     // even if the network outcome is ambiguous. A fresh command can retry.
+     let replied=false;try{replied=await deliver(action,helpText(s,action.command))===true;}catch{}
+     return {ok:true,replied};
+   }catch{return {ok:false,stage:'customer_help'};}
+ };
+}
+function createWebhook({enabled=false,active=false,manualOnly=false,secret,reviewer,controller,verify,deliver,ack=async()=>{},now=Date.now,publicHelp}={}){
  const r=enabled?identity(reviewer):null;
  if(enabled&&(!validSecret(secret)||!controller||typeof verify!=='function'||typeof deliver!=='function'))throw Error('invalid_control_config');
  return async event=>{
@@ -63,6 +145,11 @@ function createWebhook({enabled=false,active=false,manualOnly=false,secret,revie
    if(event?.httpMethod!=='POST'||event.path!==ROUTE||event.isBase64Encoded===true||typeof event.body!=='string'||Buffer.byteLength(event.body)>32768||Object.keys(event.queryStringParameters||{}).length)return json(400,{ok:false});
    if(!auth(event,secret))return json(401,{ok:false});
    let update;try{update=JSON.parse(event.body);}catch{return json(400,{ok:false});}
+   if(update?.update_type==='message_created'&&typeof update.message?.body?.text==='string'&&HELP_COMMANDS.has(update.message.body.text.trim())){
+     if(typeof publicHelp!=='function')return json(200,{ok:true,ignored:true});
+     const result=await publicHelp(update);
+     return json(result.ok?200:503,result);
+   }
    const action=parseAction(update,r,secret,now());
    if(!action)return json(200,{ok:true,ignored:true});
    try{
@@ -88,4 +175,4 @@ function createWebhook({enabled=false,active=false,manualOnly=false,secret,revie
    }catch{return json(503,{ok:false,stage:'control'});}
  };
 }
-module.exports={ROUTE,createWebhook};
+module.exports={ROUTE,createWebhook,createPublicHelp,createHelpClaim,createHelpTransport,helpText};
