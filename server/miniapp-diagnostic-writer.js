@@ -181,7 +181,7 @@ function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_M
   return persist;
 }
 function createDiagnosticWriter(source,{persist=null,maintenance=null,delayMs=FLUSH_DELAY_MS,
-  maxBatch=MAX_BATCH,maxPending=MAX_PENDING,now=Date.now}={}){
+  maxBatch=MAX_BATCH,maxPending=MAX_PENDING,now=Date.now,optionalWritesPaused=()=>false}={}){
   if(!Number.isInteger(maxBatch)||maxBatch<1||maxBatch>MAX_BATCH||
      !Number.isInteger(maxPending)||maxPending<maxBatch||maxPending>MAX_PENDING||
      !Number.isFinite(delayMs)||delayMs<0||delayMs>FLUSH_DELAY_MS)
@@ -189,12 +189,32 @@ function createDiagnosticWriter(source,{persist=null,maintenance=null,delayMs=FL
   let waiting=[],active=false,timer=null,pending=0,lastPrunedDay='';
   persist ||= createDiagnosticBatchPersister({maintenance,hasQueuedWork:()=>waiting.length>0});
   const counts={accepted_events:0,committed_events:0,failed_events:0,rejected_events:0,
-    batches_started:0,batches_committed:0};
+    batches_started:0,batches_committed:0,pressure_rejected_events:0,pressure_dropped_events:0};
   const qrCounts={accepted_events:0,inserted_events:0,duplicate_events:0,invalid_events:0,
-    failed_events:0,rejected_events:0,batches_started:0,batches_completed:0};
+    failed_events:0,rejected_events:0,batches_started:0,batches_completed:0,
+    pressure_rejected_events:0,pressure_dropped_events:0};
   const sampleCounts={accepted_events:0,inserted_events:0,invalid_events:0,
     failed_events:0,rejected_events:0,batches_started:0,batches_completed:0};
   function statsFor(kind){return kind==='qr'?qrCounts:kind==='sample'?sampleCounts:counts;}
+  // Cached process-local health only. Sample QR redirects require the existing
+  // validated point lookup and are deliberately outside the optional gate.
+  function paused(){
+    try{return optionalWritesPaused()===true;}catch{return true;}
+  }
+  function pressureError(){return Object.assign(Error('DIAGNOSTIC_STORAGE_PRESSURE'),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});}
+  function dropWaitingOptional(){
+    if(!paused())return;
+    const keep=[];
+    for(const item of waiting){
+      if(item.kind==='sample'){keep.push(item);continue;}
+      const stats=statsFor(item.kind);
+      stats.failed_events++;
+      stats.pressure_dropped_events++;
+      pending--;
+      item.reject(pressureError());
+    }
+    waiting=keep;
+  }
   function schedule(){
     if(active||timer!==null||!waiting.length)return;
     // The sample redirect is user-facing: do not intentionally wait to
@@ -203,6 +223,11 @@ function createDiagnosticWriter(source,{persist=null,maintenance=null,delayMs=FL
   }
   async function flush(){
     if(active||!waiting.length)return;
+    // Never interrupt an in-flight native operation. Drop optional queued
+    // work before opening any new connection if conditions have deteriorated.
+    // Preserve all sample redirects and their relative order.
+    dropWaitingOptional();
+    if(!waiting.length)return;
     active=true;
     const kind=waiting[0].kind;
     // Keep FIFO fairness and the existing single worker slot. A small QR
@@ -265,6 +290,11 @@ function createDiagnosticWriter(source,{persist=null,maintenance=null,delayMs=FL
     // Admit the whole request or none. Preserve the existing queue bound
     // even when a client supplies several events in one HTTP call.
     const stats=statsFor(kind);
+    if(kind!=='sample'&&paused()){
+      stats.rejected_events+=events.length;
+      stats.pressure_rejected_events+=events.length;
+      return Promise.reject(pressureError());
+    }
     if(events.length>maxPending-pending){
       stats.rejected_events+=events.length;
       return Promise.reject(Error('DIAGNOSTIC_QUEUE_FULL'));
@@ -279,7 +309,7 @@ function createDiagnosticWriter(source,{persist=null,maintenance=null,delayMs=FL
   function enqueueQrEvent(event){return enqueueBatch([event],'qr').then(results=>results[0]);}
   function enqueueSampleScan(event){return enqueueBatch([event],'sample').then(results=>results[0]);}
   return {enqueue,enqueueBatch,enqueueQrEvent,enqueueSampleScan,snapshot:()=>({...counts,pending_events:pending,
-    queued_events:waiting.length,active_batches:active?1:0,qr_events:{...qrCounts},sample_scans:{...sampleCounts},
+    queued_events:waiting.length,active_batches:active?1:0,optional_writes_paused:paused(),qr_events:{...qrCounts},sample_scans:{...sampleCounts},
     ...(typeof persist.snapshot==='function'?{worker:persist.snapshot()}:{})})};
 }
 module.exports={createDiagnosticWriter,createDiagnosticBatchPersister,aggregateEvents,FLUSH_DELAY_MS,MAX_BATCH,MAX_PENDING,WORKER_IDLE_MS};

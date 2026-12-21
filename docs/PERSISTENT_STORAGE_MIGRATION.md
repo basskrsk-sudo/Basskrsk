@@ -25,3 +25,24 @@ The verified manifest artifact is reviewed before a later commit to server/publi
 
 ## Consumers verified before any deletion
 Public storefront and product QR-preview responses replace only the image URL with the verified immutable object address. Old and admin links continue to redirect; original DB paths, stock and price reads are unchanged. The product-announcement bot previously required a local file and synchronous stat. For a verified manifest entry it now obtains a bounded anonymous cloud GET, checks exact size, WebP signature and SHA-256, converts to JPEG in a short-lived /tmp workspace, and sends through the existing Telegram workflow and consent checks. The matching local original remains an emergency fallback during the pilot. Other routes, private documents and Telegram-native photo IDs are unchanged. The /data inventory separately lists review-photos: those files may contain user-submitted content, and require a separate access/retention review rather than copying to the public product bucket.
+
+
+## Optional telemetry during storage pressure
+
+Mini App diagnostics and the sales QR funnel share one existing optional
+writer. Reject new optional events and discard queued optional events before
+starting a new write when cached health indicates a SQLite/storage error,
+timeout, a measured duration of at least 1.5 s, an unresolved I/O incident,
+or bulk maintenance. A previously started transaction is allowed to finish.
+No new timer, connection, probe, retry, disk write or cloud resource is added.
+Sample QR scan/redirect behavior, real order creation, payments, stock and
+financial ledgers are unchanged. Existing health polling controls recovery;
+the optional writer does not treat elapsed time as proof of recovery.
+
+A skipped event is not acknowledged as persisted (HTTP 503). These analytics
+can have gaps during incidents or maintenance; skipped data is not replayed.
+Financial records in orders remain authoritative. The existing private
+system-health report exposes process-local pressure_rejected_events,
+pressure_dropped_events and optional_writes_paused counters for the writer.
+This does not delete historical rows or release already allocated SQLite
+pages, and does not resolve a provider-level storage fault.

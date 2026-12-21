@@ -387,3 +387,82 @@ test('bulk maintenance retires idle diagnostic workers early but never interrupt
   workers[1].finish();releaseRender();
   assert.deepEqual(persist.snapshot(),{worker_starts:2,bulk_idle_retirements:2,live_workers:0,busy:false,retiring:false});
 });
+
+
+test('known storage pressure rejects optional telemetry and sales QR analytics without opening a connection; sample redirects survive',async()=>{
+  let paused=true;
+  const calls=[];
+  const item={day:'2026-12-21',...event};
+  const qr={pointId:'p',productId:1,eventType:'payment_created',visitId:'visit-123456789',orderCode:'TG-test'};
+  const writer=createDiagnosticWriter('unused',{delayMs:0,optionalWritesPaused:()=>paused,
+    persist:async(source,rows,prune,kind='telemetry')=>{
+      calls.push(kind);
+      if(kind==='sample')return rows.map(r=>({id:r.pointId,city_id:null}));
+      if(kind==='qr')return rows.map(()=> 'inserted');
+    }});
+  await assert.rejects(writer.enqueueBatch([item,item]),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});
+  await assert.rejects(writer.enqueueQrEvent(qr),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});
+  assert.deepEqual(calls,[]);
+  assert.equal(writer.snapshot().pressure_rejected_events,2);
+  assert.equal(writer.snapshot().qr_events.pressure_rejected_events,1);
+  assert.equal(writer.snapshot().optional_writes_paused,true);
+  assert.equal(writer.snapshot().pending_events,0);
+  assert.deepEqual(await writer.enqueueSampleScan({pointId:'p'}),{id:'p',city_id:null});
+  assert.deepEqual(calls,['sample']);
+  paused=false;
+  await writer.enqueue(item);
+  assert.equal(await writer.enqueueQrEvent(qr),'inserted');
+  assert.deepEqual(calls,['sample','telemetry','qr']);
+  assert.equal(writer.snapshot().committed_events,1);
+  assert.equal(writer.snapshot().qr_events.inserted_events,1);
+  assert.equal(writer.snapshot().optional_writes_paused,false);
+});
+
+test('pressure arising while one batch runs drops only queued optional work, without cancelling the active commit or replaying dropped events',async()=>{
+  let paused=false,finish,started;
+  const began=new Promise(resolve=>{started=resolve;});
+  const calls=[],item={day:'2026-12-21',...event};
+  const qr={pointId:'p',productId:1,eventType:'open',visitId:'visit-123456789',orderCode:null};
+  const writer=createDiagnosticWriter('unused',{delayMs:0,optionalWritesPaused:()=>paused,
+    persist:(source,rows,prune,kind='telemetry')=>{
+      calls.push(kind);
+      if(calls.length===1)return new Promise(resolve=>{finish=resolve;started();});
+      if(kind==='sample')return Promise.resolve(rows.map(r=>({id:r.pointId,city_id:null})));
+      return Promise.resolve();
+    }});
+  const active=writer.enqueue(item);
+  await began;
+  const a=assert.rejects(writer.enqueue(item),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});
+  const sample=writer.enqueueSampleScan({pointId:'p'});
+  const b=assert.rejects(writer.enqueueQrEvent(qr),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});
+  paused=true;
+  assert.equal(writer.snapshot().active_batches,1);
+  assert.deepEqual(calls,['telemetry']);
+  finish();await active;
+  await Promise.all([a,b]);
+  assert.deepEqual(await sample,{id:'p',city_id:null});
+  assert.deepEqual(calls,['telemetry','sample']);
+  const stats=writer.snapshot();
+  assert.equal(stats.committed_events,1);
+  assert.equal(stats.pressure_dropped_events,1);
+  assert.equal(stats.qr_events.pressure_dropped_events,1);
+  assert.equal(stats.pending_events,0);
+  assert.equal(stats.batches_started,1);
+  paused=false;
+  await writer.enqueue(item);
+  assert.deepEqual(calls,['telemetry','sample','telemetry']);
+  assert.equal(writer.snapshot().committed_events,2);
+});
+
+test('pressure rejection stays an HTTP 503; no false persistence acknowledgement',async()=>{
+  const local=new Map();
+  const writer=createDiagnosticWriter('unused',{optionalWritesPaused:()=>true,
+    persist:async()=>{throw Error('must never persist');}});
+  registerMiniAppDiagnosticRoutes({post:(name,fn)=>local.set(name,fn),get:()=>{}},{writer});
+  const res={status:0,body:null,writeHead(status){this.status=status;return this;},
+    end(raw){this.body=JSON.parse(raw);}};
+  await local.get('/api/miniapp/diagnostics')({headers:{}},res,{body:event});
+  assert.equal(res.status,503);
+  assert.notEqual(res.body.ok,true);
+  assert.equal(writer.snapshot().pressure_rejected_events,1);
+});

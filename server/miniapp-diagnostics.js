@@ -21,7 +21,12 @@ const PLATFORMS=new Set(['ios','android','desktop','unknown']);
 const ALLOWED=new Set(['stage','result','code','platform','build','telegram_version','duration_ms']);
 // Global admission rate limiting for public, anonymous telemetry (not per user).
 let windowStart=0, windowEvents=0;
-const diagnosticWriter=createDiagnosticWriter(db.DB_PATH,{maintenance:require('./maintenance-gate').maintenanceGate});
+const diagnosticWriter=createDiagnosticWriter(db.DB_PATH,{
+  maintenance:require('./maintenance-gate').maintenanceGate,
+  // The health sampler already owns all probes. Never start a probe merely
+  // because a telemetry event arrived; the lazy import avoids a startup cycle.
+  optionalWritesPaused:()=>require('./site-health').optionalAnalyticsPaused(),
+});
 const MAX_CLIENT_BATCH=8;
 function validDiagnosticEvents(body){
   // A legacy object is still a valid single event. A batch must contain
