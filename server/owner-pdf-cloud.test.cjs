@@ -7,7 +7,7 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const {syntheticReport}=require('../cloud/analytics-pdf/synthetic.cjs');
 const {projectReport,validateReport,parseApproved,pageCount}=require('./owner-pdf-contract.cjs');
-const {readConfig,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud}=require('./owner-pdf-cloud.cjs');
+const {readConfig,readOwnerPdfMode,proposeCompactConfig,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud}=require('./owner-pdf-cloud.cjs');
 const {normalizeCloudExpenses}=require('./owner-pdf-expenses.cjs');
 const {createOwnerMonthSender}=require('./owner-month-report');
 const now=Date.parse('2026-12-19T19:00:00Z');
@@ -285,4 +285,89 @@ test('connection diagnosis pinpoints missing variables, wrong account and malfor
   assert.equal(preview.message.includes(b64),false);
   assert.match(preview.message,/Яндекс не вызывался/);
   assert.throws(()=>readConfig({...settings,HM_OWNER_PDF_SA_KEY_B64:bad},now),{code:'OWNER_PDF_CONFIG'});
+});
+
+
+const defaultSa='aje57ev86nf6p6fihdh3';
+function compactEnv(dir,config,overrides={}){
+  const legacy=env(dir),key=JSON.parse(Buffer.from(legacy.HM_OWNER_PDF_SA_KEY_B64,'base64'));
+  key.service_account_id=defaultSa;
+  return {DATA_DIR:dir,HM_OWNER_PDF_SA_KEY_B64:Buffer.from(JSON.stringify(key)).toString('base64'),
+    HM_OWNER_PDF_CONFIG:JSON.stringify(config),...overrides};
+}
+function compactApproved(extra={}){
+  return {mode:'cloud',approved_month:'2026-12',approved_labels:labels(),...extra};
+}
+test('compact config uses the deployed identity, pinned version and 30-call cap with one separate secret',async t=>{
+  const dir=await tmp(t),settings=compactEnv(dir,compactApproved()),c=readConfig(settings,now);
+  assert.deepEqual(Object.keys(settings).sort(),['DATA_DIR','HM_OWNER_PDF_CONFIG','HM_OWNER_PDF_SA_KEY_B64']);
+  assert.equal(c.functionId,'d4efheiubajqjon8ie24');
+  assert.equal(c.tag,'owner-pdf-v1');assert.equal(c.sa,defaultSa);assert.equal(c.limit,30);
+  assert.equal(readOwnerPdfMode(settings),'cloud');assert.deepEqual(diagnoseConnection(settings),[]);
+  assert.equal(readConfig(compactEnv(dir,{mode:'local'}),now),null);
+  assert.equal(readOwnerPdfMode({}),'local');assert.equal(selectCloud({}),null);
+  assert.equal(readConfig(compactEnv(dir,compactApproved({monthly_limit:1})),now).limit,1);
+  // A legacy deployment can migrate explicitly configured identities.
+  const old=env(dir),custom=compactApproved({function_id:old.HM_OWNER_PDF_FUNCTION_ID,
+    version_tag:old.HM_OWNER_PDF_VERSION_TAG,service_account_id:old.HM_OWNER_PDF_SA_ID,monthly_limit:3});
+  const migrated=readConfig({...old,HM_OWNER_PDF_CONFIG:JSON.stringify(custom)},now);
+  assert.equal(migrated.sa,old.HM_OWNER_PDF_SA_ID);assert.equal(migrated.limit,3);
+  assert.equal(migrated.functionId,old.HM_OWNER_PDF_FUNCTION_ID);
+});
+test('compact mode is authoritative and cannot inherit legacy approval, elevate the budget, or leak invalid values',async t=>{
+  const dir=await tmp(t),legacy=env(dir);
+  const bad=[null,[],{}, {mode:'fallback'}, {mode:'cloud',unexpected:'do-not-print-me'},
+    compactApproved({monthly_limit:31}),compactApproved({monthly_limit:'30'}),
+    compactApproved({service_account_id:'aje0incu0mskuknm4jf0'}),
+    compactApproved({version_tag:'$latest'}),compactApproved({function_id:'not-an-id'}),
+    compactApproved({approved_month:'2026-13'}),compactApproved({approved_labels:{}}),
+    compactApproved({approved_labels:{...labels(),points:['+7 (999) 111-22-33']}})];
+  for(const c of bad){
+    const settings=compactEnv(dir,c);
+    assert.throws(()=>readConfig(settings,now),{code:'OWNER_PDF_CONFIG'});
+    assert.throws(()=>readOwnerPdfMode(settings),{code:'OWNER_PDF_CONFIG'});
+    assert.deepEqual(diagnoseConnection(settings),[{name:'HM_OWNER_PDF_CONFIG',reason:'неверный JSON или недопустимые параметры'}]);
+  }
+  for(const raw of ['', 'not-json', ' '.repeat(40001)]){
+    const settings={...legacy,HM_OWNER_PDF_CONFIG:raw};
+    assert.throws(()=>readConfig(settings,now),{code:'OWNER_PDF_CONFIG'});
+    assert.throws(()=>readOwnerPdfMode(settings),{code:'OWNER_PDF_CONFIG'});
+  }
+  assert.equal(readConfig({...legacy,HM_OWNER_PDF_CONFIG:'{"mode":"local"}'},now),null);
+  const compact=compactEnv(dir,{mode:'cloud'},legacy);
+  assert.equal(readOwnerPdfMode(compact),'cloud');
+  assert.throws(()=>readConfig(compact,now),{code:'OWNER_PDF_CONFIG'});
+  const withoutLabels=compactEnv(dir,{mode:'cloud',approved_month:'2026-12'});
+  assert.throws(()=>readConfig(withoutLabels,now),{code:'OWNER_PDF_CONFIG'});
+  assert.throws(()=>readConfig(compactEnv(dir,compactApproved({approved_month:'2026-11'})),now),{code:'OWNER_PDF_BUDGET_NOT_APPROVED'});
+  assert.throws(()=>readConfig(compactEnv(dir,compactApproved()),Date.parse('2027-01-01T00:00:00Z')),{code:'OWNER_PDF_BUDGET_NOT_APPROVED'});
+  const wrongKey=compactEnv(dir,compactApproved(),{HM_OWNER_PDF_SA_KEY_B64:legacy.HM_OWNER_PDF_SA_KEY_B64});
+  assert.deepEqual(diagnoseConnection(wrongKey),[{name:'HM_OWNER_PDF_SA_KEY_B64',reason:'ключ относится к другому сервисному аккаунту'}]);
+});
+test('switching from legacy variables to compact config never resets used monthly slots',async t=>{
+  const dir=await tmp(t),legacy=readConfig(env(dir,{HM_OWNER_PDF_MONTHLY_LIMIT:'2'}),now);
+  assert.equal(await reserveAttempt(legacy,now),1);
+  const next=readConfig(compactEnv(dir,compactApproved({monthly_limit:2})),now);
+  assert.equal(await reserveAttempt(next,now),2);
+  await assert.rejects(reserveAttempt(next,now),{code:'OWNER_PDF_LIMIT'});
+});
+test('MAX setup proposes one disabled copy-ready JSON, current billing month, exact labels and no secret',async t=>{
+  const {prepareOwnerPdfSetup,proposeLabels}=require('./owner-pdf-setup.cjs');
+  const dir=await tmp(t),r=fixture();
+  const settings=compactEnv(dir,{mode:'local'});delete settings.HM_OWNER_PDF_CONFIG;
+  const before=JSON.stringify(settings);
+  const result=prepareOwnerPdfSetup(r,settings,now,{channel:'max'});
+  const line=result.message.split('\n').find(l=>l.startsWith('{'));
+  const candidate=JSON.parse(line);
+  assert.deepEqual(candidate,{mode:'local',approved_month:'2026-12',approved_labels:JSON.parse(proposeLabels(r))});
+  assert.match(result.message,/HM_OWNER_PDF_CONFIG/);
+  assert.match(result.message,/Локальная проверка формата ключа и настроек пройдена/);
+  assert.match(result.message,/Только после проверки бюджета/);
+  assert.equal(result.message.includes(settings.HM_OWNER_PDF_SA_KEY_B64),false);
+  assert.equal(JSON.stringify(settings),before);
+  assert.equal(readConfig({...settings,HM_OWNER_PDF_CONFIG:line},now),null);
+  const approved={...candidate,mode:'cloud'};
+  assert.equal(readConfig({...settings,HM_OWNER_PDF_CONFIG:JSON.stringify(approved)},now).limit,30);
+  const custom=proposeCompactConfig(env(dir),JSON.parse(proposeLabels(r)),now);
+  assert.equal(custom.service_account_id,testId('s'));assert.equal(custom.monthly_limit,3);
 });
