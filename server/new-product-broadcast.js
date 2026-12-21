@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { convertImage } = require('./image-converter');
+const { convertImage: defaultConvertImage } = require('./image-converter');
 const {lookupPublicMedia,downloadVerifiedPublicMedia}=require('./public-media-redirect.cjs');
 const db = require('./db');
 const { preference } = require('./notification-preferences');
@@ -431,7 +431,7 @@ function cancelDraft(chatId) {
   return db.prepare('DELETE FROM new_product_bot_drafts WHERE chat_id=?')
     .run(String(chatId)).changes > 0;
 }
-async function sendProductPhoto(chatId, ref, caption, replyMarkup,{lookup=lookupPublicMedia,fetchImpl=fetch,convert=convertImage}={}) {
+async function sendProductPhoto(chatId, ref, caption, replyMarkup,{lookup=lookupPublicMedia,fetchImpl=fetch,convert:convertImage=defaultConvertImage}={}) {
   const token = process.env.TG_TOKEN;
   if (!token) return { ok: false, error: 'TG_TOKEN не настроен' };
   if (!validPhotoRef(ref,lookup)) return { ok: false, error: 'Фото недоступно или удалено из каталога' };
@@ -469,7 +469,7 @@ async function sendProductPhoto(chatId, ref, caption, replyMarkup,{lookup=lookup
         tempFolder ||= await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hvost-product-photo-'));
         const output = path.join(tempFolder, 'photo.jpg');
         // Share the bounded async ImageMagick queue with product uploads.
-        await convert([file, '-auto-orient', '-strip', '-quality', '87', output]);
+        await convertImage([file, '-auto-orient', '-strip', '-quality', '87', output]);
         file = output;
       }
       const buffer = await fs.promises.readFile(file);
