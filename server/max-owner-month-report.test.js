@@ -160,3 +160,25 @@ test('compact cloud mode blocks Telegram local rendering; malformed compact conf
   assert.deepEqual(calls,['release','release']);
   assert.throws(()=>requireCloud({HM_OWNER_PDF_CONFIG:'{"mode":"local"}'}),{code:'OWNER_PDF_MAX_DISABLED'});
 });
+
+
+test('MAX sends reviewed settings and one copy-only value, rechecks permission and stops on delivery failure',async()=>{
+  const database=db(),m=message(),calls=[];
+  const settings={HM_OWNER_PDF_CONFIG:'local',HM_OWNER_PDF_SA_KEY_B64:'not-a-key'};
+  const candidate=prepareOwnerPdfSetup(fixture(),settings,now().getTime(),{channel:'max'});
+  assert.match(candidate.copyValue,/^local_[A-Za-z0-9_-]+$/);
+  assert.match(candidate.message,/Сам JSON ниже только для сверки/);
+  const send=async()=>candidate;
+  const result=await handleMaxOwnerPdf(m,'labels 2026-11',async(chat,text)=>{calls.push([chat,text]);return {ok:true};},{database,send});
+  assert.equal(result.ok,true);
+  assert.deepEqual(calls,[['88111',candidate.message],['88111',candidate.copyValue]]);
+  calls.length=0;
+  const revoked=await handleMaxOwnerPdf(m,'labels',async(chat,text)=>{calls.push(text);database.rows=[];return {ok:true};},{database,send});
+  assert.equal(revoked.denied,true);assert.deepEqual(calls,[candidate.message]);
+  database.rows=[{id:7,role:'super'}];calls.length=0;
+  const failed=await handleMaxOwnerPdf(m,'labels',async(chat,text)=>{calls.push(text);return {ok:false};},{database,send});
+  assert.equal(failed.deliveryFailed,true);assert.deepEqual(calls,[candidate.message]);
+  calls.length=0;
+  await handleMaxOwnerPdf(m,'2026-11',async(chat,text)=>{calls.push(text);return {ok:true};},{database,send});
+  assert.deepEqual(calls,[candidate.message]);
+});

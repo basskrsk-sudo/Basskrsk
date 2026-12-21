@@ -7,7 +7,7 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const {syntheticReport}=require('../cloud/analytics-pdf/synthetic.cjs');
 const {projectReport,validateReport,parseApproved,pageCount}=require('./owner-pdf-contract.cjs');
-const {readConfig,readOwnerPdfMode,proposeCompactConfig,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud}=require('./owner-pdf-cloud.cjs');
+const {readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud}=require('./owner-pdf-cloud.cjs');
 const {normalizeCloudExpenses}=require('./owner-pdf-expenses.cjs');
 const {createOwnerMonthSender}=require('./owner-month-report');
 const now=Date.parse('2026-12-19T19:00:00Z');
@@ -326,7 +326,7 @@ test('compact mode is authoritative and cannot inherit legacy approval, elevate 
     const settings=compactEnv(dir,c);
     assert.throws(()=>readConfig(settings,now),{code:'OWNER_PDF_CONFIG'});
     assert.throws(()=>readOwnerPdfMode(settings),{code:'OWNER_PDF_CONFIG'});
-    assert.deepEqual(diagnoseConnection(settings),[{name:'HM_OWNER_PDF_CONFIG',reason:'неверный JSON или недопустимые параметры'}]);
+    assert.deepEqual(diagnoseConnection(settings),[{name:'HM_OWNER_PDF_CONFIG',reason:'неверный формат или недопустимые параметры'}]);
   }
   for(const raw of ['', 'not-json', ' '.repeat(40001)]){
     const settings={...legacy,HM_OWNER_PDF_CONFIG:raw};
@@ -366,8 +366,61 @@ test('MAX setup proposes one disabled copy-ready JSON, current billing month, ex
   assert.equal(result.message.includes(settings.HM_OWNER_PDF_SA_KEY_B64),false);
   assert.equal(JSON.stringify(settings),before);
   assert.equal(readConfig({...settings,HM_OWNER_PDF_CONFIG:line},now),null);
+  assert.match(result.copyValue,/^local_[A-Za-z0-9_-]+$/);
+  assert.equal(result.copyValue,encodeCompactValue(candidate));
+  assert.equal(readConfig({...settings,HM_OWNER_PDF_CONFIG:result.copyValue},now),null);
   const approved={...candidate,mode:'cloud'};
+  const activated=result.copyValue.replace(/^local_/,'cloud_');
+  assert.equal(activated,encodeCompactValue(approved));
+  const live=readConfig({...settings,HM_OWNER_PDF_CONFIG:activated},now);
+  assert.equal(live.limit,30);
+  assert.deepEqual(live.approved,parseApproved(JSON.stringify(candidate.approved_labels)));
+  assert.equal(result.copyValue.includes(settings.HM_OWNER_PDF_SA_KEY_B64),false);
   assert.equal(readConfig({...settings,HM_OWNER_PDF_CONFIG:JSON.stringify(approved)},now).limit,30);
   const custom=proposeCompactConfig(env(dir),JSON.parse(proposeLabels(r)),now);
   assert.equal(custom.service_account_id,testId('s'));assert.equal(custom.monthly_limit,3);
+});
+
+
+test('quote-free Amvera format preserves cloud safeguards and the monthly slots',async t=>{
+  const dir=await tmp(t),legacy=env(dir),settings=compactEnv(dir,compactApproved());
+  assert.equal(encodeCompactValue({mode:'local'}),'local');
+  assert.equal(readConfig({...legacy,HM_OWNER_PDF_CONFIG:'local'},now),null);
+  assert.equal(readOwnerPdfMode({...legacy,HM_OWNER_PDF_CONFIG:'local'}),'local');
+  const c=compactApproved({monthly_limit:2});
+  const encoded=encodeCompactValue(c);
+  assert.match(encoded,/^cloud_[A-Za-z0-9_-]+$/);
+  assert.doesNotMatch(encoded,/["'!+=/\s]/);
+  const expected=readConfig(settings,now),actual=readConfig({...settings,HM_OWNER_PDF_CONFIG:encoded},now);
+  assert.deepEqual(actual.approved,expected.approved);
+  assert.equal(actual.functionId,expected.functionId);
+  assert.equal(actual.tag,expected.tag);
+  assert.equal(actual.limit,2);
+  assert.equal(actual.month,'2026-12');
+  assert.deepEqual(diagnoseConnection({...settings,HM_OWNER_PDF_CONFIG:encoded}),[]);
+  assert.throws(()=>readConfig({...settings,HM_OWNER_PDF_CONFIG:encoded},Date.parse('2027-01-01T00:00:00Z')),{code:'OWNER_PDF_BUDGET_NOT_APPROVED'});
+  assert.equal(await reserveAttempt(actual,now),1);
+  const original=readConfig({...settings,HM_OWNER_PDF_CONFIG:JSON.stringify(c)},now);
+  assert.equal(await reserveAttempt(original,now),2);
+  await assert.rejects(reserveAttempt(actual,now),{code:'OWNER_PDF_LIMIT'});
+});
+test('encoded configuration rejects invalid alphabet, UTF-8, ambiguous mode and unsafe approvals',async t=>{
+  const dir=await tmp(t),settings=compactEnv(dir,compactApproved());
+  const encode=x=>'cloud_'+Buffer.from(JSON.stringify(x)).toString('base64url');
+  const {mode,...payload}=compactApproved();
+  const valid=encode(payload);
+  const bad=['cloud','LOCAL','local_','cloud_','cloud_a',valid+'=',valid+'\n',valid+'!',
+    'cloud_'+Buffer.from([0xff]).toString('base64url'),encode(null),encode([]),
+    encode({...payload,mode:'local'}),encode({...payload,monthly_limit:31}),
+    encode({...payload,version_tag:'$latest'}),encode({...payload,unknown:'secret'}),
+    encode({...payload,approved_labels:{}}),encode({...payload,approved_month:'2026-13'}),
+    'cloud_'+'A'.repeat(54001)];
+  for(const raw of bad){
+    const candidate={...settings,HM_OWNER_PDF_CONFIG:raw};
+    assert.throws(()=>readConfig(candidate,now),{code:'OWNER_PDF_CONFIG'});
+    assert.throws(()=>readOwnerPdfMode(candidate),{code:'OWNER_PDF_CONFIG'});
+    assert.deepEqual(diagnoseConnection(candidate),[{name:'HM_OWNER_PDF_CONFIG',reason:'неверный формат или недопустимые параметры'}]);
+  }
+  assert.throws(()=>readConfig({...env(dir),HM_OWNER_PDF_CONFIG:encode({approved_month:'2026-12'})},now),{code:'OWNER_PDF_CONFIG'});
+  assert.throws(()=>encodeCompactValue({...compactApproved(),private_key:'secret'}),{code:'OWNER_PDF_CONFIG'});
 });
