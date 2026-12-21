@@ -14,6 +14,8 @@ on:
       - 'server/owner-operational-*.cjs'
       - 'server/persistent-disk-inventory*.cjs'
       - 'server/weekly-report-archive*.cjs'
+      - 'server/weekly-report-layout.cjs'
+      - 'server/weekly-report-pdf.js'
       - 'server/routes-weekly-reports.js'
       - 'server/max-owner-disk-inventory.cjs'
       - 'server/site-health.js'
@@ -107,8 +109,10 @@ jobs:
           cp ../../server/owner-pdf-contract.cjs ./owner-pdf-contract.cjs
           cp ../../server/owner-operational-contract.cjs ./owner-operational-contract.cjs
           cp ../../server/owner-operational-detail-contract.cjs ./owner-operational-detail-contract.cjs
+          cp ../../server/weekly-report-layout.cjs ./weekly-report-layout.cjs
           mkdir -p fonts
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf fonts/
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf fonts/
           cp /usr/share/doc/fonts-dejavu-core/copyright fonts/LICENSE
       - name: Verify actual PDF and reject all production inputs
         working-directory: cloud/analytics-pdf
@@ -117,8 +121,9 @@ jobs:
           HM_OWNER_SAMPLE_PATH: ${{ runner.temp }}/synthetic-owner-candidate.pdf
           HM_OPERATIONAL_SAMPLE_PATH: ${{ runner.temp }}/synthetic-operational.pdf
           HM_OPERATIONAL_DETAIL_SAMPLE_PATH: ${{ runner.temp }}/synthetic-operational-detail.pdf
+          HM_WEEKLY_VECTOR_SAMPLE_PATH: ${{ runner.temp }}/synthetic-weekly-vector.pdf
         run: |
-          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs operational-detail.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs ../../server/persistent-disk-inventory.test.cjs ../../server/weekly-report-archive.test.cjs
+          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs operational-detail.test.cjs weekly-vector.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs ../../server/persistent-disk-inventory.test.cjs ../../server/weekly-report-archive.test.cjs
           pdfinfo "$RUNNER_TEMP/synthetic-operational.pdf" | grep -Eq '^Pages:[[:space:]]+2$'
           pdftotext -layout "$RUNNER_TEMP/synthetic-operational.pdf" "$RUNNER_TEMP/synthetic-operational.txt"
           grep -q 'Оперативная сводка' "$RUNNER_TEMP/synthetic-operational.txt"
@@ -128,6 +133,16 @@ jobs:
           pdftotext -layout "$RUNNER_TEMP/synthetic-operational-detail.pdf" "$RUNNER_TEMP/synthetic-operational-detail.txt"
           grep -q 'Рейтинг точек' "$RUNNER_TEMP/synthetic-operational-detail.txt"
           grep -q 'Рейтинг товаров' "$RUNNER_TEMP/synthetic-operational-detail.txt"
+          pdfinfo "$RUNNER_TEMP/synthetic-weekly-vector.pdf" | grep -Eq '^Pages:[[:space:]]+7$'
+          pdftotext -layout "$RUNNER_TEMP/synthetic-weekly-vector.pdf" "$RUNNER_TEMP/synthetic-weekly-vector.txt"
+          grep -q 'Стратегия BSC' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
+          grep -q 'Планёрка ГД' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
+          grep -q 'Продажи по точкам' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
+          grep -q 'Финансы и клиенты' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
+          grep -q 'Остатки и развитие сети' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
+          grep -q 'План 1000 активных точек' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
+          grep -q 'Квартальный план и условия роста' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
+          grep -q '2031 Q4' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
       - name: Build deployment source archive (no credentials or node_modules)
         working-directory: cloud/analytics-pdf
         run: |
@@ -181,6 +196,13 @@ jobs:
           path: |
             ${{ runner.temp }}/analytics-pdf-owner-v3.zip
             ${{ runner.temp }}/synthetic-operational-detail.pdf
+          retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analytics-weekly-vector-synthetic-only
+          path: ${{ runner.temp }}/synthetic-weekly-vector.pdf
           retention-days: 7
           if-no-files-found: error
 
