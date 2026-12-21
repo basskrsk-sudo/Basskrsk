@@ -29,7 +29,9 @@ LIST = BASE + "?list-type=2&max-keys=1"
 NAME = re.compile(r"product-[a-f0-9]{16}\.webp")
 SHA = re.compile(r"[a-f0-9]{64}")
 MAX_FILE = 2 * 1024 * 1024
-MAX_FILES = 5
+MAX_FILES = 20
+MAX_BATCH_BYTES = 10 * 1024 * 1024
+SOURCE_HEALTH_GROUP = 5
 MAX_BUCKET = 64 * 1024 * 1024
 # Console accepts only three decimal places in GB. 0.063 GB may be
 # represented in decimal or binary units. Keep the actual bucket capped.
@@ -126,7 +128,7 @@ def valid_webp(raw):
             and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
             and int.from_bytes(raw[4:8], "little") + 8 == len(raw))
 
-def collect(call, excluded_names=()):
+def check_source_health(call):
     status, _, raw = call("GET", HEALTH)
     require(status == 200, "Amvera readiness is degraded; do not copy")
     health = json.loads(raw)
@@ -141,14 +143,23 @@ def collect(call, excluded_names=()):
     for key in ("probe_sqlite_ms", "probe_storage_ms"):
         v = health.get(key)
         require(v is None or (type(v) in (int, float) and 0 <= v < 1500), "Amvera storage is slow")
+def collect(call, excluded_names=()):
+    check_source_health(call)
     status, _, raw = call("GET", CATALOG)
     require(status == 200, "Public catalog unavailable")
     names = candidate_names(json.loads(raw), excluded_names)
     result = []
-    for name in names:
+    total = 0
+    for index, name in enumerate(names):
+        # Reserve a maximum response before opening another source request.
+        if total + MAX_FILE > MAX_BATCH_BYTES:
+            break
+        if index and index % SOURCE_HEALTH_GROUP == 0:
+            check_source_health(call)
         status, headers, raw = call("GET", source_url(name))
         require(status == 200 and headers.get("content-type", "").split(";")[0].lower() == "image/webp"
                 and valid_webp(raw), "Public product image unavailable or invalid")
+        total += len(raw)
         result.append((name, raw))
     return result
 
@@ -241,6 +252,7 @@ def copy_images(images, iam, api, call):
     for name, raw in images:
         source_url(name)
         require(valid_webp(raw), "Invalid source image")
+    require(sum(len(raw) for _, raw in images) <= MAX_BATCH_BYTES, "Public-media batch byte limit")
     get = lambda url: api(url, label="Read-only media inventory")
     inherited_scopes(get)
     try:

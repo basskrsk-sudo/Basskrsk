@@ -58,7 +58,7 @@ on:
         default: false
 
       media_pilot:
-        description: 'I verified free-tier headroom and stable Amvera; copy at most five already-public product photos to a separate capped bucket'
+        description: 'I verified free-tier headroom and stable Amvera; copy up to 20 public product photos (10 MiB total) to the capped bucket'
         type: boolean
         default: false
 
@@ -314,7 +314,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Copy and verify at most five already published product images
+      - name: Copy and verify up to 20 published product images (10 MiB total)
         env:
           HM_PUBLIC_MEDIA_CONFIRMED: ${{ inputs.media_pilot }}
           HM_PDF_TRIAL_CONFIRMED: ${{ inputs.cloud_trial }}

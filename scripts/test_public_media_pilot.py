@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 from analytics_pdf_cloud_trial import REPO, WORKFLOW, TrialError, CloudHTTPError
 from public_media_pilot import (
-    BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
+    BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, MAX_FILE, MAX_BATCH_BYTES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
     approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket, preflight_existing_bucket, reviewed_manifest,
 )
 NAMES = ["product-" + str(i)*16 + ".webp" for i in range(1, 7)]
@@ -108,6 +108,55 @@ class Tests(unittest.TestCase):
                         {**manifest, "files": [{**manifest["files"][0], "sha256": "bad"}]}):
             with self.assertRaises(TrialError):
                 reviewed_manifest(invalid)
+
+    def test_extended_batch_reads_sequential_groups_and_never_exceeds_twenty(self):
+        names = ["product-" + format(i, "016x") + ".webp" for i in range(1, 26)]
+        calls = []
+        def read(method, url):
+            self.assertEqual(method, "GET")
+            calls.append(url)
+            if url == HEALTH:
+                return 200, {}, json.dumps({
+                    "status": "ok", "checks": {"database": "ok", "storage": "ok"},
+                    "sqlite_probe_timed_out": False, "storage_probe_timed_out": False,
+                    "sqlite_probe_age_ms": 100, "storage_probe_age_ms": 100,
+                    "probe_sqlite_ms": 10, "probe_storage_ms": 10}).encode()
+            if url == CATALOG:
+                return 200, {}, json.dumps({"products": [
+                    {"img": "/images/uploads/" + n} for n in names]}).encode()
+            return 200, {"content-type": "image/webp"}, IMAGE
+        result = collect(read)
+        self.assertEqual(len(result), 20)
+        self.assertEqual([n for n, _ in result], names[:20])
+        expected = [HEALTH, CATALOG]
+        for i in range(0, 20, 5):
+            if i:
+                expected.append(HEALTH)
+            expected.extend(source_url(n) for n in names[i:i+5])
+        self.assertEqual(calls, expected)
+        calls.clear()
+        def bad_second_group(method, url):
+            if url == HEALTH and calls.count(HEALTH) == 1:
+                calls.append(url)
+                return 503, {}, b""
+            return read(method, url)
+        with self.assertRaisesRegex(TrialError, "readiness"):
+            collect(bad_second_group)
+        self.assertEqual(calls, expected[:8])
+        calls.clear()
+        large = b"RIFF" + (MAX_FILE-8).to_bytes(4, "little") + b"WEBP" + bytes(MAX_FILE-12)
+        def large_read(method, url):
+            response = read(method, url)
+            return response if url in (HEALTH, CATALOG) else (200, {"content-type": "image/webp"}, large)
+        result = collect(large_read)
+        self.assertEqual(len(result), 5)
+        self.assertEqual(sum(len(raw) for _, raw in result), MAX_BATCH_BYTES)
+        self.assertEqual(calls, expected[:7])
+        cloud = Cloud()
+        with self.assertRaisesRegex(TrialError, "batch byte limit"):
+            copy_images([(n, large) for n in names[:6]], "test-token", cloud.api, cloud.call)
+        self.assertFalse(cloud.api_calls)
+        self.assertFalse(cloud.calls)
 
     def test_unhealthy_source_stops_before_catalog_and_copy(self):
         calls = []
