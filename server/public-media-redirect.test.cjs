@@ -30,7 +30,23 @@ test('strict manifest rejects any foreign bucket, extra fields, duplicate name, 
     {...manifest,files:[{...entry,name:'../taiga.db'}]},{...manifest,files:[{...entry,sha256:'bad'}]}])
     assert.throws(()=>parseManifest(m));
 });
-test('committed empty pilot manifest does not redirect production requests',()=>{
+test('committed manifest serves exactly the reviewed public images and can be disabled',()=>{
+  const deployed=require('./public-media-manifest.json');
+  const lookup=createPublicMediaLookup(deployed);
+  const send=createPublicMediaRedirect(deployed);
+  const disabled=createPublicMediaRedirect(deployed,{enabled:false});
+  assert.ok(deployed.files.length>0);
+  assert.equal(parseManifest(deployed).size,deployed.files.length);
+  for(const item of deployed.files){
+    const ref='/images/uploads/'+item.name;
+    const target='https://storage.yandexcloud.net/'+BUCKET+'/product/'+item.sha256+'/'+item.name;
+    assert.equal(lookup(ref).bytes,item.bytes);
+    assert.equal(publicProductImage(ref,lookup),target);
+    const res=response();
+    assert.equal(send({method:'GET'},res,ref),true);
+    assert.equal(res.headers.Location,target);
+    assert.equal(disabled({method:'GET'},response(),ref),false);
+  }
   assert.equal(redirect({method:'GET'},response(),'/images/uploads/'+name),false);
 });
 
