@@ -151,6 +151,21 @@
       "name": "product-e686223a1603b804.webp",
       "sha256": "5a7f69199aff7116f86ec6e770cb61b729768f7ca0c590a252a45e891c9b8889",
       "bytes": 24398
+    },
+    {
+      "name": "product-e7b26900b993b1be.webp",
+      "sha256": "22f36dddc9281bb379c889dae9ab6b7e3cc227925d2a9c759f0d55cd10fa66f1",
+      "bytes": 64332
+    },
+    {
+      "name": "product-f3ddd9fcb5a1a359.webp",
+      "sha256": "64961f255494ab433ee2c36beee94a3e06480ea38a48e04929fd4d41e0eed02d",
+      "bytes": 43108
+    },
+    {
+      "name": "product-f51a1f9adfa1c8ac.webp",
+      "sha256": "f203154c70b5bf1f11d3d6300c7b19122a50c6e8f96d3530fd2b1faafbd9f420",
+      "bytes": 19220
     }
   ]
 }
