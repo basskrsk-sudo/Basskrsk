@@ -23,6 +23,13 @@ from reserve_rollout_preflight import version,valid_id,FUNCTIONS,QR_HOST
 
 ROLLBACK_TAG="max-help-v6-rollback"
 NOTICE_PIN="max-notice-v6-rollback"
+# Exact versions from failed release 106 and read-only recovery inspection 107.
+# This recovery action never builds, publishes or reassigns a rollback pin.
+RESUME_PREVIOUS="d4ekb0fj98ev42b8nrn0"
+RESUME_PREVIOUS_SOURCE="ccafcd8eadb0b059bee053698f7295cb7cfdaa59"
+RESUME_CANDIDATE="d4eq6n70sskm8tem6rr1"
+RESUME_SOURCE="81f5dd15b0144cf0c69abfcb755fec06fed5d792"
+SETTLE_DELAYS=(8,15,20,20)
 PRIMARY="https://"+"хвостмаркет.рф".encode("idna").decode("ascii")+"/api/max/webhook"
 
 
@@ -141,6 +148,35 @@ def same_runtime(s,baseline):
     return s.get("mode")==baseline["mode"] and s.get("revision")==baseline["revision"]
 
 
+def settled_status(request,guard,wanted,expected_source,stale_source,baseline,check_health=True,consecutive=2):
+    """Bounded reads after alias movement; tolerate only the exact old source
+    or existing allowlisted transient status errors. No writes or health probes.
+    """
+    r.require(consecutive in (1,2) and expected_source!=stale_source,"Invalid convergence expectation")
+    streak=0
+    for attempt in range(len(SETTLE_DELAYS)+1):
+        guard(wanted,False,False)
+        try:
+            s=r.read_status(request)
+        except r.TransientPrivateStatus as error:
+            streak=0
+            print("MAX alias convergence: transient "+error.reason,flush=True)
+        else:
+            r.require(same_runtime(s,baseline),"Owner revision changed during alias convergence")
+            r.require(s.get("sourceSha") in (expected_source,stale_source),"Unexpected source during alias convergence")
+            if check_health:r.require(healthy(s),"Health changed during alias convergence")
+            if s.get("sourceSha")==expected_source:
+                streak+=1
+                if streak>=consecutive:
+                    guard(wanted,False,False)
+                    return s
+            else:
+                streak=0
+                print("MAX alias convergence: exact previous runtime still responding",flush=True)
+        if attempt<len(SETTLE_DELAYS):time.sleep(SETTLE_DELAYS[attempt])
+    raise SystemExit("Expected MAX runtime not confirmed after bounded convergence reads")
+
+
 def cloud_noop(secret,opener_factory=lambda:build_opener(NoRedirect)):
     try:
         req=Request("https://"+QR_HOST+r.HOOK,data=b'{"update_type":"reserve_customer_help_cloud_preflight_noop"}',
@@ -155,10 +191,12 @@ def operate(request,get,settings,bundle,action,save,report):
     r.require(action in r.HELP_ACTIONS+r.NOTICE_ACTIONS and settings.get("GITHUB_EVENT_NAME")=="workflow_dispatch","Manual MAX operation required")
     confirmation=settings.get("AUTO_QR_CONFIRM")
     notice=action in r.NOTICE_ACTIONS
+    resume=action=="notice-resume"
     if notice:
-        r.require(action=="notice-preflight" or confirmation==r.NOTICE_CONFIRM or
-            action=="notice-enable" and confirmation==r.NOTICE_ROTATE_CONFIRM,"Explicit notice review required")
-        action="help-"+action.split("-",1)[1]
+        r.require(confirmation==r.NOTICE_RESUME_CONFIRM if resume else
+            (action=="notice-preflight" or confirmation==r.NOTICE_CONFIRM or
+            action=="notice-enable" and confirmation==r.NOTICE_ROTATE_CONFIRM),"Explicit notice review required")
+        action="help-enable" if resume else "help-"+action.split("-",1)[1]
         original_save=save
         def save(stage,**fields):
             if "customerHelpEnabled" in fields:fields["routeNoticesEnabled"]=fields["customerHelpEnabled"]
@@ -176,6 +214,9 @@ def operate(request,get,settings,bundle,action,save,report):
     r.require(source,"Current live configuration differs")
     r.require((r.help_predecessor(old) or r.notice_predecessor(old)) if notice else not r.notice_predecessor(old),
         "Notice release requires existing help; roll back notices before rolling back help")
+    if resume:
+        r.require((old_id,source) in ((RESUME_PREVIOUS,RESUME_PREVIOUS_SOURCE),(RESUME_CANDIDATE,RESUME_SOURCE)),
+            "Recovery 106 live version differs; no cloud writes")
     baseline=r.consistent_status(request,get,old_id)
     rows=versions(get,r.FID);original_pins=pins(rows)
     latest=version(get,r.FID,"$latest")
@@ -223,6 +264,11 @@ def operate(request,get,settings,bundle,action,save,report):
         r.require(b=={"ok":True,"routeNoticesEnabled":True,"customerHelpEnabled":True,"sourceSha":source},"Notice runtime not confirmed")
     if notice:r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Existing customer help not confirmed")
     if enabled:
+        if resume:
+            r.require(old_id==RESUME_CANDIDATE and predecessor(old)==RESUME_PREVIOUS and
+                original_pins.get(ROLLBACK_TAG)==RESUME_PREVIOUS and
+                version(get,r.FID,ROLLBACK_TAG)["id"]==RESUME_PREVIOUS,
+                "Recovery 106 rollback pin differs; no cloud writes")
         guard(old_id)
         r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Live customer help no-op not confirmed")
         if notice:notice_status(r.LIVE_TAG,source)
@@ -246,17 +292,23 @@ def operate(request,get,settings,bundle,action,save,report):
              retirementApprovalRequired=True,retiredTestMayBeAutomaticallyDeleted=True)
         if action!="help-preflight":
             r.require(confirmation==r.HELP_RETIRE_CONFIRM,"Explicit old failed trial retirement confirmation required; no cloud writes")
-    sha=settings.get("GITHUB_SHA","")
+    sha=RESUME_SOURCE if resume else settings.get("GITHUB_SHA","")
     r.require(re.fullmatch(r"[a-f0-9]{40}",sha or ""),"Invalid release source")
     expected={**r.warm_env(env,sha),"RESERVE_MAX_CUSTOMER_HELP":"1",**({"RESERVE_AUTO_ROUTE_NOTICES":"1"} if notice else {})}
     description=(r.WARM_NOTICE_DESC if notice else r.WARM_HELP_DESC)+sha+" "+old_id
     def candidate_matches(v):
         return r.warm_source(v,env)==sha and predecessor(v)==old_id and v.get("description")==description and v.get("environment")==expected and v.get("tags")==["$latest"]
     r.require(latest["id"]==old_id or candidate_matches(latest),"Unexpected latest version; inspect before publication")
+    if resume:
+        r.require(old_id==RESUME_PREVIOUS and latest["id"]==RESUME_CANDIDATE and candidate_matches(latest)
+            and not add_pin and rotation is None and retirement is None and pin==ROLLBACK_TAG
+            and version(get,r.FID,pin)["id"]==old_id,
+            "Recovery 106 exact candidate or existing rollback pin missing; no cloud writes")
     guard(old_id)
     save("help_preflight_complete",primaryIsolationVerified=True,maxSubscriptionsVerified=True,
          publicMainVerified=True,rollbackPin=pin,rollbackPinNeedsCreation=add_pin,
          candidateAlreadyPublished=latest["id"]!=old_id,retirementRequired=retirement is not None,
+         **({"resumeExistingVersionOnly":True,"candidateVersion":latest["id"],"candidateSource":sha} if resume else {}),
          **({"rollbackReplacementRequired":rotation is not None,"oldRollbackVersion":rotation,
              "oldRollbackMayBecomeObsolete":rotation is not None} if notice else {}))
     if action=="help-preflight":return report
@@ -289,6 +341,7 @@ def operate(request,get,settings,bundle,action,save,report):
         save("help_rollback_pin_verified",rollbackPinOutcome="confirmed",newCustomTagsCreated=int(rotation is None),
             **({"oldRollbackReplaced":rotation is not None} if notice else {}))
     if latest["id"]==old_id:
+        r.require(not resume,"Recovery must never create a new version")
         guard(old_id)
         r.require(version(get,r.FID,"$latest")["id"]==old_id,"Latest changed before publication")
         payload=publish_request(bundle,expected,sha);payload["description"]=description
@@ -315,34 +368,52 @@ def operate(request,get,settings,bundle,action,save,report):
     # No blind retry on an ambiguous setTag outcome; inspect via a new run.
     r.wait(get,request(FUNCTIONS+"/versions/"+new_id+":setTag",{"tag":r.LIVE_TAG},label="Move existing live alias to verified MAX help version"))
     save("help_alias_move_acknowledged",aliasMoveOutcome="acknowledged")
+    post_check="runtime_convergence"
     try:
-        # Metadata can converge before invocation routing. A short bounded
-        # read-only check, no extra timer or synthetic customer message.
-        for attempt in range(3):
-            guard(new_id,True,False)
-            b=object_body(invoke(request,r.FID,r.LIVE_TAG,{"action":"reserve-auto-status"}))
-            if b.get("status",{}).get("sourceSha")==sha:break
-            if attempt==2:raise SystemExit("Serving runtime source not confirmed")
-            time.sleep(8)
-        guard(new_id)
+        # For notices, tolerate only the exactly known previous runtime
+        # until the same-profile alias has converged. Do not replay writes.
+        if notice:
+            settled_status(request,guard,new_id,sha,source,baseline)
+        else:
+            for attempt in range(3):
+                guard(new_id,True,False)
+                b=object_body(invoke(request,r.FID,r.LIVE_TAG,{"action":"reserve-auto-status"}))
+                if b.get("status",{}).get("sourceSha")==sha:break
+                if attempt==2:raise SystemExit("Serving runtime source not confirmed")
+                time.sleep(8)
+            guard(new_id)
+        post_check="public_help_noop"
         r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Live helper no-op not confirmed")
+        post_check="private_notice_status"
         if notice:notice_status(r.LIVE_TAG,sha)
-        public_verify("main",binding);max_guard(request);guard(new_id)
+        post_check="public_qr_routes"
+        public_verify("main",binding)
+        post_check="max_subscription_inventory"
+        max_guard(request)
+        post_check="final_runtime"
+        if notice:settled_status(request,guard,new_id,sha,source,baseline,consecutive=1)
+        else:guard(new_id)
     except (Exception,SystemExit):
-        # A known acknowledged move may be rolled back, but never overwrite
-        # concurrent infrastructure or owner changes. Do not retry a write.
+        # A fixed check label is safe to log; never log raw exceptions.
+        save("help_post_check_failed",failedCheck=post_check)
+        recovery_check="rollback_inventory"
         try:
             guard(new_id,False,False)
             st=r.read_status_retry(request)
             r.require(same_runtime(st,baseline),"Owner mode changed during release")
+            if notice:r.require(st.get("sourceSha") in (sha,source),"Unknown runtime before rollback")
             r.require(version(get,r.FID,pin)["id"]==old_id,"Rollback pin changed")
             save("help_recovery_requested",aliasMoveOutcome="rollback_unconfirmed")
+            recovery_check="rollback_alias_write"
             r.wait(get,request(FUNCTIONS+"/versions/"+old_id+":setTag",{"tag":r.LIVE_TAG},label="Restore previous QR version after failed verification"))
-            guard(old_id,False)
+            recovery_check="rollback_runtime_convergence"
+            if notice:settled_status(request,guard,old_id,source,sha,baseline,check_health=False)
+            else:guard(old_id,False)
+            recovery_check="rollback_public_help_noop"
             if notice:r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Recovered customer help not confirmed")
             save("help_recovery_confirmed",aliasMoveOutcome="rolled_back",customerHelpEnabled=False)
         except (Exception,SystemExit):
-            save("help_recovery_unconfirmed",aliasMoveOutcome="inspect_required")
+            save("help_recovery_unconfirmed",aliasMoveOutcome="inspect_required",recoveryFailedCheck=recovery_check)
         raise SystemExit("MAX help post-release verification failed; see safe report") from None
     save("help_enabled",aliasMoveOutcome="confirmed",customerHelpEnabled=True,publicHelpVerified=True,realCustomerDeliveryVerified=False)
     return report

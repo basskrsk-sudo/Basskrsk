@@ -83,6 +83,8 @@ class Tests(unittest.TestCase):
             stack.enter_context(patch.object(h,name,side_effect=value))
         self.status=stack.enter_context(patch.object(r,"consistent_status",side_effect=status))
         self.read=stack.enter_context(patch.object(r,"read_status_retry",side_effect=lambda _req,tag=r.LIVE_TAG:state(version(None,r.FID,tag)["environment"]["RESERVE_AUTO_SOURCE_SHA"])))
+        self.single_read=stack.enter_context(patch.object(r,"read_status",side_effect=lambda _req,tag=r.LIVE_TAG:state(version(None,r.FID,tag)["environment"]["RESERVE_AUTO_SOURCE_SHA"])))
+        self.sleep=stack.enter_context(patch.object(h.time,"sleep"))
         d=stack.enter_context(TemporaryDirectory())
         self.bundle=Path(d)/"bundle.zip"
         self.bundle.write_bytes(b"fixture")
@@ -306,3 +308,68 @@ class Tests(unittest.TestCase):
         for action,event,confirmation in (("notice-enable","push",r.NOTICE_CONFIRM),("notice-enable","workflow_dispatch",""),("notice-rollback","workflow_dispatch",r.NOTICE_ROTATE_CONFIRM)):
             with self.assertRaises(SystemExit):
                 r.authorize({"AUTO_QR_ACTION":action,"GITHUB_EVENT_NAME":event,"AUTO_QR_CONFIRM":confirmation})
+
+
+
+    def resume_fixture(self):
+        help_id=self.notice_fixture(full=True)
+        self.rows=[v(help_id,PREVIOUS,[r.LIVE_TAG,h.ROLLBACK_TAG],True),self.candidate(["$latest"]),
+                   v("z"*20,PREVIOUS,["pin-"+str(i) for i in range(7)])]
+        self.settings["AUTO_QR_CONFIRM"]=r.NOTICE_RESUME_CONFIRM
+        self.settings["GITHUB_SHA"]="f"*40
+        self.bundle=None
+        for key,value in (("RESUME_PREVIOUS",help_id),("RESUME_PREVIOUS_SOURCE",PREVIOUS),
+                          ("RESUME_CANDIDATE",NEW),("RESUME_SOURCE",SOURCE)):
+            p=patch.object(h,key,value);p.start();self.addCleanup(p.stop)
+        return help_id
+
+    def test_resume_reuses_exact_106_candidate_and_existing_pin(self):
+        help_id=self.resume_fixture()
+        report=self.run_action("notice-resume")
+        self.assertEqual(report["stage"],"notice_enabled")
+        self.assertTrue(report["resumeExistingVersionOnly"])
+        self.assertEqual(report["newCloudVersionsCreated"],0)
+        self.assertEqual(report["newCustomTagsCreated"],0)
+        self.assertEqual(self.writes,[(h.FUNCTIONS+"/versions/"+NEW+":setTag",{"tag":r.LIVE_TAG})])
+        self.assertEqual(self.version(None,r.FID,h.ROLLBACK_TAG)["id"],help_id)
+
+    def test_resume_refuses_changed_candidate_and_missing_candidate(self):
+        help_id=self.resume_fixture()
+        self.rows[1]["description"]=r.WARM_NOTICE_DESC+"f"*40+" "+help_id
+        with self.assertRaises(SystemExit):self.run_action("notice-resume")
+        self.assertEqual(self.writes,[])
+        self.rows.pop(1)
+        self.rows[0]["tags"].append("$latest")
+        with self.assertRaisesRegex(SystemExit,"exact candidate"):
+            self.run_action("notice-resume")
+        self.assertEqual(self.writes,[])
+
+    def test_resume_requires_exact_confirmation(self):
+        self.resume_fixture()
+        self.settings["AUTO_QR_CONFIRM"]=r.NOTICE_CONFIRM
+        with self.assertRaises(SystemExit):self.run_action("notice-resume")
+        self.assertEqual(self.writes,[])
+        for event,confirmation in (("push",r.NOTICE_RESUME_CONFIRM),("workflow_dispatch",r.NOTICE_CONFIRM)):
+            with self.assertRaises(SystemExit):
+                r.authorize({"AUTO_QR_ACTION":"notice-resume","GITHUB_EVENT_NAME":event,"AUTO_QR_CONFIRM":confirmation})
+        self.assertEqual(r.authorize({"AUTO_QR_ACTION":"notice-resume","GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_CONFIRM":r.NOTICE_RESUME_CONFIRM}),"notice-resume")
+
+    def test_resume_tolerates_known_old_source_then_exact_new_and_never_republishes(self):
+        self.resume_fixture()
+        self.single_read.side_effect=[state(PREVIOUS),r.TransientPrivateStatus("http_503"),state(SOURCE),state(SOURCE),state(SOURCE)]
+        report=self.run_action("notice-resume")
+        self.assertEqual(report["stage"],"notice_enabled")
+        self.assertEqual(len(self.writes),1)
+
+    def test_resume_records_failing_public_check_and_verifies_rollback_convergence(self):
+        help_id=self.resume_fixture()
+        self.public.side_effect=[None,SystemExit("private detail not to log")]
+        self.single_read.side_effect=[state(SOURCE),state(SOURCE),state(SOURCE),state(PREVIOUS),state(PREVIOUS)]
+        with self.assertRaisesRegex(SystemExit,"post-release verification failed"):
+            self.run_action("notice-resume")
+        self.assertEqual(self.report["failedCheck"],"public_qr_routes")
+        self.assertEqual(self.report["stage"],"notice_recovery_confirmed")
+        self.assertEqual(self.report["aliasMoveOutcome"],"rolled_back")
+        self.assertEqual(self.version(None,r.FID,r.LIVE_TAG)["id"],help_id)
+        self.assertEqual(len(self.writes),2)
+        self.assertNotIn("private detail",str(self.report))
