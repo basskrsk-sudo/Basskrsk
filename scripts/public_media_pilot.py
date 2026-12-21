@@ -1,0 +1,219 @@
+"""Copy a finite batch of already public product photos to a dedicated bucket.
+
+No Amvera writes, no secrets or customer data, no changes to reserve checkout,
+no local deletion, no automatic scheduling and no activation of redirects.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from analytics_pdf_cloud_trial import (
+    CloudHTTPError, TrialError, auth, inherited_scopes, request, require,
+    run_identity, wait,
+)
+from reserve_rollout_preflight import FOLDER
+
+BUCKET = "hvostmarket-public-media-" + FOLDER
+META_ROOT = "https://storage.api.cloud.yandex.net/storage/v1/buckets"
+META = META_ROOT + "/" + BUCKET + "?view=VIEW_FULL"
+ORIGIN = "https://xn--80adktilqfjfx.xn--p1ai"
+HEALTH = ORIGIN + "/api/health"
+CATALOG = ORIGIN + "/api/products?view=storefront"
+BASE = "https://storage.yandexcloud.net/" + BUCKET
+LIST = BASE + "?list-type=2&max-keys=1"
+NAME = re.compile(r"product-[a-f0-9]{16}\.webp")
+SHA = re.compile(r"[a-f0-9]{64}")
+MAX_FILE = 2 * 1024 * 1024
+MAX_FILES = 5
+MAX_BUCKET = 64 * 1024 * 1024
+TAGS = [{"key": "project", "value": "hvostmarket"},
+        {"key": "purpose", "value": "public-product-media"}]
+
+def approved(env):
+    require(env.get("HM_PUBLIC_MEDIA_CONFIRMED") == "true" and all(
+        env.get(k) == "false" for k in ("HM_PDF_TRIAL_CONFIRMED",
+            "HM_OWNER_PDF_DEPLOY_CONFIRMED", "HM_OWNER_PDF_BIND_CONFIRMED",
+            "HM_OWNER_PDF_V2_CONFIRMED")), "Select only media_pilot after verifying free capacity")
+    run_identity({**env, "HM_PDF_TRIAL_CONFIRMED": "true"})
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def source_url(name):
+    require(isinstance(name, str) and NAME.fullmatch(name), "Not a published product image name")
+    return ORIGIN + "/images/uploads/" + name
+
+def object_url(name, digest):
+    require(isinstance(name, str) and NAME.fullmatch(name) and isinstance(digest, str)
+            and SHA.fullmatch(digest), "Invalid public-media object identity")
+    return BASE + "/product/" + digest + "/" + name
+
+def transport(method, url, token=None, body=None, headers=None, limit=MAX_FILE):
+    # Credentials may be sent only to our exact dedicated object prefix;
+    # never forward them to Amvera or any redirect/other bucket.
+    source = url in (HEALTH, CATALOG) or (
+        url.startswith(ORIGIN + "/images/uploads/") and
+        NAME.fullmatch(url.removeprefix(ORIGIN + "/images/uploads/")))
+    obj = url.startswith(BASE + "/product/") and re.fullmatch(
+        r"[a-f0-9]{64}/product-[a-f0-9]{16}\.webp", url.removeprefix(BASE + "/product/"))
+    require((source and method == "GET" and not token and body is None)
+            or (obj and method == "GET" and not token and body is None)
+            or (obj and method == "PUT" and token and isinstance(body, bytes) and 0 < len(body) <= MAX_FILE)
+            or (url == LIST and method == "GET" and not token and body is None),
+            "Unexpected public-media transport")
+    hdr = {"Accept-Encoding": "identity", "Cache-Control": "no-cache", **(headers or {})}
+    require(not any(k.lower() in ("authorization", "cookie") for k in hdr), "Unexpected credentials")
+    if token:
+        hdr["Authorization"] = "Bearer " + token
+    try:
+        req = urllib.request.Request(url, data=body, method=method, headers=hdr)
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=8) as response:
+            raw = response.read(limit + 1)
+            require(len(raw) <= limit, "Public-media response too large")
+            return response.status, {k.lower(): v for k, v in response.headers.items()}, raw
+    except urllib.error.HTTPError as error:
+        return error.code, {}, b""
+    except Exception as error:
+        raise TrialError("Public-media transport failed: " + type(error).__name__) from None
+
+def candidate_names(catalog):
+    require(isinstance(catalog, dict) and isinstance(catalog.get("products"), list), "Invalid public catalog")
+    names = set()
+    for product in catalog["products"]:
+        if not isinstance(product, dict) or not isinstance(product.get("img"), str):
+            continue
+        img = product["img"]
+        for prefix in ("images/uploads/", "/images/uploads/", ORIGIN + "/images/uploads/"):
+            if img.startswith(prefix) and NAME.fullmatch(img[len(prefix):]):
+                names.add(img[len(prefix):])
+                break
+    return sorted(names)[:MAX_FILES]
+
+def valid_webp(raw):
+    return (isinstance(raw, bytes) and 12 <= len(raw) <= MAX_FILE
+            and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+            and int.from_bytes(raw[4:8], "little") + 8 == len(raw))
+
+def collect(call):
+    status, _, raw = call("GET", HEALTH)
+    require(status == 200, "Amvera readiness is degraded; do not copy")
+    health = json.loads(raw)
+    require(isinstance(health, dict) and health.get("status") == "ok"
+            and health.get("checks") == {"database": "ok", "storage": "ok"}
+            and health.get("sqlite_probe_timed_out") is False
+            and health.get("storage_probe_timed_out") is False,
+            "Amvera storage is not verified healthy")
+    for key, limit in (("sqlite_probe_age_ms", 60000), ("storage_probe_age_ms", 1800000)):
+        v = health.get(key)
+        require(type(v) in (int, float) and 0 <= v <= limit, "Readiness result is stale")
+    for key in ("probe_sqlite_ms", "probe_storage_ms"):
+        v = health.get(key)
+        require(v is None or (type(v) in (int, float) and 0 <= v < 1500), "Amvera storage is slow")
+    status, _, raw = call("GET", CATALOG)
+    require(status == 200, "Public catalog unavailable")
+    names = candidate_names(json.loads(raw))
+    result = []
+    for name in names:
+        status, headers, raw = call("GET", source_url(name))
+        require(status == 200 and headers.get("content-type", "").split(";")[0].lower() == "image/webp"
+                and valid_webp(raw), "Public product image unavailable or invalid")
+        result.append((name, raw))
+    return result
+
+def verify_bucket(bucket):
+    flags = bucket.get("anonymousAccessFlags", {})
+    tags = bucket.get("tags", [])
+    acl = bucket.get("acl", {})
+    require(bucket.get("name") == BUCKET and bucket.get("folderId") == FOLDER
+            and bucket.get("defaultStorageClass") == "STANDARD"
+            and str(bucket.get("maxSize")) == str(MAX_BUCKET)
+            and isinstance(flags, dict) and flags.get("read") is True
+            and not set(flags) - {"read", "list", "configRead"}
+            and flags.get("list", False) is False and flags.get("configRead", False) is False
+            and isinstance(tags, list) and len(tags) == len(TAGS)
+            and sorted(tags, key=lambda x: x["key"]) == sorted(TAGS, key=lambda x: x["key"])
+            and bucket.get("versioning", "VERSIONING_DISABLED") == "VERSIONING_DISABLED"
+            and bucket.get("policy") in (None, {}, "", "{}")
+            and isinstance(acl, dict) and not set(acl) - {"grants"}
+            and isinstance(acl.get("grants", []), list)
+            and all(isinstance(g, dict) and g.get("grantType") == "GRANT_TYPE_ACCOUNT"
+                    for g in acl.get("grants", []))
+            and bucket.get("websiteSettings") in (None, {}, {"index": "", "error": ""})
+            and not bucket.get("logging") and not bucket.get("lifecycleRules"),
+            "Dedicated public-media bucket settings not verified; no upload")
+
+def copy_images(images, iam, api, call):
+    require(0 < len(images) <= MAX_FILES and len({name for name, _ in images}) == len(images),
+            "Invalid bounded copy")
+    # Validate all inputs before any cloud write.
+    for name, raw in images:
+        source_url(name)
+        require(valid_webp(raw), "Invalid source image")
+    get = lambda url: api(url, label="Read-only media inventory")
+    inherited_scopes(get)
+    try:
+        bucket = get(META)
+    except CloudHTTPError as error:
+        require(error.status == 404, "Cannot verify absence of the dedicated bucket")
+        created = wait(get, api(META_ROOT, {
+            "name": BUCKET, "folderId": FOLDER, "defaultStorageClass": "STANDARD",
+            "maxSize": str(MAX_BUCKET), "anonymousAccessFlags": {
+                "read": True, "list": False, "configRead": False},
+            "versioning": "VERSIONING_DISABLED", "tags": TAGS,
+        }, label="Create only the dedicated public product-media bucket"))
+        require(created.get("name") == BUCKET and created.get("folderId") == FOLDER,
+                "Bucket creation not confirmed")
+        bucket = get(META)
+    verify_bucket(bucket)
+    status, _, _ = call("GET", LIST)
+    require(status in (401, 403), "Anonymous listing is not denied")
+    manifest = {"version": 1, "bucket": BUCKET, "files": []}
+    for name, raw in images:
+        digest = hashlib.sha256(raw).hexdigest()
+        url = object_url(name, digest)
+        status, _, _ = call("PUT", url, iam, raw, {
+            "Content-Type": "image/webp", "Cache-Control": "public, max-age=31536000, immutable",
+            "Content-MD5": base64.b64encode(hashlib.md5(raw).digest()).decode(),
+            "If-None-Match": "*",
+        })
+        require(status in (200, 201, 412), "Conditional public image upload not confirmed")
+        # Public GET proves accessibility and exact bytes, even after 412
+        # (an identical object may have been copied in an earlier run).
+        status, headers, check = call("GET", url)
+        require(status == 200 and headers.get("content-type", "").split(";")[0].lower() == "image/webp"
+                and len(check) == len(raw) and hashlib.sha256(check).hexdigest() == digest,
+                "Public image integrity verification failed")
+        manifest["files"].append({"name": name, "sha256": digest, "bytes": len(raw)})
+    verify_bucket(get(META))
+    return manifest
+
+def main():
+    approved(os.environ)
+    images = collect(transport)
+    if not images:
+        print("No eligible published product images; no bucket or objects created.", flush=True)
+        manifest = {"version": 1, "bucket": BUCKET, "files": []}
+    else:
+        iam = auth({**os.environ, "HM_PDF_TRIAL_CONFIRMED": "true"})
+        manifest = copy_images(images, iam, lambda url, data=None, **kw: request(url, iam, data, **kw), transport)
+    output = Path(os.environ["RUNNER_TEMP"]) / "public-media-manifest.json"
+    output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"verifiedPublicImages": len(manifest["files"]),
+                      "verifiedBytes": sum(f["bytes"] for f in manifest["files"]),
+                      "bucketLimitBytes": MAX_BUCKET, "redirectsActivated": False,
+                      "sourceDeletion": False, "billingVerified": False}), flush=True)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        # Never log IAM tokens, source data, request bodies or raw cloud errors.
+        print("Public media pilot stopped: " + (str(error) if isinstance(error, TrialError) else type(error).__name__)
+              + ". No source deletion or automatic retries; inspect if a copy was attempted.", file=sys.stderr)
+        sys.exit(1)

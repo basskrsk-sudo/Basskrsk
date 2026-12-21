@@ -1,0 +1,126 @@
+import hashlib
+import json
+import unittest
+from unittest.mock import patch
+from analytics_pdf_cloud_trial import REPO, WORKFLOW, TrialError, CloudHTTPError
+from public_media_pilot import (
+    BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
+    approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket,
+)
+NAMES = ["product-" + str(i)*16 + ".webp" for i in range(1, 7)]
+IMAGE = b"RIFF" + (8).to_bytes(4, "little") + b"WEBPdata"
+def metadata():
+    return {"name": BUCKET, "folderId": FOLDER, "defaultStorageClass": "STANDARD",
+            "maxSize": str(MAX_BUCKET), "anonymousAccessFlags": {"read": True},
+            "tags": TAGS, "versioning": "VERSIONING_DISABLED", "acl": {}}
+
+class Cloud:
+    def __init__(self):
+        self.bucket = None
+        self.api_calls = []
+        self.calls = []
+        self.objects = {}
+        self.bad_digest = self.public_list = False
+        self.deny_metadata = False
+    def api(self, url, data=None, **kw):
+        self.api_calls.append((url, data))
+        if url == META:
+            if self.deny_metadata:
+                raise CloudHTTPError("metadata", 403)
+            if self.bucket is None:
+                raise CloudHTTPError("metadata", 404)
+            return self.bucket
+        if url == META_ROOT:
+            assert data["name"] == BUCKET and data["folderId"] == FOLDER
+            assert data["maxSize"] == str(MAX_BUCKET)
+            assert data["anonymousAccessFlags"] == {"read": True, "list": False, "configRead": False}
+            self.bucket = metadata()
+            return {"done": True, "response": self.bucket}
+        raise AssertionError("Unexpected management endpoint")
+    def call(self, method, url, token=None, body=None, headers=None):
+        self.calls.append((method, url))
+        if url == LIST:
+            assert token is None
+            return (200 if self.public_list else 403), {}, b""
+        if method == "PUT":
+            assert token == "test-token" and headers["If-None-Match"] == "*"
+            if url in self.objects:
+                return 412, {}, b""
+            self.objects[url] = body
+            return 200, {}, b""
+        assert method == "GET" and token is None
+        return 200, {"content-type": "image/webp"}, b"bad" if self.bad_digest else self.objects[url]
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        scoped = patch("public_media_pilot.inherited_scopes", return_value="verified")
+        scoped.start()
+        self.addCleanup(scoped.stop)
+
+    def test_only_first_explicit_manual_main_run(self):
+        env = {"GITHUB_REPOSITORY": REPO, "GITHUB_REF": "refs/heads/main", "GITHUB_WORKFLOW_REF": WORKFLOW,
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "123",
+               "HM_PUBLIC_MEDIA_CONFIRMED": "true", "HM_PDF_TRIAL_CONFIRMED": "false",
+               "HM_OWNER_PDF_DEPLOY_CONFIRMED": "false", "HM_OWNER_PDF_BIND_CONFIRMED": "false",
+               "HM_OWNER_PDF_V2_CONFIRMED": "false"}
+        approved(env)
+        for k, v in [("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_REF", "refs/heads/other"),
+                     ("HM_PUBLIC_MEDIA_CONFIRMED", "false"), ("HM_PDF_TRIAL_CONFIRMED", "true"),
+                     ("HM_OWNER_PDF_V2_CONFIRMED", "true")]:
+            with self.assertRaises(TrialError):
+                approved({**env, k: v})
+
+    def test_only_catalog_product_images_no_salon_private_external_or_traversal(self):
+        values = ["/images/uploads/" + n for n in NAMES] + [
+            "/images/uploads/salon-x-1234567890123456.webp", "/data/expense-documents/a.pdf",
+            "https://elsewhere.test/images/uploads/" + NAMES[0],
+            "/images/uploads/../" + NAMES[0], "/images/uploads/" + NAMES[0] + "?x=1"]
+        self.assertEqual(candidate_names({"products": [{"img": x} for x in values]}), NAMES[:MAX_FILES])
+        for name in ("../taiga.db", "salon-x.webp", "private.pdf", NAMES[0] + "?x=1"):
+            with self.assertRaises(TrialError):
+                source_url(name)
+
+    def test_unhealthy_source_stops_before_catalog_and_copy(self):
+        calls = []
+        def call(method, url):
+            calls.append(url)
+            return 503, {}, b""
+        with self.assertRaises(TrialError):
+            collect(call)
+        self.assertEqual(calls, [HEALTH])
+
+    def test_copy_one_bucket_and_exact_verified_objects_no_source_mutation(self):
+        c = Cloud()
+        manifest = copy_images([(NAMES[0], IMAGE), (NAMES[1], IMAGE)], "test-token", c.api, c.call)
+        self.assertEqual(len(manifest["files"]), 2)
+        self.assertEqual(manifest["files"][0]["sha256"], hashlib.sha256(IMAGE).hexdigest())
+        self.assertEqual(len([v for _, v in c.api_calls if v is not None]), 1)
+        self.assertEqual([m for m, _ in c.calls], ["GET", "PUT", "GET", "PUT", "GET"])
+        again = copy_images([(NAMES[0], IMAGE)], "test-token", c.api, c.call)
+        self.assertEqual(again["files"], manifest["files"][:1])
+        self.assertEqual(len([v for _, v in c.api_calls if v is not None]), 1)
+
+    def test_existing_unverified_bucket_or_list_permissions_stop_before_object_write(self):
+        for mode in ("foreign", "bad_flags", "unlimited", "denied", "public_list"):
+            c = Cloud()
+            c.bucket = metadata()
+            if mode == "foreign": c.bucket["folderId"] = "foreign"
+            elif mode == "bad_flags": c.bucket["anonymousAccessFlags"] = {"read": True, "list": True}
+            elif mode == "unlimited": c.bucket["maxSize"] = "0"
+            elif mode == "denied": c.deny_metadata = True
+            else: c.public_list = True
+            with self.assertRaises(TrialError):
+                copy_images([(NAMES[0], IMAGE)], "test-token", c.api, c.call)
+            self.assertFalse(any(m == "PUT" for m, _ in c.calls))
+
+    def test_failed_verification_never_retries_or_deletes(self):
+        c = Cloud()
+        c.bad_digest = True
+        with self.assertRaises(TrialError):
+            copy_images([(NAMES[0], IMAGE), (NAMES[1], IMAGE)], "test-token", c.api, c.call)
+        self.assertEqual([m for m, _ in c.calls], ["GET", "PUT", "GET"])
+        with self.assertRaises(TrialError):
+            copy_images([("taiga.db", IMAGE)], "test-token", c.api, c.call)
+
+if __name__ == "__main__":
+    unittest.main()
