@@ -18,7 +18,7 @@ function secretsMatch(received, expected) {
 function isReserveControlUpdate(update){
   if(update?.update_type==='message_created'){
     const text=update.message?.body?.text;
-    return typeof text==='string'&&/^\/reserve_(?:status|on|off|auto)$/.test(text.trim());
+    return typeof text==='string'&&/^\/reserve_(?:status|on|off|auto|help|pay)$/.test(text.trim());
   }
   if(update?.update_type==='message_callback'){
     const payload=update.callback?.payload;
@@ -51,6 +51,11 @@ function registerMaxWebhookRoutes(router,{env=process.env,onUpdate=processUpdate
     // before registering the second subscription. The legacy no-op stays intact.
     if(ctx.body?.update_type==='reserve_manual_control_preflight_noop'){
       return sendJson(res, 200, { ok:true, reserveControlIsolated:true });
+    }
+    // Future cloud customer assistance activation must verify this exact
+    // guard on the primary receiver first. No command processing here.
+    if(ctx.body?.update_type==='reserve_customer_help_preflight_noop'){
+      return sendJson(res, 200, { ok:true, reserveCustomerHelpIsolated:true });
     }
     // Reserve mode commands belong exclusively to the independent cloud hook.
     // They must never become a support message, task response or duplicate callback.

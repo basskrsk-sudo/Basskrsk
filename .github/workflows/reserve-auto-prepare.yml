@@ -32,6 +32,7 @@ on:
       - 'scripts/test_reserve_auto_release.py'
       - 'scripts/reserve-auto-router*.cjs'
       - 'scripts/reserve-failover-control*.cjs'
+      - 'scripts/reserve-failover-max*.cjs'
       - 'scripts/reserve-health-observer*.cjs'
       - 'scripts/reserve_auto_recovery.py'
       - 'scripts/test_reserve_auto_recovery.py'
@@ -70,7 +71,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_v6_activation.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_recovery.py'
-          node --test scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-health-observer.test.cjs
+          node --test scripts/reserve-auto-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-health-observer.test.cjs scripts/reserve-failover-max-help.test.cjs
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-auto-prepare.yml").read_text(); compile(textwrap.dedent(s.split("          # auto-prepare-v1\n",1)[1].split("          # auto-prepare-end",1)[0]),"prepare.py","exec")'
   prepare:
     needs: validate

@@ -144,10 +144,12 @@ test('primary MAX hook isolates only reserved failover commands and callbacks',(
   const noop={update_type:'reserve_manual_control_preflight_noop'};
   assert.equal(f.request(undefined,noop).status,401);
   assert.deepEqual(f.request('existing-secret',noop),{status:200,body:{ok:true,reserveControlIsolated:true}});
-  for(const text of ['/reserve_status','/reserve_on','/reserve_off','/reserve_auto',' /reserve_on ']){
+  for(const text of ['/reserve_status','/reserve_on','/reserve_off','/reserve_auto',' /reserve_on ','/reserve_help',' /reserve_pay ']){
     assert.equal(f.request('existing-secret',{update_type:'message_created',message:{body:{text}}}).status,200);
   }
   assert.equal(f.request('existing-secret',{update_type:'message_callback',callback:{payload:'rmode:force_main:1:123:signature'}}).status,200);
+  assert.equal(f.updates.length,0);
+  assert.deepEqual(f.request('existing-secret',{update_type:'reserve_customer_help_preflight_noop'}),{status:200,body:{ok:true,reserveCustomerHelpIsolated:true}});
   assert.equal(f.updates.length,0);
   for(const text of ['/reserveclubid','/support','/reserve_on other','Обычное сообщение']){
     assert.equal(f.request('existing-secret',{update_type:'message_created',message:{body:{text}}}).status,200);

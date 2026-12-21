@@ -8,7 +8,7 @@ const {createController,createRepository,heartbeatReady,classifyObservation,MINU
 const {observe,observeCombined,observeWarmFirst,probe,PROBES}=require('./reserve-health-observer.cjs');
 const {resolveCatalog,validateRemoteCatalog}=require('./build-emergency-payment.cjs');
 const {createPrivateTransport}=require('./reserve-club-max-ingress.cjs');
-const {createWebhook,ROUTE}=require('./reserve-failover-max.cjs');
+const {createWebhook,ROUTE,createPublicHelp,createHelpClaim,createHelpTransport}=require('./reserve-failover-max.cjs');
 const FOLDER='b1ga2ubagm7oghmjb5i1',TYPE='yandex.cloud.events.serverless.triggers.TimerMessage';
 const PAYLOAD='reserve-auto-minute-v1',ECONOMY_PAYLOAD='reserve-auto-five-minute-v2',TEN_PAYLOAD='reserve-auto-ten-minute-v3',SERIAL_PAYLOAD='reserve-auto-ten-minute-v4',SERIAL_PROFILE='serial-v4',HB='maintenance:reserve:timer:v1',TRACE='maintenance:reserve:timer-trace:v2';
 const COMBINED_PAYLOAD='reserve-auto-ten-minute-v5',WARM_PAYLOAD='reserve-auto-three-minute-v6';
@@ -22,11 +22,12 @@ const REQUEST_SAMPLE_MS=60000,REQUEST_CACHE_MS=30000,REQUEST_BUDGET_MS=45000;
 function config(env){
  const c=manual.configuration(env);
  need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||'')&&['3','5','10'].includes(env.RESERVE_AUTO_CADENCE_MINUTES)&&/^[a-f0-9]{40}$/.test(env.RESERVE_AUTO_SOURCE_SHA||''));
+ need(env.RESERVE_MAX_CUSTOMER_HELP===undefined||env.RESERVE_MAX_CUSTOMER_HELP==='1');
  const cadenceMinutes=Number(env.RESERVE_AUTO_CADENCE_MINUTES);
  const profile=env.RESERVE_AUTO_PROBE_PROFILE;
  need(cadenceMinutes===WARM_STEP?profile===WARM_PROFILE:profile===undefined||(cadenceMinutes===TEN_STEP&&[SERIAL_PROFILE,COMBINED_PROFILE].includes(profile)));
  need(env.RESERVE_AUTO_REQUEST_PROBE===undefined||(env.RESERVE_AUTO_REQUEST_PROBE==='1'&&profile===SERIAL_PROFILE));
- return {...c,trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,sourceSha:env.RESERVE_AUTO_SOURCE_SHA,requestProbe:env.RESERVE_AUTO_REQUEST_PROBE==='1',payload:profile===WARM_PROFILE?WARM_PAYLOAD:profile===COMBINED_PROFILE?COMBINED_PAYLOAD:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
+ return {...c,customerHelp:env.RESERVE_MAX_CUSTOMER_HELP==='1',trigger:env.RESERVE_AUTO_TRIGGER_ID,cadenceMinutes,profile,sourceSha:env.RESERVE_AUTO_SOURCE_SHA,requestProbe:env.RESERVE_AUTO_REQUEST_PROBE==='1',payload:profile===WARM_PROFILE?WARM_PAYLOAD:profile===COMBINED_PROFILE?COMBINED_PAYLOAD:profile===SERIAL_PROFILE?SERIAL_PAYLOAD:cadenceMinutes===TEN_STEP?TEN_PAYLOAD:ECONOMY_PAYLOAD};
 }
 const isHttp=e=>!!e&&typeof e==='object'&&['httpMethod','requestContext','rawPath','headers','body'].some(k=>Object.hasOwn(e,k));
 function timerEvent(e,c,now){
@@ -60,6 +61,10 @@ async function openResource({testId,profile}={}){
    return rows;
  }
  return {repo:createRepository(pool,typed,decode,testId===undefined?{live:true,...(warm?{sampleProfile:WARM_PROFILE}:combined?{sampleProfile:COMBINED_PROFILE}:{})}:{testId}),
+   async claimHelp(action,secret){
+     need(testId===undefined);
+     return createHelpClaim(pool,typed,decode,secret)(action);
+   },
    async trialSamples(){
      need(typeof testId==='string'&&/^[a-f0-9]{32}$/.test(testId));
      const prefix='test:control:reserve:'+testId+':sample:';
@@ -219,7 +224,7 @@ async function runObservationCycle(resource,context,at,{clock=Date.now,started=c
  }catch(e){if(requirePrune)throw e;console.log('reserve_auto_sample_prune_failed');}
  return {status,...(warm?{maintenanceEvidence:observation.maintenanceEvidence}:{})};
 }
-function createHandler({env=process.env,clock=Date.now,open=openResource,inspect=readObservation,verifyMain=mainCheckout,verifyManual=manual.health,transportFactory=createPrivateTransport}={}){
+function createHandler({env=process.env,clock=Date.now,open=openResource,inspect=readObservation,verifyMain=mainCheckout,verifyManual=manual.health,transportFactory=createPrivateTransport,helpTransportFactory=createHelpTransport}={}){
  const requestProbe=createRequestProbe({clock,verifyMain,inspect});
  return async(event,context)=>{
    let c;try{c=config(env);}catch{return json(503,{ok:false,stage:'configuration'});}
@@ -232,7 +237,10 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
          const control=async()=>createController((await get()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes,verifyManual:async()=>verifyManual(await get(),context,{now:clock})});
          const controller={status:async()=>(await control()).status(),setMode:async(m,r)=>(await control()).setMode(m,r)};
          const max=transportFactory({token:c.token,reviewer:c.reviewer});
-         return createWebhook({enabled:true,active:true,manualOnly:false,secret:c.secret,reviewer:c.reviewer,controller,verify:max.verify,deliver:max.deliver,ack:max.ack,now:clock})(event);
+         const publicHelp=c.customerHelp?createPublicHelp({botId:c.reviewer.botId,now:clock,
+           claim:async action=>(await get()).claimHelp(action,c.secret),
+           status:controller.status,deliver:helpTransportFactory({token:c.token,botId:c.reviewer.botId})}):undefined;
+         return createWebhook({enabled:true,active:true,manualOnly:false,secret:c.secret,reviewer:c.reviewer,controller,verify:max.verify,deliver:max.deliver,ack:max.ack,now:clock,publicHelp})(event);
        }
        const path=event.version==='2.0'?event.rawPath:event.url??event.path??event.rawPath;
        if(path==='/q/status'){

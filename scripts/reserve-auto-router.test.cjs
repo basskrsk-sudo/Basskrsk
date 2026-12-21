@@ -298,3 +298,23 @@ test('v6 maintenance evidence retries only transient reads and requires a comple
  const previousFailure=await readMaintenance({maintenance:async()=>({heartbeat:{...h,stage:'outbox_failed',ok:false},trace:{...trace,stage:'received',at:t}})},{clock:()=>t,retry:true,sleep:async()=>a.fail('known failure')});
  a.equal(previousFailure.ready,false);a.equal(previousFailure.retried,false);
 });
+
+
+test('customer emergency commands use the cloud only when explicitly enabled; no main probes or owner writes',async()=>{
+ const {ROUTE}=require('./reserve-failover-max.cjs');
+ const u={update_type:'message_created',message:{timestamp:t,sender:{user_id:800,is_bot:false},recipient:{chat_id:-801,chat_type:'dialog',user_id:703},body:{mid:'customer-help-test',text:'/reserve_pay'}}};
+ const e={httpMethod:'POST',path:ROUTE,headers:{'X-Max-Bot-Api-Secret':env.RESERVE_MANUAL_SECRET},body:JSON.stringify(u)};
+ let opens=0,claims=0,sends=0,ownerCalls=0;
+ const options={clock:()=>t,open:async()=>{opens++;return {claimHelp:async()=>{claims++;return true;},repo:{getMode:async()=>({rev:0,mode:'auto',at:0,actor:'initial'}),getSample:async()=>null,insertMode:async()=>a.fail('mode write')}};},
+   verifyMain:async()=>a.fail('main probe'),verifyManual:async()=>a.fail('manual probe'),
+   transportFactory:()=>({verify:async()=>{ownerCalls++;return false;},deliver:async()=>a.fail('owner send')}),
+   helpTransportFactory:()=>async(_action,text)=>{sends++;a.doesNotMatch(text,/https:\/\//);return true;}};
+ const disabled=createHandler({...options,env});
+ a.deepEqual(JSON.parse((await disabled(e)).body),{ok:true,ignored:true});
+ a.equal(opens,0);
+ const enabled=createHandler({...options,env:{...env,RESERVE_MAX_CUSTOMER_HELP:'1'}});
+ a.equal((await enabled({...e,headers:{}})).statusCode,401);
+ a.equal(opens,0);
+ a.deepEqual(JSON.parse((await enabled(e)).body),{ok:true,replied:true});
+ a.equal(opens,1);a.equal(claims,1);a.equal(sends,1);a.equal(ownerCalls,0);
+});
