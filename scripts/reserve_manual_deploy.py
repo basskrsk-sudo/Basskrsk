@@ -411,13 +411,21 @@ def smoke_with_retry(target,attempts=4,sleep=time.sleep,tracking=True):
 def deploy(request,bundle,settings):
     action=settings.get("MANUAL_ACTION","deploy")
     require(action in ("deploy","status","reserve","main"),"Unexpected manual operation")
-    require(action=="deploy" or settings.get("GITHUB_EVENT_NAME")=="workflow_dispatch","Mode writes require explicit manual workflow")
+    require(action in ("deploy","status") or settings.get("GITHUB_EVENT_NAME")=="workflow_dispatch","Mode writes require explicit manual workflow")
     get=lambda url:request(url,label="Read-only manual router inspection")
     f=by_name(cloud_list(get,FUNCTIONS+"/functions","functions"),NAME)
     require(f and f.get("status")=="ACTIVE" and f.get("labels",{}).get("purpose")=="reserve-qr-router" and private_access(get,f["id"]),"Existing private QR router not confirmed")
     fid=f["id"];g=get(GATEWAYS+"/"+QR_ID)
-    require(g.get("id")==QR_ID and g.get("folderId")==FOLDER and g.get("status")=="ACTIVE" and g.get("domain")==QR_HOST and not domains(g),"Unexpected QR gateway identity or attached domains")
-    before=spec(get,g);after=extend(before,fid)
+    require(g.get("id")==QR_ID and g.get("folderId")==FOLDER and g.get("status")=="ACTIVE" and g.get("domain")==QR_HOST,"Unexpected QR gateway identity")
+    before=spec(get,g)
+    if "/q/status" in before.get("paths",{}):
+        # The serving automatic controller is not an outdated manual spec.
+        # Its independent verifier reconstructs the exact known gateway,
+        # pinned version and active timer before any owner operation.
+        from reserve_active_manual import operate
+        return operate(request,settings)
+    require(not domains(g),"Unexpected legacy manual gateway domains")
+    after=extend(before,fid)
     initial=set(before["paths"])==OLD
     previous=not initial and same_spec(before,extend(before,fid,PREVIOUS_TAG))
     current_routes=not initial and same_spec(before,after)

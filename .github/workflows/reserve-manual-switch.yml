@@ -14,6 +14,7 @@ on:
       - '.github/workflows/reserve-manual-switch.yml'
       - 'scripts/reserve-manual-router.cjs'
       - 'scripts/reserve_manual_deploy.py'
+      - 'scripts/reserve_active_manual.py'
       - 'scripts/reserve-native-max-attach.cjs'
       - 'scripts/reserve_native_max_deploy.py'
   pull_request:
@@ -21,7 +22,9 @@ on:
       - '.github/workflows/reserve-manual-switch.yml'
       - 'scripts/reserve-manual-router*.cjs'
       - 'scripts/reserve_manual_deploy.py'
+      - 'scripts/reserve_active_manual.py'
       - 'scripts/test_reserve_manual_deploy.py'
+      - 'scripts/test_reserve_active_manual.py'
       - 'scripts/reserve-failover-max.cjs'
       - 'scripts/reserve-native-max-attach*.cjs'
       - 'scripts/reserve_native_max_deploy.py'
@@ -48,6 +51,7 @@ jobs:
       - run: |
           node --test scripts/reserve-manual-router.test.cjs scripts/reserve-failover-control.test.cjs scripts/reserve-native-max-attach.test.cjs
           python3 -m unittest discover -s scripts -p 'test_reserve_manual_deploy.py'
+          python3 -m unittest discover -s scripts -p 'test_reserve_active_manual.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_native_max_deploy.py'
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-manual-switch.yml").read_text(); compile(textwrap.dedent(s.split("          # manual-switch-v1\n",1)[1].split("          # manual-switch-end",1)[0]),"manual.py","exec")'
   manual:
@@ -66,6 +70,7 @@ jobs:
         with:
           node-version: '22'
       - name: Assemble manual-only QR router
+        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'deploy' || inputs.action == 'max_attach')
         run: |
           set -euo pipefail
           umask 077
@@ -88,8 +93,8 @@ jobs:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
           RESERVE_MAIN_MAX_WEBHOOK_SECRET: ${{ secrets.RESERVE_MAIN_MAX_WEBHOOK_SECRET || secrets.MAX_WEBHOOK_SECRET }}
-          MANUAL_ACTION: ${{ inputs.action || 'deploy' }}
-          NATIVE_MAX_ATTACH: ${{ (github.event_name == 'workflow_dispatch' && inputs.action == 'max_attach' || github.event_name == 'push' && github.run_attempt == 1 && contains(github.event.head_commit.message, '[reserve-native-max-attach]')) && '1' || '0' }}
+          MANUAL_ACTION: ${{ inputs.action || 'status' }}
+          NATIVE_MAX_ATTACH: ${{ (github.event_name == 'workflow_dispatch' && inputs.action == 'max_attach') && '1' || '0' }}
         run: |
           python3 - <<'PY'
           # manual-switch-v1
