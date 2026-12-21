@@ -32,6 +32,7 @@
     <button id="retry" class="btn primary" hidden>Повторить оплату</button>
     <button id="recover" class="btn primary" hidden>Восстановить этот платёж</button>
     <button id="check" class="btn tertiary">Проверить оплату</button>
+    <button id="dismissOrder" type="button" class="btn tertiary" hidden>Убрать из списка незавершённых заказов</button>
     <a id="result" class="btn" hidden>Вернуться к заказу →</a>
     <div id="browserHelp" hidden><hr><b>Оплата не открывается?</b>
       <p class="small">Откройте эту ссылку в обычном браузере (Safari на iPhone/iPad, Chrome, Яндекс Браузер или другом). В меню встроенного браузера выберите «Открыть в браузере» либо скопируйте ссылку. Если оплата уже начата, сначала проверьте статус этого же заказа. Затем выберите СБП или банковскую карту на странице ЮKassa.</p>
@@ -48,6 +49,6 @@
 <script src="/android-payment.js?v=20261220-pending-orders"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/payment-countdown.js?v=1"></script>
-<script src="/payment-handoff.js?v=20261220-expired-hint"></script>
+<script src="/payment-handoff.js?v=20261220-dismiss-missing"></script>
 </body>
 </html>
