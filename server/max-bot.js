@@ -318,7 +318,7 @@ function buildMaxHelp(chatId) {
     '/support_history номер — история переписки; /support_close номер — закрыть обращение.',
     'Подтверждение отчёта об остатках — кнопкой в боте.',
   ];
-  if(hasOwnerPdf)lines.push('', '/ownerpdf — PDF за завершённый месяц (Яндекс Облако).', '/ownerpdf 2026-11 — выбрать месяц.', '/ownerpdf labels — локальная проверка настроек и списка названий.', '/ownerops — оперативная сводка: неделя, декада, содержание точек (Яндекс Облако).', '/ownerops full — расширенная сводка с рейтингами точек и товаров.', '/ownerops labels — локальная проверка названий расширенной сводки.', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.');
+  if(hasOwnerPdf)lines.push('', '/ownerpdf — PDF за завершённый месяц (Яндекс Облако).', '/ownerpdf 2026-11 — выбрать месяц.', '/ownerpdf labels — локальная проверка настроек и списка названий.', '/ownerpdf gdlabels — подготовить настройки PDF ГД в существующей переменной.', '/ownerops — оперативная сводка: неделя, декада, содержание точек (Яндекс Облако).', '/ownerops full — расширенная сводка с рейтингами точек и товаров.', '/ownerops labels — локальная проверка названий расширенной сводки.', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.');
   const buttons = [];
   buttons.push([{ type: 'callback', text: '🆘 Написать в поддержку', payload: 'support:start' }]);
   if (hasTasks) buttons.push([{ type: 'callback', text: '📋 Мои поручения', payload: 'menu:tasks' }]);
@@ -595,6 +595,10 @@ async function processUpdate(update) {
   }
   if(/^\/diskplan(?:\s|$)/i.test(cleaned)){
     await require('./max-owner-disk-inventory.cjs').handleMaxOwnerDiskInventory(update.message,cleaned,sendMaxMessage);
+    return;
+  }
+  if(/^\/ownerpdf\s+gdlabels(?:\s|$)/i.test(cleaned)){
+    await require('./max-owner-weekly-setup.cjs').handleMaxWeeklySetup(update.message,cleaned,sendMaxMessage);
     return;
   }
   const ownerMonth=cleaned.match(/^\/ownerpdf(?:\s+([\s\S]+))?$/i);

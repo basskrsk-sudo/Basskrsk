@@ -40,6 +40,7 @@ function prepareOwnerPdfSetup(report,env=process.env,at=Date.now(),{channel='tel
     max?
       'В следующем сообщении будет готовое значение без кавычек для Amvera. Сам JSON ниже только для сверки. Только после проверки бюджета '+candidate.approved_month+' и названий замените начальный префикс local_ на cloud_ в этом готовом значении.':
       'Режим local безопасно отключает облако. Только после проверки бюджета '+candidate.approved_month+' и названий можно включить cloud. Готовое значение для Amvera доступно в MAX.',
+    ...(candidate.weekly_pdf?['Существующее разрешение ГД и список городов сохранены.']:[]),
     'Секрет HM_OWNER_PDF_SA_KEY_B64 остаётся отдельным.',
     display,
     issues.length?['Формат ключа или параметры подключения ещё не подтверждены:',

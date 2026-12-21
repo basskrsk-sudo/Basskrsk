@@ -177,6 +177,14 @@ function validateWeeklyCloudModel(x){
   if(Buffer.byteLength(JSON.stringify(x))>MAX_REQUEST-256)fail();
   return x;
 }
+function parseWeeklyApprovedCities(list){
+  if(!Array.isArray(list)||list.length>80||new Set(list).size!==list.length||
+     Buffer.byteLength(JSON.stringify(list))>8192)fail();
+  list.forEach(label);
+  return new Set(['—',...list]);
+}
+// Kept for historical local callers/tests; deployment now uses a JSON array
+// inside the existing compact configuration, not a separate environment key.
 function parseWeeklyCities(raw){
   if(raw===undefined||raw==='')return new Set(['—']);
   if(typeof raw!=='string'||Buffer.byteLength(raw)>8192)fail();
@@ -198,4 +206,4 @@ function approveWeeklyCloudModel(x,approved,cities){
   }
   return x;
 }
-module.exports={validateWeeklyCloudModel,parseWeeklyCities,requiredWeeklyLabels,approveWeeklyCloudModel};
+module.exports={validateWeeklyCloudModel,parseWeeklyApprovedCities,parseWeeklyCities,requiredWeeklyLabels,approveWeeklyCloudModel};

@@ -302,3 +302,18 @@ test('actual weekly aggregation passes strict cloud model after local label revi
   assert.equal(approveWeeklyCloudModel(model,approved,parseWeeklyCities(cities.join(';'))),model);
   assert.doesNotMatch(JSON.stringify(model),/customer_phone|customer_name|order_code|79998887766/);
 });
+
+test('GD config label preview reads just point names and grouped current-period item labels',()=>{
+  const w=require('./weekly-report');
+  const full=collectWeeklyReport(now);
+  const required=require('./weekly-report-cloud-contract.cjs').requiredWeeklyLabels(require('./weekly-report-render-model.cjs').projectWeeklyRenderModel(full));
+  const prepare=db.prepare,sql=[];
+  db.prepare=function(q){sql.push(String(q));return Reflect.apply(prepare,this,[q]);};
+  let labels;
+  try{labels=w.collectWeeklyLabelReview(full.period);}
+  finally{db.prepare=prepare;}
+  assert.equal(sql.length,2);
+  assert.doesNotMatch(sql.join('\n'),/customer_phone|customer_name|INSERT|UPDATE|DELETE|o\.\*/i);
+  for(const [key,values] of Object.entries(required))assert.ok(values.every(x=>labels[key].includes(x)),key);
+  assert.doesNotMatch(JSON.stringify(labels),/Report customer|79998887766|RPT-CURRENT-1/);
+});
