@@ -300,6 +300,22 @@ function recentEvents(limit = MAX_RECENT_EVENTS) {
   const count=Math.min(MAX_MEMORY_EVENTS,Math.max(1,Math.floor(Number(limit)||MAX_RECENT_EVENTS)));
   return healthEvents.slice(-count).reverse().map(event=>({...event}));
 }
+// Optional diagnostics and sales QR statistics are expendable during known
+// disk pressure. Unknown at startup is not itself a failure. Keep the last
+// bad observation until an actual recovery; elapsed wall time is not proof.
+// Confirmed incidents retain the existing two-success recovery policy.
+function optionalAnalyticsPressure({databaseProbe=null,storageProbe=null,bulkActive=false,incidentPending=false}={}){
+  const bad=(probe,field)=>probe!==null&&
+    (probe[field]!=='ok'||probe.timedOut===true||Number(probe.durationMs)>=1500);
+  return Boolean(bulkActive||incidentPending||bad(databaseProbe,'database')||bad(storageProbe,'storage'));
+}
+function optionalAnalyticsPaused(){
+  return optionalAnalyticsPressure({
+    databaseProbe:lastDatabaseProbe,storageProbe:lastPersistentStorageProbe,
+    bulkActive:maintenanceGate.isBulkActive(),
+    incidentPending:ioAlerts.needsConfirmation('database')||ioAlerts.needsConfirmation('storage'),
+  });
+}
 // Read cached readiness only. A disk inventory must not force a new probe
 // or run while any maintenance is already active. Recheck before each entry.
 function canInspectPersistentStorage(now=Date.now()){
@@ -703,6 +719,7 @@ function registerSiteHealthRoutes(router) {
   });
 }
 module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,setStaticCacheStatsReader,canInspectPersistentStorage,
+  optionalAnalyticsPressure,optionalAnalyticsPaused,
   sample,startHealthWatcher,stopHealthWatcher,limitMemory,storageFreeBytes,
   appendEvent,nextLoopState,shouldProbeTemporaryStorage,TEMP_PROBE_INTERVAL_MS,
   TEMP_COMPARISON_FRESH_MS,isTemporaryProbeFresh,describeIoSpike,

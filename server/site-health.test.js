@@ -671,3 +671,25 @@ test('storage probe reports the stalled write phase and counts real starts, not 
   assert.equal(probe.snapshot().native_starts,2);
   assert.equal(probe.snapshot().deadline_timeouts,1);
 });
+
+
+test('optional analytics pressure uses cached bad/slow observations and bulk state, not a new disk probe',()=>{
+  const {optionalAnalyticsPressure,optionalAnalyticsPaused}=require('./site-health');
+  const dbOk={database:'ok',durationMs:25,timedOut:false};
+  const diskOk={storage:'ok',durationMs:20,timedOut:false};
+  const healthy={databaseProbe:dbOk,storageProbe:diskOk};
+  assert.equal(optionalAnalyticsPressure(),false,'cold startup is not a known incident');
+  assert.equal(optionalAnalyticsPressure(healthy),false);
+  for(const p of [
+    {...healthy,databaseProbe:{database:'error',timedOut:true,durationMs:2500}},
+    {...healthy,storageProbe:{storage:'error',timedOut:false,durationMs:10}},
+    {...healthy,databaseProbe:{...dbOk,durationMs:1500}},
+    {...healthy,storageProbe:{...diskOk,durationMs:1500}},
+    {...healthy,incidentPending:true},{...healthy,bulkActive:true},
+  ])assert.equal(optionalAnalyticsPressure(p),true);
+  assert.equal(optionalAnalyticsPressure({...healthy,databaseProbe:{...dbOk,durationMs:1499}}),false);
+  const {maintenanceGate}=require('./maintenance-gate');
+  const release=maintenanceGate.tryAcquire('backup');
+  assert.equal(typeof release,'function');
+  try{assert.equal(optionalAnalyticsPaused(),true);}finally{release();}
+});
