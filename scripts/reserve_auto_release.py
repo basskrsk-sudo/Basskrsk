@@ -58,6 +58,7 @@ WARM_DESC="Prepared automatic QR warm v6 "
 WARM_HELP_DESC="Prepared automatic QR warm v6 customer help "
 HELP_ACTIONS=("help-preflight","help-enable","help-rollback")
 HELP_CONFIRM="REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP"
+HELP_RETIRE_CONFIRM="REVIEWED_BUDGET_AND_RETIRE_FAILED_QR_TRIAL"
 WARM_CRON="0/3 * * * ? *"
 WARM_CONFIRM="REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION"
 WARM_FINITE_CONFIRM="RUN_SIX_FINITE_V6_TIMER_EVENTS"
@@ -83,7 +84,8 @@ def authorize(settings):
     require(action not in ("activate","activate-v5") or settings.get("AUTO_QR_CONFIRM")==CONFIRM,"Review actual billing and Amvera metrics before activation")
     require(action not in ("activate-v6",)+STAGED_V6_ACTIONS or settings.get("AUTO_QR_CONFIRM")==WARM_CONFIRM,"Review whole-account billing before v6 activation")
     require(action!="verify-v6-timer" or settings.get("AUTO_QR_CONFIRM")==WARM_FINITE_CONFIRM,"Explicit approval required for six finite v6 timer events only")
-    require(action not in ("help-enable","help-rollback") or settings.get("AUTO_QR_CONFIRM")==HELP_CONFIRM,"Explicit MAX help release or rollback confirmation required")
+    require(action not in ("help-enable","help-rollback") or settings.get("AUTO_QR_CONFIRM")==HELP_CONFIRM or
+            action=="help-enable" and settings.get("AUTO_QR_CONFIRM")==HELP_RETIRE_CONFIRM,"Explicit MAX help release or rollback confirmation required")
     return action
 
 def every_minute(value):
@@ -1002,6 +1004,9 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
         # returns an unconfirmed response. Inspect both in this same run.
         if route=="automatic":
             save("public_route_inspected",publicQrInspection=inspect_public_qr())
+            if warm_source(v):
+                from reserve_max_help_release import retirement_inspection
+                save("help_capacity_inspected",helpCapacity=retirement_inspection(request,get,settings,v))
         save("inspection_complete",manualHealthDiagnostic=diagnostic,**dns_report(get))
         return report
     # The existing private version is checked against the exact approved

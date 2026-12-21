@@ -166,3 +166,75 @@ class Tests(unittest.TestCase):
         for key in ("RESERVE_MAX_CUSTOMER_HELP","RESERVE_AUTO_TRIGGER_ID","EMERGENCY_ENABLED"):
             bad={**new,"environment":{**new["environment"],key:"wrong"}}
             self.assertIsNone(r.warm_source(bad,ENV))
+
+    def test_retired_trial_requires_expiry_exact_identity_empty_namespace_and_no_scaling_policy(self):
+        import datetime as dt
+        env={k:"fixture-"+k for k in ("RESERVE_YDB_ENDPOINT","RESERVE_YDB_DATABASE","RESERVE_CATALOG_BUCKET")}
+        old_trial="e"*20
+        rows=[v(OLD,PREVIOUS,["$latest",r.LIVE_TAG]),{"id":old_trial,"functionId":r.FID,"tags":[h.FAILED_TAG]}]
+        verified={"id":old_trial,"tags":[h.FAILED_TAG]}
+        checked_at=h.FAILED_START+dt.timedelta(days=2)
+        def get(url):
+            self.assertEqual(url,h.FUNCTIONS+"/functions/"+r.FID+"/scalingPolicies?pageSize=100")
+            return {"scalingPolicies":[]}
+        empty={"statusCode":200,"body":json.dumps({"ok":True,"samples":[]})}
+        with patch.object(h,"verify_candidate",return_value=verified) as verify,patch.object(h,"invoke",return_value=empty) as invoke:
+            self.assertEqual(h.retired_trial(None,get,env,rows,OLD,now=checked_at),old_trial)
+            verify.assert_called_once()
+            self.assertEqual(verify.call_args.args[2:4],(h.FAILED_TAG,h.FAILED_DESC))
+            invoke.assert_called_once_with(None,r.FID,h.FAILED_TAG,{"action":"trial-status","testId":h.FAILED_TEST})
+            for invalid in (
+                {"nextPageToken":"more"},
+                {"unexpected":"response"},
+                {"scalingPolicies":[{"functionId":r.FID,"tag":h.FAILED_TAG}]},
+                {"scalingPolicies":[{"functionId":"unknown","tag":"other"}]},
+                {"scalingPolicies":"invalid"},
+            ):
+                with self.assertRaises(SystemExit):h.retired_trial(None,lambda _:invalid,env,rows,OLD,now=checked_at)
+            with self.assertRaises(SystemExit):h.retired_trial(None,get,env,rows,OLD,now=h.FAILED_START)
+            rows[1]["tags"].append("another-pin")
+            with self.assertRaises(SystemExit):h.retired_trial(None,get,env,rows,OLD,now=checked_at)
+            rows[1]["tags"].pop()
+            invoke.return_value={"statusCode":200,"body":json.dumps({"ok":True,"samples":[{}]})}
+            with self.assertRaises(SystemExit):h.retired_trial(None,get,env,rows,OLD,now=checked_at)
+
+    def test_full_capacity_retirement_preflight_and_unapproved_enable_do_not_write(self):
+        self.fixture()
+        self.rows.append(v("z"*20,PREVIOUS,[h.FAILED_TAG]))
+        self.rows.append(v("y"*20,PREVIOUS,["pin-"+str(i) for i in range(7)]))
+        with patch.object(h,"retired_trial",return_value="z"*20):
+            self.assertTrue(self.run_action("help-preflight")["retirementRequired"])
+            self.assertEqual(self.writes,[])
+            with self.assertRaisesRegex(SystemExit,"retirement confirmation"):self.run_action("help-enable")
+            self.assertEqual(self.writes,[])
+
+    def test_retirement_only_explicitly_authorized_and_then_previous_version_is_pinned(self):
+        self.fixture()
+        self.rows.append(v("z"*20,PREVIOUS,[h.FAILED_TAG]))
+        self.rows.append(v("y"*20,PREVIOUS,["pin-"+str(i) for i in range(7)]))
+        original=self.request
+        def request(url,payload=None,label=""):
+            if url.endswith(":removeTag"):
+                self.assertEqual(url,h.FUNCTIONS+"/versions/"+"z"*20+":removeTag")
+                self.assertEqual(payload,{"tag":h.FAILED_TAG})
+                self.writes.append((url,payload))
+                next(vv for vv in self.rows if vv["id"]=="z"*20)["tags"].remove(h.FAILED_TAG)
+                return {"done":True,"response":{}}
+            return original(url,payload,label)
+        self.settings["AUTO_QR_CONFIRM"]=r.HELP_RETIRE_CONFIRM
+        with patch.object(h,"retired_trial",return_value="z"*20) as retired:
+            def save(stage,**fields):self.report.update(stage=stage,**fields)
+            result=h.operate(request,lambda _:self.fail("unexpected get"),self.settings,self.bundle,"help-enable",save,self.report)
+            self.assertEqual(result["stage"],"help_enabled")
+            self.assertEqual(result["retirementOutcome"],"confirmed")
+            self.assertEqual(retired.call_count,2)
+            self.assertEqual(len(self.writes),4)
+            self.assertEqual(self.writes[0][1],{"tag":h.FAILED_TAG})
+            self.assertEqual(self.writes[1][1],{"tag":h.ROLLBACK_TAG})
+            self.assertEqual(self.version(None,r.FID,h.ROLLBACK_TAG)["id"],OLD)
+            self.assertEqual(self.version(None,r.FID,r.LIVE_TAG)["id"],NEW)
+
+    def test_retire_confirmation_not_valid_for_rollback_or_push(self):
+        for event,action in (("push","help-enable"),("workflow_dispatch","help-rollback")):
+            with self.assertRaises(SystemExit):r.authorize({"GITHUB_EVENT_NAME":event,"AUTO_QR_ACTION":action,"AUTO_QR_CONFIRM":r.HELP_RETIRE_CONFIRM})
+        self.assertEqual(r.authorize({"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"help-enable","AUTO_QR_CONFIRM":r.HELP_RETIRE_CONFIRM}),"help-enable")
