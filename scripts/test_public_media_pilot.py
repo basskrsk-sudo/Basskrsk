@@ -125,7 +125,9 @@ class Tests(unittest.TestCase):
                 return 200, {}, json.dumps({"products": [
                     {"img": "/images/uploads/" + n} for n in names]}).encode()
             return 200, {"content-type": "image/webp"}, IMAGE
-        result = collect(read)
+        progress = {}
+        result = collect(read, progress=progress)
+        self.assertEqual(progress, {"eligibleBeforeCopy": 25, "remainingEligibleAfterCopy": 5})
         self.assertEqual(len(result), 20)
         self.assertEqual([n for n, _ in result], names[:20])
         expected = [HEALTH, CATALOG]
@@ -148,7 +150,9 @@ class Tests(unittest.TestCase):
         def large_read(method, url):
             response = read(method, url)
             return response if url in (HEALTH, CATALOG) else (200, {"content-type": "image/webp"}, large)
-        result = collect(large_read)
+        progress = {}
+        result = collect(large_read, progress=progress)
+        self.assertEqual(progress, {"eligibleBeforeCopy": 25, "remainingEligibleAfterCopy": 20})
         self.assertEqual(len(result), 5)
         self.assertEqual(sum(len(raw) for _, raw in result), MAX_BATCH_BYTES)
         self.assertEqual(calls, expected[:7])

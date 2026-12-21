@@ -110,7 +110,7 @@ def reviewed_manifest(value):
     require(total <= MAX_BUCKET, "Reviewed media manifest exceeds its limit")
     return names, total
 
-def candidate_names(catalog, excluded_names=()):
+def eligible_names(catalog, excluded_names=()):
     require(isinstance(catalog, dict) and isinstance(catalog.get("products"), list), "Invalid public catalog")
     names = set()
     for product in catalog["products"]:
@@ -121,7 +121,10 @@ def candidate_names(catalog, excluded_names=()):
             if img.startswith(prefix) and NAME.fullmatch(img[len(prefix):]):
                 names.add(img[len(prefix):])
                 break
-    return sorted(names.difference(excluded_names))[:MAX_FILES]
+    return sorted(names.difference(excluded_names))
+
+def candidate_names(catalog, excluded_names=()):
+    return eligible_names(catalog, excluded_names)[:MAX_FILES]
 
 def valid_webp(raw):
     return (isinstance(raw, bytes) and 12 <= len(raw) <= MAX_FILE
@@ -143,11 +146,14 @@ def check_source_health(call):
     for key in ("probe_sqlite_ms", "probe_storage_ms"):
         v = health.get(key)
         require(v is None or (type(v) in (int, float) and 0 <= v < 1500), "Amvera storage is slow")
-def collect(call, excluded_names=()):
+def collect(call, excluded_names=(), *, progress=None):
     check_source_health(call)
     status, _, raw = call("GET", CATALOG)
     require(status == 200, "Public catalog unavailable")
-    names = candidate_names(json.loads(raw), excluded_names)
+    eligible = eligible_names(json.loads(raw), excluded_names)
+    names = eligible[:MAX_FILES]
+    if progress is not None:
+        progress["eligibleBeforeCopy"] = len(eligible)
     result = []
     total = 0
     for index, name in enumerate(names):
@@ -161,6 +167,8 @@ def collect(call, excluded_names=()):
                 and valid_webp(raw), "Public product image unavailable or invalid")
         total += len(raw)
         result.append((name, raw))
+    if progress is not None:
+        progress["remainingEligibleAfterCopy"] = len(eligible) - len(result)
     return result
 
 def valid_bucket_limit(value):
@@ -298,7 +306,8 @@ def main():
     manifest_path = Path(__file__).resolve().parents[1] / "server" / "public-media-manifest.json"
     reviewed_names, reviewed_bytes = reviewed_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
     preflight_existing_bucket(api)
-    images = collect(transport, reviewed_names)
+    progress = {}
+    images = collect(transport, reviewed_names, progress=progress)
     require(len(reviewed_names) + len(images) <= 300 and
             reviewed_bytes + sum(len(raw) for _, raw in images) <= MAX_BUCKET,
             "Combined reviewed and new images exceed the manifest limit")
@@ -309,7 +318,7 @@ def main():
         manifest = copy_images(images, iam, api, transport)
     output = Path(os.environ["RUNNER_TEMP"]) / "public-media-manifest.json"
     output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"verifiedPublicImages": len(manifest["files"]),
+    print(json.dumps({**progress, "verifiedPublicImages": len(manifest["files"]),
                       "verifiedBytes": sum(f["bytes"] for f in manifest["files"]),
                       "bucketLimitUpperBoundBytes": MAX_CONSOLE_BUCKET, "redirectsActivated": False,
                       "sourceDeletion": False, "billingVerified": False}), flush=True)
