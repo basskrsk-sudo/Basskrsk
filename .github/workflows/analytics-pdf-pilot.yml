@@ -58,7 +58,7 @@ on:
         default: false
 
       media_pilot:
-        description: 'I verified free-tier headroom and stable Amvera; copy up to 20 public product photos (10 MiB total) to the capped bucket'
+        description: 'I verified free-tier headroom and stable Amvera; audit up to 40 previous photos (10 MiB) and copy up to 20 new photos (10 MiB)'
         type: boolean
         default: false
 
@@ -67,7 +67,7 @@ permissions:
 
 jobs:
   verify-and-package:
-    if: github.event_name != 'workflow_dispatch' || !inputs.owner_bind
+    if: github.event_name != 'workflow_dispatch' || (!inputs.owner_bind && !inputs.media_pilot)
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -299,9 +299,27 @@ jobs:
           if-no-files-found: error
 
 
+  media-verify:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test public media and inventory without cloud calls
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_public_media_pilot.py'
+          node --test server/public-media-redirect.test.cjs server/persistent-disk-inventory.test.cjs
+
   public-media-pilot:
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && github.run_attempt == 1
-    needs: verify-and-package
+    needs: media-verify
     runs-on: ubuntu-latest
     timeout-minutes: 8
     concurrency:
@@ -314,7 +332,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Copy and verify up to 20 published product images (10 MiB total)
+      - name: Audit reviewed public cloud photos and copy up to 20 new images (10 MiB total)
         env:
           HM_PUBLIC_MEDIA_CONFIRMED: ${{ inputs.media_pilot }}
           HM_PDF_TRIAL_CONFIRMED: ${{ inputs.cloud_trial }}

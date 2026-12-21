@@ -23,6 +23,25 @@ test('classifies only metadata and does not change contents or disclose names',a
   const text=renderInventory({state:'ok',result:r});
   assert.match(text,/Ничего не удалено/);assert.doesNotMatch(text,/private\.pdf|photo\.webp/);
 });
+test('cloud manifest metadata counts only direct local product copies',async t=>{
+  const root=await fixture(t);
+  const a='product-'+'a'.repeat(16)+'.webp',b='product-'+'b'.repeat(16)+'.webp',c='product-'+'c'.repeat(16)+'.webp';
+  const reviewedMedia=new Map([[a,{bytes:16}],[b,{bytes:20}],[c,{bytes:30}]]);
+  await fs.writeFile(path.join(root,'uploads',a),Buffer.alloc(16));
+  await fs.writeFile(path.join(root,'uploads',b),Buffer.alloc(21));
+  await fs.mkdir(path.join(root,'uploads','nested'));
+  await fs.writeFile(path.join(root,'uploads','nested',c),Buffer.alloc(30));
+  const result=await inspectPersistentDisk(root,{reviewedMedia});
+  assert.deepEqual(result.publicMedia,{manifestFiles:3,manifestBytes:66,matchingLocalFiles:1,
+    matchingLocalBytes:16,localSizeMismatchFiles:1,notSeenLocalFiles:1});
+  assert.equal(result.complete,true);
+  assert.doesNotMatch(JSON.stringify(result),/product-[a-f0-9]+/);
+  const msg=renderInventory({state:'ok',result});
+  assert.match(msg,/совпадающими именем и размером: 1/);
+  assert.match(msg,/удалять файлы по этому замеру нельзя/);
+  const partial=await inspectPersistentDisk(root,{reviewedMedia,maxEntries:1});
+  assert.equal(partial.publicMedia.notSeenLocalFiles,null);
+});
 test('bounded scan skips symlinks and reports partial data',async t=>{
   const root=await fixture(t);await fs.symlink(path.join(root,'taiga.db'),path.join(root,'uploads','link'));
   const r=await inspectPersistentDisk(root);

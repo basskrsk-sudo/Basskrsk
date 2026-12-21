@@ -4,6 +4,10 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {performance}=require('node:perf_hooks');
+const {parseManifest}=require('./public-media-redirect.cjs');
+let defaultReviewed=null;
+try{defaultReviewed=parseManifest(require('./public-media-manifest.json'));}catch{}
+
 const KEYS=['database','journal','restore_pending','restore_backups','maintenance_backups','uploads','expense_documents','review_photos','salon_snapshot','other'];
 function category(name){
   if(name==='taiga.db')return 'database';
@@ -19,7 +23,7 @@ function category(name){
 }
 async function inspectPersistentDisk(root,{
   io=fs,canContinue=()=>true,clock=()=>performance.now(),
-  limitMs=4000,maxEntries=600,maxDepth=4,
+  limitMs=4000,maxEntries=600,maxDepth=4,reviewedMedia=defaultReviewed,
 }={}){
   if(!path.isAbsolute(root)||root===path.parse(root).root||
     !Number.isInteger(maxEntries)||maxEntries<1||maxEntries>1000||
@@ -28,6 +32,12 @@ async function inspectPersistentDisk(root,{
   const start=clock();
   const buckets=Object.fromEntries(KEYS.map(k=>[k,{files:0,bytes:0}]));
   let visited=0,errors=0,skipped=0,stop=null;
+  // Reuse metadata from the existing scan; never open files or hash contents.
+  const media=reviewedMedia instanceof Map?{
+    manifestFiles:reviewedMedia.size,manifestBytes:[...reviewedMedia.values()].reduce((n,x)=>n+x.bytes,0),
+    matchingLocalFiles:0,matchingLocalBytes:0,localSizeMismatchFiles:0,
+  }:null;
+  const seenMedia=new Set();
   function proceed(){
     if(stop)return false;
     if(!canContinue())stop='storage_or_maintenance';
@@ -59,6 +69,12 @@ async function inspectPersistentDisk(root,{
         }else if(stat.isFile()){
           buckets[key].files++;
           buckets[key].bytes+=stat.size;
+          if(media&&depth===1&&group==='uploads'&&reviewedMedia.has(entry.name)){
+            seenMedia.add(entry.name);
+            if(stat.size===reviewedMedia.get(entry.name).bytes){
+              media.matchingLocalFiles++;media.matchingLocalBytes+=stat.size;
+            }else media.localSizeMismatchFiles++;
+          }
         }else skipped++;
       }
     }catch{errors++;}
@@ -69,8 +85,10 @@ async function inspectPersistentDisk(root,{
     if(!rootStat.isDirectory()||rootStat.isSymbolicLink())throw Error('Unsafe inventory root');
     await walk(root,0,null);
   }
+  const complete=!stop&&!errors&&!skipped;
+  if(media)media.notSeenLocalFiles=complete?media.manifestFiles-seenMedia.size:null;
   return {at:new Date().toISOString(),buckets,visited,errors,skipped,stop,
-    complete:!stop&&!errors&&!skipped};
+    complete,publicMedia:media};
 }
 function createInventoryRunner({scan,allow,now=Date.now,cooldownMs=600000,timeoutMs=5000}){
   let active=null,lastResult=null,lastStart=-Infinity;
