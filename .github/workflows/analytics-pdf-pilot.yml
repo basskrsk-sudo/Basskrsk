@@ -12,6 +12,9 @@ on:
       - 'scripts/owner_pdf_bind_invoker.py'
       - 'scripts/test_owner_pdf_bind_invoker.py'
       - 'server/owner-operational-*.cjs'
+      - 'server/persistent-disk-inventory*.cjs'
+      - 'server/max-owner-disk-inventory.cjs'
+      - 'server/site-health.js'
       - 'server/max-owner-operational-report*.cjs'
       - 'server/unit-economics.js'
       - 'scripts/owner_pdf_v2_deploy.py'
@@ -89,7 +92,7 @@ jobs:
           HM_OWNER_SAMPLE_PATH: ${{ runner.temp }}/synthetic-owner-candidate.pdf
           HM_OPERATIONAL_SAMPLE_PATH: ${{ runner.temp }}/synthetic-operational.pdf
         run: |
-          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs
+          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs ../../server/persistent-disk-inventory.test.cjs
           pdfinfo "$RUNNER_TEMP/synthetic-operational.pdf" | grep -Eq '^Pages:[[:space:]]+2$'
           pdftotext -layout "$RUNNER_TEMP/synthetic-operational.pdf" "$RUNNER_TEMP/synthetic-operational.txt"
           grep -q 'Оперативная сводка' "$RUNNER_TEMP/synthetic-operational.txt"

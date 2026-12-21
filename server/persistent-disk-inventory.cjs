@@ -1,0 +1,96 @@
+'use strict';
+// On-demand metadata only. Never open file contents or SQLite, never write,
+// unlink, upload, follow symlinks, or run a background scan.
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const {performance}=require('node:perf_hooks');
+const KEYS=['database','journal','restore_pending','restore_backups','maintenance_backups','uploads','expense_documents','salon_snapshot','other'];
+function category(name){
+  if(name==='taiga.db')return 'database';
+  if(['taiga.db-wal','taiga.db-shm','taiga.db-journal'].includes(name))return 'journal';
+  if(name==='taiga-restore-pending.db'||/^restore-upload-.*\.db$/.test(name))return 'restore_pending';
+  if(/^taiga-before-restore-.*\.db$/.test(name))return 'restore_backups';
+  if(name==='.sqlite-maintenance-backups')return 'maintenance_backups';
+  if(name==='uploads')return 'uploads';
+  if(name==='expense-documents')return 'expense_documents';
+  if(name==='salon-pages-backup.json')return 'salon_snapshot';
+  return 'other';
+}
+async function inspectPersistentDisk(root,{
+  io=fs,canContinue=()=>true,clock=()=>performance.now(),
+  limitMs=4000,maxEntries=600,maxDepth=4,
+}={}){
+  if(!path.isAbsolute(root)||root===path.parse(root).root||
+    !Number.isInteger(maxEntries)||maxEntries<1||maxEntries>1000||
+    !Number.isInteger(maxDepth)||maxDepth<1||maxDepth>4||
+    !Number.isFinite(limitMs)||limitMs<=0||limitMs>5000)throw Error('Invalid inventory limits');
+  const start=clock();
+  const buckets=Object.fromEntries(KEYS.map(k=>[k,{files:0,bytes:0}]));
+  let visited=0,errors=0,skipped=0,stop=null;
+  function proceed(){
+    if(stop)return false;
+    if(!canContinue())stop='storage_or_maintenance';
+    else if(clock()-start>=limitMs)stop='time_limit';
+    else if(visited>=maxEntries)stop='entry_limit';
+    return stop===null;
+  }
+  async function walk(directory,depth,group){
+    if(!proceed())return;
+    let handle;
+    try{
+      handle=await io.opendir(directory,{bufferSize:16});
+      while(proceed()){
+        const entry=await handle.read();
+        if(!entry)break;
+        visited++;
+        // Use Dirent type as well as lstat. No symlink traversal, no devices.
+        if(entry.isSymbolicLink()){skipped++;continue;}
+        const file=path.join(directory,entry.name);
+        if(!canContinue()){stop='storage_or_maintenance';break;}
+        if(clock()-start>=limitMs){stop='time_limit';break;}
+        let stat;
+        try{stat=await io.lstat(file);}catch{errors++;continue;}
+        const key=group||category(entry.name);
+        if(stat.isSymbolicLink()){skipped++;continue;}
+        if(stat.isDirectory()){
+          if(depth>=maxDepth){skipped++;continue;}
+          await walk(file,depth+1,key);
+        }else if(stat.isFile()){
+          buckets[key].files++;
+          buckets[key].bytes+=stat.size;
+        }else skipped++;
+      }
+    }catch{errors++;}
+    finally{if(handle)try{await handle.close();}catch{errors++;}}
+  }
+  if(proceed()){
+    const rootStat=await io.lstat(root);
+    if(!rootStat.isDirectory()||rootStat.isSymbolicLink())throw Error('Unsafe inventory root');
+    await walk(root,0,null);
+  }
+  return {at:new Date().toISOString(),buckets,visited,errors,skipped,stop,
+    complete:!stop&&!errors&&!skipped};
+}
+function createInventoryRunner({scan,allow,now=Date.now,cooldownMs=600000,timeoutMs=5000}){
+  let active=null,lastResult=null,lastStart=-Infinity;
+  return async()=>{
+    if(active)return {state:'busy'};
+    if(!allow())return {state:'blocked'};
+    if(now()-lastStart<cooldownMs)return lastResult?{state:'cached',result:lastResult}:{state:'cooldown'};
+    lastStart=now();lastResult=null;
+    const job=Promise.resolve().then(scan).then(result=>{
+      lastResult=result;
+      return {state:'ok',result};
+    },()=>({state:'failed'}));
+    active=job;
+    // The slot belongs to the actual asynchronous operation, not the
+    // five-second response deadline. Never pile up native filesystem calls.
+    void job.then(()=>{if(active===job)active=null;});
+    let timer;
+    try{return await Promise.race([job,new Promise(resolve=>{
+      timer=setTimeout(()=>resolve({state:'timeout'}),timeoutMs);
+    })]);}
+    finally{clearTimeout(timer);}
+  };
+}
+module.exports={KEYS,category,inspectPersistentDisk,createInventoryRunner};
