@@ -33,6 +33,7 @@ async function inspectPersistentDisk(root,{
   const start=clock(),asOf=now(),oldCutoff=asOf-30*86400000;
   const archives=Object.fromEntries(['reportsPdf','reportsExcel','reportsOther','restoreOlder30d','maintenanceOlder30d'].map(k=>[k,{files:0,bytes:0}]));
   const newestBackup={restore_backups:null,maintenance_backups:null};
+  const uploadKinds=Object.fromEntries(['reviewedProduct','otherProduct','salonWebp','salonOriginal','temporary','other'].map(k=>[k,{files:0,bytes:0}]));
   const addArchive=(key,size)=>{archives[key].files++;archives[key].bytes+=size;};
   const buckets=Object.fromEntries(KEYS.map(k=>[k,{files:0,bytes:0}]));
   let visited=0,errors=0,skipped=0,stop=null;
@@ -85,6 +86,18 @@ async function inspectPersistentDisk(root,{
             newestBackup[key]=Math.max(newestBackup[key]??0,stat.mtimeMs);
             if(stat.mtimeMs<oldCutoff)addArchive(key==='restore_backups'?'restoreOlder30d':'maintenanceOlder30d',stat.size);
           }
+          if(key==='uploads'){
+            // Classify only names already obtained by the bounded scan.
+            // A name or an extension alone never proves publication, file
+            // contents, metadata removal, recoverability or deletion safety.
+            const name=entry.name;
+            const kind=depth!==1||group!=='uploads'?'other':
+              /^product-[a-f0-9]{16}\.webp$/.test(name)?(media&&reviewedMedia.has(name)?'reviewedProduct':'otherProduct'):
+              /^salon-[a-zA-Z0-9_-]{1,40}-[a-f0-9]{16}\.webp$/.test(name)?'salonWebp':
+              /^salon-[a-zA-Z0-9_-]{1,40}-[a-f0-9]{16}\.(?:jpg|jpeg|png)$/.test(name)?'salonOriginal':
+              /^tmp-upload-[a-f0-9-]{36}\.[a-z0-9]{1,6}$/.test(name)?'temporary':'other';
+            uploadKinds[kind].files++;uploadKinds[kind].bytes+=stat.size;
+          }
           if(media&&depth===1&&group==='uploads'&&reviewedMedia.has(entry.name)){
             seenMedia.add(entry.name);
             if(stat.size===reviewedMedia.get(entry.name).bytes){
@@ -104,7 +117,7 @@ async function inspectPersistentDisk(root,{
   const complete=!stop&&!errors&&!skipped;
   if(media)media.notSeenLocalFiles=complete?media.manifestFiles-seenMedia.size:null;
   return {at:new Date(asOf).toISOString(),buckets,visited,errors,skipped,stop,
-    complete,publicMedia:media,archives,newestBackup};
+    complete,publicMedia:media,archives,newestBackup,uploadKinds};
 }
 function createInventoryRunner({scan,allow,describeBlock=null,now=Date.now,cooldownMs=600000,timeoutMs=5000}){
   let active=null,lastResult=null,lastStart=-Infinity;
