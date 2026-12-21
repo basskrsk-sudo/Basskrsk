@@ -11,6 +11,7 @@ const labels={
   expense_documents:'Документы расходов (закрытые)',
   review_photos:'Фото отзывов (перенос требует проверки доступа)',
   salon_snapshot:'Страховочная копия страниц салонов',
+  reports:'Архив отчётов ГД (закрытый)',
   other:'Другие файлы',
 };
 const mib=n=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(n/1048576)+' МиБ';
@@ -21,7 +22,7 @@ function renderInventory({state,result:r}){
   if(state==='timeout')return 'Диск не ответил вовремя. Замер остановлен по таймауту; новый не запускается до завершения текущего обращения.';
   if(state==='failed'||!r)return 'Не удалось прочитать метаданные диска. Файлы не изменены.';
   const sum=Object.values(r.buckets).reduce((n,x)=>n+x.bytes,0);
-  const candidates=['uploads','expense_documents','restore_backups','maintenance_backups']
+  const candidates=['uploads','expense_documents','restore_backups','maintenance_backups','reports']
     .reduce((n,k)=>n+r.buckets[k].bytes,0);
   return [
     'ХвостМаркет · инвентаризация /data',
@@ -31,6 +32,13 @@ function renderInventory({state,result:r}){
     '',
     'Сумма размеров прочитанных файлов: '+mib(sum)+'.',
     'Кандидаты на перенос / архивирование: '+mib(candidates)+'. Это не подтверждённый объём освобождения диска.',
+    ...(r.archives?[
+      'Архив отчётов: PDF '+mib(r.archives.reportsPdf.bytes)+' ('+r.archives.reportsPdf.files+'), Excel '+mib(r.archives.reportsExcel.bytes)+' ('+r.archives.reportsExcel.files+'), прочие '+mib(r.archives.reportsOther.bytes)+'.',
+      'Копии перед восстановлением старше 30 дней по дате изменения: '+mib(r.archives.restoreOlder30d.bytes)+' · '+r.archives.restoreOlder30d.files+'.',
+      'Копии перед обслуживанием старше 30 дней по дате изменения: '+mib(r.archives.maintenanceOlder30d.bytes)+' · '+r.archives.maintenanceOlder30d.files+'.',
+      ...Object.entries(r.newestBackup||{}).map(([k,ms])=>labels[k]+': '+(ms===null?'не обнаружена':(r.complete?'последняя':'последняя обнаруженная')+' дата изменения '+new Date(ms).toLocaleDateString('ru-RU',{timeZone:'Asia/Krasnoyarsk'}))),
+      'Возраст копии не подтверждает возможность восстановления или удаления. Архивы и документы — только в закрытое хранилище.',
+    ]:[]),
     ...(r.publicMedia?[
       'Фото товаров в облачном манифесте: '+r.publicMedia.manifestFiles+' · '+mib(r.publicMedia.manifestBytes)+'.',
       'Локальные копии с совпадающими именем и размером: '+r.publicMedia.matchingLocalFiles+' · '+mib(r.publicMedia.matchingLocalBytes)+'.',

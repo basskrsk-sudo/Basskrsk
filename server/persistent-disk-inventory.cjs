@@ -8,13 +8,14 @@ const {parseManifest}=require('./public-media-redirect.cjs');
 let defaultReviewed=null;
 try{defaultReviewed=parseManifest(require('./public-media-manifest.json'));}catch{}
 
-const KEYS=['database','journal','restore_pending','restore_backups','maintenance_backups','uploads','expense_documents','review_photos','salon_snapshot','other'];
+const KEYS=['database','journal','restore_pending','restore_backups','maintenance_backups','uploads','expense_documents','review_photos','salon_snapshot','reports','other'];
 function category(name){
   if(name==='taiga.db')return 'database';
   if(['taiga.db-wal','taiga.db-shm','taiga.db-journal'].includes(name))return 'journal';
   if(name==='taiga-restore-pending.db'||/^restore-upload-.*\.db$/.test(name))return 'restore_pending';
   if(/^taiga-before-restore-.*\.db$/.test(name))return 'restore_backups';
   if(name==='.sqlite-maintenance-backups')return 'maintenance_backups';
+  if(name==='reports')return 'reports';
   if(name==='uploads')return 'uploads';
   if(name==='expense-documents')return 'expense_documents';
   if(name==='review-photos')return 'review_photos';
@@ -23,13 +24,16 @@ function category(name){
 }
 async function inspectPersistentDisk(root,{
   io=fs,canContinue=()=>true,clock=()=>performance.now(),
-  limitMs=4000,maxEntries=600,maxDepth=4,reviewedMedia=defaultReviewed,
+  limitMs=4000,maxEntries=600,maxDepth=4,reviewedMedia=defaultReviewed,now=Date.now,
 }={}){
   if(!path.isAbsolute(root)||root===path.parse(root).root||
     !Number.isInteger(maxEntries)||maxEntries<1||maxEntries>1000||
     !Number.isInteger(maxDepth)||maxDepth<1||maxDepth>4||
     !Number.isFinite(limitMs)||limitMs<=0||limitMs>5000)throw Error('Invalid inventory limits');
-  const start=clock();
+  const start=clock(),asOf=now(),oldCutoff=asOf-30*86400000;
+  const archives=Object.fromEntries(['reportsPdf','reportsExcel','reportsOther','restoreOlder30d','maintenanceOlder30d'].map(k=>[k,{files:0,bytes:0}]));
+  const newestBackup={restore_backups:null,maintenance_backups:null};
+  const addArchive=(key,size)=>{archives[key].files++;archives[key].bytes+=size;};
   const buckets=Object.fromEntries(KEYS.map(k=>[k,{files:0,bytes:0}]));
   let visited=0,errors=0,skipped=0,stop=null;
   // Reuse metadata from the existing scan; never open files or hash contents.
@@ -69,6 +73,18 @@ async function inspectPersistentDisk(root,{
         }else if(stat.isFile()){
           buckets[key].files++;
           buckets[key].bytes+=stat.size;
+          // Metadata from the existing lstat only; no extra filesystem or DB reads.
+          if(key==='reports'){
+            const kind=depth===1&&/^weekly-gd-\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.pdf$/.test(entry.name)?'reportsPdf':
+              depth===1&&/^weekly-gd-\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.xls$/.test(entry.name)?'reportsExcel':'reportsOther';
+            addArchive(kind,stat.size);
+          }
+          // The age is mtime only, not evidence that a recovery file is safe to remove.
+          if((key==='restore_backups'&&depth===0||key==='maintenance_backups'&&depth===1)&&
+             /\.db$/.test(entry.name)&&Number.isFinite(stat.mtimeMs)&&stat.mtimeMs<=asOf){
+            newestBackup[key]=Math.max(newestBackup[key]??0,stat.mtimeMs);
+            if(stat.mtimeMs<oldCutoff)addArchive(key==='restore_backups'?'restoreOlder30d':'maintenanceOlder30d',stat.size);
+          }
           if(media&&depth===1&&group==='uploads'&&reviewedMedia.has(entry.name)){
             seenMedia.add(entry.name);
             if(stat.size===reviewedMedia.get(entry.name).bytes){
@@ -87,8 +103,8 @@ async function inspectPersistentDisk(root,{
   }
   const complete=!stop&&!errors&&!skipped;
   if(media)media.notSeenLocalFiles=complete?media.manifestFiles-seenMedia.size:null;
-  return {at:new Date().toISOString(),buckets,visited,errors,skipped,stop,
-    complete,publicMedia:media};
+  return {at:new Date(asOf).toISOString(),buckets,visited,errors,skipped,stop,
+    complete,publicMedia:media,archives,newestBackup};
 }
 function createInventoryRunner({scan,allow,now=Date.now,cooldownMs=600000,timeoutMs=5000}){
   let active=null,lastResult=null,lastStart=-Infinity;

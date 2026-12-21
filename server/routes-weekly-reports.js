@@ -1,7 +1,7 @@
 // routes-weekly-reports.js — создание и скачивание управленческих отчётов.
 'use strict';
 
-const fs = require('node:fs');
+const path = require('node:path');
 const db = require('./db');
 const { sendJson } = require('./http-utils');
 const { requireAuth, requireActiveAdmin } = require('./routes-auth');
@@ -11,7 +11,13 @@ const readComparison = (...args) => require('./week-over-week').readComparison(.
 const customPeriod = (...args) => require('./weekly-report').customPeriod(...args);
 const listWeeklyReports = (...args) => require('./weekly-report').listWeeklyReports(...args);
 const previousCompletedWeek = (...args) => require('./weekly-report').previousCompletedWeek(...args);
-const resolveReportFile = (...args) => require('./weekly-report').resolveReportFile(...args);
+const {createArchiveDownload}=require('./weekly-report-archive.cjs');
+const downloadArchive=createArchiveDownload({allow:()=>require('./site-health').canInspectPersistentStorage()});
+const archiveRoot=()=>path.resolve(process.env.DATA_DIR||path.join(__dirname,'..','data'),'reports');
+// Preserve the old 100-record archive window, without parsing all summary JSON.
+function findArchivedReport(id){
+  return Number.isSafeInteger(id)&&id>0?db.prepare('SELECT id,excel_file,pdf_file FROM (SELECT id,excel_file,pdf_file FROM weekly_reports ORDER BY week_start DESC LIMIT 100) WHERE id=?').get(id):null;
+}
 
 function safeRecord(record) {
   let summary = record.summary || {};
@@ -81,22 +87,19 @@ function registerWeeklyReportRoutes(router) {
     }
   });
 
-  router.get('/api/weekly-reports/:id/download', (req, res, ctx) => {
-    const payload = requireAuth(['admin'])(req, res, ctx);
-    if (!payload) return;
+  router.get('/api/weekly-reports/:id/download', async (req, res, ctx) => {
+    if (!requireActiveAdmin(req, res, ctx)) return;
     const format = ctx.query.format === 'excel' ? 'excel' : 'pdf';
-    const record = listWeeklyReports(100).find((item) => Number(item.id) === Number(ctx.params.id));
+    const id=Number(ctx.params.id),record=findArchivedReport(id);
     if (!record) return sendJson(res, 404, { error: 'Отчёт не найден' });
-    const resolved = resolveReportFile(record, format);
-    if (!resolved) return sendJson(res, 404, { error: 'Файл отчёта не найден. Сформируйте отчёт повторно.' });
-    const stat = fs.statSync(resolved.filePath);
-    res.writeHead(200, {
-      'Content-Type': format === 'excel' ? 'application/vnd.ms-excel' : 'application/pdf',
-      'Content-Disposition': 'attachment; filename="' + resolved.fileName.replace(/"/g, '') + '"',
-      'Content-Length': stat.size,
-      'Cache-Control': 'private, no-store',
-    });
-    fs.createReadStream(resolved.filePath).pipe(res);
+    await downloadArchive(res,{root:archiveRoot(),record,format,authorize:()=>{
+      if(!requireActiveAdmin(req,res,ctx))return false;
+      const current=findArchivedReport(id),key=format==='excel'?'excel_file':'pdf_file';
+      if(!current||current[key]!==record[key]){
+        sendJson(res,409,{error:'Архив обновился. Повторите скачивание.'});return false;
+      }
+      return true;
+    }});
   });
 }
 
