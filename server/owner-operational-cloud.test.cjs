@@ -36,3 +36,28 @@ test('operational transport validates aggregate-only contract before IAM, verifi
   await assert.rejects(renderOperationalCloud(cfg,report(),path.join(dir,'bad.pdf'),{fetchImpl:failed,now:()=>now}));
   assert.equal(calls.length,4);
 });
+
+test('v3 shares quota, checks names locally, previews without invocation',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'hm-ops-detail-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const settings=env(dir),r={summary:report(),decade_units:{current:1,previous:0},points:[{name:'Точка А',sales:1,revenue:100}],products:[{name:'Лёгкое',weight:'50 г',units:1}]};
+  const {renderOperationalDetailCloud,proposeOperationalDetailConfig}=require('./owner-pdf-cloud.cjs');
+  const preview=proposeOperationalDetailConfig(settings,r,now);
+  assert.match(preview.copyValue,/^local_/);assert.equal(readConfig({...settings,HM_OWNER_PDF_CONFIG:preview.copyValue},now),null);
+  const enabled={...settings,HM_OWNER_PDF_CONFIG:preview.copyValue.replace(/^local_/,'cloud_')};
+  const cfg={...readConfig(enabled,now),tag:'owner-pdf-v3'},calls=[];
+  const fetchImpl=async(url,opt)=>{calls.push(url);
+    if(url.includes('iam.api'))return Response.json({iamToken:'fixture-token-not-real-123',expiresAt:new Date(now+3600000).toISOString()});
+    const p=JSON.parse(opt.body);assert.equal(p.action,'owner-operational-v3');assert.deepEqual(p.report,r);
+    return Response.json({statusCode:200,body:JSON.stringify({ok:true,synthetic:false,requestId:p.requestId,period:p.report.summary.decade.current_period.end,pages:4,bytes:pdf.length,sha256:crypto.createHash('sha256').update(pdf).digest('hex'),pdfBase64:pdf.toString('base64')})});
+  };
+  const out=path.join(dir,'detail.pdf');
+  await assert.rejects(renderOperationalDetailCloud({...readConfig(settings,now),tag:'owner-pdf-v3'},r,out,{fetchImpl,now:()=>now}),{code:'OWNER_PDF_LABEL_REVIEW'});
+  await assert.rejects(renderOperationalDetailCloud(cfg,{...r,phone:'1234567890'},out,{fetchImpl,now:()=>now}),{code:'OWNER_PDF_DTO'});
+  assert.equal(calls.length,0);
+  assert.equal(await selectOperationalCloud(enabled,()=>now,true).reserve(),1);
+  assert.equal(await selectOperationalCloud(enabled,()=>now).reserve(),2);
+  await assert.rejects(reserveAttempt(readConfig(enabled,now),now),{code:'OWNER_PDF_LIMIT'});
+  await renderOperationalDetailCloud(cfg,r,out,{fetchImpl,now:()=>now});
+  assert.equal(calls.length,2);assert.equal(calls[1],'https://functions.yandexcloud.net/'+fid+'?tag=owner-pdf-v3&integration=raw');
+  assert.deepEqual(await fs.readFile(out),pdf);
+});

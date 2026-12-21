@@ -40,4 +40,19 @@ function collectOperationalReport(db,now,assumptions){
     decade:{...p.decade,current:sales(db,p.decade.current_period),previous:sales(db,p.decade.previous_period)},
     coverage:coverage(db,now)});
 }
-module.exports={utcWindow,collectOperationalReport,coverage};
+// Four aggregate queries after the existing summary. Fully returned orders
+// are excluded. Item-level partial-return quantities are not available here.
+function collectOperationalDetail(db,now,assumptions){
+  const {MAX_RANK,validateOperationalDetail}=require('./owner-operational-detail-contract.cjs');
+  const summary=collectOperationalReport(db,now,assumptions);
+  const cte='WITH paid AS (SELECT id,point_id,'+NET_PAID_REVENUE_SQL+' net FROM orders WHERE status=? AND created_at>=? AND created_at<?) ';
+  const params=w=>{const b=utcWindow(w);return ['paid',b.from,b.to];};
+  const current=params(summary.decade.current_period),previous=params(summary.decade.previous_period);
+  const points=db.prepare(cte+"SELECT p.name,COUNT(*) sales,ROUND(SUM(paid.net),2) revenue FROM paid JOIN points p ON p.id=paid.point_id WHERE paid.net>0 GROUP BY p.id,p.name ORDER BY revenue DESC,sales DESC,p.name,p.id LIMIT ?").all(...current,MAX_RANK)
+    .map(p=>({name:p.name,sales:Number(p.sales),revenue:Number(p.revenue)}));
+  const products=db.prepare(cte+"SELECT oi.name,COALESCE(oi.weight,'') weight,SUM(oi.qty) units FROM paid JOIN order_items oi ON oi.order_id=paid.id WHERE paid.net>0 AND oi.qty>0 GROUP BY oi.name,COALESCE(oi.weight,'') ORDER BY units DESC,oi.name,weight LIMIT ?").all(...current,MAX_RANK)
+    .map(p=>({name:p.name,weight:p.weight,units:Number(p.units)}));
+  const units=db.prepare(cte+'SELECT COALESCE(SUM(oi.qty),0) units FROM paid JOIN order_items oi ON oi.order_id=paid.id WHERE paid.net>0 AND oi.qty>0');
+  return validateOperationalDetail({summary,decade_units:{current:Number(units.get(...current).units),previous:Number(units.get(...previous).units)},points,products});
+}
+module.exports={utcWindow,collectOperationalReport,collectOperationalDetail,coverage};

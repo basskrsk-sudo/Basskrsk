@@ -32,3 +32,17 @@ test('read-only aggregate reconciles refunds, excluded unpaid orders, boundary a
     }
   }finally{db.close();}
 });
+
+test('detail ranks only positive-net orders and never exports raw rows',()=>{
+  const db=fixture();
+  try{
+    db.exec("ALTER TABLE points ADD COLUMN name TEXT; UPDATE points SET name='Точка '||id; ALTER TABLE order_items ADD COLUMN name TEXT; ALTER TABLE order_items ADD COLUMN weight TEXT; INSERT INTO order_items VALUES(1,1,2,100,'Лёгкое','50 г'),(2,1,9,100,'Лёгкое','50 г'),(3,1,1,100,'Лёгкое','50 г'),(4,2,3,100,'Сердце','50 г'),(5,2,4,100,'Сердце','50 г'),(6,2,20,100,'Сердце','50 г'),(7,1,21,100,'Лёгкое','50 г'); PRAGMA query_only=ON");
+    const {collectOperationalDetail}=require('./owner-operational-data.cjs');
+    const r=collectOperationalDetail(db,now,{manager_commission_percent:0,acquiring_percent:0,logistics_percent:0});
+    assert.deepEqual(r.decade_units,{current:6,previous:4});
+    assert.deepEqual(r.points,[{name:'Точка a',sales:1,revenue:2000},{name:'Точка b',sales:1,revenue:100}]);
+    assert.deepEqual(r.products,[{name:'Лёгкое',weight:'50 г',units:3},{name:'Сердце',weight:'50 г',units:3}]);
+    assert.equal(r.summary.decade.current.revenue,2200);
+    assert.deepEqual(Object.keys(r).sort(),['decade_units','points','products','summary']);
+  }finally{db.close();}
+});

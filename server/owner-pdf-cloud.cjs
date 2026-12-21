@@ -271,14 +271,39 @@ async function renderOperationalCloud(cfg,report,file,options={}){
   const dto=require('./owner-operational-contract.cjs').validateOperationalReport(report);
   return renderPayload(cfg,{action:'owner-operational-v2',report:dto,period:dto.week.current_period.end,pages:2},file,options);
 }
-function selectOperationalCloud(env=process.env,now=Date.now){
+async function renderOperationalDetailCloud(cfg,report,file,options={}){
+  if(cfg.functionId!==DEFAULT_CONNECTION.function_id||cfg.sa!==DEFAULT_CONNECTION.service_account_id||cfg.tag!=='owner-pdf-v3')
+    throw error('OWNER_OPERATIONAL_TARGET');
+  let dto;
+  try{dto=require('./owner-operational-detail-contract.cjs').projectOperationalDetail(report,cfg.approved);}
+  catch(e){
+    if(e.code==='OWNER_PDF_LABEL_REVIEW')throw error(e.code,'Новые названия не подтверждены. Используйте /ownerops labels для локальной проверки; данные не отправлены.');
+    throw error('OWNER_PDF_DTO','Расширенный формат отчёта не подходит для этих данных.');
+  }
+  return renderPayload(cfg,{action:'owner-operational-v3',report:dto,period:dto.summary.decade.current_period.end,pages:4},file,options);
+}
+function proposeOperationalDetailConfig(env,report,at=Date.now()){
+  const {settings}=resolveSettings(env);
+  const old=settings.HM_OWNER_PDF_APPROVED_LABELS;
+  const previous=old?parseApproved(old):{points:new Set(),products:new Set(),weights:new Set(),expenses:new Set()};
+  const required=require('./owner-operational-detail-contract.cjs').requiredLabels(report);
+  const labels=Object.fromEntries(Object.keys(required).map(k=>[k,[...new Set([...previous[k],...required[k]])]]));
+  parseApproved(JSON.stringify(labels));
+  const proposed=proposeCompactConfig(env,labels,at);
+  const copyValue=encodeCompactValue(proposed);
+  const issues=diagnoseConnection({...env,HM_OWNER_PDF_CONFIG:copyValue});
+  const message='Локальный предпросмотр HM_OWNER_PDF_CONFIG. Новые названия добавлены к прежним, но ещё не подтверждены. Проверьте каждое название и общий остаток бесплатного лимита; только затем замените local_ на cloud_ в значении ниже и примените его в Amvera. Облачных вызовов не было.\n'+JSON.stringify(labels)+'\nМесяц: '+proposed.approved_month+'. Лимит: '+(proposed.monthly_limit??30)+'.\n'+(issues.length?'Проверьте настройки: '+issues.map(i=>i.name+': '+i.reason).join('; '):'Формат настроек проверен; облачный доступ и остаток бюджета не проверялись.');
+  if(message.length>3900||copyValue.length>3900)throw error('OWNER_PDF_CONFIG','Список слишком велик для безопасного копирования в MAX. Сократите список вручную.');
+  return {ok:true,message,copyValue};
+}
+function selectOperationalCloud(env=process.env,now=Date.now,detail=false){
   const cfg=readConfig(env,now());
   if(!cfg)throw error('OWNER_OPERATIONAL_DISABLED','Сначала включите облачный режим отчётов.');
   if(cfg.functionId!==DEFAULT_CONNECTION.function_id||cfg.sa!==DEFAULT_CONNECTION.service_account_id)
     throw error('OWNER_OPERATIONAL_TARGET','Для новой сводки требуется проверенная облачная функция и сервисный аккаунт.');
   // The compact scheme caps the total at 30; don't allow legacy overrides
   // to extend this new feature's access beyond that cap.
-  const operational={...cfg,tag:'owner-pdf-v2',limit:Math.min(cfg.limit,30)};
-  return {reserve:()=>reserveAttempt(operational,now()),render:(report,file)=>renderOperationalCloud(operational,report,file,{now})};
+  const operational={...cfg,tag:detail?'owner-pdf-v3':'owner-pdf-v2',limit:Math.min(cfg.limit,30)};
+  return {reserve:()=>reserveAttempt(operational,now()),render:(report,file)=>(detail?renderOperationalDetailCloud:renderOperationalCloud)(operational,report,file,{now})};
 }
-module.exports={readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud,renderOperationalCloud,selectOperationalCloud};
+module.exports={readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud,renderOperationalCloud,renderOperationalDetailCloud,proposeOperationalDetailConfig,selectOperationalCloud};

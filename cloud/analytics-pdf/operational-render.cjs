@@ -33,8 +33,8 @@ function pageModel(report){
         {title:'Для внутреннего согласования',rows:[],note:'Используйте динамику продаж и спроса при подготовке сообщения партнёрам. Точные финансовые данные предназначены для собственника. Автоматической публикации и рассылки нет.'}]}
   ];
 }
-async function renderOperational(report,{font=path.join(__dirname,'fonts','DejaVuSans.ttf')}={}){
-  const PDFDocument=require('pdfkit'),pages=pageModel(report),doc=new PDFDocument({autoFirstPage:false,margin:0,compress:true,info:{Title:'ХвостМаркет — оперативная сводка',Author:'HvostMarket'}});
+async function renderOperational(report,{font=path.join(__dirname,'fonts','DejaVuSans.ttf'),extraPages=[]}={}){
+  const PDFDocument=require('pdfkit'),pages=[...pageModel(report),...extraPages],doc=new PDFDocument({autoFirstPage:false,margin:0,compress:true,info:{Title:'ХвостМаркет — оперативная сводка',Author:'HvostMarket'}});
   const chunks=[];let total=0;
   const result=new Promise((resolve,reject)=>{doc.on('data',b=>{total+=b.length;if(total>1024*1024){doc.destroy(Error('PDF limit'));return;}chunks.push(b);});doc.once('error',reject);doc.once('end',()=>resolve(Buffer.concat(chunks,total)));});
   try{for(let i=0;i<pages.length;i++){
@@ -45,12 +45,15 @@ async function renderOperational(report,{font=path.join(__dirname,'fonts','DejaV
     let y=166;
     for(const s of p.sections){
       doc.fillColor('#163A36').fontSize(14).text(s.title,36,y);y+=26;
-      if(s.rows.length&&s.rows[0][2]!==''){doc.fillColor('#536A65').fontSize(9).text('Сейчас',270,y,{width:95,align:'right'}).text('Ранее',370,y,{width:95,align:'right'}).text('Изм.',470,y,{width:89,align:'right'});y+=20;}
+      if(s.rows.length&&(s.headers||s.rows[0][2]!=='')){const h=s.headers||['Сейчас','Ранее','Изм.'];doc.fillColor('#536A65').fontSize(9);for(let k=0;k<3;k++)doc.text(h[k],270+k*100,y,{width:k===2?89:95,align:'right'});y+=20;}
       for(let j=0;j<s.rows.length;j++){
-        const row=s.rows[j];if(j%2===0)doc.rect(36,y-4,523,30).fill('#EDF4F1');
-        doc.fillColor('#203C36').fontSize(10).text(row[0],43,y,{width:222,lineBreak:false});
+        const row=s.rows[j];doc.fontSize(10);
+        const height=s.wrapLabels?Math.max(30,doc.heightOfString(row[0],{width:222,lineGap:1})+10):30;
+        if(y+height>750)throw Error('Operational PDF row overflow');
+        if(j%2===0)doc.rect(36,y-4,523,height).fill('#EDF4F1');
+        doc.fillColor('#203C36').fontSize(10).text(row[0],43,y,s.wrapLabels?{width:222,lineGap:1}:{width:222,lineBreak:false});
         for(let k=1;k<=3;k++)doc.text(row[k],270+(k-1)*100,y,{width:k===3?89:95,align:'right',lineBreak:false});
-        y+=30;
+        y+=height;
       }
       doc.fillColor('#536A65').fontSize(10).text(s.note,36,y+6,{width:523,lineGap:3});y=doc.y+31;
       if(y>780)throw Error('Operational PDF page overflow');
