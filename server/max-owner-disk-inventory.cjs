@@ -15,8 +15,36 @@ const labels={
   other:'Другие файлы',
 };
 const mib=n=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(n/1048576)+' МиБ';
-function renderInventory({state,result:r}){
-  if(state==='blocked')return 'Диск сейчас не проверяем: нет свежего подтверждения нормальной работы SQLite и /data либо идёт обслуживание. Повторите после стабилизации. Новых проверок не запускали.';
+const reasonLabels={
+  health_io:'Выполняется штатная проверка состояния хранилища.',
+  maintenance:'Выполняется или ожидает обслуживания резервное копирование либо другой тяжёлый процесс.',
+  database_recovery:'SQLite: ещё не получены две успешные проверки после сбоя.',
+  storage_recovery:'/data: ещё не получены две успешные проверки после сбоя.',
+};
+const probeReasons={missing:'ещё нет замера',timeout:'последняя проверка превысила таймаут',
+  error:'последняя проверка завершилась ошибкой',timing_unknown:'длительность последней проверки неизвестна',
+  slow:'последняя проверка заняла не менее 1500 мс',stale:'замер устарел или его время не подтверждено'};
+for(const [field,label] of [['database','SQLite'],['storage','/data']])
+  for(const [key,reason] of Object.entries(probeReasons))reasonLabels[field+'_'+key]=label+': '+reason+'.';
+function renderReadiness(status){
+  if(!status)return 'Причина пока не определена по сохранённым данным.';
+  const describe=(label,p)=>{
+    const state=p.timedOut?'таймаут':p.state==='ok'?'успешно':p.state==='error'?'ошибка':'нет замера';
+    const age=p.ageMs===null?'неизвестно':Math.floor(p.ageMs/1000)+' с';
+    const duration=p.durationMs===null?'неизвестна':Math.round(p.durationMs)+' мс';
+    return label+': '+state+'; длительность '+duration+'; возраст '+age+' (допустимо до '+Math.round(p.maxAgeMs/60000)+' мин).';
+  };
+  return [status.allowed?'По сохранённым замерам защитный допуск открыт.':'Защитный допуск закрыт:',
+    ...status.reasons.map(code=>'• '+(reasonLabels[code]||'Другая причина защитного ограничения.')),
+    describe('SQLite',status.database),describe('/data',status.storage),
+    'Порог длительности: менее 1500 мс. Это состояние последней проверки, не новый замер.',
+    'Новых проверок не запускали. Файлы не изменены.',
+  ].join('\n');
+}
+function renderInventory({state,result:r,readiness}){
+  if(state==='blocked')return readiness?
+    'Диск сейчас не проверяем.\n'+renderReadiness(readiness)+'\nПовторите /diskplan после восстановления допуска.':
+    'Диск сейчас не проверяем: нет свежего подтверждения нормальной работы SQLite и /data либо идёт обслуживание. Повторите после стабилизации. Новых проверок не запускали.';
   if(state==='busy')return 'Замер уже выполняется. Повторный запуск не требуется.';
   if(state==='cooldown')return 'Повторный замер ограничен: не чаще одного раза за 10 минут.';
   if(state==='timeout')return 'Диск не ответил вовремя. Замер остановлен по таймауту; новый не запускается до завершения текущего обращения.';
@@ -28,6 +56,7 @@ function renderInventory({state,result:r}){
     'ХвостМаркет · инвентаризация /data',
     'Замер: '+new Date(r.at).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})+' (Красноярск)'+(state==='cached'?' · сохранённый результат':''),
     ...(r.complete?[]:['Неполный замер: достигнут лимит, изменилось состояние хранилища или часть записей недоступна. Числа — только по прочитанным файлам.']),
+    ...(r.stop==='storage_or_maintenance'?['Защитный допуск закрылся во время замера. /diskplan status — причина по сохранённым проверкам.']:[]),
     ...Object.entries(labels).map(([k,label])=>label+': '+mib(r.buckets[k].bytes)+' · '+r.buckets[k].files+' файлов'),
     '',
     'Сумма размеров прочитанных файлов: '+mib(sum)+'.',
@@ -51,14 +80,17 @@ function renderInventory({state,result:r}){
   ].join('\n');
 }
 function allow(){return require('./site-health').canInspectPersistentStorage();}
-const runner=createInventoryRunner({allow,scan:()=>inspectPersistentDisk(
+function readInspectionStatus(){return require('./site-health').persistentStorageInspectionStatus();}
+const runner=createInventoryRunner({allow,describeBlock:readInspectionStatus,scan:()=>inspectPersistentDisk(
   path.resolve(process.env.DATA_DIR||path.join(__dirname,'..','data')),{canContinue:allow})});
-async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner}={}){
+async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,status=readInspectionStatus}={}){
   const identity=maxOwnerIdentity(message,database);
   if(!identity)return {ok:false,denied:true};
-  const text=/^\/diskplan$/i.test(command)?renderInventory(await run()):'Команда: /diskplan без параметров.';
+  const text=/^\/diskplan$/i.test(command)?renderInventory(await run()):
+    /^\/diskplan status$/i.test(command)?'ХвостМаркет · допуск к инвентаризации\n'+renderReadiness(status()):
+      'Команды: /diskplan — замер, /diskplan status — причина допуска без замера.';
   if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return {ok:false,denied:true};
   await reply(identity.chatId,text);
   return {ok:true};
 }
-module.exports={handleMaxOwnerDiskInventory,renderInventory};
+module.exports={handleMaxOwnerDiskInventory,renderInventory,renderReadiness};

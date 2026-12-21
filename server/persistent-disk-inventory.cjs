@@ -106,11 +106,11 @@ async function inspectPersistentDisk(root,{
   return {at:new Date(asOf).toISOString(),buckets,visited,errors,skipped,stop,
     complete,publicMedia:media,archives,newestBackup};
 }
-function createInventoryRunner({scan,allow,now=Date.now,cooldownMs=600000,timeoutMs=5000}){
+function createInventoryRunner({scan,allow,describeBlock=null,now=Date.now,cooldownMs=600000,timeoutMs=5000}){
   let active=null,lastResult=null,lastStart=-Infinity;
   return async()=>{
     if(active)return {state:'busy'};
-    if(!allow())return {state:'blocked'};
+    if(!allow())return {state:'blocked',...(describeBlock?{readiness:describeBlock()}: {})};
     if(now()-lastStart<cooldownMs)return lastResult?{state:'cached',result:lastResult}:{state:'cooldown'};
     lastStart=now();lastResult=null;
     const job=Promise.resolve().then(scan).then(result=>{

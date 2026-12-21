@@ -88,3 +88,25 @@ test('archive breakdown and backup ages reuse the same bounded metadata scan',as
   const partial=await inspectPersistentDisk(root,{now:()=>now,maxEntries:1});
   assert.equal(partial.complete,false);assert.match(renderInventory({state:'ok',result:partial}),/Неполный замер/);
 });
+
+test('blocked inventory reports cached reason without starting a scan; status is owner-only',async()=>{
+  const ready={allowed:false,reasons:['database_slow','storage_recovery'],database:{state:'ok',timedOut:false,ageMs:2000,durationMs:1700,maxAgeMs:900000},
+    storage:{state:'ok',timedOut:false,ageMs:4000,durationMs:20,maxAgeMs:3600000}};
+  let scans=0,reads=0;
+  const run=createInventoryRunner({allow:()=>false,scan:()=>{scans++;},describeBlock:()=>{reads++;return ready;}});
+  const message={recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}};
+  const database={rows:[{id:7,role:'super'}],prepare(){return {all:id=>id==='88111'?this.rows:[]};}};
+  const replies=[],reply=async(...args)=>replies.push(args);
+  const status=()=>{reads++;return ready;};
+  await handleMaxOwnerDiskInventory(message,'/diskplan',reply,{database,run,status});
+  assert.equal(scans,0);assert.equal(reads,1);
+  assert.match(replies[0][1],/SQLite: последняя проверка заняла не менее 1500 мс/);
+  assert.match(replies[0][1],/\/data: ещё не получены две успешные проверки/);
+  assert.match(replies[0][1],/1700 мс/);
+  await handleMaxOwnerDiskInventory(message,'/diskplan status',reply,{database,run:()=>{throw Error('must not scan');},status});
+  assert.equal(reads,2);assert.equal(replies.length,2);
+  assert.match(replies[1][1],/Новых проверок не запускали/);
+  database.rows=[];
+  assert.equal((await handleMaxOwnerDiskInventory(message,'/diskplan status',reply,{database,run,status})).denied,true);
+  assert.equal(reads,2);assert.equal(replies.length,2);
+});
