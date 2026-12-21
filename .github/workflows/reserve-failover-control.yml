@@ -108,6 +108,10 @@ jobs:
                       raise ValueError("Unexpected response")
                   return result
               except urllib.error.HTTPError as e:
+                  if e.code==429 and label=="Create one isolated control acceptance version":
+                      from reserve_integrated_deploy import quota_reason
+                      reason=quota_reason(e.read(65537))
+                      raise SystemExit(f"{label}: HTTP 429; quota={reason}; no retry or deletion") from None
                   raise SystemExit(f"{label}: HTTP {e.code}") from None
               except Exception as e:
                   raise SystemExit(f"{label}: {type(e).__name__}") from None
