@@ -32,6 +32,11 @@ MAX_FILE = 2 * 1024 * 1024
 MAX_FILES = 20
 MAX_BATCH_BYTES = 10 * 1024 * 1024
 SOURCE_HEALTH_GROUP = 5
+# Separate bounded audit of already reviewed cloud copies.
+MAX_AUDIT_FILES = 40
+MAX_AUDIT_BYTES = 10 * 1024 * 1024
+LOCAL_PREFIXES = ("images/uploads/", "/images/uploads/", ORIGIN + "/images/uploads/",
+                  "https://хвостмаркет.рф/images/uploads/")
 MAX_BUCKET = 64 * 1024 * 1024
 # Console accepts only three decimal places in GB. 0.063 GB may be
 # represented in decimal or binary units. Keep the actual bucket capped.
@@ -117,7 +122,7 @@ def eligible_names(catalog, excluded_names=()):
         if not isinstance(product, dict) or not isinstance(product.get("img"), str):
             continue
         img = product["img"]
-        for prefix in ("images/uploads/", "/images/uploads/", ORIGIN + "/images/uploads/"):
+        for prefix in LOCAL_PREFIXES:
             if img.startswith(prefix) and NAME.fullmatch(img[len(prefix):]):
                 names.add(img[len(prefix):])
                 break
@@ -146,11 +151,57 @@ def check_source_health(call):
     for key in ("probe_sqlite_ms", "probe_storage_ms"):
         v = health.get(key)
         require(v is None or (type(v) in (int, float) and 0 <= v < 1500), "Amvera storage is slow")
-def collect(call, excluded_names=(), *, progress=None):
+def reviewed_catalog_counts(catalog, entries):
+    reviewed = {item["name"]: item for item in entries}
+    local, cloud = set(), set()
+    for product in catalog["products"]:
+        img = product.get("img") if isinstance(product, dict) else None
+        if not isinstance(img, str):
+            continue
+        if img.startswith(BASE + "/"):
+            match = re.fullmatch(r"/product/([a-f0-9]{64})/(product-[a-f0-9]{16}\.webp)", img[len(BASE):])
+            require(match is not None, "Unexpected dedicated media URL in public catalog")
+            name = match.group(2)
+            require(name in reviewed and object_url(name, reviewed[name]["sha256"]) == img,
+                    "Unreviewed or mismatched dedicated media URL in public catalog")
+            cloud.add(name)
+        for prefix in LOCAL_PREFIXES:
+            if img.startswith(prefix) and img[len(prefix):] in reviewed:
+                local.add(img[len(prefix):])
+                break
+    return {"reviewedCatalogDirectCloud": len(cloud), "reviewedCatalogLocalReference": len(local),
+            "reviewedCatalogUnreferenced": len(set(reviewed) - local - cloud),
+            "reviewedCatalogMixedReference": len(local & cloud)}
+
+def verify_reviewed_objects(call, entries):
+    count = total = 0
+    for item in sorted(entries, key=lambda x: x["name"]):
+        size = item["bytes"]
+        if count >= MAX_AUDIT_FILES or total + size > MAX_AUDIT_BYTES:
+            break
+        status, headers, raw = call("GET", object_url(item["name"], item["sha256"]), limit=size)
+        require(status == 200 and headers.get("content-type", "").split(";")[0].lower() == "image/webp"
+                and len(raw) == size and valid_webp(raw)
+                and hashlib.sha256(raw).hexdigest() == item["sha256"],
+                "Previously reviewed public image not confirmed; no new uploads")
+        count += 1
+        total += size
+    return {"reviewedCloudObjectsVerified": count, "reviewedCloudBytesVerified": total,
+            "reviewedCloudAuditComplete": count == len(entries)}
+
+def collect(call, excluded_names=(), *, progress=None, reviewed_entries=None):
     check_source_health(call)
     status, _, raw = call("GET", CATALOG)
     require(status == 200, "Public catalog unavailable")
-    eligible = eligible_names(json.loads(raw), excluded_names)
+    catalog = json.loads(raw)
+    eligible = eligible_names(catalog, excluded_names)
+    if reviewed_entries is not None:
+        audit = reviewed_catalog_counts(catalog, reviewed_entries)
+        audit.update(verify_reviewed_objects(call, reviewed_entries))
+        if progress is not None:
+            progress.update(audit)
+        if eligible and reviewed_entries:
+            check_source_health(call)
     names = eligible[:MAX_FILES]
     if progress is not None:
         progress["eligibleBeforeCopy"] = len(eligible)
@@ -241,7 +292,7 @@ def verify_bucket(bucket):
     failed = [key for key, passed in checks.items() if not passed]
     require(not failed, "Dedicated public-media bucket settings not verified: " + ", ".join(failed) + "; no upload")
 
-def preflight_existing_bucket(api):
+def preflight_existing_bucket(api, *, required=False):
     # After an operator creates the bucket, check its settings before asking
     # Amvera for any files. A missing bucket is still handled by the original
     # bounded creation path after source health and eligibility are proven.
@@ -249,11 +300,12 @@ def preflight_existing_bucket(api):
         bucket = api(META, label="Read-only media inventory before source reads")
     except CloudHTTPError as error:
         require(error.status == 404, "Cannot verify the dedicated bucket before source reads: HTTP " + str(error.status))
+        require(not required, "Previously reviewed public bucket is missing; no upload")
         return
     verify_bucket(bucket)
     print("Existing public-media bucket configuration verified before reading source images.", flush=True)
 
-def copy_images(images, iam, api, call):
+def copy_images(images, iam, api, call, *, existing_only=False):
     require(0 < len(images) <= MAX_FILES and len({name for name, _ in images}) == len(images),
             "Invalid bounded copy")
     # Validate all inputs before any cloud write.
@@ -267,6 +319,7 @@ def copy_images(images, iam, api, call):
         bucket = get(META)
     except CloudHTTPError as error:
         require(error.status == 404, "Cannot verify absence of the dedicated bucket")
+        require(not existing_only, "Previously reviewed public bucket is missing; no upload")
         created = wait(get, api(META_ROOT, {
             "name": BUCKET, "folderId": FOLDER, "defaultStorageClass": "STANDARD",
             "maxSize": str(MAX_BUCKET), "anonymousAccessFlags": {
@@ -304,10 +357,11 @@ def main():
     iam = auth({**os.environ, "HM_PDF_TRIAL_CONFIRMED": "true"})
     api = lambda url, data=None, **kw: request(url, iam, data, **kw)
     manifest_path = Path(__file__).resolve().parents[1] / "server" / "public-media-manifest.json"
-    reviewed_names, reviewed_bytes = reviewed_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
-    preflight_existing_bucket(api)
+    reviewed = json.loads(manifest_path.read_text(encoding="utf-8"))
+    reviewed_names, reviewed_bytes = reviewed_manifest(reviewed)
+    preflight_existing_bucket(api, required=bool(reviewed_names))
     progress = {}
-    images = collect(transport, reviewed_names, progress=progress)
+    images = collect(transport, reviewed_names, progress=progress, reviewed_entries=reviewed["files"])
     require(len(reviewed_names) + len(images) <= 300 and
             reviewed_bytes + sum(len(raw) for _, raw in images) <= MAX_BUCKET,
             "Combined reviewed and new images exceed the manifest limit")
@@ -315,10 +369,13 @@ def main():
         print("No eligible published product images; no bucket or objects created.", flush=True)
         manifest = {"version": 1, "bucket": BUCKET, "files": []}
     else:
-        manifest = copy_images(images, iam, api, transport)
+        check_source_health(transport)
+        manifest = copy_images(images, iam, api, transport, existing_only=bool(reviewed_names))
     output = Path(os.environ["RUNNER_TEMP"]) / "public-media-manifest.json"
     output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({**progress, "verifiedPublicImages": len(manifest["files"]),
+    print(json.dumps({**progress, "reviewedManifestImages": len(reviewed_names),
+                      "reviewedManifestBytes": reviewed_bytes,
+                      "verifiedPublicImages": len(manifest["files"]),
                       "verifiedBytes": sum(f["bytes"] for f in manifest["files"]),
                       "bucketLimitUpperBoundBytes": MAX_CONSOLE_BUCKET, "redirectsActivated": False,
                       "sourceDeletion": False, "billingVerified": False}), flush=True)

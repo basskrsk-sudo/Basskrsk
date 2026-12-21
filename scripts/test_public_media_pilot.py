@@ -6,6 +6,7 @@ from analytics_pdf_cloud_trial import REPO, WORKFLOW, TrialError, CloudHTTPError
 from public_media_pilot import (
     BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, MAX_FILE, MAX_BATCH_BYTES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
     approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket, preflight_existing_bucket, reviewed_manifest,
+    reviewed_catalog_counts, verify_reviewed_objects,
 )
 NAMES = ["product-" + str(i)*16 + ".webp" for i in range(1, 7)]
 IMAGE = b"RIFF" + (8).to_bytes(4, "little") + b"WEBPdata"
@@ -37,7 +38,7 @@ class Cloud:
             self.bucket = metadata()
             return {"done": True, "response": self.bucket}
         raise AssertionError("Unexpected management endpoint")
-    def call(self, method, url, token=None, body=None, headers=None):
+    def call(self, method, url, token=None, body=None, headers=None, limit=MAX_FILE):
         self.calls.append((method, url))
         if url == LIST:
             assert token is None
@@ -161,6 +162,76 @@ class Tests(unittest.TestCase):
             copy_images([(n, large) for n in names[:6]], "test-token", cloud.api, cloud.call)
         self.assertFalse(cloud.api_calls)
         self.assertFalse(cloud.calls)
+
+    def test_audit_counts_and_verifies_only_exact_cloud_objects(self):
+        digest = hashlib.sha256(IMAGE).hexdigest()
+        entries = [{"name": n, "sha256": digest, "bytes": len(IMAGE)} for n in NAMES[:3]]
+        catalog = {"products": [{"img": object_url(NAMES[0], digest)}, {"img": "/images/uploads/" + NAMES[1]},
+                                {"img": "https://хвостмаркет.рф/images/uploads/" + NAMES[0]},
+                                {"img": "/images/uploads/" + NAMES[3]}]}
+        self.assertEqual(reviewed_catalog_counts(catalog, entries), {
+            "reviewedCatalogDirectCloud": 1, "reviewedCatalogLocalReference": 2,
+            "reviewedCatalogUnreferenced": 1, "reviewedCatalogMixedReference": 1})
+        c = Cloud()
+        for item in entries:
+            c.objects[object_url(item["name"], digest)] = IMAGE
+        self.assertTrue(verify_reviewed_objects(c.call, entries)["reviewedCloudAuditComplete"])
+        self.assertEqual(len(c.calls), 3)
+        c.calls.clear()
+        with patch("public_media_pilot.MAX_AUDIT_FILES", 2):
+            r = verify_reviewed_objects(c.call, entries)
+        self.assertFalse(r["reviewedCloudAuditComplete"])
+        self.assertEqual(r["reviewedCloudObjectsVerified"], 2)
+        c.bad_digest = True
+        with self.assertRaisesRegex(TrialError, "Previously reviewed"):
+            verify_reviewed_objects(c.call, entries)
+        self.assertTrue(all(m == "GET" for m, _ in c.calls))
+        for img in (object_url(NAMES[3], digest), object_url(NAMES[0], "a"*64), BASE + "/unexpected"):
+            with self.assertRaises(TrialError):
+                reviewed_catalog_counts({"products": [{"img": img}]}, entries)
+
+    def test_audit_and_copy_use_one_catalog_and_recheck_health(self):
+        digest = hashlib.sha256(IMAGE).hexdigest()
+        entries = [{"name": NAMES[0], "sha256": digest, "bytes": len(IMAGE)}]
+        calls = []
+        def read(method, url, **kw):
+            calls.append(url)
+            self.assertEqual(method, "GET")
+            if url == HEALTH:
+                return 200, {}, json.dumps({
+                    "status": "ok", "checks": {"database": "ok", "storage": "ok"},
+                    "sqlite_probe_timed_out": False, "storage_probe_timed_out": False,
+                    "sqlite_probe_age_ms": 100, "storage_probe_age_ms": 100,
+                    "probe_sqlite_ms": 10, "probe_storage_ms": 10}).encode()
+            if url == CATALOG:
+                return 200, {}, json.dumps({"products": [{"img": object_url(NAMES[0], digest)},
+                    {"img": "/images/uploads/" + NAMES[1]}]}).encode()
+            if url.startswith(BASE):
+                self.assertEqual(kw, {"limit": len(IMAGE)})
+            return 200, {"content-type": "image/webp"}, IMAGE
+        progress = {}
+        self.assertEqual(collect(read, {NAMES[0]}, progress=progress, reviewed_entries=entries), [(NAMES[1], IMAGE)])
+        self.assertEqual(calls, [HEALTH, CATALOG, object_url(NAMES[0], digest), HEALTH, source_url(NAMES[1])])
+        self.assertEqual(progress["reviewedCloudObjectsVerified"], 1)
+        self.assertEqual(progress["eligibleBeforeCopy"], 1)
+        calls.clear()
+        def bad_health(method, url, **kw):
+            if url == HEALTH and HEALTH in calls:
+                calls.append(url)
+                return 503, {}, b""
+            return read(method, url, **kw)
+        with self.assertRaisesRegex(TrialError, "readiness"):
+            collect(bad_health, {NAMES[0]}, reviewed_entries=entries)
+        self.assertEqual(calls, [HEALTH, CATALOG, object_url(NAMES[0], digest), HEALTH])
+
+    def test_existing_reviewed_bucket_never_recreated(self):
+        c = Cloud()
+        with self.assertRaisesRegex(TrialError, "Previously reviewed public bucket"):
+            preflight_existing_bucket(c.api, required=True)
+        with self.assertRaisesRegex(TrialError, "Previously reviewed public bucket"):
+            copy_images([(NAMES[0], IMAGE)], "test-token", c.api, c.call, existing_only=True)
+        self.assertFalse(any(data is not None for _, data in c.api_calls))
+        self.assertFalse(c.calls)
 
     def test_unhealthy_source_stops_before_catalog_and_copy(self):
         calls = []
