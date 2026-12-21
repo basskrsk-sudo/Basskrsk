@@ -70,3 +70,21 @@ test('private MAX super-admin only; revocation blocks delivery',async()=>{
   assert.equal((await handleMaxOwnerDiskInventory(message,'/diskplan',reply,{database,run:async()=>{database.rows=[];return {state:'blocked'};}})).denied,true);
   assert.equal(replies.length,1);
 });
+
+test('archive breakdown and backup ages reuse the same bounded metadata scan',async t=>{
+  const root=await fixture(t),now=Date.parse('2026-12-21T06:00:00Z');
+  const names=[['reports/weekly-gd-2026-11-02_2026-11-08.pdf',101],['reports/weekly-gd-2026-11-02_2026-11-08.xls',21],['reports/notes.txt',12],['reports/nested/weekly-gd-2026-11-02_2026-11-08.pdf',7]];
+  for(const [name,size] of names){const f=path.join(root,name);await fs.mkdir(path.dirname(f),{recursive:true});await fs.writeFile(f,Buffer.alloc(size));}
+  const old=new Date(now-31*86400000),recent=new Date(now-5*86400000);
+  await fs.utimes(path.join(root,'taiga-before-restore-old.db'),old,old);
+  await fs.utimes(path.join(root,'.sqlite-maintenance-backups/old.db'),recent,recent);
+  const r=await inspectPersistentDisk(root,{now:()=>now});
+  assert.equal(r.complete,true);assert.equal(r.buckets.reports.bytes,141);
+  assert.deepEqual(r.archives,{reportsPdf:{files:1,bytes:101},reportsExcel:{files:1,bytes:21},reportsOther:{files:2,bytes:19},restoreOlder30d:{files:1,bytes:50},maintenanceOlder30d:{files:0,bytes:0}});
+  assert.equal(r.newestBackup.restore_backups,+old);assert.equal(r.newestBackup.maintenance_backups,+recent);
+  assert.match(renderInventory({state:'ok',result:r}),/старше 30 дней/);
+  assert.doesNotMatch(JSON.stringify(r),/weekly-gd-|notes\.txt/);
+  assert.equal((await fs.stat(path.join(root,'taiga-before-restore-old.db'))).size,50);
+  const partial=await inspectPersistentDisk(root,{now:()=>now,maxEntries:1});
+  assert.equal(partial.complete,false);assert.match(renderInventory({state:'ok',result:partial}),/Неполный замер/);
+});
