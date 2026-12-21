@@ -5,7 +5,7 @@ from unittest.mock import patch
 from analytics_pdf_cloud_trial import REPO, WORKFLOW, TrialError, CloudHTTPError
 from public_media_pilot import (
     BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
-    approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket,
+    approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket, preflight_existing_bucket,
 )
 NAMES = ["product-" + str(i)*16 + ".webp" for i in range(1, 7)]
 IMAGE = b"RIFF" + (8).to_bytes(4, "little") + b"WEBPdata"
@@ -114,6 +114,56 @@ class Tests(unittest.TestCase):
             with self.assertRaises(TrialError):
                 copy_images([(NAMES[0], IMAGE)], "test-token", c.api, c.call)
             self.assertFalse(any(method == "PUT" for method, _ in c.calls))
+
+    def test_documented_empty_settings_and_reserved_tags_are_safe(self):
+        c = Cloud()
+        c.bucket = {**metadata(),
+            "tags": [*TAGS, {"key": "aws:system", "value": "managed"}],
+            "websiteSettings": {"index": "", "error": "", "routingRules": [], "redirectAllRequests": {}},
+            "logging": {"targetBucket": "", "targetPrefix": ""},
+            "lifecycleRules": []}
+        preflight_existing_bucket(c.api)
+        manifest = copy_images([(NAMES[0], IMAGE)], "test-token", c.api, c.call)
+        self.assertEqual(len(manifest["files"]), 1)
+
+    def test_each_mismatch_names_only_safe_fields_and_never_uploads(self):
+        cases = [
+            ("project_tag", {"tags": [TAGS[1]]}),
+            ("purpose_tag", {"tags": [TAGS[0]]}),
+            ("extra_user_tags", {"tags": [*TAGS, {"key": "unexpected", "value": "never-log-this"}]}),
+            ("tag_shape", {"tags": [*TAGS, TAGS[0]]}),
+            ("tag_shape", {"tags": [None]}),
+            ("max_size", {"maxSize": "0"}),
+            ("private_config", {"anonymousAccessFlags": {"read": True, "configRead": True}}),
+            ("acl", {"acl": {"grants": [{"grantType": "GRANT_TYPE_ALL_USERS"}]}}),
+            ("policy", {"policy": {"Statement": [{"Effect": "Allow"}]}}),
+            ("website", {"websiteSettings": {"redirectAllRequests": {"hostname": "never-log-this"}}}),
+            ("website", {"websiteSettings": {"routingRules": [{}]}}),
+            ("logging", {"logging": {"targetBucket": "never-log-this"}}),
+            ("lifecycle", {"lifecycleRules": [{"enabled": True}]}),
+            ("versioning", {"versioning": "VERSIONING_ENABLED"}),
+        ]
+        for field, update in cases:
+            c = Cloud()
+            c.bucket = {**metadata(), **update}
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(TrialError, field) as caught:
+                    preflight_existing_bucket(c.api)
+                self.assertNotIn("never-log-this", str(caught.exception))
+                self.assertFalse(c.calls)
+                with self.assertRaisesRegex(TrialError, field):
+                    copy_images([(NAMES[0], IMAGE)], "test-token", c.api, c.call)
+                self.assertFalse(any(m == "PUT" for m, _ in c.calls))
+
+    def test_preflight_missing_bucket_does_not_create_it_or_touch_source(self):
+        c = Cloud()
+        preflight_existing_bucket(c.api)
+        self.assertEqual(c.api_calls, [(META, None)])
+        self.assertFalse(c.calls)
+        c.deny_metadata = True
+        with self.assertRaisesRegex(TrialError, "HTTP 403"):
+            preflight_existing_bucket(c.api)
+        self.assertFalse(c.calls)
 
     def test_existing_unverified_bucket_or_list_permissions_stop_before_object_write(self):
         for mode in ("foreign", "bad_flags", "unlimited", "denied", "public_list"):
