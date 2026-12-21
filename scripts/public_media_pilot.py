@@ -86,7 +86,29 @@ def transport(method, url, token=None, body=None, headers=None, limit=MAX_FILE):
     except Exception as error:
         raise TrialError("Public-media transport failed: " + type(error).__name__) from None
 
-def candidate_names(catalog):
+def reviewed_manifest(value):
+    # This file contains only previously verified public object identities.
+    # Treat a malformed committed manifest as an error, never start over
+    # or overwrite previous cloud objects because a list could not be read.
+    require(isinstance(value, dict) and set(value) == {"version", "bucket", "files"}
+            and type(value["version"]) is int and value["version"] == 1
+            and value["bucket"] == BUCKET and isinstance(value["files"], list)
+            and len(value["files"]) <= 300, "Invalid reviewed media manifest")
+    names = set()
+    total = 0
+    for item in value["files"]:
+        require(isinstance(item, dict) and set(item) == {"name", "sha256", "bytes"}
+                and isinstance(item["name"], str) and NAME.fullmatch(item["name"])
+                and item["name"] not in names
+                and isinstance(item["sha256"], str) and SHA.fullmatch(item["sha256"])
+                and type(item["bytes"]) is int and 12 <= item["bytes"] <= MAX_FILE,
+                "Invalid reviewed media entry")
+        names.add(item["name"])
+        total += item["bytes"]
+    require(total <= MAX_BUCKET, "Reviewed media manifest exceeds its limit")
+    return names, total
+
+def candidate_names(catalog, excluded_names=()):
     require(isinstance(catalog, dict) and isinstance(catalog.get("products"), list), "Invalid public catalog")
     names = set()
     for product in catalog["products"]:
@@ -97,14 +119,14 @@ def candidate_names(catalog):
             if img.startswith(prefix) and NAME.fullmatch(img[len(prefix):]):
                 names.add(img[len(prefix):])
                 break
-    return sorted(names)[:MAX_FILES]
+    return sorted(names.difference(excluded_names))[:MAX_FILES]
 
 def valid_webp(raw):
     return (isinstance(raw, bytes) and 12 <= len(raw) <= MAX_FILE
             and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
             and int.from_bytes(raw[4:8], "little") + 8 == len(raw))
 
-def collect(call):
+def collect(call, excluded_names=()):
     status, _, raw = call("GET", HEALTH)
     require(status == 200, "Amvera readiness is degraded; do not copy")
     health = json.loads(raw)
@@ -121,7 +143,7 @@ def collect(call):
         require(v is None or (type(v) in (int, float) and 0 <= v < 1500), "Amvera storage is slow")
     status, _, raw = call("GET", CATALOG)
     require(status == 200, "Public catalog unavailable")
-    names = candidate_names(json.loads(raw))
+    names = candidate_names(json.loads(raw), excluded_names)
     result = []
     for name in names:
         status, headers, raw = call("GET", source_url(name))
@@ -261,8 +283,13 @@ def main():
     approved(os.environ)
     iam = auth({**os.environ, "HM_PDF_TRIAL_CONFIRMED": "true"})
     api = lambda url, data=None, **kw: request(url, iam, data, **kw)
+    manifest_path = Path(__file__).resolve().parents[1] / "server" / "public-media-manifest.json"
+    reviewed_names, reviewed_bytes = reviewed_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
     preflight_existing_bucket(api)
-    images = collect(transport)
+    images = collect(transport, reviewed_names)
+    require(len(reviewed_names) + len(images) <= 300 and
+            reviewed_bytes + sum(len(raw) for _, raw in images) <= MAX_BUCKET,
+            "Combined reviewed and new images exceed the manifest limit")
     if not images:
         print("No eligible published product images; no bucket or objects created.", flush=True)
         manifest = {"version": 1, "bucket": BUCKET, "files": []}

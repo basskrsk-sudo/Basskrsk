@@ -1,5 +1,31 @@
 {
   "version": 1,
   "bucket": "hvostmarket-public-media-b1ga2ubagm7oghmjb5i1",
-  "files": []
+  "files": [
+    {
+      "name": "product-04afdf3ec63dc9d1.webp",
+      "sha256": "8fbf7ac7d63abcdf3a20340b2db047ffd3e2310562bb0e4f58708e2d6a3e271c",
+      "bytes": 10470
+    },
+    {
+      "name": "product-0a660e6df2d7a120.webp",
+      "sha256": "55ad801ef6fed37f1468c5eae2154dd6fca17f60aa14c87efd634d5a03a18e6f",
+      "bytes": 22158
+    },
+    {
+      "name": "product-1bb9cadbab4f6a05.webp",
+      "sha256": "bdebad74a5e1cceab762bbf0052a5382673b6421502bb0435d8f83632c2b9299",
+      "bytes": 13576
+    },
+    {
+      "name": "product-1d97594277db2c5e.webp",
+      "sha256": "e713f3da19c73a3596c8127a2a9749d0b4cfff9060562cfe68128c9d02ac2e85",
+      "bytes": 14344
+    },
+    {
+      "name": "product-23a72273914e17eb.webp",
+      "sha256": "61980eabd1d10fa6014011ec0b6090b87e85a2afa68c962e3db0fc8c193bd875",
+      "bytes": 63634
+    }
+  ]
 }

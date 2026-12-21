@@ -5,7 +5,7 @@ from unittest.mock import patch
 from analytics_pdf_cloud_trial import REPO, WORKFLOW, TrialError, CloudHTTPError
 from public_media_pilot import (
     BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
-    approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket, preflight_existing_bucket,
+    approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket, preflight_existing_bucket, reviewed_manifest,
 )
 NAMES = ["product-" + str(i)*16 + ".webp" for i in range(1, 7)]
 IMAGE = b"RIFF" + (8).to_bytes(4, "little") + b"WEBPdata"
@@ -79,6 +79,35 @@ class Tests(unittest.TestCase):
         for name in ("../taiga.db", "salon-x.webp", "private.pdf", NAMES[0] + "?x=1"):
             with self.assertRaises(TrialError):
                 source_url(name)
+
+    def test_reviewed_manifest_skips_previously_verified_names_even_on_old_deploy(self):
+        manifest = {"version": 1, "bucket": BUCKET, "files": [
+            {"name": n, "sha256": hashlib.sha256(IMAGE).hexdigest(), "bytes": len(IMAGE)}
+            for n in NAMES[:5]]}
+        names, size = reviewed_manifest(manifest)
+        self.assertEqual(size, 5 * len(IMAGE))
+        catalog = {"products": [{"img": "/images/uploads/" + n} for n in NAMES]}
+        self.assertEqual(candidate_names(catalog, names), NAMES[5:])
+        requests = []
+        def read(method, url):
+            requests.append(url)
+            if url == HEALTH:
+                return 200, {}, json.dumps({
+                    "status": "ok", "checks": {"database": "ok", "storage": "ok"},
+                    "sqlite_probe_timed_out": False, "storage_probe_timed_out": False,
+                    "sqlite_probe_age_ms": 100, "storage_probe_age_ms": 100,
+                    "probe_sqlite_ms": 10, "probe_storage_ms": 10}).encode()
+            if url == CATALOG:
+                return 200, {}, json.dumps(catalog).encode()
+            return 200, {"content-type": "image/webp"}, IMAGE
+        self.assertEqual(collect(read, names), [(NAMES[5], IMAGE)])
+        self.assertEqual(requests, [HEALTH, CATALOG, source_url(NAMES[5])])
+        for invalid in ({**manifest, "bucket": "another"},
+                        {**manifest, "files": [manifest["files"][0]] * 2},
+                        {**manifest, "files": [{**manifest["files"][0], "bytes": True}]},
+                        {**manifest, "files": [{**manifest["files"][0], "sha256": "bad"}]}):
+            with self.assertRaises(TrialError):
+                reviewed_manifest(invalid)
 
     def test_unhealthy_source_stops_before_catalog_and_copy(self):
         calls = []
