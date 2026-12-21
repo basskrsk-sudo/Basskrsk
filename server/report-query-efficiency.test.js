@@ -292,3 +292,13 @@ test('compact local weekly PDF model preserves every page and excludes raw order
   Object.defineProperty(row,'secret_test',{enumerable:true,get(){throw Error('raw order field must not be read');}});
   assert.deepEqual(projectWeeklyRenderModel(report),projected);
 });
+
+test('actual weekly aggregation passes strict cloud model after local label review',()=>{
+  const {projectWeeklyRenderModel}=require('./weekly-report-render-model.cjs');
+  const {requiredWeeklyLabels,approveWeeklyCloudModel,parseWeeklyCities}=require('./weekly-report-cloud-contract.cjs');
+  const model=projectWeeklyRenderModel(collectWeeklyReport(now));
+  const {cities,...labels}=requiredWeeklyLabels(model);
+  const approved=Object.fromEntries(Object.entries(labels).map(([k,v])=>[k,new Set(v)]));
+  assert.equal(approveWeeklyCloudModel(model,approved,parseWeeklyCities(cities.join(';'))),model);
+  assert.doesNotMatch(JSON.stringify(model),/customer_phone|customer_name|order_code|79998887766/);
+});
