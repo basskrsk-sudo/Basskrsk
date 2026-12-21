@@ -5,7 +5,8 @@
 const db = require('./db');
 
 const MAX_PHOTOS = 10;
-const MAX_PHOTO_CAPTION_HTML = 850; // reserve headroom for preview header (<1024 Telegram limit)
+const MAX_PHOTO_CAPTION_HTML = 950; // conservative caption threshold; long posts use a separate text message
+const MAX_PHOTO_POST_TEXT = 3000;
 const MAX_FILE_ID_LENGTH = 300;
 
 db.exec(
@@ -105,9 +106,8 @@ function stagePhoto(chatId, fileId, formatted = null) {
   if (!draft.photos.includes(fileId) && draft.photos.length >= MAX_PHOTOS) {
     return { ok: false, error: 'Максимум 10 фотографий. Нажмите «Готово» или отмените добавление.' };
   }
-  if (formatted && formatted.plain &&
-      (!formattedOk(formatted) || formatted.plain.length > MAX_PHOTO_CAPTION_HTML)) {
-    return { ok: false, error: 'Для сообщения с фотографиями сократите подпись до 850 символов.' };
+  if (formatted && formatted.plain && !formattedOk(formatted)) {
+    return { ok: false, error: 'Текст публикации с фотографиями — до 3000 символов.' };
   }
   const files = draft.photos.includes(fileId) ? draft.photos : [...draft.photos, fileId];
   const text = draft.event_id == null && formatted?.plain ? formatted.plain : draft.post_text;
@@ -121,14 +121,13 @@ function stagePhoto(chatId, fileId, formatted = null) {
 function formattedOk(formatted) {
   return !!formatted && typeof formatted.plain === 'string' &&
     typeof formatted.html === 'string' &&
-    formatted.plain.length <= MAX_PHOTO_CAPTION_HTML &&
-    formatted.html.length <= MAX_PHOTO_CAPTION_HTML;
+    formatted.plain.length <= MAX_PHOTO_POST_TEXT;
 }
 function stageText(chatId, formatted) {
   const draft = currentPhotoDraft(chatId);
   if (!draft || draft.event_id != null) return { ok: false, error: 'Черновик для нового текста не найден.' };
   if (!formattedOk(formatted) || !formatted.plain.trim())
-    return { ok: false, error: 'Для публикации с фото текст должен быть не длиннее 850 символов.' };
+    return { ok: false, error: 'Для публикации с фото текст должен быть не длиннее 3000 символов.' };
   db.prepare(
     'UPDATE partner_club_photo_drafts SET post_text=?,post_html=?,updated_at=CURRENT_TIMESTAMP WHERE chat_id=?'
   ).run(formatted.plain, formatted.html, String(chatId));
@@ -140,7 +139,7 @@ function clearPhotoDraft(chatId) {
 }
 
 module.exports = {
-  MAX_PHOTOS, MAX_PHOTO_CAPTION_HTML, validFileId, photoIdsFromMessage,
+  MAX_PHOTOS, MAX_PHOTO_CAPTION_HTML, MAX_PHOTO_POST_TEXT, validFileId, photoIdsFromMessage,
   getEventPhotos, attachEventPhotos, clearEventPhotos,
   currentPhotoDraft, beginPhotoDraft, stagePhoto, stageText,
   formattedOk, clearPhotoDraft,

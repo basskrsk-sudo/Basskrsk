@@ -586,6 +586,13 @@ async function sendClubReviewPreview(chatId, id, title='Черновик для 
  const caption='🐾 <b>'+title+' #'+id+'</b>\n\n'+clubMessageHtml(event);
  const sender=require('./telegram');
  if(!photos.length)return sharedReviewEnabled()&&mirror?sendTextClubPreview(chatId,id,title,markup,caption):sender.sendToChat(chatId,caption,{reply_markup:markup});
+ // Keep a single caption when it fits. For longer posts preview the gallery
+ // first and put the full, formatted text and approval buttons below it.
+ if(clubMessageHtml(event).length>clubPhotos.MAX_PHOTO_CAPTION_HTML||caption.length>1024){
+   const gallery=await sender.sendPhotosToChat(chatId,photos,'📷 Фото к черновику #'+id);
+   if(!gallery.ok||gallery.data?.ok===false)return gallery;
+   return sender.sendToChat(chatId,caption,{reply_markup:markup});
+ }
  const result=await sender.sendPhotosToChat(chatId,photos,caption,{
    ...(photos.length===1?{reply_markup:markup}:{})
  });
@@ -697,16 +704,32 @@ async function handleClubCallback(chatId,data){
  if(!claimed.changes)return {ok:false,message:'Черновик сейчас недоступен для отправки.'};
  const message=clubMessageHtml(row);
  let result;
+ let galleryConfirmed=false;
+ const separateText=photos.length>0&&message.length>clubPhotos.MAX_PHOTO_CAPTION_HTML;
  try{
-   result=photos.length
-     ? await require('./telegram').sendPhotosToChat(c.chat_id,photos,message)
-     : await require('./telegram').sendToChat(c.chat_id,message);
+   const sender=require('./telegram');
+   if(separateText){
+     result=await sender.sendPhotosToChat(c.chat_id,photos,'🐾 ХвостМаркет');
+     if(result.ok&&result.data?.ok!==false){
+       galleryConfirmed=true;
+       // The gallery is already public. Never retry the entire draft if the
+       // following text is rejected or its delivery result is uncertain.
+       result=await sender.sendToChat(c.chat_id,message,{noRetry:true});
+     }
+   }else{
+     result=photos.length
+       ? await sender.sendPhotosToChat(c.chat_id,photos,message)
+       : await sender.sendToChat(c.chat_id,message);
+   }
  }catch(error){
    // After an exception on a photo request, Telegram might have accepted the
    // album already. Do not allow a blind retry that could duplicate photos.
    result={ok:false,uncertain:photos.length>0,error:error.message};
  }
  if(!result.ok||result.data?.ok===false){
+   if(galleryConfirmed){
+     return {ok:false,message:'⚠️ Фото опубликованы в Telegram, но отправка текста не подтверждена. Повтор всего поста заблокирован. Проверьте группу и при необходимости отправьте только текст вручную.'};
+   }
    if(result.uncertain){
      return {ok:false,message:'⚠️ Telegram не подтвердил результат отправки фото. Повторная отправка заблокирована во избежание дублирования. Проверьте группу.'};
    }
@@ -737,7 +760,7 @@ async function handleClubEdit(chatId,text,entities=[]){
  const body=formatted.plain;
  if(!body||body.length>3000)return {ok:false,message:'Длина текста должна быть от 1 до 3000 символов'};
  if(clubPhotos.getEventPhotos(id).length && !clubPhotos.formattedOk(formatted))
-   return {ok:false,message:'Для сообщения с фото текст должен быть не длиннее 850 символов (с учётом форматирования).'};
+   return {ok:false,message:'Для сообщения с фото текст должен быть не длиннее 3000 символов.'};
  const entry=db.prepare("SELECT state FROM partner_club_reviews WHERE event_id=?").get(id);
  if(!entry||entry.state!=='editing')return {ok:false,message:'Черновик не находится на редактировании'};
  db.prepare("UPDATE partner_club_reviews SET edited_message=?,state='pending' WHERE event_id=?").run(body,id);
@@ -773,7 +796,7 @@ function startClubPost(chatId){
  if(prev?.mode==='edit')db.prepare("UPDATE partner_club_reviews SET state='pending' WHERE event_id=? AND state='editing'").run(prev.event_id);
  setClubInput(chatId,'new');
  clubPhotos.beginPhotoDraft(chatId);
- return {ok:true,message:'✍️ Новое сообщение для Клуба партнёров.\n\nПришлите текст, одну фотографию или альбом (до 10 фото). Фото можно загрузить прямо из галереи Telegram — их не нужно добавлять в каталог.\n\nТекст без фотографий — до 3000 символов; с фото — до 850 символов. Можно прислать подпись вместе с первым фото.\n\nПосле фото нажмите «Готово» или отправьте текст сообщением. Бот покажет предпросмотр и кнопки согласования.\n\n/cancel — отмена.'};
+ return {ok:true,message:'✍️ Новое сообщение для Клуба партнёров.\n\nПришлите текст, одну фотографию или альбом (до 10 фото). Фото можно загрузить прямо из галереи Telegram — их не нужно добавлять в каталог.\n\nТекст — до 3000 символов, в том числе с фото. Длинный текст будет опубликован отдельным сообщением под фотографиями. Можно прислать короткую подпись вместе с первым фото.\n\nПосле фото нажмите «Готово» или отправьте текст сообщением. Бот покажет предпросмотр и кнопки согласования.\n\n/cancel — отмена.'};
 }
 async function handleClubPostInput(chatId,text,entities=[]){
  const pending=db.prepare('SELECT mode,event_id FROM partner_club_bot_inputs WHERE chat_id=?').get(String(chatId));
@@ -789,11 +812,11 @@ async function handleClubPostInput(chatId,text,entities=[]){
  if(body.length<1||body.length>3000)return {ok:false,message:'Отправьте текст длиной от 1 до 3000 символов.'};
  const staged=clubPhotos.currentPhotoDraft(chatId);
  if(pending.mode==='new'&&staged?.photos.length&&!clubPhotos.formattedOk(formatted))
-   return {ok:false,message:'К фотографиям можно прикрепить текст до 850 символов с учётом жирного шрифта и других выделений.'};
+   return {ok:false,message:'К фотографиям можно прикрепить текст до 3000 символов.'};
  if(pending.mode==='edit'){
    const id=pending.event_id;
    if(clubPhotos.getEventPhotos(id).length&&!clubPhotos.formattedOk(formatted))
-     return {ok:false,message:'Для поста с фотографиями сократите текст до 850 символов.'};
+     return {ok:false,message:'Для поста с фотографиями сократите текст до 3000 символов.'};
    const changed=db.prepare("UPDATE partner_club_reviews SET edited_message=?,state='pending' WHERE event_id=? AND state='editing'").run(body,id);
    cancelClubInput(chatId);
    if(!changed.changes)return {ok:false,message:'Редактирование этого черновика уже завершено.'};
@@ -881,7 +904,7 @@ async function handleClubPhotoCallback(chatId,action){
    const draft=clubPhotos.currentPhotoDraft(chatId);
    if(input?.mode!=='new'||!draft||draft.event_id!=null)return {ok:false,message:'Нет активной подготовки публикации.'};
    if(!draft.photos.length)return {ok:false,message:'Сначала прикрепите фотографии.'};
-   if(!draft.post_text)return {ok:false,message:'Пришлите текст сообщения (до 850 символов) и затем подтвердите черновик.'};
+   if(!draft.post_text)return {ok:false,message:'Пришлите текст сообщения (до 3000 символов) и затем подтвердите черновик.'};
    // Preserve Telegram formatting stored from a photo's caption.
    return createClubPhotoDraft(chatId,draft);
  }
@@ -894,8 +917,8 @@ async function handleClubPhotoCallback(chatId,action){
      return {ok:false,message:'Фотографии можно изменить только в неотправленном ручном сообщении.'};
    if(add){
      const event=db.prepare("SELECT e.*,r.edited_message FROM partner_club_events e JOIN partner_club_reviews r ON r.event_id=e.id WHERE e.id=?").get(id);
-     if(clubMessageHtml(event).length>clubPhotos.MAX_PHOTO_CAPTION_HTML)
-       return {ok:false,message:'Сначала сократите текст до 850 символов через «Скорректировать», затем добавьте фото.'};
+     if(String(event.edited_message||event.message||'').length>clubPhotos.MAX_PHOTO_POST_TEXT)
+       return {ok:false,message:'Сначала сократите текст до 3000 символов через «Скорректировать», затем добавьте фото.'};
      if(clubPhotos.getEventPhotos(id).length>=clubPhotos.MAX_PHOTOS)
        return {ok:false,message:'У черновика уже 10 фотографий. Сначала удалите вложения.'};
      clubPhotos.beginPhotoDraft(chatId,id);
@@ -930,7 +953,7 @@ async function handleClubPhotoCallback(chatId,action){
 
 async function createClubPhotoDraft(chatId,draft){
  if(!draft?.post_text||!clubPhotos.formattedOk({plain:draft.post_text,html:draft.post_html||''}))
-   return {ok:false,message:'Добавьте короткий текст с подписью (до 850 символов).'};
+   return {ok:false,message:'Добавьте короткий текст с подписью (до 3000 символов).'};
  if(!settings().chat_id)return {ok:false,message:'Сначала подключите Клуб партнёров.'};
  const id=Number(db.prepare("INSERT INTO partner_club_events(event_key,event_type,message,status) VALUES(?,'manual',?,'draft')")
    .run('manual:bot:'+require('node:crypto').randomUUID(),draft.post_text).lastInsertRowid);
@@ -946,7 +969,7 @@ async function createClubPhotoDraft(chatId,draft){
  db.prepare("INSERT INTO partner_club_reviews(event_id,state,reviewer_chat_id,requested_at) VALUES(?,'pending',?,CURRENT_TIMESTAMP)")
    .run(id,String(chatId));
  cancelClubInput(chatId);
- return {ok:true,message:'✅ Черновик #'+id+' готов. Для отправки нажмите кнопку под фотографией или альбомом выше.'};
+ return {ok:true,message:'✅ Черновик #'+id+' готов. Для отправки нажмите кнопку под предпросмотром выше.'};
 }
 
 // The club wakes for actual events, restart recovery and delivery retries.
