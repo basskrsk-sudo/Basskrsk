@@ -318,7 +318,7 @@ function buildMaxHelp(chatId) {
     '/support_history номер — история переписки; /support_close номер — закрыть обращение.',
     'Подтверждение отчёта об остатках — кнопкой в боте.',
   ];
-  if(hasOwnerPdf)lines.push('', '/ownerpdf — PDF за завершённый месяц (Яндекс Облако).', '/ownerpdf 2026-11 — выбрать месяц.', '/ownerpdf labels — локальная проверка настроек и списка названий.');
+  if(hasOwnerPdf)lines.push('', '/ownerpdf — PDF за завершённый месяц (Яндекс Облако).', '/ownerpdf 2026-11 — выбрать месяц.', '/ownerpdf labels — локальная проверка настроек и списка названий.', '/ownerops — оперативная сводка: неделя, декада, содержание точек (Яндекс Облако).');
   const buttons = [];
   buttons.push([{ type: 'callback', text: '🆘 Написать в поддержку', payload: 'support:start' }]);
   if (hasTasks) buttons.push([{ type: 'callback', text: '📋 Мои поручения', payload: 'menu:tasks' }]);
@@ -589,6 +589,10 @@ async function processUpdate(update) {
   // MAX webhook is already authenticated. Reject groups and notifications
   // without an actual sender (never treat a chat identifier as sender proof).
   const contactType=update.message.recipient && update.message.recipient.chat_type;
+  if(/^\/ownerops(?:\s|$)/i.test(cleaned)){
+    await require('./max-owner-operational-report.cjs').handleMaxOwnerOperational(update.message,cleaned,sendMaxMessage);
+    return;
+  }
   const ownerMonth=cleaned.match(/^\/ownerpdf(?:\s+([\s\S]+))?$/i);
   if(ownerMonth){
     await require('./max-owner-month-report').handleMaxOwnerPdf(update.message,ownerMonth[1],sendMaxMessage);

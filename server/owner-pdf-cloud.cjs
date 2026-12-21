@@ -231,8 +231,13 @@ async function renderCloud(cfg,report,file,{fetchImpl=fetch,now=Date.now}={}){
     if(e.code==='OWNER_PDF_LABEL_REVIEW')throw error(e.code,'В отчёте появились новые неподтверждённые названия. Облачная отправка остановлена.');
     throw error('OWNER_PDF_DTO','Облачный формат отчёта не подходит для этих данных.');
   }
+  return renderPayload(cfg,{action:'owner-month-v1',report:dto,period:dto.period.key,pages:pageCount(dto)},file,{fetchImpl,now});
+}
+// Same bounded transport and integrity checks for both report types.
+async function renderPayload(cfg,{action,report,period,pages},file,{fetchImpl=fetch,now=Date.now}={}){
+  assertApproved(cfg,now());
   const requestId=crypto.randomUUID();
-  const payload={action:'owner-month-v1',requestId,report:dto};
+  const payload={action,requestId,report};
   if(Buffer.byteLength(JSON.stringify(payload))>MAX_REQUEST)throw error('OWNER_PDF_DTO');
   const auth=await post(fetchImpl,IAM,{jwt:createJwt(cfg,now())},null,8000,32768);
   if(typeof auth?.iamToken!=='string'||auth.iamToken.length<16||auth.iamToken.length>16384||
@@ -244,8 +249,8 @@ async function renderCloud(cfg,report,file,{fetchImpl=fetch,now=Date.now}={}){
   const envelope=await post(fetchImpl,url,payload,auth.iamToken,35000,1500000);
   if(envelope?.statusCode!==200||typeof envelope.body!=='string')throw error('OWNER_PDF_REMOTE');
   let result;try{result=JSON.parse(envelope.body);}catch{throw error('OWNER_PDF_RESPONSE');}
-  if(result?.ok!==true||result.synthetic!==false||result.requestId!==requestId||result.period!==dto.period.key||
-     result.pages!==pageCount(dto)||typeof result.pdfBase64!=='string'||result.pdfBase64.length>4*Math.ceil(MAX_PDF/3)||
+  if(result?.ok!==true||result.synthetic!==false||result.requestId!==requestId||result.period!==period||
+     result.pages!==pages||typeof result.pdfBase64!=='string'||result.pdfBase64.length>4*Math.ceil(MAX_PDF/3)||
      !/^[A-Za-z0-9+/]+={0,2}$/.test(result.pdfBase64))throw error('OWNER_PDF_RESPONSE');
   const pdf=Buffer.from(result.pdfBase64,'base64');
   if(pdf.length<1000||pdf.length>MAX_PDF||result.bytes!==pdf.length||pdf.subarray(0,5).toString()!=='%PDF-'||
@@ -257,4 +262,23 @@ function selectCloud(env=process.env){
   if(!cfg)return null;
   return {reserve:()=>reserveAttempt(cfg),render:(report,file)=>renderCloud(cfg,report,file)};
 }
-module.exports={readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud};
+// The operational command uses the same reviewed function, identity, quota
+// directory and monthly approval, but an independent pinned tag. The monthly
+// report does not switch tags or require a change to Amvera settings.
+async function renderOperationalCloud(cfg,report,file,options={}){
+  if(cfg.functionId!==DEFAULT_CONNECTION.function_id||cfg.tag!=='owner-pdf-v2')
+    throw error('OWNER_OPERATIONAL_TARGET','Новая сводка доступна только на проверенной версии облачной функции.');
+  const dto=require('./owner-operational-contract.cjs').validateOperationalReport(report);
+  return renderPayload(cfg,{action:'owner-operational-v2',report:dto,period:dto.week.current_period.end,pages:2},file,options);
+}
+function selectOperationalCloud(env=process.env,now=Date.now){
+  const cfg=readConfig(env,now());
+  if(!cfg)throw error('OWNER_OPERATIONAL_DISABLED','Сначала включите облачный режим отчётов.');
+  if(cfg.functionId!==DEFAULT_CONNECTION.function_id||cfg.sa!==DEFAULT_CONNECTION.service_account_id)
+    throw error('OWNER_OPERATIONAL_TARGET','Для новой сводки требуется проверенная облачная функция и сервисный аккаунт.');
+  // The compact scheme caps the total at 30; don't allow legacy overrides
+  // to extend this new feature's access beyond that cap.
+  const operational={...cfg,tag:'owner-pdf-v2',limit:Math.min(cfg.limit,30)};
+  return {reserve:()=>reserveAttempt(operational,now()),render:(report,file)=>renderOperationalCloud(operational,report,file,{now})};
+}
+module.exports={readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud,renderOperationalCloud,selectOperationalCloud};
