@@ -12,6 +12,16 @@ on:
       - 'scripts/owner_pdf_bind_invoker.py'
       - 'scripts/test_owner_pdf_bind_invoker.py'
       - 'server/owner-operational-*.cjs'
+      - 'server/persistent-disk-inventory*.cjs'
+      - 'server/max-owner-disk-inventory.cjs'
+      - 'server/site-health.js'
+      - 'server/public-media-*'
+      - 'server/routes-products.js'
+      - 'server/new-product-broadcast.js'
+      - 'server/new-product-broadcast.test.js'
+      - 'server/server.js'
+      - 'scripts/public_media_pilot.py'
+      - 'scripts/test_public_media_pilot.py'
       - 'server/max-owner-operational-report*.cjs'
       - 'server/unit-economics.js'
       - 'scripts/owner_pdf_v2_deploy.py'
@@ -47,6 +57,11 @@ on:
         type: boolean
         default: false
 
+      media_pilot:
+        description: 'I verified free-tier headroom and stable Amvera; copy at most five already-public product photos to a separate capped bucket'
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -68,6 +83,8 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_owner_pdf_cloud_deploy.py'
           python3 -m unittest discover -s scripts -p 'test_owner_pdf_bind_invoker.py'
           python3 -m unittest discover -s scripts -p 'test_owner_pdf_v2_deploy.py'
+          python3 -m unittest discover -s scripts -p 'test_public_media_pilot.py'
+          node --test server/public-media-redirect.test.cjs
       - name: Install build-only font and PDF verification tools
         run: |
           sudo apt-get update -qq
@@ -89,7 +106,7 @@ jobs:
           HM_OWNER_SAMPLE_PATH: ${{ runner.temp }}/synthetic-owner-candidate.pdf
           HM_OPERATIONAL_SAMPLE_PATH: ${{ runner.temp }}/synthetic-operational.pdf
         run: |
-          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs
+          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs ../../server/persistent-disk-inventory.test.cjs
           pdfinfo "$RUNNER_TEMP/synthetic-operational.pdf" | grep -Eq '^Pages:[[:space:]]+2$'
           pdftotext -layout "$RUNNER_TEMP/synthetic-operational.pdf" "$RUNNER_TEMP/synthetic-operational.txt"
           grep -q 'Оперативная сводка' "$RUNNER_TEMP/synthetic-operational.txt"
@@ -139,7 +156,7 @@ jobs:
           if-no-files-found: error
 
   cloud-trial:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && !inputs.media_pilot && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -178,7 +195,7 @@ jobs:
           if-no-files-found: error
 
   owner-deploy:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_deploy && !inputs.cloud_trial && !inputs.owner_bind && !inputs.owner_v2 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_deploy && !inputs.cloud_trial && !inputs.owner_bind && !inputs.owner_v2 && !inputs.media_pilot && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -217,7 +234,7 @@ jobs:
           if-no-files-found: error
 
   owner-bind:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_bind && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_v2 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_bind && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_v2 && !inputs.media_pilot && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -241,7 +258,7 @@ jobs:
 
 
   owner-v2:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_v2 && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_v2 && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.media_pilot && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -278,5 +295,36 @@ jobs:
         with:
           name: analytics-pdf-owner-v2-cloud-fixture
           path: ${{ runner.temp }}/owner-v2-cloud-fixture.pdf
+          retention-days: 7
+          if-no-files-found: error
+
+
+  public-media-pilot:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && github.run_attempt == 1
+    needs: verify-and-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: hm-analytics-pdf-cloud-operation
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Copy and verify at most five already published product images
+        env:
+          HM_PUBLIC_MEDIA_CONFIRMED: ${{ inputs.media_pilot }}
+          HM_PDF_TRIAL_CONFIRMED: ${{ inputs.cloud_trial }}
+          HM_OWNER_PDF_DEPLOY_CONFIRMED: ${{ inputs.owner_deploy }}
+          HM_OWNER_PDF_BIND_CONFIRMED: ${{ inputs.owner_bind }}
+          HM_OWNER_PDF_V2_CONFIRMED: ${{ inputs.owner_v2 }}
+        run: python3 scripts/public_media_pilot.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-public-media-manifest
+          path: ${{ runner.temp }}/public-media-manifest.json
           retention-days: 7
           if-no-files-found: error

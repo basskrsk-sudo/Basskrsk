@@ -173,6 +173,8 @@ test('MAX owner help uses only the linked active super-admin, without a Telegram
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerpdf/);
     assert.match(bot.buildMaxHelp('88111').text,/\/ownerops/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerops/);
+    assert.match(bot.buildMaxHelp('88111').text,/\/diskplan/);
+    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/diskplan/);
   }finally{db.prepare('DELETE FROM admins WHERE id=?').run(id);}
 });
 
@@ -183,4 +185,13 @@ test('MAX routes operational command only to the private owner handler',async()=
     const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/ownerops'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
     assert.deepEqual(commands,['/ownerops']);assert.equal(calls.length,1);
   }finally{mod.handleMaxOwnerOperational=original;}
+});
+
+test('MAX routes disk inventory only to the private owner handler',async()=>{
+  const mod=require('./max-owner-disk-inventory.cjs'),original=mod.handleMaxOwnerDiskInventory,commands=[];
+  mod.handleMaxOwnerDiskInventory=async(message,arg,reply)=>{commands.push(arg);await reply(message.recipient.chat_id,'disk inventory test');};
+  try{
+    const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/diskplan'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
+    assert.deepEqual(commands,['/diskplan']);assert.equal(calls.length,1);
+  }finally{mod.handleMaxOwnerDiskInventory=original;}
 });

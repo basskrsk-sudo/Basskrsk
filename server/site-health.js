@@ -300,6 +300,19 @@ function recentEvents(limit = MAX_RECENT_EVENTS) {
   const count=Math.min(MAX_MEMORY_EVENTS,Math.max(1,Math.floor(Number(limit)||MAX_RECENT_EVENTS)));
   return healthEvents.slice(-count).reverse().map(event=>({...event}));
 }
+// Read cached readiness only. A disk inventory must not force a new probe
+// or run while any maintenance is already active. Recheck before each entry.
+function canInspectPersistentStorage(now=Date.now()){
+  const fresh=(at,age)=>Number.isFinite(at)&&at>0&&now>=at&&now-at<=age;
+  return !maintenanceGate.snapshot().active&&!maintenanceGate.isBulkActive()&&
+    !ioAlerts.needsConfirmation('database')&&!ioAlerts.needsConfirmation('storage')&&
+    lastDatabaseProbe?.database==='ok'&&lastDatabaseProbe.timedOut!==true&&
+    Number.isFinite(lastDatabaseProbe.durationMs)&&lastDatabaseProbe.durationMs<1500&&
+    fresh(lastDatabaseProbeAt,DATABASE_PROBE_INTERVAL_MS)&&
+    lastPersistentStorageProbe?.storage==='ok'&&lastPersistentStorageProbe.timedOut!==true&&
+    Number.isFinite(lastPersistentStorageProbe.durationMs)&&lastPersistentStorageProbe.durationMs<1500&&
+    fresh(lastPersistentStorageProbeAt,PERSISTENT_PROBE_INTERVAL_MS);
+}
 async function metrics() {
   const health=await healthProbe();
   const capacity=shouldSkipCapacityProbe(health)?{free:null}:await storageCapacityProbe();
@@ -689,7 +702,7 @@ function registerSiteHealthRoutes(router) {
     sendJson(res,200,payload);
   });
 }
-module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,setStaticCacheStatsReader,
+module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,setStaticCacheStatsReader,canInspectPersistentStorage,
   sample,startHealthWatcher,stopHealthWatcher,limitMemory,storageFreeBytes,
   appendEvent,nextLoopState,shouldProbeTemporaryStorage,TEMP_PROBE_INTERVAL_MS,
   TEMP_COMPARISON_FRESH_MS,isTemporaryProbeFresh,describeIoSpike,

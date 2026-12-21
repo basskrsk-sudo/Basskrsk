@@ -1,0 +1,53 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+const {inspectPersistentDisk,createInventoryRunner}=require('./persistent-disk-inventory.cjs');
+const {handleMaxOwnerDiskInventory,renderInventory}=require('./max-owner-disk-inventory.cjs');
+async function fixture(t){
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'hm-disk-test-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  for(const [name,size] of [['taiga.db',100],['taiga.db-wal',20],['taiga-before-restore-old.db',50],['taiga-restore-pending.db',70],['uploads/photo.webp',40],['expense-documents/private.pdf',60],['review-photos/review.jpg',35],['.sqlite-maintenance-backups/old.db',30],['salon-pages-backup.json',10],['other.txt',15]]){
+    const file=path.join(root,name);await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,Buffer.alloc(size));
+  }
+  return root;
+}
+test('classifies only metadata and does not change contents or disclose names',async t=>{
+  const root=await fixture(t);const r=await inspectPersistentDisk(root);
+  assert.equal(r.complete,true);
+  assert.equal(r.buckets.database.bytes,100);assert.equal(r.buckets.journal.bytes,20);
+  assert.equal(r.buckets.restore_backups.bytes,50);assert.equal(r.buckets.restore_pending.bytes,70);
+  assert.equal(r.buckets.uploads.bytes,40);assert.equal(r.buckets.expense_documents.bytes,60);assert.equal(r.buckets.review_photos.bytes,35);
+  assert.equal(r.buckets.maintenance_backups.bytes,30);assert.equal(r.buckets.salon_snapshot.bytes,10);
+  assert.equal(r.buckets.other.bytes,15);
+  assert.equal((await fs.stat(path.join(root,'expense-documents/private.pdf'))).size,60);
+  assert.doesNotMatch(JSON.stringify(r),/private\.pdf|photo\.webp/);
+  const text=renderInventory({state:'ok',result:r});
+  assert.match(text,/Ничего не удалено/);assert.doesNotMatch(text,/private\.pdf|photo\.webp/);
+});
+test('bounded scan skips symlinks and reports partial data',async t=>{
+  const root=await fixture(t);await fs.symlink(path.join(root,'taiga.db'),path.join(root,'uploads','link'));
+  const r=await inspectPersistentDisk(root);
+  assert.equal(r.complete,false);assert.equal(r.skipped,1);assert.equal(r.buckets.uploads.bytes,40);
+  const short=await inspectPersistentDisk(root,{maxEntries:2});assert.equal(short.complete,false);assert.equal(short.stop,'entry_limit');
+  const blocked=await inspectPersistentDisk(root,{canContinue:()=>false});
+  assert.equal(blocked.complete,false);assert.equal(blocked.visited,0);assert.equal(blocked.stop,'storage_or_maintenance');
+});
+test('timeout keeps single native operation; no new scan during pressure; cached result reused',async()=>{
+  let now=1000,allow=true,finish,calls=0;
+  const run=createInventoryRunner({allow:()=>allow,now:()=>now,timeoutMs:5,cooldownMs:1000,scan:()=>{calls++;return new Promise(r=>{finish=r;});}});
+  const timed=await run();assert.equal(timed.state,'timeout');
+  assert.equal((await run()).state,'busy');assert.equal(calls,1);
+  finish({complete:true});await new Promise(r=>setImmediate(r));
+  allow=false;assert.equal((await run()).state,'blocked');allow=true;
+  assert.equal((await run()).state,'cached');assert.equal(calls,1);
+});
+test('private MAX super-admin only; revocation blocks delivery',async()=>{
+  const message={recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}};
+  const database={rows:[{id:7,role:'super'}],prepare(){return {all:id=>id==='88111'?this.rows:[]};}};
+  const replies=[],reply=async(...args)=>replies.push(args);let scans=0;
+  const run=async()=>{scans++;return {state:'blocked'};};
+  assert.equal((await handleMaxOwnerDiskInventory({...message,recipient:{chat_id:'88111',chat_type:'chat'}},'/diskplan',reply,{database,run})).denied,true);
+  await handleMaxOwnerDiskInventory(message,'/diskplan',reply,{database,run});
+  assert.equal(scans,1);assert.equal(replies.length,1);assert.match(replies[0][1],/Диск сейчас не проверяем/);
+  assert.equal((await handleMaxOwnerDiskInventory(message,'/diskplan',reply,{database,run:async()=>{database.rows=[];return {state:'blocked'};}})).denied,true);
+  assert.equal(replies.length,1);
+});

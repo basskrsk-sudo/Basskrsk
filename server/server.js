@@ -19,6 +19,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 const { createStaticCache, uploadedImageResponse } = require('./static-cache');
+const {redirect:redirectVerifiedPublicImage}=require('./public-media-redirect.cjs');
 const {launchProbe}=require('./miniapp-launch-probe');
 const { installGracefulShutdown } = require('./graceful-shutdown');
 
@@ -188,6 +189,7 @@ function isHeavyUpload(method, pathname) {
 }
 
 function serveStatic(req, res, pathname) {
+  if(redirectVerifiedPublicImage(req,res,pathname))return;
   const decoded = decodeURIComponent(pathname);
   // Фото товаров — особый случай: физически лежат в постоянном хранилище
   // (DATA_DIR/uploads), а не в public/images/uploads, но по URL для сайта
