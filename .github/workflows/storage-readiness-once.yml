@@ -1,0 +1,49 @@
+name: One-time storage readiness diagnostic
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/storage-readiness-once.yml'
+permissions:
+  contents: read
+concurrency:
+  group: storage-readiness-once
+  cancel-in-progress: false
+jobs:
+  readiness:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/storage-readiness-20261221' && github.event.action == 'opened' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check liveness and cached readiness once, no production mutation
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request, urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect())
+          origin='https://xn--80adktilqfjfx.xn--p1ai'
+          for path in ('/api/live','/api/health'):
+              start=time.monotonic()
+              try:
+                  request=urllib.request.Request(origin+path,headers={'Accept':'application/json','Cache-Control':'no-cache'})
+                  try:
+                      response=opener.open(request,timeout=10)
+                  except urllib.error.HTTPError as error:
+                      response=error
+                  with response:
+                      status=response.status
+                      raw=response.read(32769)
+                  summary={'path':path,'http_status':status,'elapsed_ms':round((time.monotonic()-start)*1000)}
+                  if len(raw)<=32768:
+                      try:
+                          data=json.loads(raw)
+                          for key in ('status','checks','probe_sqlite_ms','probe_storage_ms','sqlite_probe_timed_out','storage_probe_timed_out','sqlite_probe_age_ms','storage_probe_age_ms','sqlite_probe_cached','storage_probe_cached'):
+                              if key in data: summary[key]=data[key]
+                      except (ValueError,TypeError):
+                          summary['body']='not_json'
+                  print(json.dumps(summary,ensure_ascii=True),flush=True)
+              except Exception as error:
+                  print(json.dumps({'path':path,'error_type':type(error).__name__,'elapsed_ms':round((time.monotonic()-start)*1000)}),flush=True)
+          PY
