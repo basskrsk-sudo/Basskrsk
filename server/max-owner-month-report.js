@@ -63,7 +63,18 @@ async function handleMaxOwnerPdf(message,requestedMonth,reply,{database,send=sen
   const {chatId,userId}=identity;
   const result=await send(chatId,userId,requestedMonth,identity);
   if(!mayReadMaxOwnerReport(chatId,userId,identity,database))return {ok:false,denied:true};
-  if(result?.message)await reply(chatId,result.message);
+  const receipt=result?.message?await reply(chatId,result.message):null;
+  // Send a value-only message for copying on a phone. Do not send it
+  // if the review message failed or authorization changed.
+  if(result?.ok&&result?.message&&result.copyValue&&
+     typeof requestedMonth==='string'&&/^labels(?:\s+.+)?$/i.test(requestedMonth.trim())&&
+     typeof result.copyValue==='string'&&result.copyValue.length<=3900&&
+     /^local_[A-Za-z0-9_-]+$/.test(result.copyValue)){
+    if(receipt?.ok===false)return {ok:false,deliveryFailed:true};
+    if(!mayReadMaxOwnerReport(chatId,userId,identity,database))return {ok:false,denied:true};
+    const copyReceipt=await reply(chatId,result.copyValue);
+    if(copyReceipt?.ok===false)return {ok:false,deliveryFailed:true};
+  }
   return result;
 }
 module.exports={requireCloud,createMaxOwnerUpload,createMaxOwnerMonthSender,sendMaxOwnerMonthReport,handleMaxOwnerPdf};

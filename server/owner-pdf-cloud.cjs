@@ -13,6 +13,8 @@ function error(code,message='Облачный PDF временно недост�
 }
 function monthAt(ms){return new Date(ms+3*3600000).toISOString().slice(0,7);}
 const COMPACT_NAME='HM_OWNER_PDF_CONFIG';
+const MAX_COMPACT_JSON_BYTES=40000;
+const MAX_COMPACT_VALUE_BYTES=54000;
 const DEFAULT_CONNECTION=Object.freeze({
   function_id:'d4efheiubajqjon8ie24',
   version_tag:'owner-pdf-v1',
@@ -28,7 +30,7 @@ const CONFIG_FIELDS=Object.freeze({
 const CONFIG_KEYS=new Set(['mode','approved_month','approved_labels',...Object.keys(CONFIG_FIELDS)]);
 const validMonth=x=>typeof x==='string'&&/^\d{4}-(0[1-9]|1[0-2])$/.test(x);
 function configError(){
-  return error('OWNER_PDF_CONFIG','Проверьте JSON HM_OWNER_PDF_CONFIG: режим, месяц, список разрешённых названий и лимит до 30 вызовов.');
+  return error('OWNER_PDF_CONFIG','Проверьте HM_OWNER_PDF_CONFIG: значение local или код из MAX, месяц, разрешённые названия и лимит до 30 вызовов.');
 }
 function validField(name,value){
   if(name==='monthly_limit')return Number.isInteger(value)&&value>=1&&value<=30;
@@ -36,15 +38,32 @@ function validField(name,value){
   if(name==='version_tag')return TAG.test(value);
   return ID.test(value)&&(name!=='service_account_id'||!forbiddenAccounts.has(value));
 }
+// Amvera rejects quotation marks and exclamation marks in environment
+// values. Keep a plain mode prefix and canonical unpadded base64url for
+// the non-secret settings. Only an operator may enable cloud mode.
+function decodeCompactValue(raw){
+  if(typeof raw!=='string'||!raw.length||Buffer.byteLength(raw)>MAX_COMPACT_VALUE_BYTES)throw configError();
+  if(raw==='local')return {mode:'local'};
+  const match=/^(local|cloud)_([A-Za-z0-9_-]+)$/.exec(raw);
+  if(match){
+    const [,mode,encoded]=match,bytes=Buffer.from(encoded,'base64url');
+    if(raw!==mode+'_'+bytes.toString('base64url')||bytes.length>MAX_COMPACT_JSON_BYTES)throw configError();
+    let payload;
+    try{payload=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw configError();}
+    if(!payload||typeof payload!=='object'||Array.isArray(payload)||Object.hasOwn(payload,'mode'))throw configError();
+    return {...payload,mode};
+  }
+  // Accept the original JSON format for backward compatibility only.
+  if(Buffer.byteLength(raw)>MAX_COMPACT_JSON_BYTES)throw configError();
+  try{return JSON.parse(raw);}catch{throw configError();}
+}
 // The compact object, when present, is authoritative. Never borrow old
 // approval, mode or target settings from the legacy environment; invalid or
 // incomplete cloud configuration must fail closed, not start a local PDF.
 // The key and existing DATA_DIR stay outside the non-secret JSON.
 function resolveSettings(env){
   if(!Object.hasOwn(env,COMPACT_NAME))return {settings:env,compact:false};
-  const raw=env[COMPACT_NAME];let c;
-  if(typeof raw!=='string'||!raw.length||Buffer.byteLength(raw)>40000)throw configError();
-  try{c=JSON.parse(raw);}catch{throw configError();}
+  const c=decodeCompactValue(env[COMPACT_NAME]);
   if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).some(k=>!CONFIG_KEYS.has(k))||
      !['local','cloud'].includes(c.mode))throw configError();
   if(Object.hasOwn(c,'approved_month')&&!validMonth(c.approved_month))throw configError();
@@ -60,6 +79,14 @@ function resolveSettings(env){
     settings[legacy]=String(value);
   }
   return {settings,compact:true};
+}
+function encodeCompactValue(config){
+  resolveSettings({[COMPACT_NAME]:JSON.stringify(config)});
+  const {mode,...payload}=config;
+  if(mode==='local'&&Object.keys(payload).length===0)return 'local';
+  const encoded=mode+'_'+Buffer.from(JSON.stringify(payload),'utf8').toString('base64url');
+  resolveSettings({[COMPACT_NAME]:encoded});
+  return encoded;
 }
 function readOwnerPdfMode(env=process.env){
   return resolveSettings(env).settings.HM_OWNER_PDF_MODE||'local';
@@ -127,7 +154,7 @@ function parseConnection(env){
 function diagnoseConnection(env=process.env){
   let resolved;
   try{resolved=resolveSettings(env);}catch{
-    return [{name:COMPACT_NAME,reason:'неверный JSON или недопустимые параметры'}];
+    return [{name:COMPACT_NAME,reason:'неверный формат или недопустимые параметры'}];
   }
   const issues=parseConnection(resolved.settings).issues;
   if(!resolved.compact)return issues;
@@ -230,4 +257,4 @@ function selectCloud(env=process.env){
   if(!cfg)return null;
   return {reserve:()=>reserveAttempt(cfg),render:(report,file)=>renderCloud(cfg,report,file)};
 }
-module.exports={readConfig,readOwnerPdfMode,proposeCompactConfig,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud};
+module.exports={readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud};
