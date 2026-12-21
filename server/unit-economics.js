@@ -3,7 +3,7 @@
 // управленческий калькулятор, доступный только супер-администратору.
 'use strict';
 
-const db = require('./db');
+const getDb = () => require('./db');
 
 const SETTINGS_KEY = 'unit_economics';
 
@@ -72,8 +72,8 @@ function normalizeAssumptions(raw, base = DEFAULTS) {
   return result;
 }
 
-function getUnitEconomicsSettings() {
-  const row = db.prepare('SELECT value, updated_at FROM site_settings WHERE key = ?').get(SETTINGS_KEY);
+function getUnitEconomicsSettings(database = getDb()) {
+  const row = database.prepare('SELECT value, updated_at FROM site_settings WHERE key = ?').get(SETTINGS_KEY);
   if (!row) return { assumptions: { ...DEFAULTS }, updated_at: null, updated_by: null };
   try {
     const stored = JSON.parse(row.value);
@@ -133,6 +133,7 @@ function calculateUnitEconomics(assumptions) {
 }
 
 function saveUnitEconomicsSettings(partial, admin) {
+  const db = getDb();
   const current = getUnitEconomicsSettings().assumptions;
   const assumptions = normalizeAssumptions(partial || {}, current);
   const updatedBy = admin && admin.login || null;

@@ -171,5 +171,16 @@ test('MAX owner help uses only the linked active super-admin, without a Telegram
   try{
     assert.match(bot.buildMaxHelp('88111').text,/\/ownerpdf labels/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerpdf/);
+    assert.match(bot.buildMaxHelp('88111').text,/\/ownerops/);
+    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerops/);
   }finally{db.prepare('DELETE FROM admins WHERE id=?').run(id);}
+});
+
+test('MAX routes operational command only to the private owner handler',async()=>{
+  const mod=require('./max-owner-operational-report.cjs'),original=mod.handleMaxOwnerOperational,commands=[];
+  mod.handleMaxOwnerOperational=async(message,arg,reply)=>{commands.push(arg);await reply(message.recipient.chat_id,'operational test');};
+  try{
+    const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/ownerops'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
+    assert.deepEqual(commands,['/ownerops']);assert.equal(calls.length,1);
+  }finally{mod.handleMaxOwnerOperational=original;}
 });
