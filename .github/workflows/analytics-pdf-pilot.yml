@@ -32,6 +32,11 @@ on:
       - 'scripts/test_owner_pdf_v2_deploy.py'
       - 'scripts/owner_pdf_v3_deploy.py'
       - 'scripts/test_owner_pdf_v3_deploy.py'
+      - 'scripts/owner_pdf_v4_deploy.py'
+      - 'scripts/test_owner_pdf_v4_deploy.py'
+      - 'server/weekly-report-cloud*.cjs'
+      - 'server/weekly-report.js'
+      - 'server/weekly-report-render-model.cjs'
       - 'server/owner-pdf-contract.cjs'
       - 'server/owner-pdf-cloud.cjs'
       - 'server/owner-pdf-expenses.cjs'
@@ -68,6 +73,11 @@ on:
         type: boolean
         default: false
 
+      owner_v4:
+        description: 'I verified free-tier headroom; add one pinned owner-pdf-v4 and test only artificial GD data'
+        type: boolean
+        default: false
+
       media_pilot:
         description: 'I verified free-tier headroom and stable Amvera; audit up to 40 previous photos (10 MiB) and copy up to 20 new photos (10 MiB)'
         type: boolean
@@ -95,6 +105,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_owner_pdf_bind_invoker.py'
           python3 -m unittest discover -s scripts -p 'test_owner_pdf_v2_deploy.py'
           python3 -m unittest discover -s scripts -p 'test_owner_pdf_v3_deploy.py'
+          python3 -m unittest discover -s scripts -p 'test_owner_pdf_v4_deploy.py'
           python3 -m unittest discover -s scripts -p 'test_public_media_pilot.py'
           node --test server/public-media-redirect.test.cjs
       - name: Install build-only font and PDF verification tools
@@ -110,6 +121,7 @@ jobs:
           cp ../../server/owner-operational-contract.cjs ./owner-operational-contract.cjs
           cp ../../server/owner-operational-detail-contract.cjs ./owner-operational-detail-contract.cjs
           cp ../../server/weekly-report-layout.cjs ./weekly-report-layout.cjs
+          cp ../../server/weekly-report-cloud-contract.cjs ./weekly-report-cloud-contract.cjs
           mkdir -p fonts
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf fonts/
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf fonts/
@@ -122,8 +134,9 @@ jobs:
           HM_OPERATIONAL_SAMPLE_PATH: ${{ runner.temp }}/synthetic-operational.pdf
           HM_OPERATIONAL_DETAIL_SAMPLE_PATH: ${{ runner.temp }}/synthetic-operational-detail.pdf
           HM_WEEKLY_VECTOR_SAMPLE_PATH: ${{ runner.temp }}/synthetic-weekly-vector.pdf
+          HM_WEEKLY_V4_SAMPLE_PATH: ${{ runner.temp }}/synthetic-weekly-v4.pdf
         run: |
-          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs operational-detail.test.cjs weekly-vector.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs ../../server/persistent-disk-inventory.test.cjs ../../server/weekly-report-archive.test.cjs
+          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs operational-detail.test.cjs weekly-vector.test.cjs weekly-v4.test.cjs ../../server/weekly-report-cloud.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs ../../server/persistent-disk-inventory.test.cjs ../../server/weekly-report-archive.test.cjs
           pdfinfo "$RUNNER_TEMP/synthetic-operational.pdf" | grep -Eq '^Pages:[[:space:]]+2$'
           pdftotext -layout "$RUNNER_TEMP/synthetic-operational.pdf" "$RUNNER_TEMP/synthetic-operational.txt"
           grep -q 'Оперативная сводка' "$RUNNER_TEMP/synthetic-operational.txt"
@@ -143,6 +156,10 @@ jobs:
           grep -q 'План 1000 активных точек' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
           grep -q 'Квартальный план и условия роста' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
           grep -q '2031 Q4' "$RUNNER_TEMP/synthetic-weekly-vector.txt"
+          pdfinfo "$RUNNER_TEMP/synthetic-weekly-v4.pdf" | grep -Eq '^Pages:[[:space:]]+7$'
+          pdftotext -layout "$RUNNER_TEMP/synthetic-weekly-v4.pdf" "$RUNNER_TEMP/synthetic-weekly-v4.txt"
+          grep -q 'Стратегия BSC' "$RUNNER_TEMP/synthetic-weekly-v4.txt"
+          grep -q 'Квартальный план и условия роста' "$RUNNER_TEMP/synthetic-weekly-v4.txt"
       - name: Build deployment source archive (no credentials or node_modules)
         working-directory: cloud/analytics-pdf
         run: |
@@ -163,6 +180,10 @@ jobs:
           zip -q -r "${RUNNER_TEMP}/analytics-pdf-owner-v3.zip" index.js owner-v2-entry.cjs owner-entry.cjs owner-pdf-contract.cjs owner-operational-contract.cjs owner-operational-detail-contract.cjs operational-render.cjs operational-detail-render.cjs render.cjs owner-month-layout.cjs package.json package-lock.json fonts
           test "$(stat -c %s "${RUNNER_TEMP}/analytics-pdf-owner-v3.zip")" -lt 3500000
           sha256sum "${RUNNER_TEMP}/analytics-pdf-owner-v3.zip"
+          cp owner-v4-entry.cjs index.js
+          zip -q -r "${RUNNER_TEMP}/analytics-pdf-owner-v4.zip" index.js owner-v3-entry.cjs owner-v2-entry.cjs owner-entry.cjs owner-pdf-contract.cjs owner-operational-contract.cjs owner-operational-detail-contract.cjs operational-render.cjs operational-detail-render.cjs render.cjs owner-month-layout.cjs weekly-report-layout.cjs weekly-report-cloud-contract.cjs weekly-vector-render.cjs package.json package-lock.json fonts
+          test "$(stat -c %s "${RUNNER_TEMP}/analytics-pdf-owner-v4.zip")" -lt 3500000
+          sha256sum "${RUNNER_TEMP}/analytics-pdf-owner-v4.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: analytics-pdf-pilot-synthetic-only
@@ -206,8 +227,17 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analytics-pdf-owner-v4-candidate
+          path: |
+            ${{ runner.temp }}/analytics-pdf-owner-v4.zip
+            ${{ runner.temp }}/synthetic-weekly-v4.pdf
+          retention-days: 7
+          if-no-files-found: error
+
   cloud-trial:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && !inputs.media_pilot && !inputs.owner_v3 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && !inputs.media_pilot && !inputs.owner_v3 && !inputs.owner_v4 && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -246,7 +276,7 @@ jobs:
           if-no-files-found: error
 
   owner-deploy:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_deploy && !inputs.cloud_trial && !inputs.owner_bind && !inputs.owner_v2 && !inputs.media_pilot && !inputs.owner_v3 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_deploy && !inputs.cloud_trial && !inputs.owner_bind && !inputs.owner_v2 && !inputs.media_pilot && !inputs.owner_v3 && !inputs.owner_v4 && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -285,7 +315,7 @@ jobs:
           if-no-files-found: error
 
   owner-bind:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_bind && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_v2 && !inputs.media_pilot && !inputs.owner_v3 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_bind && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_v2 && !inputs.media_pilot && !inputs.owner_v3 && !inputs.owner_v4 && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -309,7 +339,7 @@ jobs:
 
 
   owner-v2:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_v2 && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.media_pilot && !inputs.owner_v3 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_v2 && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.media_pilot && !inputs.owner_v3 && !inputs.owner_v4 && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -351,7 +381,7 @@ jobs:
 
 
   owner-v3:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_v3 && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.media_pilot && !inputs.owner_v2 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_v3 && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.media_pilot && !inputs.owner_v2 && !inputs.owner_v4 && github.run_attempt == 1
     needs: verify-and-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -394,8 +424,53 @@ jobs:
           if-no-files-found: error
 
 
+  owner-v4:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.owner_v4 && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.media_pilot && !inputs.owner_v2 && !inputs.owner_v3 && github.run_attempt == 1
+    needs: verify-and-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: hm-analytics-pdf-cloud-operation
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: analytics-pdf-owner-v4-candidate
+          path: ${{ runner.temp }}/owner-v4-input
+      - name: Add a new pinned version only, verify one artificial report
+        env:
+          HM_OWNER_PDF_V4_CONFIRMED: ${{ inputs.owner_v4 }}
+          HM_PDF_TRIAL_CONFIRMED: ${{ inputs.cloud_trial }}
+          HM_OWNER_PDF_DEPLOY_CONFIRMED: ${{ inputs.owner_deploy }}
+          HM_OWNER_PDF_BIND_CONFIRMED: ${{ inputs.owner_bind }}
+          HM_OWNER_PDF_V2_CONFIRMED: ${{ inputs.owner_v2 }}
+          HM_OWNER_PDF_V3_CONFIRMED: ${{ inputs.owner_v3 }}
+          HM_PUBLIC_MEDIA_CONFIRMED: ${{ inputs.media_pilot }}
+        run: python3 scripts/owner_pdf_v4_deploy.py
+      - name: Verify the artificial PDF text
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          pdfinfo "$RUNNER_TEMP/owner-v4-cloud-fixture.pdf" | grep -Eq '^Pages:[[:space:]]+7$'
+          pdftotext -layout "$RUNNER_TEMP/owner-v4-cloud-fixture.pdf" "$RUNNER_TEMP/owner-v4-cloud-fixture.txt"
+          grep -q 'Стратегия BSC' "$RUNNER_TEMP/owner-v4-cloud-fixture.txt"
+          grep -q 'Квартальный план и условия роста' "$RUNNER_TEMP/owner-v4-cloud-fixture.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analytics-pdf-owner-v4-cloud-fixture
+          path: ${{ runner.temp }}/owner-v4-cloud-fixture.pdf
+          retention-days: 7
+          if-no-files-found: error
+
+
   media-verify:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && !inputs.owner_v3 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && !inputs.owner_v3 && !inputs.owner_v4 && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -413,7 +488,7 @@ jobs:
           node --test server/public-media-redirect.test.cjs server/persistent-disk-inventory.test.cjs
 
   public-media-pilot:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && !inputs.owner_v3 && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.cloud_trial && !inputs.owner_deploy && !inputs.owner_bind && !inputs.owner_v2 && !inputs.owner_v3 && !inputs.owner_v4 && github.run_attempt == 1
     needs: media-verify
     runs-on: ubuntu-latest
     timeout-minutes: 8

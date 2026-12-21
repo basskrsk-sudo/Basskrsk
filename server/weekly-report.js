@@ -675,7 +675,23 @@ function telegramEscape(value) {
   return String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function createWeeklyReport(adminPayload, options = {}) {
+let weeklyCloudActive=false;
+async function createWeeklyReport(adminPayload,options={}){
+  const cloud=require('./owner-pdf-cloud.cjs').selectWeeklyCloud();
+  if(!cloud)return createWeeklyReportImpl(adminPayload,options,null);
+  if(weeklyCloudActive)throw Object.assign(Error('Облачный отчёт ГД уже формируется.'),{publicMessage:true});
+  weeklyCloudActive=true;
+  let lease;
+  try{
+    const gate=require('./maintenance-gate').maintenanceGate;
+    lease=gate.tryAcquire('weekly_cloud_report');
+    if(!lease)throw Object.assign(Error('Выполняется обслуживание системы. Повторите позднее.'),{publicMessage:true});
+    const authorize=()=>!!db.prepare('SELECT 1 FROM admins WHERE id=? AND active=1').get(adminPayload.id);
+    if(!authorize())throw Object.assign(Error('Доступ к отчёту отозван.'),{publicMessage:true});
+    return await createWeeklyReportImpl(adminPayload,options,{cloud,authorize,releaseRead:()=>{lease?.();lease=null;}});
+  }finally{lease?.();weeklyCloudActive=false;}
+}
+async function createWeeklyReportImpl(adminPayload, options, remote) {
   await fs.promises.mkdir(REPORTS_DIR, { recursive: true });
   // Период: либо выбранный администратором (options.period от customPeriod),
   // либо предыдущая завершённая неделя, как раньше.
@@ -684,21 +700,32 @@ async function createWeeklyReport(adminPayload, options = {}) {
     : collectWeeklyReport(options.now || new Date());
   // Красные и жёлтые отклонения пятилетнего плана превращаются в поручения.
   // source_key не позволяет создавать дубли при повторном формировании отчёта.
-  syncGrowthPlanTasks(report.growth_plan, adminPayload.login || 'Отчёт ГД');
+  if(!remote)syncGrowthPlanTasks(report.growth_plan, adminPayload.login || 'Отчёт ГД');
   const baseName = 'weekly-gd-' + report.period.start_local + '_' + report.period.end_local;
-  const excelName = baseName + '.xls';
-  const pdfName = baseName + '.pdf';
-  const excelPath = path.join(REPORTS_DIR, excelName);
-  const pdfPath = path.join(REPORTS_DIR, pdfName);
-  await fs.promises.writeFile(excelPath, buildSpreadsheet(report), 'utf8');
+  let excelName=baseName+'.xls',pdfName=baseName+'.pdf';
+  let excelPath=path.join(REPORTS_DIR,excelName),pdfPath=path.join(REPORTS_DIR,pdfName);
   const model=require('./weekly-report-render-model.cjs').projectWeeklyRenderModel(report);
-  await renderWeeklyPdf(model, pdfPath);
+  let staged=null,committed=false;
+  try{
+  if(remote){
+    remote.cloud.validate(model);
+    remote.releaseRead(); // no maintenance lease during cloud network I/O
+    staged=await require('./weekly-report-cloud-archive.cjs').prepareWeeklyCloudArchive({
+      root:REPORTS_DIR,baseName,model,cloud:remote.cloud,authorize:remote.authorize,
+      spreadsheet:()=>buildSpreadsheet(report)});
+    ({excelName,pdfName,excelPath,pdfPath}=staged);
+    if(!remote.authorize())throw Object.assign(Error('Доступ к отчёту отозван.'),{publicMessage:true});
+    syncGrowthPlanTasks(report.growth_plan,adminPayload.login||'Отчёт ГД');
+  }else{
+    await fs.promises.writeFile(excelPath,buildSpreadsheet(report),'utf8');
+    await renderWeeklyPdf(model,pdfPath);
+  }
 
   // skipTelegram — администратор снял галочку отправки: файлы просто сохраняются
   // в архиве, статус 'skipped' показываем в архиве как «Не отправлялся».
   let telegramStatus = options.skipTelegram ? 'skipped' : 'not_configured';
   let telegramError = null;
-  if (!options.skipTelegram && process.env.TG_TOKEN && process.env.TG_CHAT_ID) {
+  if (!remote && !options.skipTelegram && process.env.TG_TOKEN && process.env.TG_CHAT_ID) {
     try {
       const summaryResult = await sendTelegram(telegramSummary(report));
       const pdfResult = await sendTelegramDocument(pdfPath, 'Отчёт для планёрки ГД · PDF · ' + report.period.start_local + ' — ' + report.period.end_local);
@@ -750,8 +777,24 @@ async function createWeeklyReport(adminPayload, options = {}) {
     }),
     telegramStatus, telegramError
   );
+  committed=true;
+  if(remote&&!options.skipTelegram&&process.env.TG_TOKEN&&process.env.TG_CHAT_ID){
+    try{
+      if(!remote.authorize())throw Error('Доступ отозван');
+      const summary=await sendTelegram(telegramSummary(report));
+      if(!remote.authorize())throw Error('Доступ отозван');
+      const pdf=await sendTelegramDocument(pdfPath,'Отчёт для планёрки ГД · PDF · '+report.period.start_local+' — '+report.period.end_local);
+      if(!remote.authorize())throw Error('Доступ отозван');
+      const excel=await sendTelegramDocument(excelPath,'Отчёт для планёрки ГД · Excel · '+report.period.start_local+' — '+report.period.end_local);
+      telegramStatus=summary.ok&&pdf.ok&&excel.ok?'sent':'failed';
+      if(telegramStatus==='failed')telegramError='Один или несколько файлов не отправлены';
+    }catch{telegramStatus='failed';telegramError='Доставка не подтверждена';}
+    db.prepare('UPDATE weekly_reports SET telegram_status=?,telegram_error=? WHERE week_start=? AND pdf_file=?')
+      .run(telegramStatus,telegramError,report.period.start_local,pdfName);
+  }
   const record = db.prepare('SELECT * FROM weekly_reports WHERE week_start = ?').get(report.period.start_local);
   return { record, report, telegram: { status: telegramStatus, error: telegramError } };
+  }finally{if(staged&&!committed)await staged.discard();}
 }
 
 function listWeeklyReports(limit = 30) {

@@ -76,8 +76,8 @@ async function inspectPersistentDisk(root,{
           buckets[key].bytes+=stat.size;
           // Metadata from the existing lstat only; no extra filesystem or DB reads.
           if(key==='reports'){
-            const kind=depth===1&&/^weekly-gd-\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.pdf$/.test(entry.name)?'reportsPdf':
-              depth===1&&/^weekly-gd-\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.xls$/.test(entry.name)?'reportsExcel':'reportsOther';
+            const kind=depth===1&&/^weekly-gd-\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}(?:-cloud-[a-f0-9]{16})?\.pdf$/.test(entry.name)?'reportsPdf':
+              depth===1&&/^weekly-gd-\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}(?:-cloud-[a-f0-9]{16})?\.xls$/.test(entry.name)?'reportsExcel':'reportsOther';
             addArchive(kind,stat.size);
           }
           // The age is mtime only, not evidence that a recovery file is safe to remove.

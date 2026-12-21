@@ -306,4 +306,25 @@ function selectOperationalCloud(env=process.env,now=Date.now,detail=false){
   const operational={...cfg,tag:detail?'owner-pdf-v3':'owner-pdf-v2',limit:Math.min(cfg.limit,30)};
   return {reserve:()=>reserveAttempt(operational,now()),render:(report,file)=>(detail?renderOperationalDetailCloud:renderOperationalCloud)(operational,report,file,{now})};
 }
-module.exports={readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud,renderOperationalCloud,renderOperationalDetailCloud,proposeOperationalDetailConfig,selectOperationalCloud};
+// Separate opt-in: existing monthly and operational commands do not change.
+function selectWeeklyCloud(env=process.env,now=Date.now){
+  const mode=env.HM_WEEKLY_PDF_MODE||'local';
+  if(mode==='local')return null;
+  if(mode!=='cloud')throw error('WEEKLY_PDF_CONFIG','HM_WEEKLY_PDF_MODE должен быть local или cloud.');
+  const cfg=readConfig(env,now());
+  if(!cfg||cfg.functionId!==DEFAULT_CONNECTION.function_id||cfg.sa!==DEFAULT_CONNECTION.service_account_id)
+    throw error('WEEKLY_PDF_CONFIG','Для отчёта ГД требуется существующая проверенная приватная функция и подтверждённый месячный лимит.');
+  const contract=require('./weekly-report-cloud-contract.cjs');
+  const target={...cfg,tag:'owner-pdf-v4',limit:Math.min(cfg.limit,30)};
+  const cities=contract.parseWeeklyCities(env.HM_WEEKLY_PDF_APPROVED_CITIES);
+  function validate(report){
+    try{return contract.approveWeeklyCloudModel(report,target.approved,cities);}
+    catch(e){throw error(e.code==='OWNER_PDF_LABEL_REVIEW'?e.code:'WEEKLY_PDF_DTO',
+      e.code==='OWNER_PDF_LABEL_REVIEW'?'Названия точек, товаров, вариантов или городов не подтверждены. Облачный вызов не выполнен.':'Данные отчёта ГД не соответствуют проверенному облачному формату.');}
+  }
+  return {validate,reserve:()=>reserveAttempt(target,now()),render:(report,file,options={})=>{
+    const dto=validate(report);
+    return renderPayload(target,{action:'owner-weekly-v4',report:dto,period:dto.period.end_local,pages:7},file,{...options,now});
+  }};
+}
+module.exports={selectWeeklyCloud,readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud,renderOperationalCloud,renderOperationalDetailCloud,proposeOperationalDetailConfig,selectOperationalCloud};
