@@ -46,3 +46,5 @@ system-health report exposes process-local pressure_rejected_events,
 pressure_dropped_events and optional_writes_paused counters for the writer.
 This does not delete historical rows or release already allocated SQLite
 pages, and does not resolve a provider-level storage fault.
+
+Manual console setup: if the maximum size field supports only three decimal places in GB, enter 0.063 GB. The pilot accepts only an existing dedicated bucket with an integer byte limit in the narrow range 60–65 MiB, covering decimal and binary rounding. Automatic creation still requests exactly 64 MiB. The per-run copy remains at most five images and 10 MiB, the redirect manifest retains its 64 MiB limit, and all other privacy and billing checks stay unchanged.

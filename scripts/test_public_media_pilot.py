@@ -100,6 +100,21 @@ class Tests(unittest.TestCase):
         self.assertEqual(again["files"], manifest["files"][:1])
         self.assertEqual(len([v for _, v in c.api_calls if v is not None]), 1)
 
+    def test_rounded_console_size_is_allowed_but_large_and_unlimited_buckets_are_not(self):
+        for size in (63000000, 67108864, 67645734, 67645735):
+            c = Cloud()
+            c.bucket = {**metadata(), "maxSize": str(size)}
+            verify_bucket(c.bucket)
+            manifest = copy_images([(NAMES[0], IMAGE)], "test-token", c.api, c.call)
+            self.assertEqual(len(manifest["files"]), 1)
+            self.assertFalse(any(data is not None for _, data in c.api_calls))
+        for size in ("0", "1", "62914559", "68157441", "1073741824", "-1", "0.063", None):
+            c = Cloud()
+            c.bucket = {**metadata(), "maxSize": size}
+            with self.assertRaises(TrialError):
+                copy_images([(NAMES[0], IMAGE)], "test-token", c.api, c.call)
+            self.assertFalse(any(method == "PUT" for method, _ in c.calls))
+
     def test_existing_unverified_bucket_or_list_permissions_stop_before_object_write(self):
         for mode in ("foreign", "bad_flags", "unlimited", "denied", "public_list"):
             c = Cloud()
