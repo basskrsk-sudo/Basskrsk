@@ -48,3 +48,5 @@ This does not delete historical rows or release already allocated SQLite
 pages, and does not resolve a provider-level storage fault.
 
 Manual console setup: if the maximum size field supports only three decimal places in GB, enter 0.063 GB. The pilot accepts only an existing dedicated bucket with an integer byte limit in the narrow range 60–65 MiB, covering decimal and binary rounding. Automatic creation still requests exactly 64 MiB. The per-run copy remains at most five images and 10 MiB, the redirect manifest retains its 64 MiB limit, and all other privacy and billing checks stay unchanged.
+
+After the manually created bucket is present, the pilot checks its configuration before reading any Amvera images. Errors name only fixed validation fields. The API's documented empty website/logging structures and reserved `aws:` system tags are accepted, while both exact application tags, the size limit, anonymous list/config denial, and the absence of public ACLs, policies, real redirects, logging and lifecycle rules remain mandatory. The existing final check still runs before and after the conditional uploads. No raw metadata or credentials are logged.

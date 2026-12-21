@@ -135,27 +135,82 @@ def valid_bucket_limit(value):
     return (re.fullmatch(r"[1-9][0-9]{0,9}", raw) is not None
             and MIN_CONSOLE_BUCKET <= int(raw) <= MAX_CONSOLE_BUCKET)
 
+def tag_checks(tags):
+    # System-reserved aws: tags cannot be changed by the bucket owner.
+    # Require both exact application tags, with no extra user-defined tags.
+    if not isinstance(tags, list):
+        return {"tag_shape": False, "project_tag": False, "purpose_tag": False, "extra_user_tags": False}
+    valid = all(isinstance(t, dict) and set(t) == {"key", "value"}
+                and isinstance(t["key"], str) and isinstance(t["value"], str)
+                and bool(t["key"]) for t in tags)
+    if not valid:
+        return {"tag_shape": False, "project_tag": False, "purpose_tag": False, "extra_user_tags": False}
+    values = {t["key"]: t["value"] for t in tags}
+    expected = {t["key"]: t["value"] for t in TAGS}
+    return {
+        "tag_shape": len(values) == len(tags),
+        "project_tag": values.get("project") == expected["project"],
+        "purpose_tag": values.get("purpose") == expected["purpose"],
+        "extra_user_tags": all(key in expected or key.startswith("aws:") for key in values),
+    }
+
+def inactive_website(value):
+    # REST may serialize an unconfigured website as an object of empty
+    # documented fields. Never accept a real redirect, page or routing rule.
+    if value is None:
+        return True
+    return (isinstance(value, dict) and not set(value) - {
+                "index", "error", "redirectAllRequests", "routingRules"}
+            and value.get("index", "") == "" and value.get("error", "") == ""
+            and value.get("redirectAllRequests") in (None, {})
+            and value.get("routingRules") in (None, []))
+
+def inactive_logging(value):
+    if value is None:
+        return True
+    return (isinstance(value, dict) and not set(value) - {"targetBucket", "targetPrefix"}
+            and value.get("targetBucket", "") == "" and value.get("targetPrefix", "") == "")
+
 def verify_bucket(bucket):
     flags = bucket.get("anonymousAccessFlags", {})
     tags = bucket.get("tags", [])
     acl = bucket.get("acl", {})
-    require(bucket.get("name") == BUCKET and bucket.get("folderId") == FOLDER
-            and bucket.get("defaultStorageClass") == "STANDARD"
-            and valid_bucket_limit(bucket.get("maxSize"))
-            and isinstance(flags, dict) and flags.get("read") is True
-            and not set(flags) - {"read", "list", "configRead"}
-            and flags.get("list", False) is False and flags.get("configRead", False) is False
-            and isinstance(tags, list) and len(tags) == len(TAGS)
-            and sorted(tags, key=lambda x: x["key"]) == sorted(TAGS, key=lambda x: x["key"])
-            and bucket.get("versioning", "VERSIONING_DISABLED") == "VERSIONING_DISABLED"
-            and bucket.get("policy") in (None, {}, "", "{}")
-            and isinstance(acl, dict) and not set(acl) - {"grants"}
-            and isinstance(acl.get("grants", []), list)
-            and all(isinstance(g, dict) and g.get("grantType") == "GRANT_TYPE_ACCOUNT"
-                    for g in acl.get("grants", []))
-            and bucket.get("websiteSettings") in (None, {}, {"index": "", "error": ""})
-            and not bucket.get("logging") and not bucket.get("lifecycleRules"),
-            "Dedicated public-media bucket settings not verified; no upload")
+    checks = {
+        "name": bucket.get("name") == BUCKET,
+        "folder": bucket.get("folderId") == FOLDER,
+        "storage_class": bucket.get("defaultStorageClass") == "STANDARD",
+        "max_size": valid_bucket_limit(bucket.get("maxSize")),
+        "access_flags": isinstance(flags, dict) and not set(flags) - {"read", "list", "configRead"},
+        "public_read": isinstance(flags, dict) and flags.get("read") is True,
+        "private_list": isinstance(flags, dict) and flags.get("list", False) is False,
+        "private_config": isinstance(flags, dict) and flags.get("configRead", False) is False,
+        **tag_checks(tags),
+        "versioning": bucket.get("versioning", "VERSIONING_DISABLED") == "VERSIONING_DISABLED",
+        "policy": bucket.get("policy") in (None, {}, "", "{}"),
+        "acl": isinstance(acl, dict) and not set(acl) - {"grants"}
+               and isinstance(acl.get("grants", []), list)
+               and all(isinstance(g, dict) and g.get("grantType") == "GRANT_TYPE_ACCOUNT"
+                       for g in acl.get("grants", [])),
+        "website": inactive_website(bucket.get("websiteSettings")),
+        "logging": inactive_logging(bucket.get("logging")),
+        "lifecycle": bucket.get("lifecycleRules") in (None, []),
+    }
+    # Report only fixed field labels; never log raw policies, identities,
+    # credentials, or tag values. Fail closed before any object write.
+    failed = [key for key, passed in checks.items() if not passed]
+    require(not failed, "Dedicated public-media bucket settings not verified: " + ", ".join(failed) + "; no upload")
+
+def preflight_existing_bucket(api):
+    # After an operator creates the bucket, check its settings before asking
+    # Amvera for any files. A missing bucket is still handled by the original
+    # bounded creation path after source health and eligibility are proven.
+    try:
+        bucket = api(META, label="Read-only media inventory before source reads")
+    except CloudHTTPError as error:
+        require(error.status == 404, "Cannot verify the dedicated bucket before source reads: HTTP " + str(error.status))
+        return
+    verify_bucket(bucket)
+    print("Existing public-media bucket configuration verified before reading source images.", flush=True)
 
 def copy_images(images, iam, api, call):
     require(0 < len(images) <= MAX_FILES and len({name for name, _ in images}) == len(images),
@@ -191,7 +246,7 @@ def copy_images(images, iam, api, call):
             "Content-MD5": base64.b64encode(hashlib.md5(raw).digest()).decode(),
             "If-None-Match": "*",
         })
-        require(status in (200, 201, 412), "Conditional public image upload not confirmed")
+        require(status in (200, 201, 412), "Conditional public image upload not confirmed: HTTP " + str(status))
         # Public GET proves accessibility and exact bytes, even after 412
         # (an identical object may have been copied in an earlier run).
         status, headers, check = call("GET", url)
@@ -204,13 +259,15 @@ def copy_images(images, iam, api, call):
 
 def main():
     approved(os.environ)
+    iam = auth({**os.environ, "HM_PDF_TRIAL_CONFIRMED": "true"})
+    api = lambda url, data=None, **kw: request(url, iam, data, **kw)
+    preflight_existing_bucket(api)
     images = collect(transport)
     if not images:
         print("No eligible published product images; no bucket or objects created.", flush=True)
         manifest = {"version": 1, "bucket": BUCKET, "files": []}
     else:
-        iam = auth({**os.environ, "HM_PDF_TRIAL_CONFIRMED": "true"})
-        manifest = copy_images(images, iam, lambda url, data=None, **kw: request(url, iam, data, **kw), transport)
+        manifest = copy_images(images, iam, api, transport)
     output = Path(os.environ["RUNNER_TEMP"]) / "public-media-manifest.json"
     output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"verifiedPublicImages": len(manifest["files"]),
