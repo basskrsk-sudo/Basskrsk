@@ -145,6 +145,8 @@ function createWebhook({enabled=false,active=false,manualOnly=false,secret,revie
    if(event?.httpMethod!=='POST'||event.path!==ROUTE||event.isBase64Encoded===true||typeof event.body!=='string'||Buffer.byteLength(event.body)>32768||Object.keys(event.queryStringParameters||{}).length)return json(400,{ok:false});
    if(!auth(event,secret))return json(401,{ok:false});
    let update;try{update=JSON.parse(event.body);}catch{return json(400,{ok:false});}
+   if(update?.update_type==='reserve_customer_help_cloud_preflight_noop'&&Object.keys(update).length===1)
+     return json(200,{ok:true,customerHelpEnabled:typeof publicHelp==='function'});
    if(update?.update_type==='message_created'&&typeof update.message?.body?.text==='string'&&HELP_COMMANDS.has(update.message.body.text.trim())){
      if(typeof publicHelp!=='function')return json(200,{ok:true,ignored:true});
      const result=await publicHelp(update);

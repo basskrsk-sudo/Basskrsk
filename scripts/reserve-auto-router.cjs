@@ -281,6 +281,9 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
      if(Buffer.isBuffer(event)){need(event.length<=32768);event=event.toString('utf8');}
      if(typeof event==='string'){need(Buffer.byteLength(event)<=32768);event=JSON.parse(event);}
      need(!isHttp(event));
+     // IAM-private release verification only. No DB or outbound calls.
+     if(event?.action==='reserve-customer-help-status'&&Object.keys(event).length===1)
+       return json(200,{ok:true,customerHelpEnabled:c.customerHelp,sourceSha:c.sourceSha});
      if(event?.action==='reserve-auto-status'&&Object.keys(event).length===1){
        const status=await createController((await openProfile()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status();
        return json(200,{ok:true,status:{...status,...(c.profile?{probeProfile:c.profile}:{}),...([COMBINED_PROFILE,WARM_PROFILE].includes(c.profile)?{sourceSha:c.sourceSha}:{})}});
