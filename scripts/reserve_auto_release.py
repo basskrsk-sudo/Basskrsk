@@ -55,6 +55,9 @@ COMBINED_DESC="Prepared automatic QR combined v5 "
 WARM_PROFILE="warm-first-v6"
 WARM_PAYLOAD="reserve-auto-three-minute-v6"
 WARM_DESC="Prepared automatic QR warm v6 "
+WARM_HELP_DESC="Prepared automatic QR warm v6 customer help "
+HELP_ACTIONS=("help-preflight","help-enable","help-rollback")
+HELP_CONFIRM="REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP"
 WARM_CRON="0/3 * * * ? *"
 WARM_CONFIRM="REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION"
 WARM_FINITE_CONFIRM="RUN_SIX_FINITE_V6_TIMER_EVENTS"
@@ -75,11 +78,12 @@ STATUS="/q/status"
 def authorize(settings):
     action=settings.get("AUTO_QR_ACTION","inspect")
     event=settings.get("GITHUB_EVENT_NAME")
-    require(action in ("inspect","activate","activate-v5","activate-v6","verify-v6-timer","rollback")+STAGED_V6_ACTIONS and event in ("push","workflow_dispatch"),"Unexpected release operation")
+    require(action in ("inspect","activate","activate-v5","activate-v6","verify-v6-timer","rollback")+STAGED_V6_ACTIONS+HELP_ACTIONS and event in ("push","workflow_dispatch"),"Unexpected release operation")
     require(action=="inspect" or event=="workflow_dispatch","Live changes require explicit manual workflow")
     require(action not in ("activate","activate-v5") or settings.get("AUTO_QR_CONFIRM")==CONFIRM,"Review actual billing and Amvera metrics before activation")
     require(action not in ("activate-v6",)+STAGED_V6_ACTIONS or settings.get("AUTO_QR_CONFIRM")==WARM_CONFIRM,"Review whole-account billing before v6 activation")
     require(action!="verify-v6-timer" or settings.get("AUTO_QR_CONFIRM")==WARM_FINITE_CONFIRM,"Explicit approval required for six finite v6 timer events only")
+    require(action not in ("help-enable","help-rollback") or settings.get("AUTO_QR_CONFIRM")==HELP_CONFIRM,"Explicit MAX help release or rollback confirmation required")
     return action
 
 def every_minute(value):
@@ -296,14 +300,23 @@ def warm_env(env,sha):
             "RESERVE_AUTO_CADENCE_MINUTES":"3","RESERVE_AUTO_SOURCE_SHA":sha,"RESERVE_AUTO_PROBE_PROFILE":WARM_PROFILE}
 
 
+def help_predecessor(v):
+    if not isinstance(v,dict) or not isinstance(v.get("environment"),dict):return None
+    match=re.fullmatch(re.escape(WARM_HELP_DESC)+r"([a-f0-9]{40}) ([a-z0-9]{20})",v.get("description",""))
+    if not match or match[1]!=v["environment"].get("RESERVE_AUTO_SOURCE_SHA") or v["environment"].get("RESERVE_MAX_CUSTOMER_HELP")!="1" or match[2]==v.get("id"):return None
+    return match[2]
+
+
 def warm_source(v,env=None):
     if not isinstance(v,dict) or not isinstance(v.get("environment"),dict):return None
     e=v["environment"];sha=e.get("RESERVE_AUTO_SOURCE_SHA")
     if (not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{40}",sha)
             or e.get("RESERVE_AUTO_CADENCE_MINUTES")!="3" or e.get("RESERVE_AUTO_PROBE_PROFILE")!=WARM_PROFILE
-            or e.get("RESERVE_AUTO_REQUEST_PROBE") is not None or v.get("description")!=WARM_DESC+sha):return None
-    return sha if exact_live({**v,"description":DESC_PREFIX+sha},LIVE_TRIGGER,None if env is None else warm_env(env,sha)) else None
-
+            or e.get("RESERVE_AUTO_REQUEST_PROBE") is not None):return None
+    help_enabled=help_predecessor(v) is not None
+    if not help_enabled and (v.get("description")!=WARM_DESC+sha or "RESERVE_MAX_CUSTOMER_HELP" in e):return None
+    expected=None if env is None else {**warm_env(env,sha),**({"RESERVE_MAX_CUSTOMER_HELP":"1"} if help_enabled else {})}
+    return sha if exact_live({**v,"description":DESC_PREFIX+sha},LIVE_TRIGGER,expected) else None
 
 def legacy_version(v,env=None):
     expected=None if env is None else {**env,"RESERVE_AUTO_ROUTER":"1","RESERVE_AUTO_TRIGGER_ID":LIVE_TRIGGER}
@@ -969,6 +982,9 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     g,before,after,caller,route,t=inventory(get)
     binding=gateway_binding(g)
     v=candidate(get)
+    if action in HELP_ACTIONS:
+        from reserve_max_help_release import operate
+        return operate(request,get,settings,bundle,action,save,report)
     cadence=3 if warm_source(v) else 10 if (ten_source(v) or serial_source(v) or combined_source(v)) else 5 if economy_source(v) else 1
     # For rollback, do not let an intermittent old runtime read prevent
     # returning the exact stopped timer. Its owner state must still match.
