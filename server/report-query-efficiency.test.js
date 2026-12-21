@@ -273,3 +273,22 @@ test('legacy point profit aggregates catalog costs in two reads without changing
 test('weekly analytics imports do not eagerly load the PDF renderer or its runner',()=>{
   assert.equal(pdfLoadedOnImport,false);
 });
+
+test('compact local weekly PDF model preserves every page and excludes raw order rows',()=>{
+  const {projectWeeklyRenderModel}=require('./weekly-report-render-model.cjs');
+  const {buildPdfPages}=require('./weekly-report-pdf');
+  const report=collectWeeklyReport(now);
+  // Test actual collected report including refunds, stock, BSC and growth plan.
+  const projected=projectWeeklyRenderModel(report);
+  assert.deepEqual(buildPdfPages(projected,'DejaVu-Sans'),buildPdfPages(report,'DejaVu-Sans'));
+  assert.equal(projected.current.orders.length,report.current.orders.length);
+  assert.equal(projected.current.paidOrders.length,report.current.paidOrders.length);
+  assert.equal(Array.isArray(projected.current.orders),false);
+  assert.equal(Object.hasOwn(projected,'previous'),false);
+  assert.doesNotMatch(JSON.stringify(projected),/"customer_phone"|"customer_name"|"order_code"|Report customer|RPT-CURRENT-1|79998887766/);
+  assert.ok(Buffer.byteLength(JSON.stringify(projected))<Buffer.byteLength(JSON.stringify(report)));
+  // Verify projection never reads an unrelated raw row value or deep clones it.
+  const row=report.current.orders[0];
+  Object.defineProperty(row,'secret_test',{enumerable:true,get(){throw Error('raw order field must not be read');}});
+  assert.deepEqual(projectWeeklyRenderModel(report),projected);
+});

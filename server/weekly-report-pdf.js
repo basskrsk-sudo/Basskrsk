@@ -499,4 +499,4 @@ async function buildPdfAsync(report,outputPath,{checkpoint=()=>{}}={}){
   }finally{await fs.promises.rm(tempDir,{recursive:true,force:true});}
 }
 
-module.exports={findFont,writePdfFromJpegs,writePdfFromJpegsAsync,writePdfFromJpegsAtomic,buildPdf,buildPdfAsync};
+module.exports={findFont,writePdfFromJpegs,writePdfFromJpegsAsync,writePdfFromJpegsAtomic,buildPdf,buildPdfAsync,buildPdfPages};

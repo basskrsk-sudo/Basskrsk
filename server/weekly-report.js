@@ -691,7 +691,8 @@ async function createWeeklyReport(adminPayload, options = {}) {
   const excelPath = path.join(REPORTS_DIR, excelName);
   const pdfPath = path.join(REPORTS_DIR, pdfName);
   await fs.promises.writeFile(excelPath, buildSpreadsheet(report), 'utf8');
-  await renderWeeklyPdf(report, pdfPath);
+  const model=require('./weekly-report-render-model.cjs').projectWeeklyRenderModel(report);
+  await renderWeeklyPdf(model, pdfPath);
 
   // skipTelegram — администратор снял галочку отправки: файлы просто сохраняются
   // в архиве, статус 'skipped' показываем в архиве как «Не отправлялся».

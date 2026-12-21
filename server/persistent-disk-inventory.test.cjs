@@ -110,3 +110,21 @@ test('blocked inventory reports cached reason without starting a scan; status is
   assert.equal((await handleMaxOwnerDiskInventory(message,'/diskplan status',reply,{database,run,status})).denied,true);
   assert.equal(reads,2);assert.equal(replies.length,2);
 });
+
+test('upload names split the remaining bytes without assuming publication or reading contents',async t=>{
+  const root=await fixture(t);
+  const a='product-'+'a'.repeat(16)+'.webp',b='product-'+'b'.repeat(16)+'.webp';
+  const reviewedMedia=new Map([[a,{bytes:16}]]);
+  const names=[[a,16],[b,25],['salon-point_1-'+'c'.repeat(16)+'.webp',61],['salon-point_1-'+'d'.repeat(16)+'.jpg',91],
+    ['tmp-upload-12345678-1234-1234-1234-123456789abc.webp',10],['unknown.png',14],['nested/'+a,15]];
+  for(const [name,size] of names){const file=path.join(root,'uploads',name);await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,Buffer.alloc(size));}
+  const r=await inspectPersistentDisk(root,{reviewedMedia});
+  assert.equal(r.complete,true);
+  assert.deepEqual(r.uploadKinds,{reviewedProduct:{files:1,bytes:16},otherProduct:{files:1,bytes:25},salonWebp:{files:1,bytes:61},salonOriginal:{files:1,bytes:91},temporary:{files:1,bytes:10},other:{files:3,bytes:69}});
+  assert.equal(Object.values(r.uploadKinds).reduce((n,x)=>n+x.bytes,0),r.buckets.uploads.bytes);
+  assert.equal(Object.values(r.uploadKinds).reduce((n,x)=>n+x.files,0),r.buckets.uploads.files);
+  assert.doesNotMatch(JSON.stringify(r.uploadKinds),/point_1|unknown\.png/);
+  const msg=renderInventory({state:'ok',result:r});
+  assert.match(msg,/не проверка публикации/);
+  assert.match(msg,/Фото салонов JPG\/PNG/);
+});
