@@ -41,6 +41,7 @@ on:
       - 'server/owner-pdf-cloud.cjs'
       - 'server/owner-pdf-expenses.cjs'
       - 'server/owner-pdf-setup.cjs'
+      - 'server/max-owner-weekly-setup*.cjs'
       - 'server/owner-pdf-cloud.test.cjs'
       - 'server/owner-month-report.js'
       - 'server/max-owner-month-report.js'
@@ -136,7 +137,7 @@ jobs:
           HM_WEEKLY_VECTOR_SAMPLE_PATH: ${{ runner.temp }}/synthetic-weekly-vector.pdf
           HM_WEEKLY_V4_SAMPLE_PATH: ${{ runner.temp }}/synthetic-weekly-v4.pdf
         run: |
-          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs operational-detail.test.cjs weekly-vector.test.cjs weekly-v4.test.cjs ../../server/weekly-report-cloud.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs ../../server/persistent-disk-inventory.test.cjs ../../server/weekly-report-archive.test.cjs
+          node --test pilot.test.cjs owner-entry.test.cjs operational.test.cjs operational-detail.test.cjs weekly-vector.test.cjs weekly-v4.test.cjs ../../server/weekly-report-cloud.test.cjs ../../server/max-owner-weekly-setup.test.cjs ../../server/owner-pdf-cloud.test.cjs ../../server/max-owner-month-report.test.js ../../server/max-bot-commands.test.js ../../server/owner-operational-data.test.cjs ../../server/owner-operational-cloud.test.cjs ../../server/max-owner-operational-report.test.cjs ../../server/persistent-disk-inventory.test.cjs ../../server/weekly-report-archive.test.cjs
           pdfinfo "$RUNNER_TEMP/synthetic-operational.pdf" | grep -Eq '^Pages:[[:space:]]+2$'
           pdftotext -layout "$RUNNER_TEMP/synthetic-operational.pdf" "$RUNNER_TEMP/synthetic-operational.txt"
           grep -q 'Оперативная сводка' "$RUNNER_TEMP/synthetic-operational.txt"

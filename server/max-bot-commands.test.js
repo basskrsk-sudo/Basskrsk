@@ -170,6 +170,7 @@ test('MAX owner help uses only the linked active super-admin, without a Telegram
   const id=db.prepare('INSERT INTO admins(login,password_hash,role,active,max_chat_id) VALUES(?,?,?,?,?)').run('max-owner-help','hash','super',1,'88111').lastInsertRowid;
   try{
     assert.match(bot.buildMaxHelp('88111').text,/\/ownerpdf labels/);
+    assert.match(bot.buildMaxHelp('88111').text,/\/ownerpdf gdlabels/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerpdf/);
     assert.match(bot.buildMaxHelp('88111').text,/\/ownerops/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerops/);
@@ -194,4 +195,13 @@ test('MAX routes disk inventory only to the private owner handler',async()=>{
     const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/diskplan'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
     assert.deepEqual(commands,['/diskplan']);assert.equal(calls.length,1);
   }finally{mod.handleMaxOwnerDiskInventory=original;}
+});
+
+test('MAX routes GD label review only to the private setup handler',async()=>{
+  const mod=require('./max-owner-weekly-setup.cjs'),original=mod.handleMaxWeeklySetup,commands=[];
+  mod.handleMaxWeeklySetup=async(message,arg,reply)=>{commands.push(arg);await reply(message.recipient.chat_id,'GD setup test');};
+  try{
+    const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/ownerpdf gdlabels'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
+    assert.deepEqual(commands,['/ownerpdf gdlabels']);assert.equal(calls.length,1);
+  }finally{mod.handleMaxWeeklySetup=original;}
 });

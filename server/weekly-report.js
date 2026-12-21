@@ -131,6 +131,25 @@ function getPeriodItems(start, end) {
   }));
 }
 
+// Local label review uses only two metadata/aggregate reads, not full GD
+// computation, BSC initialization, task creation, rendering or file writes.
+// Include all point names (including possible zero-sale alerts) and current
+// period product group names, so ties in top rankings cannot miss a label.
+function collectWeeklyLabelReview(period) {
+  const points=db.prepare('SELECT p.name,p.city_id,c.name AS city_name FROM points p LEFT JOIN cities c ON c.id=p.city_id WHERE COALESCE(p.is_hub,0)=0 ORDER BY p.name LIMIT 501').all();
+  if(points.length>500)throw Error('Label review limit');
+  const products=db.prepare(
+    "SELECT DISTINCT oi.name,oi.weight FROM order_items oi JOIN orders o ON o.id=oi.order_id "+
+    "WHERE o.status='paid' AND o.created_at>=? AND o.created_at<? ORDER BY oi.name,oi.weight LIMIT 501"
+  ).all(period.start_utc,period.end_utc_exclusive);
+  if(products.length>500)throw Error('Label review limit');
+  const unique=values=>[...new Set(values)].sort();
+  return {points:unique(points.map(p=>p.name)),
+    products:unique(products.map(p=>p.name)),
+    weights:unique(products.map(p=>p.weight).filter(v=>v!==null&&v!=='')),
+    cities:unique(points.map(p=>p.city_name||p.city_id||'—').filter(v=>v!=='—'))};
+}
+
 function getExpenses(period) {
   return db.prepare(`
     SELECT category, SUM(amount) AS total
@@ -822,6 +841,7 @@ module.exports = {
   collectWeeklyBscReport,
   getCachedWeeklyBsc,
   collectWeeklyReportForPeriod,
+  collectWeeklyLabelReview,
   createWeeklyReport,
   customPeriod,
   listWeeklyReports,
