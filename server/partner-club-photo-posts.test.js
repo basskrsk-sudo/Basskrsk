@@ -144,7 +144,7 @@ test('limits block more than ten images and overly long photo text',async()=>{
  assert.equal(error.ok,false);
  assert.match(error.message,/10 фотографий/);
  assert.equal(photos.currentPhotoDraft(ADMIN).photos.length,10);
- const long=await club.handleClubPostInput(ADMIN,'X'.repeat(851));
+ const long=await club.handleClubPostInput(ADMIN,'X'.repeat(3001));
  assert.equal(long.ok,false);
  assert.equal(club.cancelClubInput(ADMIN),true);
 });
@@ -227,4 +227,67 @@ test('publication button shows configured destinations and changes when photos a
   db.prepare('DELETE FROM partner_club_max_config WHERE id=1').run();
   if(config)db.prepare('INSERT INTO partner_club_max_config(id,chat_id,title) VALUES(1,?,?)').run(config.chat_id,config.title);
  }
+});
+
+test('long photo-first post preserves full formatting and approves photo plus text only once',async()=>{
+ const body='**Новости клуба**\n\n'+'Я'.repeat(2970);
+ const start=sent.length;
+ assert.equal(club.startClubPost(ADMIN).ok,true);
+ assert.equal((await club.handleClubPhotoMessage({chat:{id:ADMIN,type:'private'},photo:[{file_id:fid(31)}]})).ok,true);
+ assert.equal((await club.handleClubPostInput(ADMIN,body)).ok,true);
+ const id=latest();
+ assert.equal(event(id).message,body);
+ assert.equal(event(id).review_state,'pending');
+ const preview=sent.slice(start);
+ assert.equal(preview.length,2);
+ assert.equal(preview[0].kind,'photos');
+ assert.equal(preview[0].chat,ADMIN);
+ assert.ok(preview[0].caption.length<=1024);
+ assert.equal(preview[1].kind,'text');
+ assert.match(preview[1].text,/<b>Новости клуба<\/b>/);
+ assert.ok(preview[1].text.endsWith('Я'.repeat(2970)));
+ assert.ok(preview[1].options.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='club:send:'+id));
+ const before=groupSent().length;
+ assert.equal((await club.handleClubCallback(ADMIN,'club:send:'+id)).ok,true);
+ const delivery=groupSent().slice(before);
+ assert.equal(delivery.length,2);
+ assert.equal(delivery[0].kind,'photos');
+ assert.equal(delivery[1].kind,'text');
+ assert.match(delivery[1].text,/<b>Новости клуба<\/b>/);
+ assert.ok(delivery[1].text.endsWith('Я'.repeat(2970)));
+ assert.equal(delivery[1].options.noRetry,true);
+ assert.equal(event(id).review_state,'sent');
+ assert.equal((await club.handleClubCallback(ADMIN,'club:send:'+id)).ok,false);
+ assert.equal(groupSent().length,before+2);
+});
+
+test('long text-first post accepts photo attachments and does not repeat the gallery on partial failure',async()=>{
+ const body='Д'.repeat(3000);
+ assert.equal(club.startClubPost(ADMIN).ok,true);
+ assert.equal((await club.handleClubPostInput(ADMIN,body)).ok,true);
+ const id=latest();
+ assert.equal((await club.handleClubPhotoCallback(ADMIN,'club:addphoto:'+id)).ok,true);
+ assert.equal((await club.handleClubPhotoMessage({chat:{id:ADMIN,type:'private'},photo:[{file_id:fid(32)}]})).ok,true);
+ assert.equal((await club.handleClubPhotoCallback(ADMIN,'club:photosdone')).ok,true);
+ assert.deepEqual(photos.getEventPhotos(id),[fid(32)]);
+ const original=telegram.sendToChat;
+ const before=groupSent().length;
+ try{
+  telegram.sendToChat=async(chat,text,options={})=>{
+   if(String(chat)===GROUP){
+    sent.push({chat:String(chat),kind:'text',text,options});
+    return {ok:false,status:400,data:{ok:false}};
+   }
+   return original(chat,text,options);
+  };
+  const failed=await club.handleClubCallback(ADMIN,'club:send:'+id);
+  assert.equal(failed.ok,false);
+  assert.match(failed.message,/Фото опубликованы/);
+  assert.equal(event(id).review_state,'sending');
+  assert.equal((await club.handleClubCallback(ADMIN,'club:send:'+id)).ok,false);
+  const delivery=groupSent().slice(before);
+  assert.equal(delivery.length,2);
+  assert.equal(delivery[0].kind,'photos');
+  assert.equal(delivery[1].text,body);
+ }finally{telegram.sendToChat=original;}
 });
