@@ -4,6 +4,7 @@ One optional permanent rollback pin (only with capacity); otherwise reuse a
 pre-existing non-live named pin. Never delete or overwrite a rollback pin.
 No payment, owner mode, gateway, timer, DNS, IAM or MAX subscription changes.
 """
+import datetime as dt
 import json
 import re
 import time
@@ -12,7 +13,8 @@ from urllib.error import HTTPError
 
 import reserve_auto_release as r
 from reserve_auto_stage import publish_request
-from reserve_auto_prepare import tag_capacity,exact_manual,invoke,object_body
+from reserve_auto_prepare import tag_capacity,exact_manual,invoke,object_body,verify_candidate
+from reserve_auto_recovery import FAILED_TAG,FAILED_DESC,FAILED_TEST,FAILED_START,TRIGGER_ID
 from reserve_active_manual import current,read_max,public_verify
 from reserve_live_activation import versions,owner
 from reserve_manual_deploy import NoRedirect,environment
@@ -56,6 +58,53 @@ def rollback_pin(rows,old):
     return ROLLBACK_TAG,True
 
 
+def retired_trial(request,get,env,rows,old_id,now=None):
+    """Only the exact historical failed finite trial; never any live pin.
+    Caller must independently verify the exact active gateway/timer inventory.
+    This check is read-only and refuses a nonempty isolated namespace.
+    """
+    now=now or dt.datetime.now(dt.timezone.utc)
+    r.require(now>=FAILED_START+dt.timedelta(days=1),"Failed trial retirement window not reached")
+    ident=owner(rows,FAILED_TAG)
+    r.require(valid_id(ident) and ident!=old_id,"Known failed trial tag not available")
+    r.require(next(v for v in rows if v["id"]==ident).get("tags")==[FAILED_TAG],"Failed trial has other version tags")
+    expected={k:env[k] for k in ("RESERVE_YDB_ENDPOINT","RESERVE_YDB_DATABASE","RESERVE_CATALOG_BUCKET")}
+    expected.update(RESERVE_AUTO_TRIGGER_ID=TRIGGER_ID,RESERVE_AUTO_TRIAL_ID=FAILED_TEST,
+                    RESERVE_AUTO_TRIAL_START=str(int(FAILED_START.timestamp()*1000)))
+    trial=verify_candidate(get,r.FID,FAILED_TAG,FAILED_DESC,expected)
+    r.require(trial["id"]==ident and trial.get("tags")==[FAILED_TAG],"Failed trial identity or tags changed")
+    policy=get(FUNCTIONS+"/functions/"+r.FID+"/scalingPolicies?pageSize=100")
+    r.require(isinstance(policy,dict) and set(policy)<={"scalingPolicies","nextPageToken"},"Unexpected scaling policy response")
+    values=policy.get("scalingPolicies",[])
+    r.require(isinstance(values,list) and len(values)<=100 and not policy.get("nextPageToken") and
+        all(isinstance(p,dict) and p.get("functionId")==r.FID and isinstance(p.get("tag"),str) and p["tag"]!=FAILED_TAG for p in values),"Failed trial scaling policy not excluded")
+    body=object_body(invoke(request,r.FID,FAILED_TAG,{"action":"trial-status","testId":FAILED_TEST}))
+    r.require(body.get("samples")==[],"Failed trial namespace not empty; no retirement")
+    return ident
+
+
+def retirement_inspection(request,get,settings,old):
+    # Inspection is best-effort: do not make serving QR status depend on a
+    # historical test function or its permissions. Never print environment.
+    try:
+        rows=versions(get,r.FID)
+        cap=tag_capacity(rows,r.FID,ROLLBACK_TAG)
+        result={"tagCount":cap["total"],"conservativeLimit":cap["limitAssumed"],
+                "rollbackTagAvailable":any(v==old["id"] for v in pins(rows).values()) or cap["freeForCandidate"],
+                "failedTrialEligible":False}
+        if not result["rollbackTagAvailable"] and ROLLBACK_TAG not in pins(rows) and owner(rows,FAILED_TAG):
+            state=current(get)
+            r.require(state[-1]["id"]==old["id"],"Serving version changed")
+            env=environment(get,settings);exact_manual(get,r.FID,env)
+            r.require(r.warm_source(old,env),"Current live configuration differs")
+            ident=retired_trial(request,get,env,rows,old["id"])
+            r.require(current(get)[-1]["id"]==old["id"] and pins(versions(get,r.FID))==pins(rows),"Cloud inventory changed")
+            result.update(failedTrialEligible=True,retirementTag=FAILED_TAG,retirementVersion=ident)
+        return result
+    except (Exception,SystemExit):
+        return {"available":False,"failedTrialEligible":False,"reason":"retirement_not_verified"}
+
+
 def healthy(s):
     return (s.get("mode")=="auto" and s.get("target")=="main" and
             s.get("telemetryFresh") is True and s.get("sampleProfile")==r.WARM_PROFILE and
@@ -79,7 +128,9 @@ def cloud_noop(secret,opener_factory=lambda:build_opener(NoRedirect)):
 
 def operate(request,get,settings,bundle,action,save,report):
     r.require(action in r.HELP_ACTIONS and settings.get("GITHUB_EVENT_NAME")=="workflow_dispatch","Manual help operation required")
-    r.require(action=="help-preflight" or settings.get("AUTO_QR_CONFIRM")==r.HELP_CONFIRM,"Explicit review required")
+    confirmation=settings.get("AUTO_QR_CONFIRM")
+    r.require(action=="help-preflight" or confirmation==r.HELP_CONFIRM or
+        action=="help-enable" and confirmation==r.HELP_RETIRE_CONFIRM,"Explicit review required")
     state=current(get);g,spec,caller,t,binding,old=state
     old_id=old["id"];fixed= (spec,caller,t["id"],t["rule"],binding)
     env=environment(get,settings);exact_manual(get,r.FID,env)
@@ -130,7 +181,21 @@ def operate(request,get,settings,bundle,action,save,report):
         r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Live customer help no-op not confirmed")
         save("help_already_enabled",customerHelpEnabled=True,publicHelpVerified=True)
         return report
-    pin,add_pin=rollback_pin(rows,old_id)
+    retirement=None
+    try:
+        pin,add_pin=rollback_pin(rows,old_id)
+    except SystemExit:
+        # Never reclaim an arbitrary tag, a rollback pin or a serving version.
+        # Full inventory without the exact old failed trial remains blocked.
+        cap=tag_capacity(rows,r.FID,ROLLBACK_TAG)
+        if cap["freeForCandidate"] or ROLLBACK_TAG in original_pins or FAILED_TAG not in original_pins:raise
+        guard(old_id)
+        retirement=retired_trial(request,get,env,rows,old_id)
+        pin,add_pin=ROLLBACK_TAG,True
+        save("help_retirement_candidate_verified",retirementTag=FAILED_TAG,retirementVersion=retirement,
+             retirementApprovalRequired=True,retiredTestMayBeAutomaticallyDeleted=True)
+        if action!="help-preflight":
+            r.require(confirmation==r.HELP_RETIRE_CONFIRM,"Explicit old failed trial retirement confirmation required; no cloud writes")
     sha=settings.get("GITHUB_SHA","")
     r.require(re.fullmatch(r"[a-f0-9]{40}",sha or ""),"Invalid release source")
     expected={**r.warm_env(env,sha),"RESERVE_MAX_CUSTOMER_HELP":"1"}
@@ -141,8 +206,21 @@ def operate(request,get,settings,bundle,action,save,report):
     guard(old_id)
     save("help_preflight_complete",primaryIsolationVerified=True,maxSubscriptionsVerified=True,
          publicMainVerified=True,rollbackPin=pin,rollbackPinNeedsCreation=add_pin,
-         candidateAlreadyPublished=latest["id"]!=old_id)
+         candidateAlreadyPublished=latest["id"]!=old_id,retirementRequired=retirement is not None)
     if action=="help-preflight":return report
+    if retirement is not None:
+        # Only an explicitly authorized release may remove this one known
+        # expired test tag. No DELETE version request. It may become obsolete.
+        guard(old_id)
+        r.require(version(get,r.FID,"$latest")["id"]==latest["id"],"Latest changed before retirement")
+        r.require(retired_trial(request,get,env,versions(get,r.FID),old_id)==retirement,"Failed trial changed")
+        guard(old_id)
+        save("help_retirement_requested",retirementOutcome="unconfirmed")
+        r.wait(get,request(FUNCTIONS+"/versions/"+retirement+":removeTag",{"tag":FAILED_TAG},label="Retire only exact expired failed QR trial tag"))
+        del expected_pins[FAILED_TAG]
+        guard(old_id)
+        r.require(tag_capacity(versions(get,r.FID),r.FID,ROLLBACK_TAG)["freeForCandidate"],"Capacity not confirmed after retirement")
+        save("help_retirement_confirmed",retirementOutcome="confirmed",retiredTestTags=1)
     if add_pin:
         guard(old_id)
         save("help_rollback_pin_requested",rollbackPinOutcome="unconfirmed")

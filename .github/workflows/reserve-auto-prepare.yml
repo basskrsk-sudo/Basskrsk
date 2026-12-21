@@ -8,7 +8,7 @@ on:
         default: inspect
         options: [inspect, help-preflight, help-enable, help-rollback, start-v6-monitor, promote-v6-monitor, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
       confirmation:
-        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6 / start-v6-monitor / promote-v6-monitor: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS; help-enable/help-rollback: REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP'
+        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6 / start-v6-monitor / promote-v6-monitor: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS; help-enable/help-rollback: REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP; help-enable with expired failed trial retirement: REVIEWED_BUDGET_AND_RETIRE_FAILED_QR_TRIAL'
         type: string
         required: false
   push:
@@ -160,7 +160,10 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && (inputs.action == 'help-enable' || inputs.action == 'help-rollback')
         env:
           AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
-        run: test "$AUTO_QR_CONFIRM" = 'REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP'
+          AUTO_QR_ACTION: ${{ inputs.action }}
+        run: |
+          if [ "$AUTO_QR_CONFIRM" = 'REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP' ]; then exit 0; fi
+          test "$AUTO_QR_ACTION" = 'help-enable' && test "$AUTO_QR_CONFIRM" = 'REVIEWED_BUDGET_AND_RETIRE_FAILED_QR_TRIAL'
       - name: Assemble one private live candidate after explicit review
         if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate-v5' || inputs.action == 'activate-v6' || inputs.action == 'verify-v6-timer' || inputs.action == 'help-enable')
         run: |
