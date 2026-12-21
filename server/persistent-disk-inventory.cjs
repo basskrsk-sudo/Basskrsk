@@ -4,7 +4,7 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {performance}=require('node:perf_hooks');
-const KEYS=['database','journal','restore_pending','restore_backups','maintenance_backups','uploads','expense_documents','salon_snapshot','other'];
+const KEYS=['database','journal','restore_pending','restore_backups','maintenance_backups','uploads','expense_documents','review_photos','salon_snapshot','other'];
 function category(name){
   if(name==='taiga.db')return 'database';
   if(['taiga.db-wal','taiga.db-shm','taiga.db-journal'].includes(name))return 'journal';
@@ -13,6 +13,7 @@ function category(name){
   if(name==='.sqlite-maintenance-backups')return 'maintenance_backups';
   if(name==='uploads')return 'uploads';
   if(name==='expense-documents')return 'expense_documents';
+  if(name==='review-photos')return 'review_photos';
   if(name==='salon-pages-backup.json')return 'salon_snapshot';
   return 'other';
 }

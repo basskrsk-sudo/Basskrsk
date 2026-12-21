@@ -290,3 +290,50 @@ test('unused product broadcast skips startup UPDATE and recovers interrupted sen
     assert.equal(marketing.recoverInterruptedDeliveries(isolated),0);
   }finally{isolated.close();}
 });
+
+
+test('a mirrored product photo is usable in Telegram even without a persistent local copy',async()=>{
+  const {BUCKET,createPublicMediaLookup}=require('./public-media-redirect.cjs');
+  const crypto=require('node:crypto');
+  const raw=Buffer.concat([Buffer.from('RIFF'),Buffer.from([8,0,0,0]),Buffer.from('WEBPdata')]);
+  const name='product-1111111111111111.webp',ref='catalog:images/uploads/'+name;
+  const sha256=crypto.createHash('sha256').update(raw).digest('hex');
+  const lookup=createPublicMediaLookup({version:1,bucket:BUCKET,files:[{name,sha256,bytes:raw.length}]});
+  const item=lookup(ref.slice(8));
+  assert.equal(fs.existsSync(path.join(process.env.DATA_DIR,'uploads',name)),false);
+  assert.equal(marketing.validPhotoRef(ref,lookup),true);
+  const previous=process.env.TG_TOKEN;process.env.TG_TOKEN='test-token';
+  let workspace;const calls=[];
+  try{
+    const result=await marketing.sendProductPhoto('71001',ref,'preview',null,{lookup,
+      convert:async(args)=>{
+        workspace=path.dirname(args[0]);assert.ok(workspace.startsWith(os.tmpdir()+path.sep));
+        assert.deepEqual(await fs.promises.readFile(args[0]),raw);
+        await fs.promises.writeFile(args.at(-1),Buffer.from([255,216,255,217]));
+      },
+      fetchImpl:async(url,opt)=>{
+        calls.push(url);
+        if(url===item.url)return new Response(raw,{headers:{'content-type':'image/webp'}});
+        assert.equal(url,'https://api.telegram.org/bottest-token/sendPhoto');
+        assert.equal(opt.body.get('photo').type,'image/jpeg');
+        return Response.json({ok:true,result:{photo:[{file_id:'AAAbbb_1234567890_QWERTY'}]}});
+      }});
+    assert.equal(result.ok,true);assert.equal(calls.length,2);
+    assert.equal(fs.existsSync(workspace),false);
+    const failedCalls=[];
+    const failed=await marketing.sendProductPhoto('71001',ref,'preview',null,{lookup,
+      fetchImpl:async(url)=>{failedCalls.push(url);return new Response('bad',{status:503});}});
+    assert.equal(failed.ok,false);assert.deepEqual(failedCalls,[item.url]);
+    assert.match(failed.error,/Сообщение не отправлено/);
+    const local=path.join(process.env.DATA_DIR,'uploads',name);
+    await fs.promises.mkdir(path.dirname(local),{recursive:true});await fs.promises.writeFile(local,raw);
+    try{
+      const fallbackCalls=[];
+      const fallback=await marketing.sendProductPhoto('71001','catalog:https://хвостмаркет.рф/images/uploads/'+name,'preview',null,{lookup,
+        convert:async(args)=>{assert.equal(args[0],local);await fs.promises.writeFile(args.at(-1),Buffer.from([255,216,255,217]));},
+        fetchImpl:async(url,opt)=>{fallbackCalls.push(url);if(url===item.url)return new Response('bad',{status:503});
+          return Response.json({ok:true,result:{photo:[{file_id:'AAAbbb_1234567890_QWERTY'}]}});}});
+      assert.equal(fallback.ok,true);assert.equal(fallbackCalls.length,2);
+    }finally{await fs.promises.unlink(local);}
+  }finally{if(previous===undefined)delete process.env.TG_TOKEN;else process.env.TG_TOKEN=previous;}
+});

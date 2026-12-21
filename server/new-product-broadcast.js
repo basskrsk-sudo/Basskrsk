@@ -8,6 +8,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { convertImage } = require('./image-converter');
+const {lookupPublicMedia,downloadVerifiedPublicMedia}=require('./public-media-redirect.cjs');
 const db = require('./db');
 const { preference } = require('./notification-preferences');
 
@@ -195,11 +196,12 @@ function productCaption(product, customText) {
     '🐾 Откройте каталог и выберите свой минимаркет.',
   ].join('\n');
 }
-function validPhotoRef(ref) {
+function validPhotoRef(ref,lookup=lookupPublicMedia) {
   const value = String(ref || '');
   if (value.startsWith('tg:')) return /^[A-Za-z0-9_-]{15,300}$/.test(value.slice(3));
   if (!value.startsWith('catalog:')) return false;
   const img = value.slice(8);
+  if(lookup(img))return true;
   if (/^https:\/\//i.test(img)) {
     try { return new URL(img).protocol === 'https:' && img.length < 2048; }
     catch (_) { return false; }
@@ -429,28 +431,45 @@ function cancelDraft(chatId) {
   return db.prepare('DELETE FROM new_product_bot_drafts WHERE chat_id=?')
     .run(String(chatId)).changes > 0;
 }
-async function sendProductPhoto(chatId, ref, caption, replyMarkup) {
+async function sendProductPhoto(chatId, ref, caption, replyMarkup,{lookup=lookupPublicMedia,fetchImpl=fetch,convert=convertImage}={}) {
   const token = process.env.TG_TOKEN;
   if (!token) return { ok: false, error: 'TG_TOKEN не настроен' };
-  if (!validPhotoRef(ref)) return { ok: false, error: 'Фото недоступно или удалено из каталога' };
+  if (!validPhotoRef(ref,lookup)) return { ok: false, error: 'Фото недоступно или удалено из каталога' };
+  const mirrored=typeof ref==='string'&&ref.startsWith('catalog:')?lookup(ref.slice(8)):null;
   const data = { chat_id: String(chatId), caption, parse_mode: 'HTML',
     ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
   };
   let tempFolder;
   try {
-    let body, headers;
-    if (ref.startsWith('tg:') || /^catalog:https:\/\//i.test(ref)) {
+    let body, headers,mirrorFile;
+    if(mirrored){
+      // A verified WebP in cloud storage replaces the permanent local read.
+      // Keep conversion in /tmp: Telegram sendPhoto expects JPEG/PNG.
+      try{
+        const raw=await downloadVerifiedPublicMedia(mirrored,{fetchImpl});
+        tempFolder=await fs.promises.mkdtemp(path.join(os.tmpdir(),'hvost-product-photo-'));
+        mirrorFile=path.join(tempFolder,'source.webp');
+        await fs.promises.writeFile(mirrorFile,raw,{flag:'wx',mode:0o600});
+      }catch{
+        mirrorFile=null;
+        // Only the exact manifest-approved filename may use a retained local
+        // fallback; never fetch an arbitrary URL or send unverified bytes.
+        if(!validPhotoRef('catalog:images/uploads/'+mirrored.name,()=>null))
+          return {ok:false,error:'Проверенное облачное фото недоступно; локальной копии нет. Сообщение не отправлено.'};
+      }
+    }
+    if (!mirrored&&(ref.startsWith('tg:') || /^catalog:https:\/\//i.test(ref))) {
       data.photo = ref.startsWith('tg:') ? ref.slice(3) : ref.slice(8);
       body = JSON.stringify(data);
       headers = { 'Content-Type': 'application/json' };
     } else {
-      let file = photoFile(ref);
+      let file = mirrorFile||photoFile(mirrored?'catalog:images/uploads/'+mirrored.name:ref);
       if (/\.webp$/i.test(file)) {
         // Product uploads are WebP. Telegram sendPhoto is safest with JPEG.
-        tempFolder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hvost-product-photo-'));
+        tempFolder ||= await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hvost-product-photo-'));
         const output = path.join(tempFolder, 'photo.jpg');
         // Share the bounded async ImageMagick queue with product uploads.
-        await convertImage([file, '-auto-orient', '-strip', '-quality', '87', output]);
+        await convert([file, '-auto-orient', '-strip', '-quality', '87', output]);
         file = output;
       }
       const buffer = await fs.promises.readFile(file);
@@ -465,7 +484,7 @@ async function sendProductPhoto(chatId, ref, caption, replyMarkup) {
         ext === '.png' ? 'photo.png' : 'photo.jpg');
       body = form;
     }
-    const response = await fetch('https://api.telegram.org/bot' + token + '/sendPhoto', {
+    const response = await fetchImpl('https://api.telegram.org/bot' + token + '/sendPhoto', {
       method: 'POST', ...(headers ? { headers } : {}), body,
       signal: AbortSignal.timeout(20000),
     });

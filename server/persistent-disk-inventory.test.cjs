@@ -5,7 +5,7 @@ const {inspectPersistentDisk,createInventoryRunner}=require('./persistent-disk-i
 const {handleMaxOwnerDiskInventory,renderInventory}=require('./max-owner-disk-inventory.cjs');
 async function fixture(t){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'hm-disk-test-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
-  for(const [name,size] of [['taiga.db',100],['taiga.db-wal',20],['taiga-before-restore-old.db',50],['taiga-restore-pending.db',70],['uploads/photo.webp',40],['expense-documents/private.pdf',60],['.sqlite-maintenance-backups/old.db',30],['salon-pages-backup.json',10],['other.txt',15]]){
+  for(const [name,size] of [['taiga.db',100],['taiga.db-wal',20],['taiga-before-restore-old.db',50],['taiga-restore-pending.db',70],['uploads/photo.webp',40],['expense-documents/private.pdf',60],['review-photos/review.jpg',35],['.sqlite-maintenance-backups/old.db',30],['salon-pages-backup.json',10],['other.txt',15]]){
     const file=path.join(root,name);await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,Buffer.alloc(size));
   }
   return root;
@@ -15,7 +15,7 @@ test('classifies only metadata and does not change contents or disclose names',a
   assert.equal(r.complete,true);
   assert.equal(r.buckets.database.bytes,100);assert.equal(r.buckets.journal.bytes,20);
   assert.equal(r.buckets.restore_backups.bytes,50);assert.equal(r.buckets.restore_pending.bytes,70);
-  assert.equal(r.buckets.uploads.bytes,40);assert.equal(r.buckets.expense_documents.bytes,60);
+  assert.equal(r.buckets.uploads.bytes,40);assert.equal(r.buckets.expense_documents.bytes,60);assert.equal(r.buckets.review_photos.bytes,35);
   assert.equal(r.buckets.maintenance_backups.bytes,30);assert.equal(r.buckets.salon_snapshot.bytes,10);
   assert.equal(r.buckets.other.bytes,15);
   assert.equal((await fs.stat(path.join(root,'expense-documents/private.pdf'))).size,60);

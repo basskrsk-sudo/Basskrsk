@@ -16,6 +16,7 @@ const { createSalesCountCache } = require('./product-sales-cache');
 const { sendTelegram } = require('./telegram');
 const { logManagerAction } = require('./audit-log');
 const { writeSalonPagesSnapshot } = require('./salon-page-storage');
+const {publicProductImage}=require('./public-media-redirect.cjs');
 const { geocodeAddress } = require('./geocoding');
 const { normalizePointEquipment,savePointEquipmentInTransaction } = require('./point-equipment');
 
@@ -62,7 +63,8 @@ function registerProductRoutes(router) {
   router.get('/api/qr-preview/:pointId/:product', (req, res, ctx) => {
     const preview = loadQrPreview(db, ctx.params.pointId, ctx.params.product);
     if (!preview) return sendJson(res, 404, { error: 'Точка или товар не найдены' });
-    return sendJson(res, 200, preview);
+    // Only the photo URL changes; prices, stock and identities stay local.
+    return sendJson(res, 200, {...preview,product:{...preview.product,img:publicProductImage(preview.product.img)}});
   });
   router.get('/api/qr-cart-preview/:pointId', (req,res,ctx)=>{
     const raw=String(ctx.query.variants||'');
@@ -194,6 +196,9 @@ function registerProductRoutes(router) {
     const salesByProduct = salesCountCache.get();
     // Three bulk reads replace the former variants/stock/reviews N+1 pattern.
     const products = buildCatalog(rows, !!adminPayload, includeInactive, salesByProduct, db, storefront);
+    // Avoid even a redirect round trip for public storefront images.
+    // Leave database values, authenticated admin API and legacy catalog alone.
+    if(storefront)for(const product of products)product.img=publicProductImage(product.img);
     sendJson(res, 200, { products });
   });
 

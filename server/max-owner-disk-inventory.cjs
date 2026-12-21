@@ -9,6 +9,7 @@ const labels={
   maintenance_backups:'Копии перед обслуживанием SQLite',
   uploads:'Фото и загрузки сайта',
   expense_documents:'Документы расходов (закрытые)',
+  review_photos:'Фото отзывов (перенос требует проверки доступа)',
   salon_snapshot:'Страховочная копия страниц салонов',
   other:'Другие файлы',
 };
