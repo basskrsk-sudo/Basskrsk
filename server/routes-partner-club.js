@@ -588,7 +588,7 @@ async function sendClubReviewPreview(chatId, id, title='Черновик для 
  if(!photos.length)return sharedReviewEnabled()&&mirror?sendTextClubPreview(chatId,id,title,markup,caption):sender.sendToChat(chatId,caption,{reply_markup:markup});
  // Keep a single caption when it fits. For longer posts preview the gallery
  // first and put the full, formatted text and approval buttons below it.
- if(caption.length>clubPhotos.MAX_PHOTO_CAPTION_HTML){
+ if(clubMessageHtml(event).length>clubPhotos.MAX_PHOTO_CAPTION_HTML||caption.length>1024){
    const gallery=await sender.sendPhotosToChat(chatId,photos,'📷 Фото к черновику #'+id);
    if(!gallery.ok||gallery.data?.ok===false)return gallery;
    return sender.sendToChat(chatId,caption,{reply_markup:markup});
