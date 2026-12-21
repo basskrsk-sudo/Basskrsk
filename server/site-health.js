@@ -318,16 +318,44 @@ function optionalAnalyticsPaused(){
 }
 // Read cached readiness only. A disk inventory must not force a new probe
 // or run while any maintenance is already active. Recheck before each entry.
+// One pure predicate for both the gate and the owner-only explanation.
+// No additional native probe, timer, database access or cache extension.
+function evaluatePersistentStorageInspection({
+  now=Date.now(),active=null,bulkActive=false,databaseIncident=false,storageIncident=false,
+  databaseProbe=null,databaseAt=0,storageProbe=null,storageAt=0,
+}={}){
+  const reasons=[];
+  if(active==='health_io')reasons.push('health_io');
+  else if(active||bulkActive)reasons.push('maintenance');
+  if(databaseIncident)reasons.push('database_recovery');
+  if(storageIncident)reasons.push('storage_recovery');
+  function inspect(probe,at,field,maxAge){
+    const ageMs=Number.isFinite(at)&&at>0&&now>=at?now-at:null;
+    const durationMs=Number.isFinite(probe?.durationMs)?probe.durationMs:null;
+    const state=probe?.[field]==='ok'?'ok':probe?'error':'unknown';
+    const timedOut=probe?.timedOut===true;
+    if(!probe)reasons.push(field+'_missing');
+    else if(timedOut)reasons.push(field+'_timeout');
+    else if(state!=='ok')reasons.push(field+'_error');
+    else if(durationMs===null)reasons.push(field+'_timing_unknown');
+    else if(durationMs>=1500)reasons.push(field+'_slow');
+    if(probe&&(ageMs===null||ageMs>maxAge))reasons.push(field+'_stale');
+    return {state,timedOut,ageMs,durationMs,maxAgeMs:maxAge};
+  }
+  const database=inspect(databaseProbe,databaseAt,'database',DATABASE_PROBE_INTERVAL_MS);
+  const storage=inspect(storageProbe,storageAt,'storage',PERSISTENT_PROBE_INTERVAL_MS);
+  return {allowed:reasons.length===0,reasons,database,storage};
+}
+function persistentStorageInspectionStatus(now=Date.now()){
+  return evaluatePersistentStorageInspection({
+    now,active:maintenanceGate.snapshot().active?.name??null,bulkActive:maintenanceGate.isBulkActive(),
+    databaseIncident:ioAlerts.needsConfirmation('database'),storageIncident:ioAlerts.needsConfirmation('storage'),
+    databaseProbe:lastDatabaseProbe,databaseAt:lastDatabaseProbeAt,
+    storageProbe:lastPersistentStorageProbe,storageAt:lastPersistentStorageProbeAt,
+  });
+}
 function canInspectPersistentStorage(now=Date.now()){
-  const fresh=(at,age)=>Number.isFinite(at)&&at>0&&now>=at&&now-at<=age;
-  return !maintenanceGate.snapshot().active&&!maintenanceGate.isBulkActive()&&
-    !ioAlerts.needsConfirmation('database')&&!ioAlerts.needsConfirmation('storage')&&
-    lastDatabaseProbe?.database==='ok'&&lastDatabaseProbe.timedOut!==true&&
-    Number.isFinite(lastDatabaseProbe.durationMs)&&lastDatabaseProbe.durationMs<1500&&
-    fresh(lastDatabaseProbeAt,DATABASE_PROBE_INTERVAL_MS)&&
-    lastPersistentStorageProbe?.storage==='ok'&&lastPersistentStorageProbe.timedOut!==true&&
-    Number.isFinite(lastPersistentStorageProbe.durationMs)&&lastPersistentStorageProbe.durationMs<1500&&
-    fresh(lastPersistentStorageProbeAt,PERSISTENT_PROBE_INTERVAL_MS);
+  return persistentStorageInspectionStatus(now).allowed;
 }
 async function metrics() {
   const health=await healthProbe();
@@ -718,7 +746,7 @@ function registerSiteHealthRoutes(router) {
     sendJson(res,200,payload);
   });
 }
-module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,setStaticCacheStatsReader,canInspectPersistentStorage,
+module.exports={registerSiteHealthRoutes,healthProbe,metrics,recentEvents,setStaticCacheStatsReader,canInspectPersistentStorage,persistentStorageInspectionStatus,evaluatePersistentStorageInspection,
   optionalAnalyticsPressure,optionalAnalyticsPaused,
   sample,startHealthWatcher,stopHealthWatcher,limitMemory,storageFreeBytes,
   appendEvent,nextLoopState,shouldProbeTemporaryStorage,TEMP_PROBE_INTERVAL_MS,

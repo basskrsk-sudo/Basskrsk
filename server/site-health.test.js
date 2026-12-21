@@ -693,3 +693,36 @@ test('optional analytics pressure uses cached bad/slow observations and bulk sta
   assert.equal(typeof release,'function');
   try{assert.equal(optionalAnalyticsPaused(),true);}finally{release();}
 });
+
+test('inventory admission diagnostics preserve every cached readiness threshold',()=>{
+  const {evaluatePersistentStorageInspection:evaluate}=require('./site-health');
+  const now=10000000;
+  const good={now,databaseProbe:{database:'ok',durationMs:1499,timedOut:false},databaseAt:now-900000,
+    storageProbe:{storage:'ok',durationMs:1499,timedOut:false},storageAt:now-3600000};
+  assert.equal(evaluate(good).allowed,true);
+  const cases=[
+    [{active:'health_io'},'health_io'],
+    [{bulkActive:true},'maintenance'],
+    [{active:'backup'},'maintenance'],
+    [{databaseIncident:true},'database_recovery'],
+    [{storageIncident:true},'storage_recovery'],
+    [{databaseProbe:null},'database_missing'],
+    [{storageProbe:null},'storage_missing'],
+    [{databaseProbe:{database:'error',timedOut:true,durationMs:1}},'database_timeout'],
+    [{storageProbe:{storage:'error',timedOut:false,durationMs:1}},'storage_error'],
+    [{databaseProbe:{database:'ok',durationMs:1500}},'database_slow'],
+    [{storageProbe:{storage:'ok',durationMs:1500}},'storage_slow'],
+    [{storageProbe:{storage:'ok',durationMs:null}},'storage_timing_unknown'],
+    [{databaseAt:now-900001},'database_stale'],
+    [{storageAt:now-3600001},'storage_stale'],
+    [{storageAt:now+1},'storage_stale'],
+  ];
+  for(const [overrides,reason] of cases){
+    const status=evaluate({...good,...overrides});
+    assert.equal(status.allowed,false,reason);
+    assert.ok(status.reasons.includes(reason),reason);
+  }
+  const bad=evaluate({...good,databaseProbe:{database:'error',durationMs:5,detail:'private'},storageIncident:true});
+  assert.deepEqual(bad.reasons,['storage_recovery','database_error']);
+  assert.doesNotMatch(JSON.stringify(bad),/private/);
+});
