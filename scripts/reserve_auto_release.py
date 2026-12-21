@@ -433,7 +433,9 @@ def read_status(request,tag=LIVE_TAG):
             require(isinstance(d,dict) and set(d)=={"form","catalog","maintenance"} and all(type(v) is bool for v in d.values()) and all(d.values())==s["sampleReserveReady"],"Invalid v6 readiness")
             require(isinstance(p,dict) and set(p)=={"first","second"} and isinstance(p["first"],dict) and all(q is None or isinstance(q,dict) and set(q)==set(PROBE_NAMES) and all(isinstance(v,str) and v in PROBE_CODES for v in q.values()) for q in p.values()),"Invalid v6 probe evidence")
             if s["sampleMain"]=="healthy":require(not s["warmFallback"] and p["second"] is None and all(p["first"][k]=="ok" for k in ("live","health","checkout")),"Invalid healthy v6 evidence")
-            if s["sampleMain"]=="down":require(s["warmFallback"] and s.get("outageClass") in ("main_unavailable","main_storage_failure","main_unreachable") and p["second"] is not None,"Invalid down v6 evidence")
+            if s["sampleMain"]=="down":
+                require(s["warmFallback"] and s.get("outageClass") in ("main_unavailable","main_storage_failure","main_unreachable") and p["second"] is not None,"Invalid down v6 evidence")
+                result["outageClass"]=s["outageClass"]
             if s["sampleMain"]=="uncertain":require(s["warmFallback"],"Invalid uncertain v6 evidence")
             result.update(sampleProfile=WARM_PROFILE,readiness=d,probeCodes=p,sampleMain=s["sampleMain"],sampleReserveReady=s["sampleReserveReady"],warmFallback=s["warmFallback"])
         else:require(s.get("sampleProfile") is None,"Unexpected v6 sample profile")
@@ -857,6 +859,10 @@ def inspect_public_status(origin=None,opener_factory=lambda:build_opener(NoRedir
           "match" if origin is not None and origins[0]==origin else "unexpected")
     result={"checkedAtMs":checked,"http":code,"cors":cors,
             "noStore":"no-store" in received.get("Cache-Control","").lower()}
+    # Optional candidate header; pinned live v6 has none.
+    hints=received.get_all("X-HM-Route-Status",[])
+    if len(hints)==1 and hints[0] in ("confirmed","request_check","stale_telemetry","state_read_failed"):
+        result["routeStatusHint"]=hints[0]
     if len(raw)>4096:
         return {**result,"result":"oversized"}
     try:body=json.loads(raw)
@@ -878,6 +884,50 @@ def inspect_public_qr():
             "legacyOrigin":inspect_public_status("https://"+LEGACY),
             "deployaOrigin":inspect_public_status(DEPLOYA_ORIGIN),
             "productRoute":public_probe(QR_HOST,PRODUCT)}
+
+
+
+def route_inspection_summary(private,public,after=None,private_issue=None):
+    """Correlate existing reads, without pretending a transient cause is proven."""
+    rows=[public.get(k,{}) for k in ("direct","legacyOrigin","deployaOrigin")]
+    before=private or {}
+    latest=after if after is not None else before
+    def identity(s):
+        return tuple(s.get(k) for k in ("mode","revision","target","sampleAt","telemetryFresh"))
+    same=after is None or identity(before)==identity(after)
+    confirmed=all(r.get("result")=="confirmed" and r.get("target")==latest.get("target") and
+        r.get("noStore") is True and r.get("cors")==("absent" if i==0 else "match") for i,r in enumerate(rows))
+    product=public.get("productRoute",{})
+    route_match=(latest.get("target") in ("main","reserve") and product.get("http")==302 and product.get("redirect")==latest.get("target")) or (
+        latest.get("target")=="hold" and product.get("http")==503)
+    if private_issue or not private:
+        diagnosis="private_status_unavailable"
+    elif not same:
+        diagnosis="state_changed_during_check"
+    elif latest.get("telemetryFresh") is not True:
+        diagnosis="private_telemetry_not_fresh"
+    elif confirmed and route_match:
+        diagnosis="public_matches_private"
+    elif any(r.get("routeStatusHint")=="state_read_failed" for r in rows):
+        diagnosis="public_state_read_failure_reported"
+    elif any(r.get("routeStatusHint")=="stale_telemetry" for r in rows):
+        diagnosis="public_stale_telemetry_reported"
+    else:
+        diagnosis="public_mismatch_or_unavailable_cause_unconfirmed"
+    probes=(latest.get("probeCodes") or {}).get("first") or {}
+    evidence=("storage_degraded_checkout_ok" if probes.get("health")=="database_or_storage" and probes.get("checkout")=="ok"
+        else "confirmed_main_down" if latest.get("main")=="down"
+        else "healthy" if latest.get("mainHealthy") is True else "unconfirmed")
+    result={"diagnosis":diagnosis,"mainEvidence":evidence,"privateTarget":latest.get("target"),
+        "privateTelemetryFresh":latest.get("telemetryFresh"),"sampleAt":latest.get("sampleAt"),
+        "publicMatchesPrivate":bool(confirmed and route_match and same and latest.get("telemetryFresh") is True and not private_issue),
+        "repeatPrivateRead":after is not None}
+    if private_issue:result["privateStatusIssue"]=private_issue
+    checked=rows[0].get("checkedAtMs")
+    sample=latest.get("sampleAt")
+    if type(checked) is int and type(sample) is int and checked>=sample:
+        result["sampleAgeAtPublicCheckMs"]=checked-sample
+    return result
 
 
 def public_smoke(binding=None):
@@ -972,7 +1022,14 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     cadence=3 if warm_source(v) else 10 if (ten_source(v) or serial_source(v) or combined_source(v)) else 5 if economy_source(v) else 1
     # For rollback, do not let an intermittent old runtime read prevent
     # returning the exact stopped timer. Its owner state must still match.
-    status=read_status_retry(request) if action=="rollback" else consistent_status(request,get,v["id"])
+    private_issue=None
+    try:
+        status=read_status_retry(request) if action=="rollback" else consistent_status(request,get,v["id"])
+    except TransientPrivateStatus as error:
+        if action!="inspect":raise
+        # A transient private read must not suppress the public-path evidence.
+        # Configuration, identity and authorization failures remain terminal.
+        status=None;private_issue=error.reason
     save("preflight",gateway=route,customQrDomainAttached=binding is not None,candidateCadenceMinutes=cadence,
       timerKind=timer_kind(t,caller),timerStatus=t["status"],
       permanentMonitorEnabled=timer_kind(t,caller) in ("live","live10","live10v4","live10v5","live3v6","legacy","mixed") and t["status"]=="ACTIVE",status=status,candidateVersion=v["id"],newCloudVersionsCreated=0)
@@ -985,7 +1042,20 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
         # The private control plane can be healthy while the public gateway
         # returns an unconfirmed response. Inspect both in this same run.
         if route=="automatic":
-            save("public_route_inspected",publicQrInspection=inspect_public_qr())
+            public=inspect_public_qr()
+            summary=route_inspection_summary(status,public,private_issue=private_issue)
+            # If public/private disagree, take one more bounded private read
+            # through the existing identity guard. No repeated public or
+            # Amvera probes, no monitor cadence change.
+            after_status=None
+            repeated=status is not None and not summary["publicMatchesPrivate"]
+            if repeated:
+                try:after_status=consistent_status(request,get,v["id"])
+                except TransientPrivateStatus as error:private_issue=error.reason
+                summary=route_inspection_summary(status,public,after_status,private_issue)
+                summary["repeatPrivateRead"]=True
+            save("public_route_inspected",publicQrInspection=public,routeDiagnosis=summary,
+                **({"statusAfterPublicCheck":after_status} if after_status is not None else {}))
         save("inspection_complete",manualHealthDiagnostic=diagnostic,**dns_report(get))
         return report
     # The existing private version is checked against the exact approved

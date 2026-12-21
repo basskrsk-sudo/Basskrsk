@@ -1,0 +1,7 @@
+# QR incident diagnosis (2026-12-17)
+
+The 07:35 screenshot returned `{"ok":false}`; inspect run 93 at 07:38 showed fresh v6 telemetry, healthy synthetic checkout, degraded storage probe, reserve ready and HTTP 302 to main. The earlier root cause is not proven. A mixed storage/checkout verdict is uncertain, not a confirmed payment outage.
+
+This change improves the read-only existing inspect workflow: compare the public status/CORS and exact QR redirect with private state and sample age; re-read private state only when the paths disagree. Record unavailable private status instead of discarding public evidence on a known transient error. Do not query Amvera again or change cadence. The new candidate distinguishes stale telemetry from a state read failure with a fixed, optional HTTP header; the body remains unchanged.
+
+Candidate only: opt-in RESERVE_AUTO_ROUTE_NOTICES=1 on the warm-first profile sends one best-effort notice to the existing verified private MAX dialog only when a unique scheduled sample has committed an automatic main/reserve transition. Duplicate samples, mixed evidence, manual mode and unchanged targets do not notify. A failed/ambiguous delivery does not undo routing or retry the message. A bounded timer budget can skip the notice; delivery is not guaranteed. No extra timer, order, payment, group publication or IAM change. Existing immutable live v6 is unchanged by a GitHub merge; separately reviewed cloud release and actual delivery verification are required. No deletion of active or rollback tags to work around quotas.
