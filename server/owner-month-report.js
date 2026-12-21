@@ -139,7 +139,7 @@ function createTelegramOwnerMonthSender({env=process.env,...options}={}){
   return createOwnerMonthSender({...options,channelLabel:'Telegram',allowSetup:false,selectCloud:()=>{
     // Preserve legacy local reports before activation; never route cloud PDF
     // or an automatic local fallback through Telegram after the switch.
-    if((env.HM_OWNER_PDF_MODE||'local')!=='local')
+    if(require('./owner-pdf-cloud.cjs').readOwnerPdfMode(env)!=='local')
       throw Object.assign(Error('Облачный отчёт доступен в личном чате бота MAX: /ownerpdf.'),{code:'OWNER_PDF_MAX_ONLY',publicMessage:true});
     return null;
   }});

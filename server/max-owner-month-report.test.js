@@ -142,3 +142,21 @@ test('Telegram can keep its existing local report before activation but cannot c
   assert.equal(result.ok,false);assert.match(result.message,/MAX/);
   assert.deepEqual(calls,['release']);
 });
+
+
+test('compact cloud mode blocks Telegram local rendering; malformed compact config also fails closed',async()=>{
+  const calls=[],env={HM_OWNER_PDF_MODE:'local',HM_OWNER_PDF_CONFIG:'{"mode":"cloud"}'};
+  const sender=createTelegramOwnerMonthSender({env,authorize:()=>true,now,
+    collect:async()=>{calls.push('collect');throw Error('forbidden');},
+    acquireMaintenance:()=>()=>calls.push('release'),
+    acquirePdf:()=>{calls.push('pdf');throw Error('forbidden');},
+    render:()=>{calls.push('local');throw Error('forbidden');}
+  });
+  const result=await sender('1','1','2026-11');
+  assert.equal(result.ok,false);assert.match(result.message,/MAX/);
+  env.HM_OWNER_PDF_CONFIG='bad-json';
+  const invalid=await sender('1','1','2026-11');
+  assert.equal(invalid.ok,false);assert.match(invalid.message,/HM_OWNER_PDF_CONFIG/);
+  assert.deepEqual(calls,['release','release']);
+  assert.throws(()=>requireCloud({HM_OWNER_PDF_CONFIG:'{"mode":"local"}'}),{code:'OWNER_PDF_MAX_DISABLED'});
+});

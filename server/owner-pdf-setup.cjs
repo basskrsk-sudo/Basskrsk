@@ -2,7 +2,7 @@
 // On-demand local preview only. Never approve labels or the monthly budget,
 // issue a token, reserve a cloud invocation or contact Yandex from here.
 const {projectReport,parseApproved}=require('./owner-pdf-contract.cjs');
-const {diagnoseConnection}=require('./owner-pdf-cloud.cjs');
+const {diagnoseConnection,proposeCompactConfig}=require('./owner-pdf-cloud.cjs');
 const {normalizeCloudExpenses}=require('./owner-pdf-expenses.cjs');
 const escapeHtml=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 function publicError(code,message){return Object.assign(new Error(message),{code,publicMessage:true});}
@@ -25,16 +25,18 @@ function proposeLabels(report){
   }
 }
 function prepareOwnerPdfSetup(report,env=process.env,at=Date.now(),{channel='telegram'}={}){
-  const raw=proposeLabels(report);
+  const labels=JSON.parse(proposeLabels(report));
+  const candidate=proposeCompactConfig(env,labels,at);
+  const raw=JSON.stringify(candidate);
   const max=channel==='max';
   const display=max?raw:'<pre>'+escapeHtml(raw)+'</pre>';
-  // Validate connection parameters independently of the unapproved list and
-  // budget month; no modification to process.env or external call.
-  const issues=diagnoseConnection(env);
+  // Validate the proposed connection, not missing legacy fields. Do not
+  // mutate the environment or use the secret for an actual request.
+  const issues=diagnoseConnection({...env,HM_OWNER_PDF_CONFIG:raw});
   const message=[
-    'Предлагаемый список для HM_OWNER_PDF_APPROVED_LABELS ('+report.period.key+').',
-    'Расходы объединены в обезличенные категории. Исходные записи и суммы в базе не изменены.',
-    'Проверьте названия точек и товаров. Не подтверждайте список, если в нём есть персональные сведения.',
+    'Предлагаемое значение одной переменной HM_OWNER_PDF_CONFIG (отчёт '+report.period.key+').',
+    'Расходы обезличены. Проверьте названия точек и товаров; не подтверждайте список с персональными сведениями.',
+    'Скопируйте JSON целиком. Режим local безопасно отключает облако. Только после проверки бюджета '+candidate.approved_month+' и названий замените local на cloud. Секрет HM_OWNER_PDF_SA_KEY_B64 остаётся отдельным.',
     display,
     issues.length?['Формат ключа или параметры подключения ещё не подтверждены:',
       ...issues.map(({name,reason})=>name+' — '+reason)].join('\n'):

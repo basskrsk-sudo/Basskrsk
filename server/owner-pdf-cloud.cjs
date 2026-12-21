@@ -12,6 +12,74 @@ function error(code,message='Облачный PDF временно недост�
   return Object.assign(Error(message),{code,publicMessage:true});
 }
 function monthAt(ms){return new Date(ms+3*3600000).toISOString().slice(0,7);}
+const COMPACT_NAME='HM_OWNER_PDF_CONFIG';
+const DEFAULT_CONNECTION=Object.freeze({
+  function_id:'d4efheiubajqjon8ie24',
+  version_tag:'owner-pdf-v1',
+  service_account_id:'aje57ev86nf6p6fihdh3',
+  monthly_limit:30
+});
+const CONFIG_FIELDS=Object.freeze({
+  function_id:'HM_OWNER_PDF_FUNCTION_ID',
+  version_tag:'HM_OWNER_PDF_VERSION_TAG',
+  service_account_id:'HM_OWNER_PDF_SA_ID',
+  monthly_limit:'HM_OWNER_PDF_MONTHLY_LIMIT'
+});
+const CONFIG_KEYS=new Set(['mode','approved_month','approved_labels',...Object.keys(CONFIG_FIELDS)]);
+const validMonth=x=>typeof x==='string'&&/^\d{4}-(0[1-9]|1[0-2])$/.test(x);
+function configError(){
+  return error('OWNER_PDF_CONFIG','Проверьте JSON HM_OWNER_PDF_CONFIG: режим, месяц, список разрешённых названий и лимит до 30 вызовов.');
+}
+function validField(name,value){
+  if(name==='monthly_limit')return Number.isInteger(value)&&value>=1&&value<=30;
+  if(typeof value!=='string')return false;
+  if(name==='version_tag')return TAG.test(value);
+  return ID.test(value)&&(name!=='service_account_id'||!forbiddenAccounts.has(value));
+}
+// The compact object, when present, is authoritative. Never borrow old
+// approval, mode or target settings from the legacy environment; invalid or
+// incomplete cloud configuration must fail closed, not start a local PDF.
+// The key and existing DATA_DIR stay outside the non-secret JSON.
+function resolveSettings(env){
+  if(!Object.hasOwn(env,COMPACT_NAME))return {settings:env,compact:false};
+  const raw=env[COMPACT_NAME];let c;
+  if(typeof raw!=='string'||!raw.length||Buffer.byteLength(raw)>40000)throw configError();
+  try{c=JSON.parse(raw);}catch{throw configError();}
+  if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).some(k=>!CONFIG_KEYS.has(k))||
+     !['local','cloud'].includes(c.mode))throw configError();
+  if(Object.hasOwn(c,'approved_month')&&!validMonth(c.approved_month))throw configError();
+  if(Object.hasOwn(c,'approved_labels')){
+    try{parseApproved(JSON.stringify(c.approved_labels));}catch{throw configError();}
+  }
+  const settings={DATA_DIR:env.DATA_DIR,HM_OWNER_PDF_SA_KEY_B64:env.HM_OWNER_PDF_SA_KEY_B64,
+    HM_OWNER_PDF_MODE:c.mode,HM_OWNER_PDF_APPROVED_MONTH:c.approved_month,
+    HM_OWNER_PDF_APPROVED_LABELS:Object.hasOwn(c,'approved_labels')?JSON.stringify(c.approved_labels):undefined};
+  for(const [name,legacy] of Object.entries(CONFIG_FIELDS)){
+    const value=Object.hasOwn(c,name)?c[name]:DEFAULT_CONNECTION[name];
+    if(!validField(name,value))throw configError();
+    settings[legacy]=String(value);
+  }
+  return {settings,compact:true};
+}
+function readOwnerPdfMode(env=process.env){
+  return resolveSettings(env).settings.HM_OWNER_PDF_MODE||'local';
+}
+// Propose a copyable, disabled configuration. It is not approval and cannot
+// enable cloud access; only an operator can replace the environment setting.
+// Preserve valid custom connection settings and a lower existing limit.
+function proposeCompactConfig(env,labels,at=Date.now()){
+  const {settings}=resolveSettings(env);
+  const c={mode:'local',approved_month:monthAt(at),approved_labels:labels};
+  for(const [name,legacy] of Object.entries(CONFIG_FIELDS)){
+    const raw=settings[legacy];
+    if(raw===undefined||raw===null||raw==='')continue;
+    const value=name==='monthly_limit'?Math.min(Number(raw),30):raw;
+    if(!validField(name,value))throw configError();
+    if(value!==DEFAULT_CONNECTION[name])c[name]=value;
+  }
+  resolveSettings({[COMPACT_NAME]:JSON.stringify(c)});
+  return c;
+}
 function assertApproved(config,ms){
   if(config.month!==monthAt(ms)||monthAt(ms+90000)!==config.month)
     throw error('OWNER_PDF_BUDGET_NOT_APPROVED','Лимит облачной аналитики на текущий месяц не подтверждён.');
@@ -56,16 +124,28 @@ function parseConnection(env){
   }
   return {issues,connection:{functionId,tag,sa,limit,dataDir,keyId:key?.id,privateKey}};
 }
-function diagnoseConnection(env=process.env){return parseConnection(env).issues;}
+function diagnoseConnection(env=process.env){
+  let resolved;
+  try{resolved=resolveSettings(env);}catch{
+    return [{name:COMPACT_NAME,reason:'неверный JSON или недопустимые параметры'}];
+  }
+  const issues=parseConnection(resolved.settings).issues;
+  if(!resolved.compact)return issues;
+  return issues.map(issue=>{
+    const field=Object.keys(CONFIG_FIELDS).find(k=>CONFIG_FIELDS[k]===issue.name);
+    return field?{...issue,name:COMPACT_NAME+'.'+field}:issue;
+  });
+}
 function readConfig(env=process.env,now=Date.now()){
-  const mode=env.HM_OWNER_PDF_MODE||'local';
+  const {settings}=resolveSettings(env);
+  const mode=settings.HM_OWNER_PDF_MODE||'local';
   if(mode==='local')return null;
   if(mode!=='cloud')throw error('OWNER_PDF_CONFIG');
-  const {issues,connection}=parseConnection(env);
-  const month=env.HM_OWNER_PDF_APPROVED_MONTH||'';
-  if(issues.length||!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))throw error('OWNER_PDF_CONFIG');
+  const {issues,connection}=parseConnection(settings);
+  const month=settings.HM_OWNER_PDF_APPROVED_MONTH||'';
+  if(issues.length||!validMonth(month))throw error('OWNER_PDF_CONFIG');
   let approved;
-  try{approved=parseApproved(env.HM_OWNER_PDF_APPROVED_LABELS);}
+  try{approved=parseApproved(settings.HM_OWNER_PDF_APPROVED_LABELS);}
   catch{throw error('OWNER_PDF_CONFIG');}
   const cfg={...connection,month,approved};
   assertApproved(cfg,now);return cfg;
@@ -150,4 +230,4 @@ function selectCloud(env=process.env){
   if(!cfg)return null;
   return {reserve:()=>reserveAttempt(cfg),render:(report,file)=>renderCloud(cfg,report,file)};
 }
-module.exports={readConfig,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud};
+module.exports={readConfig,readOwnerPdfMode,proposeCompactConfig,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud};
