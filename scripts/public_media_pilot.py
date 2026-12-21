@@ -31,6 +31,10 @@ SHA = re.compile(r"[a-f0-9]{64}")
 MAX_FILE = 2 * 1024 * 1024
 MAX_FILES = 5
 MAX_BUCKET = 64 * 1024 * 1024
+# Console accepts only three decimal places in GB. 0.063 GB may be
+# represented in decimal or binary units. Keep the actual bucket capped.
+MIN_CONSOLE_BUCKET = 60 * 1024 * 1024
+MAX_CONSOLE_BUCKET = 65 * 1024 * 1024
 TAGS = [{"key": "project", "value": "hvostmarket"},
         {"key": "purpose", "value": "public-product-media"}]
 
@@ -126,13 +130,18 @@ def collect(call):
         result.append((name, raw))
     return result
 
+def valid_bucket_limit(value):
+    raw = str(value)
+    return (re.fullmatch(r"[1-9][0-9]{0,9}", raw) is not None
+            and MIN_CONSOLE_BUCKET <= int(raw) <= MAX_CONSOLE_BUCKET)
+
 def verify_bucket(bucket):
     flags = bucket.get("anonymousAccessFlags", {})
     tags = bucket.get("tags", [])
     acl = bucket.get("acl", {})
     require(bucket.get("name") == BUCKET and bucket.get("folderId") == FOLDER
             and bucket.get("defaultStorageClass") == "STANDARD"
-            and str(bucket.get("maxSize")) == str(MAX_BUCKET)
+            and valid_bucket_limit(bucket.get("maxSize"))
             and isinstance(flags, dict) and flags.get("read") is True
             and not set(flags) - {"read", "list", "configRead"}
             and flags.get("list", False) is False and flags.get("configRead", False) is False
@@ -206,7 +215,7 @@ def main():
     output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"verifiedPublicImages": len(manifest["files"]),
                       "verifiedBytes": sum(f["bytes"] for f in manifest["files"]),
-                      "bucketLimitBytes": MAX_BUCKET, "redirectsActivated": False,
+                      "bucketLimitUpperBoundBytes": MAX_CONSOLE_BUCKET, "redirectsActivated": False,
                       "sourceDeletion": False, "billingVerified": False}), flush=True)
 
 if __name__ == "__main__":
