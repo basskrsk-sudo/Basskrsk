@@ -35,6 +35,7 @@ class Tests(unittest.TestCase):
         self.rows=[v(OLD,PREVIOUS,["$latest",r.LIVE_TAG])]
         self.writes=[]
         self.report={}
+        self.candidate=lambda tags:v(NEW,SOURCE,tags,True)
         self.settings={"GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_SHA":SOURCE,"AUTO_QR_CONFIRM":r.HELP_CONFIRM}
         def version(_get,_fid,tag):
             matches=[x for x in self.rows if tag in x["tags"]]
@@ -50,10 +51,11 @@ class Tests(unittest.TestCase):
             self.writes.append((url,payload))
             if url==h.FUNCTIONS+"/versions":
                 self.assertNotIn("tag",payload)
-                self.assertEqual(payload["environment"],v(NEW,SOURCE,[],True)["environment"])
+                self.assertEqual(payload["environment"],self.candidate([])["environment"])
+                self.assertEqual(payload["description"],self.candidate([])["description"])
                 for x in self.rows:
                     if "$latest" in x["tags"]:x["tags"].remove("$latest")
-                self.rows.append(v(NEW,SOURCE,["$latest"],True))
+                self.rows.append(self.candidate(["$latest"]))
                 return {"done":True,"response":{"id":NEW}}
             self.assertRegex(url,r"/versions/[a-z0-9]{20}:setTag$")
             ident=url.split("/")[-1].split(":")[0]
@@ -69,6 +71,8 @@ class Tests(unittest.TestCase):
             source=x["environment"]["RESERVE_AUTO_SOURCE_SHA"]
             body=({"ok":True,"customerHelpEnabled":True,"sourceSha":source}
                 if event["action"]=="reserve-customer-help-status" else {"ok":True,"status":state(source)})
+            if event["action"]=="reserve-route-notice-status":
+                body={"ok":True,"customerHelpEnabled":True,"routeNoticesEnabled":x["environment"].get("RESERVE_AUTO_ROUTE_NOTICES")=="1","sourceSha":source}
             return {"statusCode":200,"body":json.dumps(body)}
         self.primary=stack.enter_context(patch.object(h,"primary_guard"))
         self.max=stack.enter_context(patch.object(h,"max_guard"))
@@ -238,3 +242,67 @@ class Tests(unittest.TestCase):
         for event,action in (("push","help-enable"),("workflow_dispatch","help-rollback")):
             with self.assertRaises(SystemExit):r.authorize({"GITHUB_EVENT_NAME":event,"AUTO_QR_ACTION":action,"AUTO_QR_CONFIRM":r.HELP_RETIRE_CONFIRM})
         self.assertEqual(r.authorize({"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"help-enable","AUTO_QR_CONFIRM":r.HELP_RETIRE_CONFIRM}),"help-enable")
+
+
+    def notice_fixture(self,full=False):
+        self.fixture()
+        help_id="e"*20
+        self.rows=[v(OLD,PREVIOUS,[h.ROLLBACK_TAG]),v(help_id,PREVIOUS,["$latest",r.LIVE_TAG],True)]
+        def notice(tags):
+            row=v(NEW,SOURCE,tags,True)
+            row["description"]=r.WARM_NOTICE_DESC+SOURCE+" "+help_id
+            row["environment"]["RESERVE_AUTO_ROUTE_NOTICES"]="1"
+            return row
+        self.candidate=notice
+        self.settings["AUTO_QR_CONFIRM"]=r.NOTICE_CONFIRM
+        if full:self.rows.append(v("z"*20,PREVIOUS,["pin-"+str(i) for i in range(7)]))
+        def get(url):
+            self.assertTrue(url.endswith("/scalingPolicies?pageSize=100"))
+            return {"scalingPolicies":[]}
+        def save(stage,**fields):self.report.update(stage=stage,**fields)
+        self.run_action=lambda action:h.operate(self.request,get,self.settings,self.bundle,action,save,self.report)
+        return help_id
+
+    def test_notice_enable_rollback_preserves_help(self):
+        help_id=self.notice_fixture()
+        self.assertEqual(self.run_action("notice-preflight")["stage"],"notice_preflight_complete")
+        self.assertEqual(self.writes,[])
+        report=self.run_action("notice-enable")
+        self.assertEqual(report["stage"],"notice_enabled")
+        self.assertTrue(report["routeNoticesEnabled"])
+        self.assertTrue(report["customerHelpEnabled"])
+        self.assertFalse(report["realNoticeDeliveryVerified"])
+        self.assertEqual(self.version(None,r.FID,h.NOTICE_PIN)["id"],help_id)
+        self.assertEqual(self.version(None,r.FID,h.ROLLBACK_TAG)["id"],OLD)
+        self.assertEqual(self.version(None,r.FID,r.LIVE_TAG)["id"],NEW)
+        self.writes.clear()
+        report=self.run_action("notice-rollback")
+        self.assertEqual(report["stage"],"notice_rolled_back")
+        self.assertFalse(report["routeNoticesEnabled"])
+        self.assertTrue(report["customerHelpEnabled"])
+        self.assertEqual(len(self.writes),1)
+        self.assertEqual(self.version(None,r.FID,r.LIVE_TAG)["id"],help_id)
+
+    def test_notice_full_capacity_requires_explicit_rotation(self):
+        help_id=self.notice_fixture(full=True)
+        self.assertTrue(self.run_action("notice-preflight")["rollbackReplacementRequired"])
+        self.assertEqual(self.writes,[])
+        with self.assertRaisesRegex(SystemExit,"replacement required"):self.run_action("notice-enable")
+        self.assertEqual(self.writes,[])
+        self.settings["AUTO_QR_CONFIRM"]=r.NOTICE_ROTATE_CONFIRM
+        report=self.run_action("notice-enable")
+        self.assertTrue(report["oldRollbackReplaced"])
+        self.assertEqual(report["newCustomTagsCreated"],0)
+        self.assertEqual(self.version(None,r.FID,h.ROLLBACK_TAG)["id"],help_id)
+        self.assertEqual(self.version(None,r.FID,r.LIVE_TAG)["id"],NEW)
+
+    def test_notice_exact_config_and_authorization(self):
+        self.notice_fixture()
+        row=self.candidate([])
+        self.assertEqual(r.warm_source(row,ENV),SOURCE)
+        for key in ("RESERVE_AUTO_ROUTE_NOTICES","RESERVE_MAX_CUSTOMER_HELP","RESERVE_AUTO_TRIGGER_ID","EMERGENCY_ENABLED"):
+            bad={**row,"environment":{**row["environment"],key:"wrong"}}
+            self.assertIsNone(r.warm_source(bad,ENV))
+        for action,event,confirmation in (("notice-enable","push",r.NOTICE_CONFIRM),("notice-enable","workflow_dispatch",""),("notice-rollback","workflow_dispatch",r.NOTICE_ROTATE_CONFIRM)):
+            with self.assertRaises(SystemExit):
+                r.authorize({"AUTO_QR_ACTION":action,"GITHUB_EVENT_NAME":event,"AUTO_QR_CONFIRM":confirmation})

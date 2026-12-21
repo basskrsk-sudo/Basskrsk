@@ -318,3 +318,44 @@ test('customer emergency commands use the cloud only when explicitly enabled; no
  a.deepEqual(JSON.parse((await enabled(e)).body),{ok:true,replied:true});
  a.equal(opens,1);a.equal(claims,1);a.equal(sends,1);a.equal(ownerCalls,0);
 });
+
+
+test('opt-in private notices follow committed v6 automatic route changes, not mixed evidence, duplicates or manual overrides',async()=>{
+ const {WARM_PROFILE,WARM_PAYLOAD}=require('./reserve-auto-router.cjs');
+ const warmEnv={...env,RESERVE_AUTO_CADENCE_MINUTES:'3',RESERVE_AUTO_PROBE_PROFILE:WARM_PROFILE,RESERVE_MAX_CUSTOMER_HELP:'1',RESERVE_AUTO_ROUTE_NOTICES:'1'};
+ let now=t,mode={rev:9,mode:'auto',at:t,actor:'owner'},sample=null,main='healthy',messages=[];
+ const clean={live:'ok',health:'ok',checkout:'ok',reserve:'form_available'};
+ const partial={...clean,health:'database_or_storage'};
+ const failed={...partial,checkout:'db_read_error'};
+ const repo={getMode:async()=>mode,getSample:async()=>sample,insertSample:async s=>{if(sample&&s.slot<=sample.slot)return false;sample=s;return true;}};
+ const handler=createHandler({env:warmEnv,clock:()=>now,open:async()=>({repo}),
+   transportFactory:()=>({deliver:async body=>{messages.push(body.text);return messages.length===1;}}),
+   inspect:async(_r,_c,at)=>({at,main,reserveReady:true,
+     probeCodes:{first:main==='healthy'?clean:main==='uncertain'?partial:failed,second:main==='down'?failed:null},
+     readiness:{form:true,catalog:true,maintenance:true},warmFallback:main!=='healthy',...(main==='down'?{outageClass:'main_storage_failure'}:{})})});
+ async function step(m){main=m;now+=3*MINUTE;const r=await handler(event(now,trigger,WARM_PAYLOAD));a.equal(r.statusCode,200);return JSON.parse(r.body);}
+ await step('healthy');
+ for(let i=0;i<3;i++)a.equal((await step('uncertain')).status.target,'main');
+ a.equal(messages.length,0);
+ a.equal((await step('down')).status.target,'main');
+ const switched=await step('down');a.equal(switched.status.target,'reserve');a.equal(switched.notice,'delivered');
+ a.match(messages[0],/переключился на резервную/);
+ a.equal(JSON.parse((await handler(event(now,trigger,WARM_PAYLOAD))).body).duplicate,true);
+ a.equal(messages.length,1);
+ for(let i=0;i<5;i++)a.equal((await step('healthy')).status.target,'reserve');
+ const recovered=await step('healthy');a.equal(recovered.status.target,'main');a.equal(recovered.notice,'unconfirmed');
+ a.match(messages[1],/вернул покупателей/);
+ await step('healthy');a.equal(messages.length,2);
+ mode={rev:10,mode:'force_main',at:now,actor:'owner'};
+ await step('down');await step('down');a.equal(messages.length,2);
+});
+test('notice status is IAM-private and opt-in config requires existing customer help and warm v6',async()=>{
+ const {WARM_PROFILE,config}=require('./reserve-auto-router.cjs');
+ const warm={...env,RESERVE_AUTO_CADENCE_MINUTES:'3',RESERVE_AUTO_PROBE_PROFILE:WARM_PROFILE,RESERVE_MAX_CUSTOMER_HELP:'1'};
+ a.equal(config(warm).routeNotices,false);
+ a.throws(()=>config({...env,RESERVE_AUTO_ROUTE_NOTICES:'1'}));
+ a.throws(()=>config({...warm,RESERVE_MAX_CUSTOMER_HELP:undefined,RESERVE_AUTO_ROUTE_NOTICES:'1'}));
+ const handler=createHandler({env:{...warm,RESERVE_AUTO_ROUTE_NOTICES:'1'},clock:()=>t,open:async()=>a.fail('status must not read DB'),transportFactory:()=>a.fail('status must not call MAX')});
+ const r=JSON.parse((await handler({action:'reserve-route-notice-status'})).body);
+ a.deepEqual(r,{ok:true,routeNoticesEnabled:true,customerHelpEnabled:true,sourceSha:warm.RESERVE_AUTO_SOURCE_SHA});
+});

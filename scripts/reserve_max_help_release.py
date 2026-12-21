@@ -1,7 +1,8 @@
 """Guarded release on the existing warm v6 alias. No new function or schedule.
 
 One optional permanent rollback pin (only with capacity); otherwise reuse a
-pre-existing non-live named pin. Never delete or overwrite a rollback pin.
+pre-existing non-live named pin. Notice release may reassign only the exact old
+help rollback pin after separate explicit approval and inventory checks.
 No payment, owner mode, gateway, timer, DNS, IAM or MAX subscription changes.
 """
 import datetime as dt
@@ -21,6 +22,7 @@ from reserve_manual_deploy import NoRedirect,environment
 from reserve_rollout_preflight import version,valid_id,FUNCTIONS,QR_HOST
 
 ROLLBACK_TAG="max-help-v6-rollback"
+NOTICE_PIN="max-notice-v6-rollback"
 PRIMARY="https://"+"хвостмаркет.рф".encode("idna").decode("ascii")+"/api/max/webhook"
 
 
@@ -56,6 +58,29 @@ def rollback_pin(rows,old):
     r.require(ROLLBACK_TAG not in p,"Rollback pin already belongs to another version")
     r.require(tag_capacity(rows,r.FID,ROLLBACK_TAG)["freeForCandidate"],"No free rollback tag capacity; leave live router unchanged")
     return ROLLBACK_TAG,True
+
+
+def notice_pin(get,rows,old,env):
+    p=pins(rows);ident=old["id"]
+    existing=sorted(k for k,v in p.items() if v==ident)
+    if existing:return existing[0],False,None
+    if NOTICE_PIN not in p and tag_capacity(rows,r.FID,NOTICE_PIN)["freeForCandidate"]:
+        return NOTICE_PIN,True,None
+    previous=r.help_predecessor(old)
+    r.require(previous and p.get(ROLLBACK_TAG)==previous and
+        [k for k,v in p.items() if v==previous]==[ROLLBACK_TAG],
+        "No free notice rollback tag; existing pins preserved")
+    target=version(get,r.FID,ROLLBACK_TAG)
+    r.require(target["id"]==previous and target.get("tags")==[ROLLBACK_TAG] and
+        r.warm_source(target,env) and not r.help_predecessor(target) and not r.notice_predecessor(target),
+        "Old help rollback version differs")
+    policy=get(FUNCTIONS+"/functions/"+r.FID+"/scalingPolicies?pageSize=100")
+    values=policy.get("scalingPolicies",[]) if isinstance(policy,dict) else None
+    r.require(isinstance(policy,dict) and set(policy)<={"scalingPolicies","nextPageToken"} and
+        not policy.get("nextPageToken") and isinstance(values,list) and len(values)<=100 and
+        all(isinstance(p,dict) and p.get("functionId")==r.FID and isinstance(p.get("tag"),str) and
+            p["tag"]!=ROLLBACK_TAG for p in values),"Old rollback scaling policy not excluded")
+    return ROLLBACK_TAG,True,previous
 
 
 def retired_trial(request,get,env,rows,old_id,now=None):
@@ -127,19 +152,34 @@ def cloud_noop(secret,opener_factory=lambda:build_opener(NoRedirect)):
 
 
 def operate(request,get,settings,bundle,action,save,report):
-    r.require(action in r.HELP_ACTIONS and settings.get("GITHUB_EVENT_NAME")=="workflow_dispatch","Manual help operation required")
+    r.require(action in r.HELP_ACTIONS+r.NOTICE_ACTIONS and settings.get("GITHUB_EVENT_NAME")=="workflow_dispatch","Manual MAX operation required")
     confirmation=settings.get("AUTO_QR_CONFIRM")
-    r.require(action=="help-preflight" or confirmation==r.HELP_CONFIRM or
-        action=="help-enable" and confirmation==r.HELP_RETIRE_CONFIRM,"Explicit review required")
+    notice=action in r.NOTICE_ACTIONS
+    if notice:
+        r.require(action=="notice-preflight" or confirmation==r.NOTICE_CONFIRM or
+            action=="notice-enable" and confirmation==r.NOTICE_ROTATE_CONFIRM,"Explicit notice review required")
+        action="help-"+action.split("-",1)[1]
+        original_save=save
+        def save(stage,**fields):
+            if "customerHelpEnabled" in fields:fields["routeNoticesEnabled"]=fields["customerHelpEnabled"]
+            fields["customerHelpEnabled"]=True
+            if "realCustomerDeliveryVerified" in fields:fields["realNoticeDeliveryVerified"]=fields.pop("realCustomerDeliveryVerified")
+            original_save(stage.replace("help_","notice_",1),**fields)
+    else:
+        r.require(action=="help-preflight" or confirmation==r.HELP_CONFIRM or
+            action=="help-enable" and confirmation==r.HELP_RETIRE_CONFIRM,"Explicit review required")
+    predecessor=r.notice_predecessor if notice else r.help_predecessor
     state=current(get);g,spec,caller,t,binding,old=state
     old_id=old["id"];fixed= (spec,caller,t["id"],t["rule"],binding)
     env=environment(get,settings);exact_manual(get,r.FID,env)
     source=r.warm_source(old,env)
     r.require(source,"Current live configuration differs")
+    r.require((r.help_predecessor(old) or r.notice_predecessor(old)) if notice else not r.notice_predecessor(old),
+        "Notice release requires existing help; roll back notices before rolling back help")
     baseline=r.consistent_status(request,get,old_id)
     rows=versions(get,r.FID);original_pins=pins(rows)
     latest=version(get,r.FID,"$latest")
-    enabled=r.help_predecessor(old) is not None
+    enabled=predecessor(old) is not None
     save("help_inventory",readOnly=action=="help-preflight",customerHelpEnabled=enabled,
          previousVersion=old_id,mode=baseline["mode"],revision=baseline["revision"],
          newCloudVersionsCreated=0,newCustomTagsCreated=0,modeChanged=False,realMessages=0,
@@ -159,32 +199,42 @@ def operate(request,get,settings,bundle,action,save,report):
 
     if action=="help-rollback":
         r.require(enabled,"No active customer help release to roll back")
-        previous=r.help_predecessor(old)
+        previous=predecessor(old)
         names=[k for k,v in original_pins.items() if v==previous]
         r.require(names,"Previous version pin missing")
         target=version(get,r.FID,names[0])
-        r.require(target["id"]==previous and r.warm_source(target,env) and r.help_predecessor(target) is None,"Previous version differs")
+        r.require(target["id"]==previous and r.warm_source(target,env) and not r.notice_predecessor(target)
+            and bool(r.help_predecessor(target))==notice,"Previous version differs")
         # No requirement for healthy checkout during rollback. Readback of
         # exact configuration and owner revision is still mandatory.
         guard(old_id,False)
         save("help_rollback_requested",aliasMoveOutcome="unconfirmed",rollbackVersion=previous)
         r.wait(get,request(FUNCTIONS+"/versions/"+previous+":setTag",{"tag":r.LIVE_TAG},label="Restore exact previous QR version"))
         guard(previous,False)
+        if notice:r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Restored customer help not confirmed")
         save("help_rolled_back",aliasMoveOutcome="confirmed",customerHelpEnabled=False)
         return report
 
     r.require(healthy(baseline),"Healthy automatic main and ready reserve required")
     primary_guard(settings);max_guard(request)
     public_verify("main",binding)
+    def notice_status(tag,source):
+        b=object_body(invoke(request,r.FID,tag,{"action":"reserve-route-notice-status"}))
+        r.require(b=={"ok":True,"routeNoticesEnabled":True,"customerHelpEnabled":True,"sourceSha":source},"Notice runtime not confirmed")
+    if notice:r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Existing customer help not confirmed")
     if enabled:
         guard(old_id)
         r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Live customer help no-op not confirmed")
+        if notice:notice_status(r.LIVE_TAG,source)
         save("help_already_enabled",customerHelpEnabled=True,publicHelpVerified=True)
         return report
     retirement=None
+    rotation=None
     try:
-        pin,add_pin=rollback_pin(rows,old_id)
+        if notice:pin,add_pin,rotation=notice_pin(get,rows,old,env)
+        else:pin,add_pin=rollback_pin(rows,old_id)
     except SystemExit:
+        if notice:raise
         # Never reclaim an arbitrary tag, a rollback pin or a serving version.
         # Full inventory without the exact old failed trial remains blocked.
         cap=tag_capacity(rows,r.FID,ROLLBACK_TAG)
@@ -198,16 +248,20 @@ def operate(request,get,settings,bundle,action,save,report):
             r.require(confirmation==r.HELP_RETIRE_CONFIRM,"Explicit old failed trial retirement confirmation required; no cloud writes")
     sha=settings.get("GITHUB_SHA","")
     r.require(re.fullmatch(r"[a-f0-9]{40}",sha or ""),"Invalid release source")
-    expected={**r.warm_env(env,sha),"RESERVE_MAX_CUSTOMER_HELP":"1"}
-    description=r.WARM_HELP_DESC+sha+" "+old_id
+    expected={**r.warm_env(env,sha),"RESERVE_MAX_CUSTOMER_HELP":"1",**({"RESERVE_AUTO_ROUTE_NOTICES":"1"} if notice else {})}
+    description=(r.WARM_NOTICE_DESC if notice else r.WARM_HELP_DESC)+sha+" "+old_id
     def candidate_matches(v):
-        return r.warm_source(v,env)==sha and r.help_predecessor(v)==old_id and v.get("description")==description and v.get("environment")==expected and v.get("tags")==["$latest"]
+        return r.warm_source(v,env)==sha and predecessor(v)==old_id and v.get("description")==description and v.get("environment")==expected and v.get("tags")==["$latest"]
     r.require(latest["id"]==old_id or candidate_matches(latest),"Unexpected latest version; inspect before publication")
     guard(old_id)
     save("help_preflight_complete",primaryIsolationVerified=True,maxSubscriptionsVerified=True,
          publicMainVerified=True,rollbackPin=pin,rollbackPinNeedsCreation=add_pin,
-         candidateAlreadyPublished=latest["id"]!=old_id,retirementRequired=retirement is not None)
+         candidateAlreadyPublished=latest["id"]!=old_id,retirementRequired=retirement is not None,
+         **({"rollbackReplacementRequired":rotation is not None,"oldRollbackVersion":rotation,
+             "oldRollbackMayBecomeObsolete":rotation is not None} if notice else {}))
     if action=="help-preflight":return report
+    if rotation is not None:
+        r.require(confirmation==r.NOTICE_ROTATE_CONFIRM,"Explicit old help rollback replacement required; no cloud writes")
     if retirement is not None:
         # Only an explicitly authorized release may remove this one known
         # expired test tag. No DELETE version request. It may become obsolete.
@@ -223,12 +277,17 @@ def operate(request,get,settings,bundle,action,save,report):
         save("help_retirement_confirmed",retirementOutcome="confirmed",retiredTestTags=1)
     if add_pin:
         guard(old_id)
+        if notice:
+            r.require(version(get,r.FID,"$latest")["id"]==latest["id"],"Latest changed before rollback pin")
+            r.require(notice_pin(get,versions(get,r.FID),old,env)==(pin,add_pin,rotation),"Notice rollback plan changed")
+            guard(old_id)
         save("help_rollback_pin_requested",rollbackPinOutcome="unconfirmed")
         r.wait(get,request(FUNCTIONS+"/versions/"+old_id+":setTag",{"tag":pin},label="Preserve exact current QR version"))
         expected_pins[pin]=old_id
         guard(old_id)
         r.require(version(get,r.FID,pin)["id"]==old_id,"Rollback pin readback differs")
-        save("help_rollback_pin_verified",rollbackPinOutcome="confirmed",newCustomTagsCreated=1)
+        save("help_rollback_pin_verified",rollbackPinOutcome="confirmed",newCustomTagsCreated=int(rotation is None),
+            **({"oldRollbackReplaced":rotation is not None} if notice else {}))
     if latest["id"]==old_id:
         guard(old_id)
         r.require(version(get,r.FID,"$latest")["id"]==old_id,"Latest changed before publication")
@@ -244,6 +303,7 @@ def operate(request,get,settings,bundle,action,save,report):
         r.require(version(get,r.FID,"$latest")["id"]==new_id,"Candidate latest changed")
         b=object_body(invoke(request,r.FID,"$latest",{"action":"reserve-customer-help-status"}))
         r.require(b=={"ok":True,"customerHelpEnabled":True,"sourceSha":sha},"New helper runtime not confirmed")
+        if notice:notice_status("$latest",sha)
         s=r.read_status_retry(request,"$latest")
         r.require(s.get("sourceSha")==sha and same_runtime(s,baseline) and healthy(s),"New runtime status differs")
         unsigned=invoke(request,r.FID,"$latest",{"httpMethod":"POST","path":r.HOOK,"headers":{},"body":"{}","queryStringParameters":{}})
@@ -266,6 +326,7 @@ def operate(request,get,settings,bundle,action,save,report):
             time.sleep(8)
         guard(new_id)
         r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Live helper no-op not confirmed")
+        if notice:notice_status(r.LIVE_TAG,sha)
         public_verify("main",binding);max_guard(request);guard(new_id)
     except (Exception,SystemExit):
         # A known acknowledged move may be rolled back, but never overwrite
@@ -278,6 +339,7 @@ def operate(request,get,settings,bundle,action,save,report):
             save("help_recovery_requested",aliasMoveOutcome="rollback_unconfirmed")
             r.wait(get,request(FUNCTIONS+"/versions/"+old_id+":setTag",{"tag":r.LIVE_TAG},label="Restore previous QR version after failed verification"))
             guard(old_id,False)
+            if notice:r.require(cloud_noop(env["RESERVE_MANUAL_SECRET"]),"Recovered customer help not confirmed")
             save("help_recovery_confirmed",aliasMoveOutcome="rolled_back",customerHelpEnabled=False)
         except (Exception,SystemExit):
             save("help_recovery_unconfirmed",aliasMoveOutcome="inspect_required")
