@@ -1,0 +1,32 @@
+name: Product image cloud pilot checks
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/product-image-cloud-checks.yml'
+      - 'cloud/product-image/**'
+      - 'server/cloud-product-image*'
+      - 'server/image-converter*'
+      - 'server/routes-products.js'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test private stateless image function locally
+        run: |
+          python -m pip install --only-binary=:all: -r cloud/product-image/requirements.txt
+          python -m unittest discover -s cloud/product-image -p 'test_*.py'
+      - name: Verify bounded local fallback and product-only opt-in
+        run: node --test server/cloud-product-image.test.cjs server/image-converter.test.js
