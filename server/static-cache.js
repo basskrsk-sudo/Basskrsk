@@ -195,7 +195,7 @@ function createStaticCache(publicDir, {
     // Do not let Telegram WebViews retain an old signed-login shell after a deploy.
     // Other HTML continues to use validating ETags, as before.
     const noStore = privatePage || name === 'miniapp.html' ||
-      name === 'config.js' || name === 'sw.js';
+      name === 'config.js' || name === 'sw.js' || name === 'analytics-metrika-frame.html';
     // Cache transformed HTML/CSS bytes and ETags; revalidate asset stamps.
     const body = representation.body;
     const representationVersion = representation.version;

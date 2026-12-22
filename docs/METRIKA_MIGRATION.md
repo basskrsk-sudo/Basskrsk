@@ -69,3 +69,29 @@ states. Do not claim that allowlisted custom goal fields constrain all
 provider SDK collection. No real phone numbers, order codes, payment URLs,
 or credentials should be used in that verification. Keep mode off until
 this gate is satisfied. No new cloud resources or billing changes.
+
+## Isolated browser bridge (still disabled by default)
+
+The catalog and QR pages now use a same-site empty HTML frame with an
+opaque sandbox origin (allow-scripts only, never allow-same-origin).
+No provider SDK executes in the parent checkout or account document.
+The frame has a restrictive CSP, no referrer, no forms or private DOM,
+a private MessagePort, a ten-second setup limit and at most one attempt
+per page. Only the fixed counter ID, scenario and allowlisted goal
+parameters cross the port. No retries; consent withdrawal removes the
+frame. This cannot revoke already sent events. Existing consent is not
+reused across the change in architecture (v2 consent key).
+The frame route has additional sandbox and frame-ancestor response headers,
+and does not share the main page's execution environment. No extra DB
+requests, queues, background server work, cloud functions or credentials.
+
+The real SDK may need storage, other hosts or capabilities blocked by this
+strict sandbox. Browser-engine CI runs only a synthetic SDK to verify
+isolation, consent, sanitized goals and withdrawal; it does not prove
+that Yandex accepts real events. Keep production off until the exact
+isolated integration is tested against the actual counter using only
+synthetic data and reviewed network payloads. Do not weaken the sandbox
+or silently fall back to executing the provider in the payment document.
+If compatibility fails, consider the documented server-side Measurement
+Protocol separately (secret, consent, quotas, load and client identity).
+Do not change the local visit policy or historical cutoff in this batch.

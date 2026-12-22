@@ -220,6 +220,7 @@ jobs:
           node --check server/android-payment.test.js
           node --check public/analytics-settings.js
           node --check public/analytics-metrika.js
+          node --check public/analytics-metrika-frame.js
           node --check server/qr-analytics-policy.cjs
           node --check server/qr-metrika-migration.test.cjs
           node --check public/qr-cart.js
