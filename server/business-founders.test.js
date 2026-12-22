@@ -141,7 +141,7 @@ test('founder revenue, capital and expenses derive from actual records, not fabr
  assert.equal(dashboard.network.top_points[0].name,'БаркЛай');
  assert.equal(dashboard.network.silent_points[0].name,'Точка без продаж');
  assert.equal(dashboard.strategy,null);
- assert.equal(dashboard.bsc,null);
+ assert.equal(dashboard.bsc,undefined);
  const strategy=call('GET','/api/business-founder/strategy',{token:signToken({role:'founder',id:1})});
  assert.equal(strategy.status,200);
  assert.ok(strategy.body.strategy.goal_2031>=1000);
@@ -174,27 +174,19 @@ test('read-only founder and admin analytics are revision-aware, identity-scoped,
  assert.notStrictEqual(getCachedOperationsCenter(),operations);
  assert.ok(changed.capital.personal_expenses_recorded>=snapshot.capital.personal_expenses_recorded+17);
 });
-test('default founder overview never calculates growth or BSC; explicit strategy shares a revision-aware result',()=>{
- const growth=require('./growth-plan'),weekly=require('./weekly-report');
- const originalGrowth=growth.buildGrowthPlanDashboard,originalBsc=weekly.getCachedWeeklyBsc;
- let growthCalls=0,bscCalls=0;
- growth.buildGrowthPlanDashboard=(...args)=>{growthCalls++;return originalGrowth(...args);};
- weekly.getCachedWeeklyBsc=(...args)=>{bscCalls++;return originalBsc(...args);};
+test('founder strategy preserves the growth model without BSC queries',()=>{
+ const growth=require('./growth-plan'),original=growth.buildGrowthPlanDashboard;
+ let calls=0;growth.buildGrowthPlanDashboard=(...args)=>{calls++;return original(...args);};
  const now=new Date('2026-10-29T12:00:00Z');
  try{
-   const a=collectFounderDashboard(getFounder(1),'30d',now);
-   const b=collectFounderDashboard(getFounder(2),'month',now);
-   assert.equal(a.strategy,null);assert.equal(b.bsc,null);
-   assert.equal(growthCalls,0);assert.equal(bscCalls,0);
+   assert.equal(collectFounderDashboard(getFounder(1),'30d',now).strategy,null);
+   assert.equal(calls,0);
    const first=getCachedFounderStrategy(now);
    assert.ok(first.strategy.goal_2031>=1000);
-   assert.ok(first.bsc);
+   assert.equal(first.bsc,undefined);
    assert.strictEqual(getCachedFounderStrategy(now),first);
-   assert.equal(growthCalls,1);assert.equal(bscCalls,1);
- }finally{
-   growth.buildGrowthPlanDashboard=originalGrowth;
-   weekly.getCachedWeeklyBsc=originalBsc;
- }
+   assert.equal(calls,1);
+ }finally{growth.buildGrowthPlanDashboard=original;}
 });
 
 test('network metrics are shared across founders but capital and tasks stay private',()=>{
@@ -207,8 +199,8 @@ test('network metrics are shared across founders but capital and tasks stay priv
  assert.strictEqual(a.point_economics,b.point_economics);
  assert.equal(a.strategy,null);
  assert.equal(b.strategy,null);
- assert.equal(a.bsc,null);
- assert.equal(b.bsc,null);
+ assert.equal(a.bsc,undefined);
+ assert.equal(b.bsc,undefined);
  assert.strictEqual(a.operations,b.operations);
  assert.notStrictEqual(a.capital,b.capital,'personal capital must not be cached across accounts');
  assert.notStrictEqual(a.tasks,b.tasks,'task assignments remain account-specific');

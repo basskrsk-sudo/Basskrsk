@@ -29,10 +29,6 @@ const HM_REPORTS=Object.freeze([
   detail:'Открытия, оплаты и конверсия по точкам',target:'qr-analytics',mode:'view',city:true,point:true,days:true},
  {type:'qrweek',cat:'QR и маркетинг',title:'Еженедельный QR-отчёт',
   detail:'CSV по точкам после подтверждения в Telegram',mode:'telegram',super:true},
- {type:'gdweek',cat:'Управление',title:'Отчёт для планёрки ГД',
-  detail:'PDF и Excel за выбранный период',mode:'telegram',dates:true},
- {type:'gdarchive',cat:'Управление',title:'Архив отчётов ГД',
-  detail:'Скачивание уже сформированных файлов',target:'weekly-reports',mode:'view'},
  {type:'payoutarchive',cat:'Выплаты',title:'Архив выплат партнёрам',
   detail:'История и подтверждённые выплаты',target:'payout-reports',mode:'view'},
  {type:'club',cat:'Клуб партнёров',title:'Публикации для партнёров',
@@ -46,14 +42,13 @@ const HM_REPORT_GROUPS=Object.freeze([
  {name:'Остатки',detail:'Центральный склад и товар на полках'},
  {name:'QR и маркетинг',detail:'Сканирования, конверсия и CSV'},
  {name:'Выплаты',detail:'Вся задолженность, справки и история перечислений'},
- {name:'Управление',detail:'Отчёт ГД и архив'},
  {name:'Клуб партнёров',detail:'Итоги дня, недели и рейтинги товаров'},
 ]);
-const hmReportState={loaded:false,points:[],selected:'gdweek',result:''};
+const hmReportState={loaded:false,points:[],selected:'salesweek',result:''};
 function visibleReportCatalog(){
  return HM_REPORTS.filter(r=>!r.super||currentAdminRole==='super');
 }
-// Keep the full set of report types, but expose only eight top-level cards.
+// Keep the full set of report types, but expose only seven top-level cards.
 // Their submenus link to existing analytics and Telegram approvals.
 function renderReportCenterGroups(){
  const cards=document.getElementById('rc-categories');
@@ -115,7 +110,7 @@ function reportCenterSelect(type){
  if(helper)helper.textContent=report.detail+
    (report.mode==='telegram'?' · требуется подтверждение в личном Telegram.':
    ' · откроется интерактивный экран.');
- for(const field of ['dates','year','days','city','point']){
+ for(const field of ['year','days','city','point']){
   const container=document.getElementById('rc-filter-'+field);
   if(container)container.hidden=!report[field];
  }
@@ -180,7 +175,7 @@ async function loadReportCenter(){
  }
  if(!document.getElementById('rc-report-type').value||
    currentAdminRole!=='super'&&currentReport().super)
-   hmReportState.selected='gdweek';
+   hmReportState.selected='salesweek';
  reportCenterSelect(hmReportState.selected);
 }
 async function reportCenterRun(){
@@ -211,10 +206,6 @@ async function reportCenterRun(){
    return;
  }
  const body={type:report.type};
- if(report.dates){
-   body.start=document.getElementById('rc-start')?.value||'';
-   body.end=document.getElementById('rc-end')?.value||'';
- }
  if(report.year){
    body.year=document.getElementById('rc-year')?.value||'';
  }

@@ -79,7 +79,7 @@ test('reject/expired/disabled accounts cannot start report generation',async()=>
   assert.equal(approvals.decideReport('70001','yes',pending.id).ok,false);
 });
 test('unapproved work is cancelable, with per-chat isolation',async()=>{
-  const one=await approvals.requestReport('70002','gdweek',{start:'2026-11-02',end:'2026-11-08'},send);
+  const one=await approvals.requestReport('70002','salesweek',{},send);
   assert.equal(one.ok,true);
   assert.equal(approvals.cancelPendingReports('77777'),false);
   assert.equal(approvals.cancelPendingReports('70002'),true);
@@ -112,16 +112,16 @@ test('consolidated Telegram report menu has seven groups while preserving every 
   assert.match(task.message,/Нет доступа/,'task PDF is available only in the task workspace');
 });
 
-test('admin report center exposes eight primary sections, keeping approved report types',()=>{
+test('admin report center exposes seven primary sections, keeping approved report types',()=>{
   const code=fs.readFileSync(path.join(__dirname,'..','public','admin-report-center.js'),'utf8');
   const choices=[...code.matchAll(/\{name:'([^']+)',detail:/g)].map(x=>x[1]);
   assert.deepEqual(choices,[
     'Продажи','Финансы','Сеть','Остатки','QR и маркетинг',
-    'Выплаты','Управление','Клуб партнёров',
+    'Выплаты','Клуб партнёров',
   ]);
   assert.match(code,/function renderReportCenterGroups\(/);
   assert.match(code,/const members=visibleReportCatalog\(\)\.filter/);
-  for(const type of ['salesweek','nogroomer','business','payouts','debts','gdweek','qrweek','businesspoints']){
+  for(const type of ['salesweek','nogroomer','business','payouts','debts','qrweek','businesspoints']){
     assert.match(code,new RegExp("type:'"+type+"'"),'legacy report '+type+' missing');
   }
   const bot=fs.readFileSync(path.join(__dirname,'telegram-login-poller.js'),'utf8');
@@ -169,4 +169,17 @@ test('shared access checks use the live database and preserve existing report mo
     assert.equal(access.mayReadOwnerReport('70002','70002'),false);
     assert.equal(access.adminCanReadSales('70002'),false);
   }finally{db.prepare('UPDATE admins SET active=1 WHERE telegram_chat_id=?').run('70002');}
+});
+
+test('retired GD request and previously issued approval never launch a report',async()=>{
+  const promptsBefore=prompts.length;
+  const count=()=>db.prepare('SELECT COUNT(*) AS n FROM report_approval_requests').get().n;
+  const before=count();
+  assert.equal(approvals.canRequest('70002','gdweek'),false);
+  assert.equal((await approvals.requestReport('70002','gdweek',{},send)).ok,false);
+  assert.equal(prompts.length,promptsBefore);
+  assert.equal(count(),before);
+  const old=Number(db.prepare("INSERT INTO report_approval_requests(chat_id,report_type,params_json) VALUES('70002','gdweek','{}')").run().lastInsertRowid);
+  assert.equal(approvals.decideReport('70002','yes',old).ok,false);
+  assert.equal(db.prepare('SELECT status FROM report_approval_requests WHERE id=?').get(old).status,'pending');
 });

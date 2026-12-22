@@ -1,10 +1,8 @@
 'use strict';
-// Pure PDF renderer. Deliberately never imports ./db: worker startup must not
+// Shared PDF container writer for remaining report types. Deliberately never imports ./db: worker startup must not
 // repeat schema migrations or open a second writable SQLite connection.
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, spawnSync } = require('node:child_process');
 
 function findFont() {
   const candidates = [
@@ -37,37 +35,6 @@ function findFontRecursive(dir, name, depth) {
     }
   }
   return null;
-}
-
-function mvgEscape(value) { return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, ' '); }
-const {WeeklyPageBase,buildWeeklyPages}=require('./weekly-report-layout.cjs');
-
-class ReportPage extends WeeklyPageBase {
-  constructor(font, title, subtitle) {
-    super();
-    this.font = font;
-    this.commands = [
-      'push graphic-context', 'viewbox 0 0 1240 1754', "fill '#F7F5EF'", 'rectangle 0,0 1240,1754',
-      "fill '#1C3A2F'", 'rectangle 0,0 1240,175', "font '" + mvgEscape(font) + "'",
-    ];
-    this.text(62, 78, title, 38, '#FFFFFF');
-    this.text(62, 128, subtitle, 22, '#D9F0E5');
-  }
-  rect(x1, y1, x2, y2, fill, radius) {
-    this.commands.push("fill '" + fill + "'", radius ? 'roundrectangle ' + [x1,y1,x2,y2,radius,radius].join(',') : 'rectangle ' + [x1,y1,x2,y2].join(','));
-  }
-  text(x, y, value, size, color, bold) {
-    this.commands.push("font '" + mvgEscape(this.font) + "'", 'font-size ' + size, "fill '" + (color || '#2A2218') + "'", 'font-weight ' + (bold ? 700 : 400), "text " + x + ',' + y + " '" + mvgEscape(value) + "'");
-  }
-  finish() { return this.commands.concat(['pop graphic-context']).join('\n'); }
-}
-
-function buildPdfPages(report,font){return buildWeeklyPages(report,font,ReportPage);}
-
-function imageMagickCommand() {
-  if (spawnSync('convert', ['-version'], { stdio: 'ignore' }).status === 0) return 'convert';
-  if (spawnSync('magick', ['-version'], { stdio: 'ignore' }).status === 0) return 'magick';
-  throw new Error('ImageMagick не найден — PDF не может быть сформирован');
 }
 
 // Собираем PDF сами из JPEG-страниц. Это намеренно не поручается ImageMagick:
@@ -145,7 +112,7 @@ function writePdfFromJpegs(jpegPaths, outputPath) {
 /**
  * Assemble JPEG-backed PDFs without blocking the HTTP event loop on disk I/O
  * or buffering every page in the Node.js heap. Same binary layout as the
- * legacy synchronous builder, which still runs in the weekly-report worker.
+ * legacy synchronous builder.
  */
 async function writePdfFromJpegsAsync(jpegPaths, outputPath, {checkpoint=()=>{}}={}) {
   if (!Array.isArray(jpegPaths)) throw new TypeError('JPEG pages must be an array');
@@ -230,37 +197,6 @@ async function writePdfFromJpegsAsync(jpegPaths, outputPath, {checkpoint=()=>{}}
   }
 }
 
-function renderReportJpegs(report,tempDir,checkpoint=()=>{}){
-  checkpoint();
-  const font=findFont();
-  const command=imageMagickCommand();
-  const pageMvgs=buildPdfPages(report,font);
-  const pageJpegs=[];
-  pageMvgs.forEach((content,index)=>{
-    checkpoint();
-    const mvgPath=path.join(tempDir,'page-'+index+'.mvg');
-    const jpegPath=path.join(tempDir,'page-'+index+'.jpg');
-    fs.writeFileSync(mvgPath,content,'utf8');
-    execFileSync(command,[
-      'mvg:'+mvgPath,'-background','white','-alpha','remove','-strip','-quality','90',jpegPath,
-    ],{
-      stdio:'pipe',
-      timeout:60000,
-      env:{...process.env,MAGICK_MEMORY_LIMIT:'32MiB',MAGICK_MAP_LIMIT:'32MiB',
-        MAGICK_DISK_LIMIT:'512MiB',MAGICK_THREAD_LIMIT:'1'},
-    });
-    checkpoint();
-    pageJpegs.push(jpegPath);
-  });
-  return pageJpegs;
-}
-// Keep the historical synchronous entry point for compatibility. Production
-// weekly reports use the streaming writer below in their own worker.
-function buildPdf(report,outputPath){
-  const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),'taiga-weekly-report-'));
-  try{writePdfFromJpegs(renderReportJpegs(report,tempDir),outputPath);}
-  finally{fs.rmSync(tempDir,{recursive:true,force:true});}
-}
 // Write next to the destination and atomically replace it only on success.
 // A failed memory checkpoint must not truncate an already archived report.
 async function writePdfFromJpegsAtomic(jpegs,outputPath,{checkpoint=()=>{}}={}){
@@ -272,12 +208,4 @@ async function writePdfFromJpegsAtomic(jpegs,outputPath,{checkpoint=()=>{}}={}){
     await fs.promises.rename(staging,outputPath);
   }finally{await fs.promises.rm(directory,{recursive:true,force:true});}
 }
-async function buildPdfAsync(report,outputPath,{checkpoint=()=>{}}={}){
-  const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),'taiga-weekly-report-'));
-  try{
-    const jpegs=renderReportJpegs(report,tempDir,checkpoint);
-    await writePdfFromJpegsAtomic(jpegs,outputPath,{checkpoint});
-  }finally{await fs.promises.rm(tempDir,{recursive:true,force:true});}
-}
-
-module.exports={findFont,writePdfFromJpegs,writePdfFromJpegsAsync,writePdfFromJpegsAtomic,buildPdf,buildPdfAsync,buildPdfPages};
+module.exports={findFont,writePdfFromJpegs,writePdfFromJpegsAsync,writePdfFromJpegsAtomic};

@@ -41,12 +41,12 @@ function start({DateClass=Date}={}){
   return {app:window.HvostAdminFinance,root,target,urls,destinations,
     authFetch,click,listeners};
 }
-test('new Finance is default nav; historical report, expense and unit-economics pages remain',()=>{
+test('new Finance is default nav; expense, payout and unit-economics pages remain',()=>{
   const menu=admin.slice(admin.indexOf('<aside class="sidebar"'),admin.indexOf('<div class="sidebar-footer">'));
   assert.match(menu,/showSection\('finance'\)/);
   assert.doesNotMatch(menu,/Финансы и аналитика/);
   for(const section of ['finance','report-center','economics','business-expenses',
-    'payout-reports','weekly-reports','week-comparison','qr-analytics']){
+    'payout-reports','week-comparison','qr-analytics']){
     assert.match(admin,new RegExp('id="sec-'+section+'"'));
   }
   assert.match(nav,/adminFinanceModulePromise/);

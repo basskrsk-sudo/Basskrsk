@@ -161,8 +161,8 @@ test('ordinary founder overview has no fake zero strategy or automatic network c
  await listeners.click(event);
  assert.equal(requests,2);
  assert.match(panel.innerHTML,/Прогноз на конец года/);
- assert.match(panel.innerHTML,/Общий индекс BSC/);
- assert.match(panel.innerHTML,/72\/100/);
+ assert.doesNotMatch(panel.innerHTML,/Общий индекс BSC/);
+ assert.doesNotMatch(panel.innerHTML,/72\/100/);
  assert.doesNotMatch(panel.innerHTML,/founder-private-token/);
 });
 

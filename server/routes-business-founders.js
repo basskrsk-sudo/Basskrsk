@@ -195,11 +195,6 @@ function founderTasks(founder) {
     'WHERE t.status NOT IN (\'done\',\'cancelled\') ORDER BY t.due_date,t.id DESC LIMIT 300'
   ).all();
   const mine = assigned.filter(t=>first && t.assignee.toLocaleLowerCase('ru-RU').includes(first.toLocaleLowerCase('ru-RU')));
-  const initiatives = db.prepare(
-    'SELECT title,status,due_date,responsible FROM bsc_initiatives ' +
-    'WHERE status IN (\'planned\',\'in_progress\') AND responsible LIKE ? ' +
-    'ORDER BY due_date LIMIT 20'
-  ).all('%' + name + '%');
   const toDisplay = row=>({
     title:row.title,
     status:row.status,
@@ -212,7 +207,6 @@ function founderTasks(founder) {
     my_overdue:mine.filter(t=>t.due_date && t.due_date < date).length,
     total_open:assigned.length,
     items:mine.slice(0,8).map(toDisplay),
-    initiatives:initiatives.slice(0,6).map(toDisplay),
   };
 }
 function investmentSummary(founder) {
@@ -265,30 +259,11 @@ function strategicReadiness(now) {
     note:'Стратегический прогноз строится по текущей утверждённой модели. Нулевые центральные расходы и другие допущения не должны приниматься за фактические.',
   };
 }
-function founderScorecard(now) {
-  try {
-    const report=require('./weekly-report').getCachedWeeklyBsc(now);
-    const bsc=report.bsc || {};
-    return {
-      period:report.period ? report.period.start_local + ' — ' + report.period.end_local : null,
-      overall_score:bsc.overall_score,
-      readiness:bsc.readiness ? bsc.readiness.title : null,
-      perspectives:(bsc.perspectives||[]).map(p=>({
-        name:p.name,score:p.score,status:p.status,
-        weakest_kpis:(p.kpis||[]).filter(k=>k.status==='red').slice(0,3).map(k=>k.name),
-      })),
-    };
-  } catch(err) {
-    console.warn('Founder BSC summary unavailable:',err.message);
-    return null;
-  }
-}
 function getCachedFounderStrategy(now=new Date()) {
   const date=nowDate(now);
   if(!founderStrategyCache)founderStrategyCache=createSqliteAnalyticsCache(db,{ttlMs:30000,maxEntries:2});
   return founderStrategyCache.get(ymdUtc(date),()=>trackSync('founder_strategy_build',()=>({
     strategy:strategicReadiness(date),
-    bsc:founderScorecard(date),
   })));
 }
 // Monthly operating target, not equipment payback or accounting profit.
@@ -374,10 +349,9 @@ function collectFounderDashboard(founder,period='30d',now=new Date()){
     finance:shared.finance,
     point_economics:shared.point_economics,
     network:shared.network,
-    // Do not calculate strategy or BSC in the daily operating dashboard.
+    // Do not calculate strategy in the daily operating dashboard.
     // Null explicitly means not loaded, never zero or missing business data.
     strategy:null,
-    bsc:null,
     // Identity-scoped records and task assignment are always read separately.
     capital:investmentSummary(founder),
     operations:shared.operations,

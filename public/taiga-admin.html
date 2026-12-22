@@ -763,10 +763,6 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         </p>
         <div class="hm-report-filters">
           <label class="admin-field"><span>Отчёт</span><select class="pm-select" id="rc-report-type" onchange="reportCenterSelect(this.value)"></select></label>
-          <div id="rc-filter-dates" class="hm-report-field" hidden>
-            <label>С даты <input class="pm-input" type="date" id="rc-start"></label>
-            <label>По дату <input class="pm-input" type="date" id="rc-end"></label>
-          </div>
           <label id="rc-filter-year" class="hm-report-field" hidden>Год
             <input class="pm-input" type="number" min="2024" max="2100" placeholder="Текущий" id="rc-year">
           </label>
@@ -1244,50 +1240,6 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
       </div>
       <div class="card" style="margin-top:1rem">
         <p id="wc-note" style="font-size:.77rem;line-height:1.55;color:var(--muted)">* Доли товарной выручки являются оценочными. Расчётный результат не равен налоговой прибыли.</p>
-      </div>
-    </div>
-
-    <!-- ══ ЕЖЕНЕДЕЛЬНЫЙ ОТЧЁТ ДЛЯ ПЛАНЁРКИ ГД ══ -->
-    <div id="sec-weekly-reports" style="display:none;">
-      <div class="card" style="margin-bottom:1rem;background:linear-gradient(135deg,var(--forest),var(--deep));border:none;color:#fff;">
-        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
-          <div style="max-width:720px;">
-            <div style="font-size:.75rem;color:rgba(255,255,255,.68);text-transform:uppercase;letter-spacing:.07em;margin-bottom:.45rem;">Управленческая отчётность</div>
-            <h2 style="font-size:1.35rem;margin-bottom:.55rem;">Отчёт для планёрки ГД</h2>
-            <p style="font-size:.84rem;line-height:1.6;color:rgba(255,255,255,.78);">Выберите период (по умолчанию — предыдущая завершённая неделя с понедельника по воскресенье). Система сравнит его с предшествующим окном той же длины, сформирует PDF и Excel и сохранит файлы здесь. Отправку в служебный Telegram можно отключить галочкой.</p>
-            <div id="weekly-report-period" style="margin-top:.8rem;font-size:.9rem;font-weight:700;color:var(--amber);">Период загружается…</div>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:.55rem;min-width:280px;">
-            <div style="display:flex;align-items:center;gap:.45rem;">
-              <input type="date" id="wr-date-start" style="flex:1;padding:.5rem .6rem;border-radius:8px;border:1.5px solid rgba(255,255,255,.35);background:rgba(255,255,255,.95);color:var(--deep);font-size:.85rem;font-family:inherit;">
-              <span style="color:rgba(255,255,255,.7);">—</span>
-              <input type="date" id="wr-date-end" style="flex:1;padding:.5rem .6rem;border-radius:8px;border:1.5px solid rgba(255,255,255,.35);background:rgba(255,255,255,.95);color:var(--deep);font-size:.85rem;font-family:inherit;">
-            </div>
-            <label style="display:flex;align-items:center;gap:.5rem;font-size:.8rem;color:rgba(255,255,255,.85);cursor:pointer;">
-              <input type="checkbox" id="wr-send-telegram" checked style="width:15px;height:15px;accent-color:var(--amber);">
-              Отправить файлы в служебный Telegram
-            </label>
-            <button id="weekly-report-generate" class="add-product-btn" style="background:var(--amber);color:#fff;min-width:230px;" onclick="generateWeeklyReport()">Запросить формирование в Telegram</button>
-          </div>
-        </div>
-        <div id="weekly-report-message" style="display:none;margin-top:1rem;padding:.75rem .9rem;border-radius:8px;background:rgba(255,255,255,.12);font-size:.82rem;line-height:1.5;"></div>
-      </div>
-
-      <div class="kpi-grid" id="weekly-report-kpis">
-        <div class="kpi-card"><div class="kpi-label">Выручка</div><div class="kpi-value" id="wr-kpi-revenue">—</div><div class="kpi-delta" id="wr-kpi-revenue-change"></div></div>
-        <div class="kpi-card"><div class="kpi-label">Оплачено заказов</div><div class="kpi-value" id="wr-kpi-orders">—</div></div>
-        <div class="kpi-card"><div class="kpi-label">Чистая прибыль</div><div class="kpi-value" id="wr-kpi-profit">—</div><div class="kpi-delta" id="wr-kpi-margin"></div></div>
-        <div class="kpi-card"><div class="kpi-label">Конверсия в оплату</div><div class="kpi-value" id="wr-kpi-conversion">—</div></div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">Архив отчётов <span id="weekly-reports-count" style="font-weight:400;color:var(--muted);font-size:.75rem;"></span></div>
-        <div style="overflow-x:auto;">
-          <table class="tbl" style="min-width:820px;">
-            <thead><tr><th>Период</th><th>Сформирован</th><th class="r">Выручка</th><th class="r">Заказов</th><th class="r">Прибыль</th><th>Telegram</th><th>Сформировал</th><th class="r">Файлы</th></tr></thead>
-            <tbody id="weekly-reports-tbody"></tbody>
-          </table>
-        </div>
       </div>
     </div>
 
@@ -3030,7 +2982,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 <script src="max-connect.js?v=2"></script>
 <link rel="stylesheet" href="/key-treat-stock.css?v=20261215-full">
 <script src="/key-treat-stock.js?v=20261215-full"></script>
-<script src="admin-navigation.js?v=20261203-manager-map"></script>
+<script src="admin-navigation.js?v=20261221-report-retirement"></script>
 <script src="admin-point.js?v=3"></script>
 <script src="/admin-point-equipment.js?v=20261119"></script>
 <!-- Загружается только после открытия архива отчётов. -->
@@ -4561,129 +4513,6 @@ async function rotateTaskLink(index) {
 }
 
 // Read-only two-week comparison UI (functions defined in /week-over-week.js).
-// ── ОТЧЁТ ДЛЯ ПЛАНЁРКИ ГД ─────────────────────────────────────────
-function weeklyReportEscape(value) {
-  return String(value == null ? '' : value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function weeklyReportChange(value) {
-  if (value === null || value === undefined) return 'нет базы сравнения';
-  return (Number(value) > 0 ? '+' : '') + Number(value).toLocaleString('ru-RU') + '% к предыдущей неделе';
-}
-
-function weeklyTelegramStatus(report) {
-  if (report.telegram_status === 'sent') return '<span class="stock-pill stock-ok">✓ Отправлен</span>';
-  if (report.telegram_status === 'failed') return '<span class="stock-pill stock-low" title="' + weeklyReportEscape(report.telegram_error || '') + '">⚠ Ошибка</span>';
-  if (report.telegram_status === 'skipped') return '<span class="stock-pill">Не отправлялся</span>';
-  return '<span class="stock-pill">Не настроен</span>';
-}
-
-function renderLatestWeeklyReport(report) {
-  const summary = report && report.summary ? report.summary : null;
-  document.getElementById('wr-kpi-revenue').textContent = summary ? Number(summary.revenue || 0).toLocaleString('ru-RU') + ' ₽' : '—';
-  document.getElementById('wr-kpi-orders').textContent = summary ? Number(summary.orders_count || 0).toLocaleString('ru-RU') : '—';
-  document.getElementById('wr-kpi-profit').textContent = summary ? Number(summary.net_profit || 0).toLocaleString('ru-RU') + ' ₽' : '—';
-  document.getElementById('wr-kpi-conversion').textContent = summary ? Number(summary.payment_conversion || 0).toLocaleString('ru-RU') + '%' : '—';
-  document.getElementById('wr-kpi-revenue-change').textContent = summary ? weeklyReportChange(summary.revenue_change_percent) : '';
-  document.getElementById('wr-kpi-revenue-change').className = 'kpi-delta ' + (summary && Number(summary.revenue_change_percent) >= 0 ? 'delta-up' : 'delta-down');
-  document.getElementById('wr-kpi-margin').textContent = summary ? 'маржа ' + Number(summary.margin_percent || 0).toLocaleString('ru-RU') + '%' : '';
-}
-
-async function renderWeeklyReports() {
-  const tbody = document.getElementById('weekly-reports-tbody');
-  tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:1.5rem;">Загружаем архив…</td></tr>';
-  const res = await authFetch('/api/weekly-reports?limit=50');
-  const data = await res.json();
-  if (!res.ok) {
-    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#9B2335;padding:1.5rem;">' + weeklyReportEscape(data.error || 'Не удалось загрузить отчёты') + '</td></tr>';
-    return;
-  }
-  const period = data.period || {};
-  document.getElementById('weekly-report-period').textContent = period.start_local && period.end_local
-    ? 'По умолчанию: ' + period.start_local + ' — ' + period.end_local
-    : 'Предыдущая завершённая неделя';
-  // Подставляем предыдущую завершённую неделю в поля периода — только если
-  // администратор ещё ничего не выбирал сам.
-  const startInput = document.getElementById('wr-date-start');
-  const endInput = document.getElementById('wr-date-end');
-  if (period.start_local && period.end_local && !startInput.value && !endInput.value) {
-    startInput.value = period.start_local;
-    endInput.value = period.end_local;
-  }
-  const reports = data.reports || [];
-  document.getElementById('weekly-reports-count').textContent = reports.length + ' шт.';
-  renderLatestWeeklyReport(reports[0]);
-  tbody.innerHTML = reports.length ? reports.map(function(report) {
-    const summary = report.summary || {};
-    const generatedAt = new Date(String(report.generated_at).replace(' ', 'T') + 'Z').toLocaleString('ru-RU');
-    return '<tr>' +
-      '<td style="font-weight:600;white-space:nowrap;">' + weeklyReportEscape(report.week_start) + ' — ' + weeklyReportEscape(report.week_end) + '</td>' +
-      '<td style="font-size:.78rem;color:var(--muted);white-space:nowrap;">' + generatedAt + '</td>' +
-      '<td class="r">' + Number(summary.revenue || 0).toLocaleString('ru-RU') + ' ₽</td>' +
-      '<td class="r">' + Number(summary.orders_count || 0).toLocaleString('ru-RU') + '</td>' +
-      '<td class="r" style="font-weight:700;color:' + (Number(summary.net_profit || 0) >= 0 ? 'var(--deep)' : '#9B2335') + ';">' + Number(summary.net_profit || 0).toLocaleString('ru-RU') + ' ₽</td>' +
-      '<td>' + weeklyTelegramStatus(report) + '</td>' +
-      '<td>' + weeklyReportEscape(report.generated_by_admin_login || 'Администратор') + '</td>' +
-      '<td class="r" style="white-space:nowrap;">' +
-        '<button class="row-btn" onclick="downloadWeeklyReport(' + report.id + ',\'pdf\')">PDF</button> ' +
-        '<button class="row-btn" onclick="downloadWeeklyReport(' + report.id + ',\'excel\')">Excel</button>' +
-      '</td></tr>';
-  }).join('') : '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:2rem;">Отчёты ещё не формировались.</td></tr>';
-}
-
-async function generateWeeklyReport() {
-  const button = document.getElementById('weekly-report-generate');
-  const message = document.getElementById('weekly-report-message');
-  const originalText = button.textContent;
-  button.disabled = true;
-  button.style.opacity = '.65';
-  button.textContent = 'Запрашиваем подтверждение…';
-  message.style.display = 'block';
-  message.style.color = '#fff';
-  message.textContent = 'Отправляем запрос в Telegram. Excel и PDF пока не создаются.';
-  try {
-    const start = document.getElementById('wr-date-start').value;
-    const end = document.getElementById('wr-date-end').value;
-    if (!start || !end) throw new Error('Выберите даты начала и окончания периода.');
-    const sendTelegram = document.getElementById('wr-send-telegram').checked;
-    const res = await authFetch('/api/weekly-reports', {
-      method: 'POST',
-      body: { start: start, end: end, skip_telegram: !sendTelegram },
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Не удалось сформировать отчёт.');
-    message.textContent = '✅ Запрос отправлен в личный Telegram. Подтвердите кнопкой «Сформировать». PDF и Excel появятся в архиве после формирования.';
-    await renderWeeklyReports();
-  } catch (error) {
-    message.style.color = '#FFD0D0';
-    message.textContent = '⚠ ' + error.message;
-  } finally {
-    button.disabled = false;
-    button.style.opacity = '1';
-    button.textContent = originalText;
-  }
-}
-
-async function downloadWeeklyReport(id, format) {
-  const res = await authFetch('/api/weekly-reports/' + id + '/download?format=' + encodeURIComponent(format));
-  if (!res.ok) {
-    const data = await res.json().catch(function() { return {}; });
-    alert(data.error || 'Не удалось скачать файл.');
-    return;
-  }
-  const blob = await res.blob();
-  const disposition = res.headers.get('Content-Disposition') || '';
-  const match = disposition.match(/filename="([^"]+)"/i);
-  const filename = match ? match[1] : ('weekly-report.' + (format === 'excel' ? 'xls' : 'pdf'));
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(function() { URL.revokeObjectURL(link.href); }, 1000);
-}
-
 function opsEscapeHtml(value) {
   return String(value == null ? '' : value).replace(/[&<>"']/g, function(ch) {
     return ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[ch];

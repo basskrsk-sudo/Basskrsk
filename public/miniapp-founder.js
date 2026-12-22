@@ -181,23 +181,6 @@
           g.actual==null?'—':String(g.actual)+(g.unit||''),'Целевое значение: '+g.target+(g.unit||''));
       }).join(''):'') +
       callout(strategy.note||'Прогноз зависит от принятых допущений.'));
-    var bsc=data.bsc||null;
-    if (bsc) {
-      html += section('🧭 Система показателей BSC',
-        '<div class="work-stats">'+card('Общий индекс BSC',
-          bsc.overall_score==null?'—':n(bsc.overall_score)+'/100',
-          bsc.period||'Предыдущая завершённая неделя')+
-          card('Готовность к расширению',bsc.readiness||'Не оценена','По BSC')+
-        '</div>'+
-        (bsc.perspectives||[]).map(function(p) {
-          return row((p.status==='red'?'🔴 ':p.status==='yellow'?'🟠 ':'🟢 ')+p.name,
-            p.score==null?'—':n(p.score)+'/100',
-            (p.weakest_kpis||[]).length?'В зоне внимания: '+p.weakest_kpis.join(', '):'');
-        }).join(''),
-        'Оценка четырёх направлений: финансы, клиенты, процессы и команда');
-    } else {
-      html += section('🧭 Система показателей BSC','<p class="work-note">Расчёт BSC временно недоступен. Обновите стратегию позже.</p>');
-    }
     return html;
   }
   async function loadFounderStrategy(button){
@@ -490,9 +473,9 @@
       'Выплачено и к выплате: по заказам выбранного периода, независимо от даты перечисления. Бонусы за приглашение точки выше показаны отдельно и не входят в регулярную комиссию. Прибыль собственников — расчётная после себестоимости, налога 7%, начисленных комиссий и переменных расходов, без общесетевых накладных. Только для собственников ХвостМаркета.');
     html += orderDialog;
     html += '<div id="founderStrategyPanel">' +
-      (data.strategy && data.strategy.goal_2031!=null ? renderStrategyDetails(data) : section('🎯 Стратегия и BSC',
-        '<p class="work-note">Пятилетний прогноз и система показателей рассчитываются только по запросу.</p>'+
-        '<button type="button" class="work-secondary" data-founder-strategy-load>Рассчитать стратегию и BSC</button>'+
+      (data.strategy && data.strategy.goal_2031!=null ? renderStrategyDetails(data) : section('🎯 Стратегия',
+        '<p class="work-note">Пятилетний прогноз рассчитывается только по запросу.</p>'+
+        '<button type="button" class="work-secondary" data-founder-strategy-load>Рассчитать стратегию</button>'+
         '<p data-founder-strategy-status aria-live="polite"></p>')) + '</div>';
     html += section('💰 Финансы и расходы',
       '<div class="work-stats">' +
@@ -518,7 +501,7 @@
           return row(severity(i)+' '+i.title,n(i.count),i.summary);
         }).join('') || '<p class="work-note">Активных сигналов нет.</p>'
         : '<p class="work-note">Активных сигналов нет.</p>'));
-    html += section('✅ Мои поручения и инициативы',
+    html += section('✅ Мои поручения',
       '<div class="work-stats">' +
       card('Мои открытые задачи',n(tasks.my_active),'По реестру поручений') +
       card('Просрочено',n(tasks.my_overdue),'Требуют внимания') +
@@ -527,10 +510,7 @@
         ? tasks.items.slice(0,7).map(function(t){
           return row((t.overdue?'⚠️ ':'')+t.title,
             shortDate(t.due_date),t.status);
-        }).join('') : '<p class="work-note">Открытых персональных поручений нет.</p>') +
-      ((tasks.initiatives||[]).length
-        ? '<h3 class="founder-subhead">Стратегические инициативы</h3>' +
-          tasks.initiatives.slice(0,5).map(function(t){return row(t.title,shortDate(t.due_date),t.status);}).join('') : ''));
+        }).join('') : '<p class="work-note">Открытых персональных поручений нет.</p>'));
     html += section('🤝 Капитал и доли',
       '<div class="work-stats">' +
       card('Моя доля в ХвостМаркете',f.share_percent+'%','Договорённость собственников') +

@@ -3,7 +3,7 @@
 // Lightweight, on-demand business comparison of two completed Krasnoyarsk
 // weeks. Does not generate PDFs, send messages or modify financial records.
 const db = require('./db');
-const { previousCompletedWeek } = require('./weekly-report');
+const { previousCompletedWeek } = require('./report-periods.cjs');
 
 const DAY_MS = 86400000;
 const LOCAL_OFFSET_MS = 7 * 60 * 60 * 1000;

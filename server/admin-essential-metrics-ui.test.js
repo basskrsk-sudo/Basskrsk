@@ -12,10 +12,8 @@ test('disconnected BSC and growth-plan API route modules are removed',()=>{
   for(const route of ['server/routes-bsc.js','server/routes-growth-plan.js']) {
     assert.equal(fs.existsSync(path.join(root,route)),false,route);
   }
-  // The shared calculations remain in use by founders and archived reports.
-  for(const module of ['server/bsc.js','server/growth-plan.js']) {
-    assert.equal(fs.existsSync(path.join(root,module)),true,module);
-  }
+  assert.equal(fs.existsSync(path.join(root,'server/bsc.js')),false);
+  assert.equal(fs.existsSync(path.join(root,'server/growth-plan.js')),true);
   assert.match(read('server/routes-business-founders.js'),/buildGrowthPlanDashboard/);
 });
 
@@ -31,12 +29,12 @@ test('retired BSC is absent from admin interface, navigation, and registered API
   assert.doesNotMatch(nav,/['"]bsc['"]|Стратегия и KPI|renderBscDashboard/);
   assert.doesNotMatch(server,/registerBscRoutes|routes-bsc/);
   assert.match(nav,/if \(!sections\.includes\(id\)\) id = 'dashboard'/);
-  // BSC must remain available for the separate founder scorecard and the
-  // archived weekly management reports. No database migrations are removed.
+  // Preserve the founder's interactive growth/financial views and comparison,
+  // but do not calculate BSC or recreate its retired tables.
   assert.match(server,/registerBusinessFounderRoutes\(router\)/);
   assert.match(server,/registerWeeklyReportRoutes\(router\)/);
-  assert.match(read('server/routes-business-founders.js'),/getCachedWeeklyBsc/);
-  assert.match(read('server/db.js'),/bsc_initiatives/);
+  assert.doesNotMatch(read('server/routes-business-founders.js'),/getCachedWeeklyBsc|bsc_initiatives/);
+  assert.doesNotMatch(read('server/db.js'),/CREATE TABLE IF NOT EXISTS (?:bsc_|weekly_reports)/);
 });
 test('saving a salon page does not trigger heavy operations checks',()=>{
   const handler=html.split('async function saveSalonPageModal() {')[1]
@@ -75,7 +73,7 @@ test('main dashboard has four and only four metrics and a revenue trend',()=>{
   assert.match(dashboard,/showSection\('finance'\)/);
   assert.match(html,/id="sec-economics"/);
   assert.match(html,/id="sec-report-center"/);
-  assert.match(html,/id="sec-weekly-reports"/);
+  assert.doesNotMatch(html,/id="sec-weekly-reports"/);
   assert.match(html,/id="sec-system-health"/);
   assert.match(html,/id="ops-grid"/);
   assert.match(html,/id="sec-payout-reports"/);
