@@ -6,6 +6,13 @@ const os=require('node:os');
 const path=require('node:path');
 const root=path.resolve(__dirname,'..');
 const retired=["server/max-owner-month-report.js","server/max-owner-operational-report.cjs","server/max-reward-report-file.js","server/owner-month-report-data.js","server/owner-month-report-pdf.js","server/owner-month-report.js","server/owner-operational-contract.cjs","server/owner-operational-data.cjs","server/owner-operational-detail-contract.cjs","server/owner-operational-worker.cjs","server/owner-pdf-cloud.cjs","server/owner-pdf-contract.cjs","server/owner-pdf-expenses.cjs","server/owner-pdf-setup.cjs","server/owner-report-20261116.js","server/weekly-report-pdf.js","cloud/analytics-pdf","scripts/analytics_pdf_cloud_trial.py","scripts/owner_pdf_cloud_deploy.py","scripts/owner_pdf_bind_invoker.py","scripts/owner_pdf_v2_deploy.py","scripts/owner_pdf_v3_deploy.py"];
+test('one-time archive deletion code is absent after production cleanup',()=>{
+  for(const name of ['server/max-owner-archive-cleanup.cjs','server/retired-archive-cleanup.cjs','server/retired-archive-cleanup.test.cjs'])
+    assert.equal(fs.existsSync(path.join(root,name)),false,name);
+  const max=fs.readFileSync(path.join(root,'server/max-bot.js'),'utf8');
+  assert.doesNotMatch(max,/archivecleanup|archive-cleanup/);
+  assert.match(max,/diskplan/);
+});
 test('old owner renderers and cloud deployment entrypoints cannot be reactivated',()=>{
   for(const name of retired)assert.equal(fs.existsSync(path.join(root,name)),false,name);
   const workflow=fs.readFileSync(path.join(root,'.github/workflows/analytics-pdf-pilot.yml'),'utf8');
