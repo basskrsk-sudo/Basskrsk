@@ -6,7 +6,7 @@ from cloud_media_auth import REPO, WORKFLOW, TrialError, CloudHTTPError
 from public_media_pilot import (
     BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, MAX_FILE, MAX_BATCH_BYTES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
     approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket, preflight_existing_bucket, reviewed_manifest,
-    reviewed_catalog_counts, verify_reviewed_objects,
+    reviewed_catalog_counts, verify_reviewed_objects, approved_audit, audit_public_media, merge_verified_manifest,
 )
 NAMES = ["product-" + str(i)*16 + ".webp" for i in range(1, 7)]
 IMAGE = b"RIFF" + (8).to_bytes(4, "little") + b"WEBPdata"
@@ -70,6 +70,61 @@ class Tests(unittest.TestCase):
                      ("HM_OWNER_PDF_V2_CONFIRMED", "true")]:
             with self.assertRaises(TrialError):
                 approved({**env, k: v})
+
+    def test_audit_only_requires_first_manual_main_and_exclusive_mode(self):
+        env = {"GITHUB_REPOSITORY": REPO, "GITHUB_REF": "refs/heads/main", "GITHUB_WORKFLOW_REF": WORKFLOW,
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "123",
+               "HM_PUBLIC_MEDIA_AUDIT_CONFIRMED": "true", "HM_PUBLIC_MEDIA_CONFIRMED": "false"}
+        approved_audit(env)
+        for k, v in (("GITHUB_REF", "refs/heads/other"), ("GITHUB_RUN_ATTEMPT", "2"),
+                     ("HM_PUBLIC_MEDIA_CONFIRMED", "true"), ("HM_PUBLIC_MEDIA_AUDIT_CONFIRMED", "false")):
+            with self.assertRaises(TrialError):
+                approved_audit({**env, k: v})
+        with self.assertRaises(TrialError):
+            approved({**env, "HM_PUBLIC_MEDIA_CONFIRMED": "true", "HM_PDF_TRIAL_CONFIRMED": "false",
+                      "HM_OWNER_PDF_DEPLOY_CONFIRMED": "false", "HM_OWNER_PDF_BIND_CONFIRMED": "false",
+                      "HM_OWNER_PDF_V2_CONFIRMED": "false"})
+
+    def test_audit_uses_only_public_reads_and_never_fetches_unreviewed_photos(self):
+        digest = hashlib.sha256(IMAGE).hexdigest()
+        reviewed = {"version": 1, "bucket": BUCKET,
+                    "files": [{"name": NAMES[0], "sha256": digest, "bytes": len(IMAGE)}]}
+        calls = []
+        def read(method, url, **kw):
+            self.assertEqual(method, "GET")
+            calls.append(url)
+            if url == HEALTH:
+                return 200, {}, json.dumps({
+                    "status": "ok", "checks": {"database": "ok", "storage": "ok"},
+                    "sqlite_probe_timed_out": False, "storage_probe_timed_out": False,
+                    "sqlite_probe_age_ms": 100, "storage_probe_age_ms": 100,
+                    "probe_sqlite_ms": 10, "probe_storage_ms": 10}).encode()
+            if url == CATALOG:
+                return 200, {}, json.dumps({"products": [{"img": object_url(NAMES[0], digest)},
+                    {"img": "/images/uploads/" + NAMES[1]}]}).encode()
+            self.assertEqual(url, object_url(NAMES[0], digest))
+            return 200, {"content-type": "image/webp"}, IMAGE
+        r = audit_public_media(read, reviewed)
+        self.assertEqual(calls, [HEALTH, CATALOG, object_url(NAMES[0], digest)])
+        self.assertEqual(r["eligibleBeforeCopy"], 1)
+        self.assertEqual(r["reviewedCloudObjectsVerified"], 1)
+        self.assertTrue(r["readOnly"])
+        self.assertFalse(r["sourceDeletion"])
+        self.assertFalse(r["billingVerified"])
+
+    def test_complete_candidate_retains_every_reviewed_entry_and_rejects_replacement(self):
+        item = lambda n: {"name": n, "sha256": hashlib.sha256(IMAGE).hexdigest(), "bytes": len(IMAGE)}
+        original = {"version": 1, "bucket": BUCKET, "files": [item(NAMES[1]), item(NAMES[0])]}
+        delta = {"version": 1, "bucket": BUCKET, "files": [item(NAMES[2])]}
+        merged = merge_verified_manifest(original, delta)
+        self.assertEqual(merged["files"], [item(n) for n in NAMES[:3]])
+        self.assertEqual(original["files"], [item(NAMES[1]), item(NAMES[0])])
+        self.assertEqual(merge_verified_manifest(original, {**delta, "files": []})["files"],
+                         [item(n) for n in NAMES[:2]])
+        for invalid in ({**delta, "files": [item(NAMES[0])]}, {**delta, "bucket": "foreign"},
+                        {**delta, "files": [{**item(NAMES[2]), "bytes": MAX_FILE+1}]}):
+            with self.assertRaises(TrialError):
+                merge_verified_manifest(original, invalid)
 
     def test_only_catalog_product_images_no_salon_private_external_or_traversal(self):
         values = ["/images/uploads/" + n for n in NAMES] + [

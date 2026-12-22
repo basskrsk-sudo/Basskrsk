@@ -7,7 +7,7 @@ const path=require('node:path');
 process.env.DATA_DIR=fs.mkdtempSync(path.join(os.tmpdir(),'hm-catalog-perf-'));
 process.env.TOKEN_SECRET='catalog-perf-test-secret';
 const db=require('./db');
-const {buildCatalog,buildProductDirectory}=require('./product-catalog');
+const {buildCatalog,buildProductDirectory,buildPublicMediaInventory}=require('./product-catalog');
 const {registerProductRoutes}=require('./routes-products');
 const {Router}=require('./http-utils');
 const {signToken}=require('./auth');
@@ -254,4 +254,42 @@ test('buyer page opts into compact storefront without changing legacy API defaul
   const html=fs.readFileSync(path.join(__dirname,'..','public','index.html'),'utf8');
   assert.ok(html.includes("fetch('/api/products?view=storefront')"));
   assert.ok(html.includes("fetch('/api/points?view=storefront',"));
+});
+
+test('public media inventory makes one metadata query and refuses incomplete results',()=>{
+  const calls=[];
+  const image='/images/uploads/product-1234567890abcdef.webp';
+  const fake={prepare(sql){calls.push(sql);return {all:()=>[{img:image},{img:image},{img:'/data/expense-documents/private.pdf'}]};}};
+  assert.deepEqual(buildPublicMediaInventory(fake),[{img:image}]);
+  assert.equal(calls.length,1);
+  assert.match(calls[0],/LIMIT 301/);
+  assert.doesNotMatch(calls[0],/\b(?:orders|stock|reviews|cost_price|sales_count)\b/i);
+  assert.equal(buildPublicMediaInventory({prepare:()=>({all:()=>Array.from({length:301},()=>({img:image}))})}),null);
+});
+test('public media route omits hidden and archived products, inactive-only variants and foreign references',()=>{
+  const refs=['/images/uploads/product-1234567890abcdef.webp','/images/uploads/product-abcdef1234567890.webp',
+    '/images/uploads/product-0000000000000011.webp','/images/uploads/product-0000000000000022.webp',
+    'https://foreign.invalid/images/uploads/product-0000000000000033.webp'];
+  const ids=[];
+  const insert=db.prepare("INSERT INTO products(slug,name,category,icon,desc,comp,active,img,archived_at) VALUES(?,?,?,?,?,?,?,?,?)");
+  try{
+    for(let i=0;i<refs.length;i++){
+      const id=Number(insert.run('media-inventory-'+i,'Media '+i,'treats','P','Test','[]',i===1?0:1,refs[i],i===2?'2026-12-01':null).lastInsertRowid);
+      ids.push(id);
+      db.prepare('INSERT INTO product_variants(product_id,weight,price,active) VALUES(?,?,?,?)').run(id,'50 г',250,i===3?0:1);
+    }
+    const match=router.match('GET','/api/products/public-media');
+    assert.ok(match);
+    const res={status:0,body:null,setHeader(){},writeHead(s){this.status=s;},end(raw){this.body=JSON.parse(raw);}};
+    match.handler({headers:{authorization:'Bearer '+signToken({role:'admin',id:98765,adminRole:'super'})}},res,{query:{all:'1'}});
+    assert.equal(res.status,200);
+    assert.ok(res.body.products.some(p=>p.img===refs[0]));
+    for(const ref of refs.slice(1))assert.ok(!res.body.products.some(p=>p.img===ref));
+    assert.ok(res.body.products.every(p=>Object.keys(p).join(',')==='img'));
+  }finally{
+    for(const id of ids){
+      db.prepare('DELETE FROM product_variants WHERE product_id=?').run(id);
+      db.prepare('DELETE FROM products WHERE id=?').run(id);
+    }
+  }
 });

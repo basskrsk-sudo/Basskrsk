@@ -85,4 +85,17 @@ function buildProductDirectory(connection=db) {
   }
   return [...products.values()];
 }
-module.exports={buildCatalog,buildProductDirectory};
+// One bounded metadata query for the off-site migration tool. Do not fetch
+// prices, sales, stock, reviews, account details or read the image bytes.
+function buildPublicMediaInventory(connection=db){
+  const rows=connection.prepare(
+    "SELECT DISTINCT p.img FROM products p WHERE p.active=1 AND p.archived_at IS NULL "+
+    "AND p.img IS NOT NULL AND p.img<>'' AND EXISTS "+
+    "(SELECT 1 FROM product_variants v WHERE v.product_id=p.id AND v.active=1) "+
+    "ORDER BY p.img LIMIT 301"
+  ).all();
+  if(rows.length>300)return null; // No partial inventory masquerading as complete.
+  const {publicMediaInventoryReference}=require('./public-media-redirect.cjs');
+  return [...new Set(rows.map(r=>publicMediaInventoryReference(r.img)).filter(Boolean))].sort().map(img=>({img}));
+}
+module.exports={buildCatalog,buildProductDirectory,buildPublicMediaInventory};

@@ -13,10 +13,16 @@ on:
       - 'server/max-owner-disk-inventory.cjs'
       - 'server/public-media-*'
       - 'server/routes-products.js'
+      - 'server/product-catalog.js'
+      - 'server/product-catalog.test.js'
       - 'server/new-product-broadcast.js'
       - 'server/server.js'
   workflow_dispatch:
     inputs:
+      audit_only:
+        description: 'Read-only public-media inventory; verify existing copies and count candidates, no IAM or uploads'
+        type: boolean
+        default: false
       media_pilot:
         description: 'I verified free-tier headroom and stable Amvera; audit up to 40 previous photos (10 MiB) and copy up to 20 new photos (10 MiB)'
         type: boolean
@@ -27,7 +33,7 @@ permissions:
 
 jobs:
   media-verify:
-    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && inputs.media_pilot && github.run_attempt == 1)
+    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (inputs.media_pilot != inputs.audit_only) && github.run_attempt == 1)
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -42,10 +48,36 @@ jobs:
       - name: Test public media and inventory without cloud calls
         run: |
           python3 -m unittest discover -s scripts -p 'test_public_media_pilot.py'
-          node --test server/public-media-redirect.test.cjs server/persistent-disk-inventory.test.cjs
+          node --test server/public-media-redirect.test.cjs server/persistent-disk-inventory.test.cjs server/product-catalog.test.js
+
+  public-media-audit:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && github.run_attempt == 1
+    needs: media-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: hm-analytics-pdf-cloud-operation
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Audit existing public copies without cloud credentials or writes
+        env:
+          HM_PUBLIC_MEDIA_AUDIT_CONFIRMED: ${{ inputs.audit_only }}
+          HM_PUBLIC_MEDIA_CONFIRMED: 'false'
+        run: python3 scripts/public_media_pilot.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-media-audit
+          path: ${{ runner.temp }}/public-media-audit.json
+          retention-days: 7
+          if-no-files-found: error
 
   public-media-pilot:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.audit_only && github.run_attempt == 1
     needs: media-verify
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -62,6 +94,7 @@ jobs:
       - name: Audit reviewed public cloud photos and copy up to 20 new images (10 MiB total)
         env:
           HM_PUBLIC_MEDIA_CONFIRMED: ${{ inputs.media_pilot }}
+          HM_PUBLIC_MEDIA_AUDIT_CONFIRMED: 'false'
           HM_PDF_TRIAL_CONFIRMED: 'false'
           HM_OWNER_PDF_DEPLOY_CONFIRMED: 'false'
           HM_OWNER_PDF_BIND_CONFIRMED: 'false'
@@ -71,5 +104,14 @@ jobs:
         with:
           name: verified-public-media-manifest
           path: ${{ runner.temp }}/public-media-manifest.json
+          retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-public-media-candidate
+          path: |
+            ${{ runner.temp }}/public-media-candidate.json
+            ${{ runner.temp }}/public-media-copy-summary.json
           retention-days: 7
           if-no-files-found: error
