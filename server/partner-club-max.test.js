@@ -213,3 +213,10 @@ test('cloud transport never retries, limits attempts and one in-flight request, 
  const g=createCloudClubMaxDelivery({env:pilotEnv,now:()=>now,fetchImpl:()=>assert.fail('expired')});
  now+=3600001;assert.equal(await g(group,'Approved'),null);
 });
+
+
+test('production Docker image includes the cloud relay shared protocol even when disabled',()=>{
+ const docker=fs.readFileSync(path.join(__dirname,'..','Dockerfile'),'utf8');
+ assert.ok(docker.includes('COPY cloud/club-max-delivery/protocol.cjs ./cloud/club-max-delivery/protocol.cjs'));
+ assert.ok(docker.includes('RUN node -e \'require("./server/cloud-club-max-delivery.cjs")\''));
+});

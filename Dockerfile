@@ -77,6 +77,9 @@ COPY package.json ./
 COPY backlog.json ./
 COPY server ./server
 COPY public ./public
+# Shared pure MAX relay protocol is needed even when its pilot is disabled.
+COPY cloud/club-max-delivery/protocol.cjs ./cloud/club-max-delivery/protocol.cjs
+RUN node -e 'require("./server/cloud-club-max-delivery.cjs")'
 # Recreate legacy #Uxxxx PDF URLs using symlinks, avoiding 12 duplicate copies.
 COPY scripts/restore-doc-aliases.js ./scripts/restore-doc-aliases.js
 # Shared reserve-payment validator is required by the server import route.
