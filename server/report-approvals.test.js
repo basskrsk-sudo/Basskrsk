@@ -79,7 +79,7 @@ test('reject/expired/disabled accounts cannot start report generation',async()=>
   assert.equal(approvals.decideReport('70001','yes',pending.id).ok,false);
 });
 test('unapproved work is cancelable, with per-chat isolation',async()=>{
-  const one=await approvals.requestReport('70002','gdweek',{start:'2026-11-02',end:'2026-11-08'},send);
+  const one=await approvals.requestReport('70002','salesweek',{},send);
   assert.equal(one.ok,true);
   assert.equal(approvals.cancelPendingReports('77777'),false);
   assert.equal(approvals.cancelPendingReports('70002'),true);
@@ -112,16 +112,16 @@ test('consolidated Telegram report menu has seven groups while preserving every 
   assert.match(task.message,/Нет доступа/,'task PDF is available only in the task workspace');
 });
 
-test('admin report center exposes eight primary sections, keeping approved report types',()=>{
+test('admin report center exposes seven primary sections, keeping approved report types',()=>{
   const code=fs.readFileSync(path.join(__dirname,'..','public','admin-report-center.js'),'utf8');
   const choices=[...code.matchAll(/\{name:'([^']+)',detail:/g)].map(x=>x[1]);
   assert.deepEqual(choices,[
     'Продажи','Финансы','Сеть','Остатки','QR и маркетинг',
-    'Выплаты','Управление','Клуб партнёров',
+    'Выплаты','Клуб партнёров',
   ]);
   assert.match(code,/function renderReportCenterGroups\(/);
   assert.match(code,/const members=visibleReportCatalog\(\)\.filter/);
-  for(const type of ['salesweek','nogroomer','business','payouts','debts','gdweek','qrweek','businesspoints']){
+  for(const type of ['salesweek','nogroomer','business','payouts','debts','qrweek','businesspoints']){
     assert.match(code,new RegExp("type:'"+type+"'"),'legacy report '+type+' missing');
   }
   const bot=fs.readFileSync(path.join(__dirname,'telegram-login-poller.js'),'utf8');

@@ -19,7 +19,6 @@ const REPORTS = Object.freeze({
   payoutpdf: {title:'Персональная справка к выплате · PDF',role:'admin'},
   taskpdf: {title:'Мои поручения · PDF',role:'assignee'},
   ownerpdf: {title:'Итоги месяца для собственников · PDF',role:'super'},
-  gdweek: {title:'Отчёт для планёрки ГД · PDF и Excel',role:'admin-record'},
   qrweek: {title:'QR-аналитика за неделю · CSV',role:'super'},
   clubdaily: {title:'Клуб партнёров · итоги дня',role:'club'},
   clubweekly: {title:'Клуб партнёров · итоги недели',role:'club'},
@@ -35,7 +34,7 @@ const REPORT_GROUPS = Object.freeze([
   {id:'network', title:'🏪 Сеть и точки', types:['businesspoints']},
   {id:'stock', title:'📦 Остатки', types:['stock']},
   {id:'qr', title:'📱 QR и маркетинг', types:['qrweek']},
-  {id:'management', title:'🧭 Управление', types:['gdweek','ownerpdf']},
+  {id:'management', title:'🧭 Управление', types:['ownerpdf']},
   {id:'club', title:'🐾 Клуб партнёров', types:['clubdaily','clubweekly','clubtopweek','clubtopall','clubrecordday']},
 ]);
 db.exec(
@@ -53,8 +52,6 @@ function canRequest(chatId,type) {
   const spec=REPORTS[type],id=String(chatId==null?'':chatId);
   if(!spec||!/^[1-9][0-9]{0,19}$/.test(id))return false;
   if(spec.role==='admin')return adminCanReadSales(id);
-  if(spec.role==='admin-record')return !!db.prepare(
-    'SELECT 1 FROM admins WHERE telegram_chat_id=? AND active=1 LIMIT 1').get(id);
   if(type==='ownerpdf')return mayReadOwnerReport(id,id);
   if(spec.role==='super')return !!require('./partner-tier-approvals').activeSuperAdmin(id);
   if(spec.role==='assignee')return !!assigneeByTelegram(id);

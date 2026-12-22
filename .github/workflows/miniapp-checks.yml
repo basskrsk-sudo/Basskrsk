@@ -107,8 +107,6 @@ jobs:
           node --check server/report-phone-key.js
           node --check server/report-query-efficiency.test.js
           node --check server/weekly-report-pdf.js
-          node --check server/weekly-report-pdf-worker.js
-          node --check server/weekly-report-pdf-runner.js
           node --check server/weekly-report-pdf-runner.test.js
           node --check server/db.js
           node --check server/routes-operations.js

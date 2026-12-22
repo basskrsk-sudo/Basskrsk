@@ -86,13 +86,12 @@ test('point workspace returns real staff only for active point and authenticated
 });
 
 test('report center validates only supported filters, never runs report without approval',()=>{
-  assert.equal(SUPPORTED.has('gdweek'),true);
+  assert.equal(SUPPORTED.has('gdweek'),false);
   assert.equal(SUPPORTED.has('business'),true);
   assert.equal(SUPPORTED.has('qrweek'),true);
   assert.equal(SUPPORTED.has('arbitrary-backup'),false);
   assert.deepEqual(reportParams('business',{year:2026,start:'2025-11-01'}),{year:2026});
   assert.deepEqual(reportParams('stock',{citySelector:'krsk',point:'other'}),{citySelector:'krsk'});
-  assert.throws(()=>reportParams('gdweek',{start:'2026-11-01'}),/обе даты/);
   assert.throws(()=>reportParams('business',{year:2020}),/год/);
   assert.throws(()=>reportParams('stock',{citySelector:'krsk; DROP TABLE points'}),/города/);
 });
@@ -119,13 +118,16 @@ test('generated reports require an authorized, Telegram-linked admin',async()=>{
       {token:normalToken,body:{type:'dangerous-command'}});
     assert.equal(unknown.status,400);
     assert.equal(requests.length,0);
+    const retired=await invoke('post','/api/admin/report-center/request',{token:superToken,body:{type:'gdweek'}});
+    assert.equal(retired.status,400);
+    assert.equal(requests.length,0);
     const ok=await invoke('post','/api/admin/report-center/request',
-      {token:superToken,body:{type:'gdweek',start:'2026-11-02',end:'2026-11-08'}});
+      {token:superToken,body:{type:'business',year:2026}});
     assert.equal(ok.status,202);
     assert.equal(ok.payload.pending,true);
     assert.deepEqual(requests[0],{
-      chat:'8866001',type:'gdweek',
-      params:{start:'2026-11-02',end:'2026-11-08',skipTelegram:false},
+      chat:'8866001',type:'business',
+      params:{year:2026},
     });
     const qr=await invoke('post','/api/admin/report-center/request',
       {token:superToken,body:{type:'qrweek'}});
@@ -146,7 +148,7 @@ test('admin UI has exactly 8 primary menu items and modules without breaking pre
     assert.match(menu,new RegExp("showSection\\('"+name+"'\\)"));
   }
   for(const section of ['report-center','campaigns','backup','max',
-    'telegram-connections','payout-reports','weekly-reports','point']){
+    'telegram-connections','payout-reports','point']){
     assert.ok(html.includes('id="sec-'+section+'"'),section+' preserved');
   }
   for(const file of ['admin-navigation.js','admin-point.js']){

@@ -11,7 +11,7 @@ const titles={
   guides:'Инструкции',dashboard:'Операционный центр',
   tasks:'Контроль поручений',
   finance:'Финансы',economics:'Экономика проекта','business-expenses':'Траты бизнеса',
-  'week-comparison':'Неделя к неделе','weekly-reports':'Отчёт ГД',
+  'week-comparison':'Неделя к неделе',
   'payout-reports':'Отчёты партнёрам','report-center':'Центр отчётности',
   orders:'Заказы',customers:'Покупатели', stock:'Остатки на точках',
   products:'Каталог товаров',reviews:'Отзывы',news:'Новости',
@@ -33,7 +33,7 @@ const sectionGroups={
   orders:'sales',customers:'sales',
   campaigns:'promotion',news:'promotion',reviews:'promotion',winback:'promotion',
   finance:'finance','report-center':'finance',economics:'finance','business-expenses':'finance',
-  'payout-reports':'finance','week-comparison':'finance','weekly-reports':'finance',
+  'payout-reports':'finance','week-comparison':'finance',
   'qr-analytics':'finance',
   tasks:'team',launch:'team',
   'system-health':'system',notifications:'system','telegram-connections':'system',
@@ -108,7 +108,7 @@ async function renderAdminReferralControl(){
   }
 }
 const reportDetailSections=new Set([
-  'payout-reports','week-comparison','weekly-reports','qr-analytics'
+  'payout-reports','week-comparison','qr-analytics'
 ]);
 
 function renderContextTabs(sectionId){
@@ -161,7 +161,7 @@ window.addEventListener('resize', function() {
 const archivedFinanceScripts={};
 function loadDeferredFinanceScript(section){
   const config=section==='report-center'
-    ?{src:'/admin-report-center.js?v=20261126-debts',ready:function(){return typeof loadReportCenter==='function';}}
+    ?{src:'/admin-report-center.js?v=20261221-retired-gd',ready:function(){return typeof loadReportCenter==='function';}}
     :section==='week-comparison'
       ?{src:'/week-over-week.js?v=2',ready:function(){return typeof renderWeekComparison==='function';}}
       :null;
@@ -315,7 +315,6 @@ async function showSection(id) {
     try { await loadDeferredFinanceScript('week-comparison'); await renderWeekComparison(); }
     catch(error){ alert(error.message||'Не удалось открыть сравнение недель'); }
   }
-  if (id === 'weekly-reports') await renderWeeklyReports();
   if (id === 'payout-reports') await openPayoutReports('partner');
   if (id === 'orders')      await loadOrders({reset:true});
   if (id === 'customers')   { await loadCustomers(); renderCustomers(); }

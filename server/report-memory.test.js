@@ -37,7 +37,7 @@ test('single gate refuses overlapping PDFs, low headroom, and mid-render pressur
 });
 test('all main PDF renderers share the slot; payout uses streaming assembly and one ImageMagick thread',()=>{
  const fs=require('node:fs'),path=require('node:path');
- for(const name of ['payout-brief-pdf.js','payout-report-pdf.js','task-daily-digest-pdf.js','weekly-report-pdf-runner.js']){
+ for(const name of ['payout-brief-pdf.js','payout-report-pdf.js','task-daily-digest-pdf.js']){
   const source=fs.readFileSync(path.join(__dirname,name),'utf8');
   assert.match(source,/acquirePdfSlot/);
   if(!name.includes('runner')){

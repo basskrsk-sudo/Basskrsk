@@ -6,24 +6,10 @@ const {sendJson}=require('./http-utils');
 const {requireActiveAdmin}=require('./routes-auth');
 
 const SUPPORTED=new Set(['salesweek','business','businesspoints','stock',
-  'nogroomer','payouts','debts','gdweek','qrweek']);
+  'nogroomer','payouts','debts','qrweek']);
 
 function reportParams(type,body){
   const params={};
-  if(type==='gdweek'){
-    const start=String(body.start||''),end=String(body.end||'');
-    if(Boolean(start)!==Boolean(end))throw Object.assign(
-      new Error('Укажите обе даты периода'),{statusCode:400});
-    if(start){
-      const valid=/^\d{4}-\d{2}-\d{2}$/;
-      if(!valid.test(start)||!valid.test(end))
-        throw Object.assign(new Error('Неверный формат даты'),{statusCode:400});
-      const {customPeriod}=require('./weekly-report');
-      customPeriod(start,end);
-      params.start=start;params.end=end;
-    }
-    params.skipTelegram=body.skipTelegram===true;
-  }
   if(type==='business'||type==='businesspoints'){
     if(body.year!==undefined&&body.year!==''){
       const year=Number(body.year);

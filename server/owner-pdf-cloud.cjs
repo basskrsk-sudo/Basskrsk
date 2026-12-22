@@ -70,15 +70,6 @@ function resolveSettings(env){
   if(Object.hasOwn(c,'approved_labels')){
     try{parseApproved(JSON.stringify(c.approved_labels));}catch{throw configError();}
   }
-  let weekly=null;
-  if(Object.hasOwn(c,'weekly_pdf')){
-    const w=c.weekly_pdf;
-    if(!w||typeof w!=='object'||Array.isArray(w)||Object.keys(w).length!==2||
-       !['local','cloud'].includes(w.mode)||!Object.hasOwn(w,'approved_cities'))throw configError();
-    try{require('./weekly-report-cloud-contract.cjs').parseWeeklyApprovedCities(w.approved_cities);}
-    catch{throw configError();}
-    weekly={mode:w.mode,approved_cities:[...w.approved_cities]};
-  }
   const settings={DATA_DIR:env.DATA_DIR,HM_OWNER_PDF_SA_KEY_B64:env.HM_OWNER_PDF_SA_KEY_B64,
     HM_OWNER_PDF_MODE:c.mode,HM_OWNER_PDF_APPROVED_MONTH:c.approved_month,
     HM_OWNER_PDF_APPROVED_LABELS:Object.hasOwn(c,'approved_labels')?JSON.stringify(c.approved_labels):undefined};
@@ -87,7 +78,7 @@ function resolveSettings(env){
     if(!validField(name,value))throw configError();
     settings[legacy]=String(value);
   }
-  return {settings,compact:true,weekly};
+  return {settings,compact:true};
 }
 function encodeCompactValue(config){
   resolveSettings({[COMPACT_NAME]:JSON.stringify(config)});
@@ -104,14 +95,14 @@ function readOwnerPdfMode(env=process.env){
 // enable cloud access; only an operator can replace the environment setting.
 // Preserve valid custom connection settings and a lower existing limit.
 function proposeCompactConfig(env,labels,at=Date.now()){
-  const {settings,weekly}=resolveSettings(env);
+  const {settings}=resolveSettings(env);
   // A new monthly review must not silently erase the existing approved
-  // operational/GD names, city list, opt-in or lower shared quota.
+  // operational names or lower shared quota.
   const incoming=parseApproved(JSON.stringify(labels));
   const previous=settings.HM_OWNER_PDF_APPROVED_LABELS?
     parseApproved(settings.HM_OWNER_PDF_APPROVED_LABELS):null;
   const merged=Object.fromEntries(Object.keys(incoming).map(k=>[k,[...new Set([...(previous?.[k]||[]),...incoming[k]])]]));
-  const c={mode:'local',approved_month:monthAt(at),approved_labels:merged,...(weekly?{weekly_pdf:weekly}:{})};
+  const c={mode:'local',approved_month:monthAt(at),approved_labels:merged};
   for(const [name,legacy] of Object.entries(CONFIG_FIELDS)){
     const raw=settings[legacy];
     if(raw===undefined||raw===null||raw==='')continue;
@@ -307,7 +298,7 @@ function proposeOperationalDetailConfig(env,report,at=Date.now()){
   const proposed=proposeCompactConfig(env,labels,at);
   const copyValue=encodeCompactValue(proposed);
   const issues=diagnoseConnection({...env,HM_OWNER_PDF_CONFIG:copyValue});
-  const message='Локальный предпросмотр HM_OWNER_PDF_CONFIG. Новые названия добавлены к прежним, но ещё не подтверждены. Проверьте каждое название и общий остаток бесплатного лимита; только затем замените local_ на cloud_ в значении ниже и примените его в Amvera. Облачных вызовов не было.\n'+JSON.stringify(proposed.approved_labels)+(proposed.weekly_pdf?'\nНастройки ГД сохранены: '+JSON.stringify(proposed.weekly_pdf):'')+'\nМесяц: '+proposed.approved_month+'. Лимит: '+(proposed.monthly_limit??30)+'.\n'+(issues.length?'Проверьте настройки: '+issues.map(i=>i.name+': '+i.reason).join('; '):'Формат настроек проверен; облачный доступ и остаток бюджета не проверялись.');
+  const message='Локальный предпросмотр HM_OWNER_PDF_CONFIG. Новые названия добавлены к прежним, но ещё не подтверждены. Проверьте каждое название и общий остаток бесплатного лимита; только затем замените local_ на cloud_ в значении ниже и примените его в Amvera. Облачных вызовов не было.\n'+JSON.stringify(proposed.approved_labels)+'\nМесяц: '+proposed.approved_month+'. Лимит: '+(proposed.monthly_limit??30)+'.\n'+(issues.length?'Проверьте настройки: '+issues.map(i=>i.name+': '+i.reason).join('; '):'Формат настроек проверен; облачный доступ и остаток бюджета не проверялись.');
   if(message.length>3900||copyValue.length>3900)throw error('OWNER_PDF_CONFIG','Список слишком велик для безопасного копирования в MAX. Сократите список вручную.');
   return {ok:true,message,copyValue};
 }
@@ -322,55 +313,4 @@ function selectOperationalCloud(env=process.env,now=Date.now,detail=false){
   return {reserve:()=>reserveAttempt(operational,now()),render:(report,file)=>(detail?renderOperationalDetailCloud:renderOperationalCloud)(operational,report,file,{now})};
 }
 // Separate opt-in: existing monthly and operational commands do not change.
-function selectWeeklyCloud(env=process.env,now=Date.now){
-  const {weekly}=resolveSettings(env);
-  // Older compact values continue the existing local behaviour until an
-  // explicit GD opt-in. The two provisional environment variables are not
-  // needed; if somebody activated one on the previous release, refuse an
-  // implicit heavy fallback until they migrate the existing configuration.
-  if(!weekly&&env.HM_WEEKLY_PDF_MODE==='cloud')
-    throw error('WEEKLY_PDF_CONFIG','Перенесите настройку ГД в HM_OWNER_PDF_CONFIG через /ownerpdf gdlabels.');
-  if(!weekly||weekly.mode==='local')return null;
-  const cfg=readConfig(env,now());
-  if(!cfg||cfg.functionId!==DEFAULT_CONNECTION.function_id||cfg.sa!==DEFAULT_CONNECTION.service_account_id)
-    throw error('WEEKLY_PDF_CONFIG','Для отчёта ГД требуется существующая проверенная приватная функция и подтверждённый месячный лимит.');
-  const contract=require('./weekly-report-cloud-contract.cjs');
-  const target={...cfg,tag:'owner-pdf-v4',limit:Math.min(cfg.limit,30)};
-  const cities=contract.parseWeeklyApprovedCities(weekly.approved_cities);
-  function validate(report){
-    try{return contract.approveWeeklyCloudModel(report,target.approved,cities);}
-    catch(e){throw error(e.code==='OWNER_PDF_LABEL_REVIEW'?e.code:'WEEKLY_PDF_DTO',
-      e.code==='OWNER_PDF_LABEL_REVIEW'?'Названия точек, товаров, вариантов или городов не подтверждены. Облачный вызов не выполнен.':'Данные отчёта ГД не соответствуют проверенному облачному формату.');}
-  }
-  return {validate,reserve:()=>reserveAttempt(target,now()),render:(report,file,options={})=>{
-    const dto=validate(report);
-    return renderPayload(target,{action:'owner-weekly-v4',report:dto,period:dto.period.end_local,pages:7},file,{...options,now});
-  }};
-}
-// Called only by the explicit owner label-review command. No reserve,
-// IAM, cloud invocation, file writes or environment changes.
-function proposeWeeklyPdfConfig(env,required,at=Date.now()){
-  const {weekly}=resolveSettings(env);
-  const contract=require('./weekly-report-cloud-contract.cjs');
-  const cities=[...new Set([...(weekly?.approved_cities||[]),...required.cities])];
-  contract.parseWeeklyApprovedCities(cities);
-  const candidate=proposeCompactConfig(env,{
-    points:required.points,products:required.products,weights:required.weights,expenses:[]
-  },at);
-  candidate.weekly_pdf={mode:'cloud',approved_cities:cities};
-  const copyValue=encodeCompactValue(candidate);
-  const issues=diagnoseConnection({...env,HM_OWNER_PDF_CONFIG:copyValue});
-  const message=[
-    'ХвостМаркет · настройка облачного PDF ГД.',
-    'Предлагаемое значение существующей HM_OWNER_PDF_CONFIG. Новые переменные и ключ не нужны.',
-    'Сохранены прежние разрешённые названия, настройки других PDF и общий лимит. Новые названия и города требуют проверки.',
-    JSON.stringify(candidate),
-    issues.length?'Проверьте настройки: '+issues.map(i=>i.name+': '+i.reason).join('; '):'Формат настроек проверен.',
-    'Только после проверки всех названий, городов и остатка бесплатного лимита замените local_ на cloud_ в следующем сообщении и обновите существующую переменную. Это включит в том числе PDF ГД (v4).',
-    'Облачных вызовов не было. Доступ и биллинг Яндекса не проверялись.'
-  ].join('\n');
-  if(message.length>3900||copyValue.length>3900)
-    throw error('OWNER_PDF_CONFIG','Список слишком велик для одного сообщения MAX. Ничего не отправлено на Яндекс.');
-  return {ok:true,message,copyValue};
-}
-module.exports={proposeWeeklyPdfConfig,selectWeeklyCloud,readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud,renderOperationalCloud,renderOperationalDetailCloud,proposeOperationalDetailConfig,selectOperationalCloud};
+module.exports={readConfig,readOwnerPdfMode,proposeCompactConfig,encodeCompactValue,diagnoseConnection,monthAt,reserveAttempt,createJwt,renderCloud,selectCloud,renderOperationalCloud,renderOperationalDetailCloud,proposeOperationalDetailConfig,selectOperationalCloud};

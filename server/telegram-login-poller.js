@@ -844,17 +844,6 @@ async function executeApprovedReport({chatId,type,params}) {
       '✅ QR-отчёт подтверждён и отправлен в служебный Telegram.');
     return;
   }
-  if(type==='gdweek'){
-    const admin=db.prepare("SELECT id,login FROM admins WHERE active=1 AND telegram_chat_id=? LIMIT 1").get(String(chatId));
-    if(!admin)throw Error('Аккаунт администратора отключён');
-    const reports=require('./weekly-report');
-    const period=params.start&&params.end?reports.customPeriod(params.start,params.end):null;
-    const created=await reports.createWeeklyReport(admin,{period,skipTelegram:!!params.skipTelegram});
-    await replyToChat(chatId,'✅ Отчёт ГД за '+created.report.period.start_local+' — '+
-      created.report.period.end_local+' сформирован. PDF и Excel находятся в архиве админки.'+
-      (created.telegram.status==='sent'?' Файлы отправлены в служебный чат.':''));
-    return;
-  }
   if(['clubdaily','clubweekly','clubtopweek','clubtopall','clubrecordday'].includes(type)){
     const result=await require('./routes-partner-club').generateApprovedClubReport(type,{approved:true,chatId});
     if(!result.ok)throw Object.assign(Error(result.error||'Не удалось сформировать отчёт для Клуба партнёров'),{publicMessage:true});
