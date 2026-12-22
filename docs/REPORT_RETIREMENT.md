@@ -19,12 +19,18 @@ payment/reserve functions, backups or database. Check the dedicated
 `hm-owner-pdf-invoker` account and its key for other use before revocation.
 Remove only obsolete HM_OWNER_PDF_* configuration after verifying the release.
 
-Before any archive deletion, inventory /data/reports (owner-only /diskplan).
-Known generated GD artifacts are regular top-level weekly-gd-*.pdf and
-weekly-gd-*.xls files. Do not delete unknown files, expense attachments,
-static manuals, database files, restoration backups or payout snapshots.
-No automatic deletion runs on server startup.
+## Persistent archive cleanup completed (22 December 2026)
 
-## Manual persistent archive cleanup
+The production MAX bot previewed 12 recognized top-level GD PDF/XLS files
+(2.79 MiB logical size), and its confirmation reported 12 of 12 deleted,
+zero changed or missing and zero unprocessed. The one-time cleanup command,
+handler, deletion module and command-specific tests are removed after that
+confirmed operation. No automatic deletion or SQL changes are introduced.
+The read-only /diskplan and its storage-health safeguards remain available.
+Unknown and nested files, expense attachments, static documents, database
+files, financial records and restoration backups remain protected.
 
-After this release is running, a linked active super-admin can send `/archivecleanup` in their private MAX dialogue. The preview scans only `/data/reports`, no recursive traversal, at most 300 entries and 24 recognized files per batch, and does not delete anything. Send the returned `/archivecleanup confirm CODE` within five minutes to remove only that previewed set. The confirmation is one-use and bound to the same administrator, chat and sender. Metadata changes, symlinks, hardlinks, unsafe paths and a closed storage-health gate stop or skip the operation. `/archivecleanup status` reads the last in-memory outcome without a new disk scan; a timed-out native operation retains its slot until actual completion. Repeat preview only if more files remain. No startup or scheduled cleanup. No SQL changes. Remove the one-off command after the archive is confirmed empty.
+The former GD/BSC schema creation code was retired earlier. Existing legacy
+database tables are not dropped as part of this filesystem cleanup.
+Physical cloud resource deletion and removal of unused deployment
+configuration require verification in the actual cloud/hosting consoles.
