@@ -216,6 +216,10 @@ jobs:
           node --check server/physical-stock-confirmation-ui.test.js
           node --check server/redirect-payment-capability.js
           node --check server/android-payment.test.js
+          node --check public/analytics-settings.js
+          node --check public/analytics-metrika.js
+          node --check server/qr-analytics-policy.cjs
+          node --check server/qr-metrika-migration.test.cjs
           node --check public/qr-cart.js
           node --check public/qr-cart-scanner.js
           node --check server/qr-cart.test.js
@@ -521,7 +525,7 @@ jobs:
       - name: Verify startup catalog import is versioned and atomic
         run: node --test server/seed-bootstrap.test.js
       - name: Verify retired runtime paths and manual reports
-        run: node --test --test-concurrency=1 server/retired-runtime-cleanup.test.js server/qr-weekly-telegram.test.js server/retired-browser-functions.test.js
+        run: node --test --test-concurrency=1 server/retired-runtime-cleanup.test.js server/qr-weekly-telegram.test.js server/qr-metrika-migration.test.cjs server/retired-browser-functions.test.js
       - name: Verify legacy task imports are skipped after migration
         run: node --test server/task-seed-bootstrap.test.js
       - name: Verify no games remain on storefront or API

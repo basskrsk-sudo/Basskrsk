@@ -1150,40 +1150,16 @@
 @media(max-width:560px){.success-notify-grid{grid-template-columns:1fr}.success-product-item{grid-template-columns:56px minmax(0,1fr) auto}.success-product-image{width:56px;height:56px}}
 </style>
 <script src="config.js"></script>
+<script src="/analytics-settings.js"></script>
+<script src="/analytics-metrika.js"></script>
 <script src="/telegram-login-polling.js?v=1"></script>
 <script>
-  // Яндекс.Метрика — подключается только если задан номер счётчика в config.js.
-  // Строим тег вручную (не статичным <script>), чтобы номер счётчика брался
-  // из одного центрального места, а не дублировался по всем HTML-файлам.
-  (function() {
-    const counterId = window.TAIGA_CONFIG && window.TAIGA_CONFIG.YANDEX_METRICA_ID;
-    if (!counterId) return; // счётчик не задан — ничего не подключаем
-    (function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};
-    m[i].l=1*new Date();
-    for (var j = 0; j < document.scripts.length; j++) {if (document.scripts[j].src === r) { return; }}
-    k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})
-    (window, document, 'script', 'https://mc.yandex.ru/metrika/tag.js', 'ym');
-    window.ym(counterId, 'init', { clickmap: true, trackLinks: true, accurateTrackBounce: true, webvisor: true });
-    window._metricaCounterId = counterId;
-  })();
-
-  // Отправка цели в Метрику — тихо ничего не делает, если счётчик не подключён.
+  // Optional analytics is never awaited by checkout.
   function trackGoal(goalName, params) {
-    if (window.ym && window._metricaCounterId) {
-      window.ym(window._metricaCounterId, 'reachGoal', goalName, params || {});
-    }
+    try { window.HvostMetrika?.track(goalName, params); } catch (_) {}
   }
-
-  // Статусы платежа могут подтвердиться одновременно событием виджета и
-  // фоновым опросом сервера. Одноразовые цели защищаем ключом, чтобы один
-  // заказ не превращался в две конверсии в рамках одной вкладки.
   function trackGoalOnce(goalName, uniqueKey, params) {
-    const storageKey = 'hvostmarket_goal:' + goalName + ':' + String(uniqueKey || 'session');
-    try {
-      if (sessionStorage.getItem(storageKey)) return;
-      sessionStorage.setItem(storageKey, '1');
-    } catch (e) { /* Метрика продолжит работать и без sessionStorage */ }
-    trackGoal(goalName, params);
+    try { window.HvostMetrika?.once(goalName, uniqueKey, params); } catch (_) {}
   }
 </script>
 </head>
@@ -2754,6 +2730,7 @@
   </div>
   <div class="footer-bottom">
     © 2026 ИП Соколов В.П. Все права защищены.
+    <div data-hm-analytics-consent hidden></div>
   </div>
 </footer>
 

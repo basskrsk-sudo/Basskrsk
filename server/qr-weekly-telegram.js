@@ -7,6 +7,7 @@ const { performance } = require('node:perf_hooks');
 const { sendTelegram, sendTelegramDocument } = require('./telegram');
 const { requireSuperAdmin } = require('./routes-auth');
 const { sendJson } = require('./http-utils');
+const {visitCoverage}=require('./qr-analytics-policy.cjs');
 const TIME_ZONE = 'Asia/Krasnoyarsk';
 const LOCAL_OFFSET_MS = 7 * 60 * 60 * 1000; // Krasnoyarsk has no DST.
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -40,7 +41,7 @@ function russianDate(localYmd) {
  const [y,m,d]=localYmd.split('-').map(Number);
  return new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(Date.UTC(y,m-1,d)));
 }
-function readWeeklyPointStats(week) {
+function readWeeklyPointStats(week,settings) {
  // Measure the individual synchronous stages so future event-loop stalls
  // can be correlated with a particular QR-report query in Amvera logs.
  let stageStartedAt=performance.now();
@@ -97,26 +98,34 @@ function readWeeklyPointStats(week) {
    for(const k of ['opens','visits','checkouts','payments','paid_orders','revenue','sample_scans'])totals[k]+=p[k];
  }
  noteSlowStage('result aggregation');
- return {week,points,totals};
+ const coverage=visitCoverage(Date.parse(week.endExclusiveUtc.replace(' ','T')+'Z'),settings);
+ if(!coverage.complete){
+   for(const p of points){p.opens=null;p.visits=null;p.checkouts=null;}
+   totals.opens=null;totals.visits=null;totals.checkouts=null;totals.active_points=null;
+ }
+ return {week,points,totals,visit_coverage:coverage};
 }
 function makeSummary(report) {
  const {week,points,totals:t}=report;
+ const complete=report.visit_coverage?.complete!==false;
+ const count=n=>complete?String(n):'—';
  const lines=[
    '📊 <b>ХвостМаркет — QR-аналитика по точкам</b>',
    '🗓 '+russianDate(week.weekStart)+' — '+russianDate(week.weekEnd),'',
-   '🏪 Точек в отчёте: '+points.length+' (сканирования были на '+t.active_points+')',
-   '📱 QR товаров: '+t.opens+' открытий, '+t.visits+' уникальных визитов',
+   '🏪 Точек в отчёте: '+points.length+(complete?' (сканирования были на '+t.active_points+')':''),
+   '📱 QR товаров: '+count(t.opens)+' открытий, '+count(t.visits)+' уникальных визитов',
    '🎁 QR пробников: '+t.sample_scans+' сканирований',
-   '🛒 Начали оформление: '+t.checkouts,
+   '🛒 Начали оформление: '+count(t.checkouts),
    '💳 Запросов оплаты: '+t.payments,
    '✅ Оплачено после товарных QR: '+t.paid_orders+' заказов на '+rubles(t.revenue),
-   '📈 Конверсия визитов в оплату: '+percent(t.paid_orders,t.visits),
+   '📈 Конверсия визитов в оплату: '+(complete?percent(t.paid_orders,t.visits):'—'),
+   ...(!complete?['ℹ️ Локальные визиты неполны после перехода на Метрику. Посещения смотрите отдельно в Метрике. Оплаченные QR-заказы и выручка взяты из SQLite.']:[]),
    '', '🏪 <b>По точкам:</b>',
  ];
  let shown=0;
  for(const p of points){
-   const row=(shown+1)+'. <b>'+escapeHtml(p.name)+'</b>: QR '+p.opens+
-     ' / визиты '+p.visits+' / пробники '+p.sample_scans+
+   const row=(shown+1)+'. <b>'+escapeHtml(p.name)+'</b>: QR '+count(p.opens)+
+     ' / визиты '+count(p.visits)+' / пробники '+p.sample_scans+
      ' / оплачено '+p.paid_orders+' ('+rubles(p.revenue)+')';
    if(lines.join('\n').length+row.length>3550||shown>=18)break;
    lines.push(row);shown++;
@@ -134,12 +143,15 @@ function csvField(value) {
  return '"'+str.replace(/"/g,'""')+'"';
 }
 function buildCsv(report){
+ const complete=report.visit_coverage?.complete!==false;
+ const count=n=>complete?n:null;
+ const coverage=complete?'Локальные данные за период':'Неполные локальные визиты — смотреть Метрику';
  const header=['Точка','ID точки','Активная','QR товаров: открытия','QR товаров: уникальные визиты',
-   'Начали оформление','Запросы оплаты','Оплаченные QR-заказы','Выручка QR, руб','QR пробников: сканирования','Конверсия визит-оплата'];
- const rows=report.points.map(p=>[p.name,p.id,p.active?'да':'нет',p.opens,p.visits,p.checkouts,p.payments,
-   p.paid_orders,p.revenue,p.sample_scans,percent(p.paid_orders,p.visits)]);
+   'Начали оформление','Запросы оплаты','Оплаченные QR-заказы','Выручка QR, руб','QR пробников: сканирования','Конверсия визит-оплата','Покрытие визитов'];
+ const rows=report.points.map(p=>[p.name,p.id,p.active?'да':'нет',count(p.opens),count(p.visits),count(p.checkouts),p.payments,
+   p.paid_orders,p.revenue,p.sample_scans,complete?percent(p.paid_orders,p.visits):'—',coverage]);
  const t=report.totals;
- rows.push(['ИТОГО','','',t.opens,t.visits,t.checkouts,t.payments,t.paid_orders,t.revenue,t.sample_scans,percent(t.paid_orders,t.visits)]);
+ rows.push(['ИТОГО','','',count(t.opens),count(t.visits),count(t.checkouts),t.payments,t.paid_orders,t.revenue,t.sample_scans,complete?percent(t.paid_orders,t.visits):'—',coverage]);
  return '\uFEFF'+[header,...rows].map(row=>row.map(csvField).join(';')).join('\r\n')+'\r\n';
 }
 async function writeCsv(report){

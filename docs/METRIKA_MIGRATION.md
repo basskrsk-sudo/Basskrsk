@@ -1,0 +1,46 @@
+# QR analytics migration (deliberately off until verified)
+
+The public counter number was empty. This package never enables external
+tracking on its own and keeps all current SQLite analytics by default.
+One public non-secret config, public/analytics-settings.js, is shared by
+browser and server. No new cloud function, cron, storage or paid resource.
+
+## Stage A: shadow
+1. Create or select the site's actual counter in Yandex Metrika. Confirm the
+   domain, privacy notice and consent wording, disable automatic goals,
+   Webvisor, click/scroll/form/link recording, ecommerce, tag manager and
+   any automatic data sharing. Review actual browser network payloads.
+   Reference: https://yandex.ru/support/metrica/ru/code/counter-initialize
+2. Configure counterId and mode: 'shadow' in a reviewed commit. Leave
+   firstCutoverUtc empty. Create JS goals hm_qr_open, hm_qr_checkout,
+   minimarket_selected, product_opened, add_to_cart, buy_now_clicked,
+   checkout_started. No production counter is known by this package.
+3. Test consent and withdrawal, QR open and checkout, disabled/blocked SDK,
+   mobile and reserve routing. Compare consented Metrika goals to local
+   QR reports over a representative period. Coverage differs: visitors
+   can refuse, block the SDK, leave before it loads, or use legacy query
+   links. No unique visitor equivalence or financial reconciliation is
+   implied. The external SDK may collect cookies and technical browser
+   data; custom goal payloads contain only allowed event names and public
+   point/product IDs. No order IDs, phone, revenue or user IDs are sent as
+   goal parameters. Never activate until actual payloads are reviewed.
+
+## Stage B: cutover (separate reviewed change, only after Stage A)
+Only if the owner accepts reduced visit coverage, set mode: 'external' and
+firstCutoverUtc to the agreed UTC timestamp (whole seconds, Z). A valid
+counter is required. After the cutoff the existing QR event endpoint
+acknowledges open/checkout as not stored without any SQLite writes,
+including for old cached clients. Payment-created events still use the
+existing bounded writer with order validation, and all orders/payments,
+sample QR scans and financial records remain local. The current admin
+and weekly CSV/Telegram reports suppress local visit counts and conversion
+for any period ending after the cutoff; use Metrika separately for visits
+and SQLite separately for actual financial records. No historical event
+export, deletion or false join of two metrics.
+
+Rollback: change mode to 'off' (or 'shadow') and retain firstCutoverUtc
+forever to mark possible historical gaps. Never erase the cutoff merely
+to make a report appear complete. Optional tracking never blocks payment.
+The public client remains conservative: no tracking on query URLs, hash
+routes or private pages, only on the public catalog and verified QR pages
+after consent. Events before consent or during SDK failure are not replayed.

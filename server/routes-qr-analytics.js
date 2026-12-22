@@ -3,14 +3,19 @@ const db = require('./db');
 const { sendJson } = require('./http-utils');
 const { requireAuth } = require('./routes-auth');
 const {enqueueQrAnalyticsEvent}=require('./miniapp-diagnostics');
+const {visitPolicy,visitCoverage}=require('./qr-analytics-policy.cjs');
 
-function registerQrAnalyticsRoutes(router,{enqueue=enqueueQrAnalyticsEvent}={}) {
+function registerQrAnalyticsRoutes(router,{enqueue=enqueueQrAnalyticsEvent,settings,now=Date.now}={}) {
   router.post('/api/qr-analytics/event',async(req,res,ctx)=>{
     const {point_id,product_id,event_type,visit_id,order_code}=ctx.body||{};
     if(!['open','checkout','payment_created'].includes(event_type)
       || !/^[a-z0-9_-]{1,80}$/i.test(String(point_id||''))
       || !Number.isSafeInteger(Number(product_id)) || Number(product_id)<=0
       || !/^[a-z0-9_-]{12,100}$/i.test(String(visit_id||'')))return sendJson(res,400,{error:'Недопустимое событие'});
+    // Only a reviewed cutover can bypass disposable visit events.
+    // Always retain order attribution, even with cached legacy clients.
+    if(event_type!=='payment_created'&&!visitPolicy(settings,now()).localVisits)
+      return sendJson(res,200,{ok:true,stored:false,source:'metrika'});
     // Optional analytics must not run a synchronous SQLite operation on
     // the HTTP/payment event loop. Share the existing bounded writer.
     const pointId=String(point_id),productId=Number(product_id),visitId=String(visit_id);
@@ -49,11 +54,14 @@ function registerQrAnalyticsRoutes(router,{enqueue=enqueueQrAnalyticsEvent}={}) 
       ${point?'AND o.point_id=?':''}
       GROUP BY o.point_id`).all(...params);
     const salesBy=new Map(sales.map(x=>[x.point_id,x]));
+    const coverage=visitCoverage(now(),settings);
     const points=totals.map(x=>({...x,paid_orders:salesBy.get(x.point_id)?.paid_orders||0,
-      revenue:salesBy.get(x.point_id)?.revenue||0}));
-    sendJson(res,200,{days,points,totals:{
-      opens:points.reduce((n,x)=>n+x.opens,0),visits:points.reduce((n,x)=>n+x.visits,0),
-      checkouts:points.reduce((n,x)=>n+x.checkouts,0),paid_orders:points.reduce((n,x)=>n+x.paid_orders,0),
+      revenue:salesBy.get(x.point_id)?.revenue||0,
+      ...(!coverage.complete?{opens:null,visits:null,checkouts:null}:{})}));
+    sendJson(res,200,{days,points,visit_coverage:coverage,totals:{
+      opens:coverage.complete?points.reduce((n,x)=>n+x.opens,0):null,
+      visits:coverage.complete?points.reduce((n,x)=>n+x.visits,0):null,
+      checkouts:coverage.complete?points.reduce((n,x)=>n+x.checkouts,0):null,paid_orders:points.reduce((n,x)=>n+x.paid_orders,0),
       revenue:points.reduce((n,x)=>n+x.revenue,0)
     }});
   });
