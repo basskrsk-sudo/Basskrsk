@@ -809,3 +809,54 @@ test('concurrent idempotent provider replies reuse a durable payment even while 
     global.fetch=oldFetch;
   }
 });
+
+
+test('explicit self-selection uses the same YooKassa flow and survives confirmed cancellation/retry',async()=>{
+  const p=await point('stress-explicit-self-selection');
+  const selected={...orderBody(p),amount:250,promoCode:null,cartItems:[{variantId:1,qty:1}]};
+  const self={...orderBody(p),amount:250,promoCode:null,cartItems:[{variantId:1,qty:1}],partnerId:null,advisorSelection:'self'};
+  for(const body of [selected,self]){
+    const created=await post(body);
+    assert.equal(created.status,201,JSON.stringify(created.body));
+    assert.ok(created.body.confirmation_url);
+    assert.equal(order(body).yookassa_payment_id,created.body.payment_id);
+    assert.equal(order(body).is_partner_self_order,0);
+    assert.equal(orderCount(body),1);
+  }
+  assert.equal(order(selected).partner_id,p.partner);assert.equal(order(selected).commission_rate,0.15);
+  assert.equal(order(self).partner_id,null);assert.equal(order(self).commission_rate,0);
+  const a=gatewayPayment(selected.orderId).body,b=gatewayPayment(self.orderId).body;
+  // Same amount, currency, capture, confirmation mode, item/receipt and
+  // merchant method selection; only the buyer/order-specific fields differ.
+  function normalized(x){
+    const c=structuredClone(x);
+    delete c.description;delete c.metadata;delete c.confirmation.return_url;
+    if(c.receipt)delete c.receipt.customer;
+    return c;
+  }
+  assert.deepEqual(normalized(a),normalized(b));
+  assert.equal(Object.hasOwn(b,'partnerId'),false);
+  assert.deepEqual(quantities(p),[18,20]);
+  providerStatus(self.orderId,'canceled');
+  gatewayPayment(self.orderId).payment.cancellation_details={party:'yoo_money',reason:'expired_on_confirmation'};
+  await hook(self);
+  const failed=await untilResponse(()=>poll(self),r=>r.status===200&&r.body.status==='failed');
+  assert.equal(order(self).reservation_status,'released');assert.deepEqual(quantities(p),[19,20]);
+  assert.ok(failed.body.retry_order_code);
+  const retry=await request('POST','/api/redirect-payment/'+self.orderId+'/retry');
+  assert.ok([200,201,202].includes(retry.status),JSON.stringify(retry.body));
+  const next={...self,orderId:failed.body.retry_order_code};
+  await untilResponse(()=>poll(next),r=>r.status===200&&!!r.body.confirmation_url);
+  assert.equal(order(next).partner_id,null);assert.equal(order(next).commission_rate,0);
+  assert.deepEqual(quantities(p),[18,20]);
+  for(const body of [selected,next]){
+    providerStatus(body.orderId,'succeeded');
+    await hook(body);
+    await untilResponse(()=>poll(body),r=>r.status===200&&r.body.paid===true);
+    assert.equal(order(body).status,'paid');assert.equal(order(body).reservation_status,'consumed');
+    assert.equal(orderCount(body),1);
+  }
+  assert.equal(order(self).status,'failed');
+  assert.deepEqual(quantities(p),[18,20]);
+  assert.deepEqual(providerErrors,[]);assert.equal(unexpectedNetwork,0);
+});
