@@ -110,3 +110,27 @@ No additional Amvera environment variables are required. The deployed owner-pdf-
 
 ## Retirement of GD and BSC (2026-12-22)
 The owner requested retirement of all PDF reports and BSC, including analytical archives. Stage 1 removes the GD generation and downloads, BSC calculations, and v4 build/deploy paths, while preserving interactive comparison, growth forecast and real financial/task records. The old weekly_pdf field in HM_OWNER_PDF_CONFIG is accepted for backwards compatibility but ignored. Existing SQLite tables and actual archived files are intentionally not dropped during checkout startup. Stage 2 removes nonfinancial PDF entry points, Stage 3 moves payout confirmation to a text message while retaining the financial snapshot and all existing payment/return paths. Stage 4 removes only explicitly identified generated report files and retired analytics tables in bounded maintenance; never delete receipts, payout ledgers, uploads, SQLite backup or historical financial records. The deployed cloud v4 version and any historical workflow artifacts are not removed by changing this repository. Do not remove shared IAM permissions or the function until all owner PDF consumers are retired. Run all existing payment and checkout checks before merging each stage. Live resource savings and deployment require independent verification.
+
+
+## Baseline and next diagnostic stage — 22 December 2026
+
+Manual read-only public-media audit #63 (run 51027851979) verified all 33
+manifest photos (1,030,386 bytes) and 33 direct cloud references. It found
+no eligible new product photos; no copy or source deletion occurred.
+Billing was not verified. The owner's /diskplan at 17:11 Krasnoyarsk
+reported 19.64 MiB in scanned files, including 6.39 MiB for SQLite and
+journals, 0.98 MiB local copies matching the manifest by name and size,
+3.37 MiB salon WebP and four other upload files totaling 6.63 MiB.
+A metadata match is not a content hash. Retain all local copies and
+private documents, and do not infer the purpose or publication status of
+unknown files. The preceding sections describe historical rollout steps.
+
+Reuse the existing GitHub uptime monitor (no extra probes or schedules):
+each existing sweep logs a bounded timing summary for the six configured
+endpoints, with allowlisted numeric readiness timings and explicit cache
+flags/ages. These are external elapsed times, not proof of provider-side
+latency or actual payment success. Cached measurements are not zero.
+The existing /diskplan now also reports extension families and the nested
+subset of other uploads using metadata already read; no names, contents,
+hashes, new filesystem calls or cleanup. No additional cloud resources.
+Use measured latency/CPU/RAM before choosing further migrations.

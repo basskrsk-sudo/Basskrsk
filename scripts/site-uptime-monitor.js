@@ -34,6 +34,36 @@ function classify(error) {
   if (error && (error.name==='TimeoutError'||error.name==='AbortError')) return 'timeout';
   return 'network';
 }
+// Reuse existing public readiness responses. Log only a fixed set of
+// bounded numbers and booleans, never bodies, headers, URLs or user fields.
+function safeNumber(value,max){
+  return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=max?Math.round(value):null;
+}
+function safeBoolean(value){return typeof value==='boolean'?value:null;}
+function readHealthTiming(text){
+  try{
+    const data=JSON.parse(text);
+    if(!data||typeof data!=='object'||Array.isArray(data))return null;
+    const sqliteCached=safeBoolean(data.sqlite_probe_cached),storageCached=safeBoolean(data.storage_probe_cached);
+    return {
+      server_probe_ms:safeNumber(data.probe_ms,60000),
+      sqlite_ms:sqliteCached===false?safeNumber(data.probe_sqlite_ms,60000):null,
+      sqlite_cached:sqliteCached,sqlite_age_ms:safeNumber(data.sqlite_probe_age_ms,604800000),
+      sqlite_timed_out:safeBoolean(data.sqlite_probe_timed_out),
+      storage_ms:storageCached===false?safeNumber(data.probe_storage_ms,60000):null,
+      storage_cached:storageCached,storage_age_ms:safeNumber(data.storage_probe_age_ms,604800000),
+      storage_timed_out:safeBoolean(data.storage_probe_timed_out),
+    };
+  }catch{return null;}
+}
+function logSweep(logger,attempt,results){
+  // Paths come from the fixed monitoring configuration, not response data.
+  logger.log('[monitor] timing '+JSON.stringify({attempt,probes:PROBES.map(entry=>{
+    const row=results.find(r=>r.path===entry.path);
+    return {path:entry.path,ok:row?.ok===true,duration_ms:safeNumber(row?.duration_ms,20000),
+      ...(entry.path==='/api/health'?{health:row?.health_timing??null}:{})};
+  })}));
+}
 async function probe(entry,{fetchImpl=fetch,origin=BASE_URL,now=Date.now}={}) {
   const start=now();
   try {
@@ -47,7 +77,8 @@ async function probe(entry,{fetchImpl=fetch,origin=BASE_URL,now=Date.now}={}) {
     const isOk=response.ok && entry.verify(text);
     return {name:entry.name,path:entry.path,ok:!!isOk,
       code:isOk?'ok':(entry.failureCode?.(text,status)||(response.ok?'invalid_content':'http_'+status)),
-      duration_ms:Math.min(20000,Math.max(0,now()-start))};
+      duration_ms:Math.min(20000,Math.max(0,now()-start)),
+      ...(entry.path==='/api/health'?{health_timing:readHealthTiming(text)}:{})};
   }catch(e){
     return {name:entry.name,path:entry.path,ok:false,code:classify(e),
       duration_ms:Math.min(20000,Math.max(0,now()-start))};
@@ -164,6 +195,7 @@ async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeou
   if(typeof api!=='function')throw Error('GitHub Issues API is required');
   if(typeof notify!=='function')throw Error('Telegram notifier is required');
   const first=await scan({fetchImpl,origin});
+  logSweep(logger,1,first);
   // A routine, healthy sweep needs no repeated reads of the site's SQLite,
   // catalog or synthetic checkout. Only a failure or an open incident needs
   // the existing three-sweep confirmation/recovery protocol.
@@ -174,8 +206,10 @@ async function run({fetchImpl=fetch,api,notify,wait=ms=>new Promise(r=>setTimeou
   }
   await wait(7000);
   const second=await scan({fetchImpl,origin});
+  logSweep(logger,2,second);
   await wait(7000);
   const third=await scan({fetchImpl,origin});
+  logSweep(logger,3,third);
   const failures=confirmedFailures(first,second,third);
   const checkedAt=now().toISOString();
 

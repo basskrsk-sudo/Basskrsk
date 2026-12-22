@@ -1,7 +1,7 @@
 'use strict';
 const path=require('node:path');
 const {maxOwnerIdentity,mayReadMaxOwnerReport}=require('./report-access');
-const {inspectPersistentDisk,createInventoryRunner}=require('./persistent-disk-inventory.cjs');
+const {inspectPersistentDisk,createInventoryRunner,OTHER_UPLOAD_TYPES}=require('./persistent-disk-inventory.cjs');
 const labels={
   database:'Основная SQLite',journal:'Журналы SQLite (не удалять)',
   restore_pending:'Файлы текущего восстановления (не трогать)',
@@ -79,6 +79,13 @@ function renderInventory({state,result:r,readiness}){
       'Загрузки по имени файла (не проверка публикации):',
       ...Object.entries({reviewedProduct:'Товарные WebP — имя в манифесте',otherProduct:'Остальные товарные WebP',salonWebp:'Фото салонов WebP',salonOriginal:'Фото салонов JPG/PNG',temporary:'Временные имена загрузок',other:'Другие и вложенные файлы'}).map(([k,label])=>label+': '+mib(r.uploadKinds[k].bytes)+' · '+r.uploadKinds[k].files+'.'),
       'Неопубликованные фото, оригиналы с метаданными и неизвестные файлы в открытый бакет не копировать. Имя не подтверждает право на публикацию.',
+    ]:[]),
+    ...(r.otherUploads&&r.uploadKinds?.other?.files?[
+      'Другие загрузки — только предполагаемый формат по расширению:',
+      ...Object.entries(OTHER_UPLOAD_TYPES).filter(([k])=>r.otherUploads.types[k]?.files>0)
+        .map(([k,label])=>label+': '+mib(r.otherUploads.types[k].bytes)+' · '+r.otherUploads.types[k].files+'.'),
+      'Из них во вложенных каталогах: '+mib(r.otherUploads.nested.bytes)+' · '+r.otherUploads.nested.files+'.',
+      'Содержимое, назначение и право на публикацию не проверены.',
     ]:[]),
     'Размеры логические, не фактические блоки диска. Записей проверено: '+r.visited+'. Пропущено: '+r.skipped+'; ошибок: '+r.errors+'.',
     'Ничего не удалено и не отправлено в облако. SQLite, её журналы и ожидающее восстановление не переносить.',
