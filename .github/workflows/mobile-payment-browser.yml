@@ -17,7 +17,8 @@ permissions:
   contents: read
 jobs:
   browser-engines:
-    runs-on: ubuntu-latest
+    # Pin a platform supported by Playwright 1.57.0; latest moved to 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4

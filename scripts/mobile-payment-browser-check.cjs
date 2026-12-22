@@ -36,10 +36,10 @@ function payPage(){
  return source('pay.html').replace('<!-- HM_DIRECT_PAGE -->',
    '<a id="directPage" class="btn secondary" href="/api/redirect-payment/'+code+'/direct">Открыть запасную страницу оплаты</a>');
 }
-async function run(browserType,device){
+async function run(browserType,device,scenario){
  const browser=await browserType.launch({headless:true});
  const context=await browser.newContext({...devices[device],serviceWorkers:'block'});
- let createCalls=[],statusCalls=0,unexpected=[],paid=false,missing=false;
+ let createCalls=[],statusCalls=0,unexpected=[],paid=false,missing=scenario==='rescan';
  const reply=(route,obj,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(obj)});
  const status=()=>({status:paid?'paid':'pending',paid,order_code:code,display_number:'ХМ-00017',
    return_path:'/p/salon/lung?payment_return='+code,amount:250,
@@ -57,7 +57,11 @@ async function run(browserType,device){
    if(['/android-payment.js','/physical-stock-confirmation.js','/payment-countdown.js','/payment-handoff.js'].includes(u.pathname))
      return route.fulfill({contentType:'application/javascript',body:source(u.pathname.slice(1))});
    if(u.pathname==='/api/create-payment'&&request.method()==='POST'){
-     createCalls.push(request.postDataJSON());missing=false;
+     createCalls.push(request.postDataJSON());
+     // Separate clean context: first request is lost before reaching the
+     // synthetic backend. Only an explicit recovery may repeat its body.
+     if(scenario==='rescan'&&createCalls.length===1)return route.abort('failed');
+     missing=false;
      return reply(route,{display_number:'ХМ-00017',confirmation_url:bank},201);
    }
    if(u.pathname==='/api/order-payment-status/'+code&&request.method()==='GET'){
@@ -73,42 +77,47 @@ async function run(browserType,device){
   assert.equal(await page.locator('#retryQrPayment').getAttribute('href'),orderPath);
   assert.equal(createCalls.length,1);
   assert.deepEqual(createCalls[0],body);
-  await page.locator('#retryQrPayment').click();
-  await page.waitForURL(origin+orderPath);
-  await page.locator('#payLink').waitFor({state:'visible'});
-  assert.equal(await page.locator('#payLink').getAttribute('href'),bank);
-  await page.locator('#payLink').click();
-  await page.waitForURL(bank);
-  assert.equal(await page.locator('h1').innerText(),'Synthetic provider only');
-  paid=true;
-  await page.goto(origin+orderPath);
-  await page.locator('#result').waitFor({state:'visible'});
-  assert.equal(await page.locator('#payLink').isVisible(),false);
-  assert.equal(createCalls.length,1);
-  await page.close();
-  // Fresh tab, exact old QR record remains. Simulate an earlier lost
-  // create response for this separate scenario, not a second paid order.
-  paid=false;missing=true;createCalls=[];
-  const reopened=await context.newPage();reopened.setDefaultTimeout(10000);
-  await reopened.goto(origin+'/p/salon/toy');
-  await reopened.locator('a#retryQrPayment').waitFor({state:'visible'});
-  assert.equal(createCalls.length,0);
-  const snap=await reopened.evaluate(c=>window.HvostAndroidPayment.snapshot(c),code);
-  assert.deepEqual(snap,body);
-  await reopened.locator('#retryQrPayment').click();
-  await reopened.waitForURL(origin+orderPath);
-  await reopened.locator('#recover').waitFor({state:'visible'});
-  assert.equal(createCalls.length,0);
-  await reopened.locator('#recover').click();
-  await reopened.locator('#payLink').waitFor({state:'visible'});
-  assert.deepEqual(createCalls,[body]);
-  assert.equal(await reopened.locator('#payLink').getAttribute('href'),bank);
+  if(scenario==='handoff'){
+   await page.locator('#retryQrPayment').click();
+   await page.waitForURL(origin+orderPath);
+   await page.locator('#payLink').waitFor({state:'visible'});
+   assert.equal(await page.locator('#payLink').getAttribute('href'),bank);
+   await page.locator('#payLink').click();
+   await page.waitForURL(bank);
+   assert.equal(await page.locator('h1').innerText(),'Synthetic provider only');
+   paid=true;
+   await page.goto(origin+orderPath);
+   await page.locator('#result').waitFor({state:'visible'});
+   assert.equal(await page.locator('#payLink').isVisible(),false);
+   assert.equal(createCalls.length,1);
+   assert.ok(statusCalls>=2);
+  }else{
+   // A real rescan starts a fresh tab without the original sessionStorage.
+   // Keep the existing shared QR record from the interrupted request.
+   await page.close();
+   const reopened=await context.newPage();reopened.setDefaultTimeout(10000);
+   await reopened.goto(origin+'/p/salon/toy');
+   await reopened.locator('a#retryQrPayment').waitFor({state:'visible'});
+   assert.equal(createCalls.length,1);
+   const snap=await reopened.evaluate(c=>window.HvostAndroidPayment.snapshot(c),code);
+   assert.deepEqual(snap,body);
+   await reopened.locator('#retryQrPayment').click();
+   await reopened.waitForURL(origin+orderPath);
+   await reopened.locator('#recover').waitFor({state:'visible'});
+   assert.equal(createCalls.length,1,'status lookup must not POST');
+   await reopened.locator('#recover').click();
+   await reopened.locator('#payLink').waitFor({state:'visible'});
+   assert.deepEqual(createCalls,[body,body]);
+   assert.equal(await reopened.locator('#payLink').getAttribute('href'),bank);
+   assert.ok(statusCalls>=2);
+  }
   assert.equal(unexpected.length,0,JSON.stringify(unexpected));
-  assert.ok(statusCalls>=3);
-  console.log(device+' / '+browserType.name()+': native handoff, synthetic provider navigation, paid confirmation, new-tab recovery OK');
+  console.log(device+' / '+browserType.name()+' / '+scenario+': OK');
  }finally{await context.close();await browser.close();}
 }
 (async()=>{
- await run(chromium,'Pixel 7');
- await run(webkit,'iPhone 13');
+ for(const scenario of ['handoff','rescan']){
+  await run(chromium,'Pixel 7',scenario);
+  await run(webkit,'iPhone 13',scenario);
+ }
 })().catch(error=>{console.error(error);process.exitCode=1;});
