@@ -210,6 +210,12 @@ function serveStatic(req, res, pathname) {
   }
   if (pathname === '/' || pathname === '') filePath = path.join(PUBLIC_DIR, 'index.html');
 
+  // Extra restrictions apply ONLY to the optional empty analytics frame.
+  if(filePath===path.join(PUBLIC_DIR,'analytics-metrika-frame.html')){
+    res.setHeader('Content-Security-Policy',"sandbox allow-scripts; frame-ancestors https://xn--80adktilqfjfx.xn--p1ai");
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('X-Content-Type-Options','nosniff');
+  }
   fs.stat(filePath, async (err, stat) => {
     if (err || !stat.isFile()) {
       const notFoundPath = path.join(PUBLIC_DIR, '404.html');

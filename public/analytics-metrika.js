@@ -3,10 +3,10 @@
   // This pilot deliberately ignores payment, account and notification goals.
   const GOALS=new Set(['minimarket_selected','product_opened','add_to_cart','buy_now_clicked',
     'checkout_started','hm_qr_open','hm_qr_checkout']);
-  const TAG='https://mc.yandex.ru/metrika/tag.js';
-  const SAFE_INIT=Object.freeze({defer:true,clickmap:false,trackLinks:false,
-    accurateTrackBounce:false,webvisor:false,trackHash:false,ecommerce:false,
-    sendTitle:false,disableYtm:true,triggerEvent:true});
+  // Only an opaque-origin, script-only sandbox receives the optional goals.
+  // Never inject third-party JavaScript into the checkout/catalog document.
+  const ORIGIN='https://xn--80adktilqfjfx.xn--p1ai';
+  const FRAME='/analytics-metrika-frame.html';
   function configured(settings){
     return ['shadow','external'].includes(settings?.mode)&&typeof settings.counterId==='string'&&
       settings.counterId.length<=12&&settings.counterId===settings.counterId.trim()&&/^[1-9]\d{0,11}$/.test(settings.counterId);
@@ -33,10 +33,10 @@
   }
   function create(win,settings=win.HvostAnalyticsSettings){
     const doc=win.document;
-    const enabled=configured(settings)&&!!pageKind(win.location);
+    const enabled=configured(settings)&&win.location?.origin===ORIGIN&&!!pageKind(win.location);
     const id=enabled?Number(settings.counterId):0;
-    const storageKey='hm_metrika_consent_v1:'+id;
-    let consent=false,ready=false,loading=false,failed=false,verifiedQr=false,script=null,initialized=false;
+    const storageKey='hm_metrika_consent_v2:'+id;
+    let consent=false,ready=false,loading=false,failed=false,verifiedQr=false,frame=null,port=null,timer=null,attempted=false;
     const queue=[],onceKeys=new Set();
     function preference(){
       try{return win.localStorage.getItem(storageKey);}catch{return null;}
@@ -45,47 +45,71 @@
       const kind=pageKind(win.location);
       return enabled&&consent&&!!kind&&(kind!=='qr'||verifiedQr);
     }
+    function permittedNow(){
+      return permitted()&&win.location.origin===ORIGIN;
+    }
+    function dispose(){
+      if(timer!==null){win.clearTimeout(timer);timer=null;}
+      if(port){try{port.close();}catch{}port=null;}
+      if(frame){try{frame.remove();}catch{}frame=null;}
+      ready=false;loading=false;queue.length=0;
+    }
+    function fail(){failed=true;dispose();}
     function send(item){
-      if(!ready||!permitted())return false;
-      try{win.ym(id,'reachGoal',item.name,item.params);return true;}catch{return false;}
+      if(!ready||!permittedNow()||!port)return false;
+      try{port.postMessage({type:'goal',name:item.name,params:item.params});return true;}catch{return false;}
     }
     function start(){
-      if(!permitted()||ready||loading||failed||initialized)return;
-      if(typeof win.ym==='function'){failed=true;return;} // Do not share an unrelated counter.
-      loading=true;
-      try{
-        const stub=function(){(stub.a||=[]).push(arguments);};
-        stub.l=Date.now();
-        win.ym=stub;
-        const inited=()=>{
-          if(!initialized||!permitted()||failed)return;
-          try{
-            ready=true;loading=false;
-            win.ym(id,'hit',pageKind(win.location)==='qr'?'/p':'/',{title:'ХвостМаркет',referer:''});
-            for(const item of queue.splice(0,16))send(item);
-          }catch{ready=false;loading=false;failed=true;queue.length=0;}
-        };
-        doc.addEventListener('yacounter'+id+'inited',inited,{once:true});
-        script=doc.createElement('script');
-        script.async=true;script.src=TAG;script.referrerPolicy='no-referrer';
-        script.onerror=()=>{loading=false;failed=true;queue.length=0;};
-        script.onload=()=>{
-          if(!permitted()||failed){loading=false;queue.length=0;failed=true;return;}
-          try{
+      if(!permittedNow()||ready||loading||failed||attempted)return;
+      if(typeof win.MessageChannel!=='function'){failed=true;return;}
+      attempted=true;loading=true;
+      const mount=()=>{
+        if(!loading||failed||!permittedNow()||!doc.body){fail();return;}
+        try{
+          frame=doc.createElement('iframe');
+          frame.setAttribute('sandbox','allow-scripts');
+          frame.setAttribute('referrerpolicy','no-referrer');
+          frame.setAttribute('aria-hidden','true');
+          frame.setAttribute('tabindex','-1');
+          frame.title='Необязательная аналитика';
+          frame.hidden=true;
+          let initialized=false;
+          frame.onload=()=>{
+            if(initialized||!permittedNow()||failed||!frame?.contentWindow){fail();return;}
             initialized=true;
-            win.ym(id,'init',{...SAFE_INIT});
-          }catch{loading=false;failed=true;queue.length=0;}
-        };
-        doc.head.appendChild(script);
-      }catch{loading=false;failed=true;queue.length=0;}
+            const channel=new win.MessageChannel();
+            port=channel.port1;
+            port.onmessage=event=>{
+              if(failed||!permittedNow()){fail();return;}
+              if(event.data==='failed'){fail();return;}
+              if(event.data!=='ready'||ready)return;
+              if(timer!==null){win.clearTimeout(timer);timer=null;}
+              ready=true;loading=false;
+              for(const item of queue.splice(0,16))send(item);
+            };
+            // The destination has an opaque origin, hence "*". The port is
+            // transferred only to our own newly created iframe, and the init
+            // payload has only the public counter and fixed scenario.
+            try{frame.contentWindow.postMessage({type:'hm-analytics-init-v1',
+              counterId:String(id),scenario:pageKind(win.location)},'*',[channel.port2]);}
+            catch{try{channel.port2.close();}catch{}fail();}
+          };
+          frame.onerror=fail;
+          timer=win.setTimeout(fail,10000);
+          frame.src=FRAME;
+          doc.body.appendChild(frame);
+        }catch{fail();}
+      };
+      if(doc.body)mount();
+      else if(doc.readyState==='loading')doc.addEventListener('DOMContentLoaded',mount,{once:true});
+      else fail();
     }
     function stop(){
-      queue.length=0;
       onceKeys.clear();
-      if(initialized)try{win.ym(id,'destruct');}catch{}
-      ready=false;loading=false;
-      // Do not reload or interrupt payment. Re-enable on a fresh page.
-      if(script||initialized)failed=true;
+      // Removing the opaque frame also removes the SDK. No reload, retry,
+      // or wait in the purchase flow. Sent events cannot be withdrawn.
+      if(attempted)failed=true;
+      dispose();
     }
     function setConsent(value){
       consent=enabled&&value===true;
@@ -100,7 +124,7 @@
         if(!kind)return false;
         if(kind==='qr'&&name==='hm_qr_open'&&params&&typeof params.product_id==='number'&&params.product_id>0&&
            typeof params.point_id==='string'&&params.point_id.length>0)verifiedQr=true;
-        if(!permitted()||failed)return false;
+        if(!permittedNow()||failed)return false;
         const unique=typeof key==='string'&&key.length<=300?name+':'+key:null;
         if(unique&&onceKeys.has(unique))return false;
         start();
@@ -152,6 +176,6 @@
     return Object.freeze({track:(name,params)=>track(name,params),
       once:(name,key,params)=>track(name,params,String(key||'session')),setConsent});
   }
-  if(typeof module==='object'&&module.exports)module.exports={create,configured,pageKind,safeParams,SAFE_INIT};
+  if(typeof module==='object'&&module.exports)module.exports={create,configured,pageKind,safeParams,ORIGIN,FRAME};
   else root.HvostMetrika=create(root);
 })(typeof window!=='undefined'?window:globalThis);

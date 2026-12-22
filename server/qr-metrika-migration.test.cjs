@@ -4,22 +4,32 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {create,pageKind,safeParams,SAFE_INIT}=require('../public/analytics-metrika.js');
+const {create,pageKind,safeParams,ORIGIN,FRAME}=require('../public/analytics-metrika.js');
+const {goal,validInit,SAFE_INIT}=require('../public/analytics-metrika-frame.js');
 const {visitPolicy,visitCoverage}=require('./qr-analytics-policy.cjs');
 const cutoff='2026-12-22T08:00:00Z',time=Date.parse(cutoff);
 const shadow={mode:'shadow',counterId:'12345678',firstCutoverUtc:''};
 const external={...shadow,mode:'external',firstCutoverUtc:cutoff};
 function browser({location={pathname:'/',search:'',hash:''},consent=false}={}){
-  const values=new Map(consent?[['hm_metrika_consent_v1:12345678','yes']]:[]);
-  const scripts=[],calls=[],events=new Map();
-  const doc={readyState:'complete',querySelector:()=>null,createElement:()=>({}),
-    addEventListener:(name,fn)=>events.set(name,fn),head:{appendChild:s=>scripts.push(s)}};
-  const win={document:doc,location,localStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)}};
-  return {win,scripts,calls,load(){
-    win.ym=(...args)=>calls.push(args);
-    scripts.at(-1).onload();
-    events.get('yacounter12345678inited')?.();
-  }};
+  const values=new Map(consent?[['hm_metrika_consent_v2:12345678','yes']]:[]);
+  const frames=[],calls=[],events=new Map(),timers=new Set(),init=[];
+  let parentPort;
+  class Channel{
+    constructor(){
+      this.port1={postMessage:v=>calls.push(v),close(){this.closed=true;}};
+      this.port2={close(){}};
+      parentPort=this.port1;
+    }
+  }
+  const doc={readyState:'complete',querySelector:()=>null,createElement:name=>{
+    assert.equal(name,'iframe');
+    return {attrs:{},setAttribute(k,v){this.attrs[k]=v;},remove(){this.removed=true;},
+      contentWindow:{postMessage:(v,origin,ports)=>init.push({v,origin,ports})}};
+  },addEventListener:(name,fn)=>events.set(name,fn),body:{appendChild:f=>frames.push(f)}};
+  const win={document:doc,location:{origin:ORIGIN,...location},MessageChannel:Channel,
+    setTimeout:fn=>{timers.add(fn);return fn;},clearTimeout:fn=>timers.delete(fn),
+    localStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)}};
+  return {win,frames,calls,init,timers,load(){frames.at(-1).onload();parentPort?.onmessage?.({data:'ready'});}};
 }
 test('registered production counter remains off until the separate shadow review',()=>{
   const settings=require('../public/analytics-settings.js');
@@ -30,12 +40,12 @@ test('registered production counter remains off until the separate shadow review
   const b=browser({consent:true}),a=create(b.win,settings);
   a.setConsent(true);
   assert.equal(a.track('product_opened',{product_id:1}),false);
-  assert.equal(b.scripts.length,0);
+  assert.equal(b.frames.length,0);
 });
 test('default and invalid settings make no external calls; sensitive URL routes cannot activate',()=>{
   for(const settings of [require('../public/analytics-settings.js'),{...shadow,counterId:'abc'},{...shadow,mode:'off'}]){
     const b=browser({consent:true}),a=create(b.win,settings);
-    a.setConsent(true);a.track('product_opened',{product_id:1});assert.equal(b.scripts.length,0);
+    a.setConsent(true);a.track('product_opened',{product_id:1});assert.equal(b.frames.length,0);
   }
   for(const location of [{pathname:'/',search:'?payment_return=TG-SECRET',hash:''},
     {pathname:'/p/point/item',search:'?token=private',hash:''},
@@ -44,7 +54,7 @@ test('default and invalid settings make no external calls; sensitive URL routes 
     {pathname:'/',search:'',hash:'#account'}]){
     assert.equal(pageKind(location),null);
     const b=browser({location,consent:true}),a=create(b.win,shadow);
-    a.track('hm_qr_open',{product_id:1,point_id:'point'});assert.equal(b.scripts.length,0);
+    a.track('hm_qr_open',{product_id:1,point_id:'point'});assert.equal(b.frames.length,0);
   }
 });
 test('explicit consent and successful QR preview; bounded goals contain no customer or order fields',()=>{
@@ -52,31 +62,52 @@ test('explicit consent and successful QR preview; bounded goals contain no custo
   const params={point_id:'point',product_id:25,phone:'79135550999',order_id:'TG-secret',
     revenue:400,name:'private',visit_id:'secret',token:'secret'};
   assert.equal(a.once('hm_qr_open','public-key',params),false);
-  assert.equal(b.scripts.length,0);
-  a.setConsent(true);assert.equal(b.scripts.length,1);
+  assert.equal(b.frames.length,0);
+  a.setConsent(true);assert.equal(b.frames.length,1);
   assert.equal(a.once('hm_qr_open','public-key',params),true);
   assert.equal(a.once('hm_qr_open','public-key',params),false);
   assert.equal(a.track('payment_created',params),false);
   assert.equal(a.track('purchase',params),false);
   b.load();
-  assert.equal(b.calls.length,3);
-  assert.deepEqual(b.calls[0],[12345678,'init',{...SAFE_INIT}]);
-  assert.deepEqual(b.calls[1],[12345678,'hit','/p',{title:'ХвостМаркет',referer:''}]);
-  assert.deepEqual(b.calls[2],[12345678,'reachGoal','hm_qr_open',{scenario:'qr',point_id:'point',product_id:25}]);
+  assert.equal(b.calls.length,1);
+  assert.equal(b.frames[0].src,FRAME);
+  assert.equal(b.frames[0].attrs.sandbox,'allow-scripts');
+  assert.equal(b.frames[0].attrs.referrerpolicy,'no-referrer');
+  assert.equal(b.init[0].origin,'*');
+  assert.deepEqual(b.init[0].v,{type:'hm-analytics-init-v1',counterId:'12345678',scenario:'qr'});
+  assert.deepEqual(b.calls[0],{type:'goal',name:'hm_qr_open',params:{scenario:'qr',point_id:'point',product_id:25}});
+  assert.equal(b.timers.size,0);
   assert.deepEqual(safeParams({point_id:'79135550999',product_id:'123',name:'secret'},'qr'),{scenario:'qr'});
   a.setConsent(false);
-  assert.deepEqual(b.calls.at(-1),[12345678,'destruct']);
+  assert.equal(b.frames[0].removed,true);
+  assert.equal(b.calls.length,1);
   assert.equal(a.track('hm_qr_checkout',params),false);
 });
 test('SDK failure and withdrawal before load do not send or retry; pending goals are bounded',()=>{
   const b=browser({consent:true}),a=create(b.win,shadow);
   for(let i=0;i<30;i++)a.once('product_opened',String(i),{product_id:i+1});
-  b.load();assert.equal(b.calls.filter(x=>x[1]==='reachGoal').length,16);
+  b.load();assert.equal(b.calls.filter(x=>x.type==='goal').length,16);
   const c=browser({consent:true}),d=create(c.win,shadow);
-  d.track('product_opened',{product_id:1});c.scripts[0].onerror();
-  assert.equal(d.track('product_opened',{product_id:2}),false);assert.equal(c.scripts.length,1);
+  d.track('product_opened',{product_id:1});c.frames[0].onerror();
+  assert.equal(d.track('product_opened',{product_id:2}),false);assert.equal(c.frames.length,1);
   const e=browser({consent:true}),f=create(e.win,shadow);
   f.track('product_opened',{product_id:1});f.setConsent(false);e.load();assert.equal(e.calls.length,0);
+  assert.equal(e.frames[0].removed,true);assert.equal(e.timers.size,0);
+});
+test('frame validates every goal again and cannot accept extra private fields or arbitrary goals',()=>{
+  const base={type:'goal',name:'hm_qr_open',params:{scenario:'qr',point_id:'p',product_id:12}};
+  assert.deepEqual(goal(base,'qr'),{name:'hm_qr_open',params:base.params});
+  for(const item of [{...base,name:'purchase'},{...base,params:{...base.params,phone:'private'}},
+    {...base,params:{...base.params,point_id:'12345678901'}},{...base,params:{...base.params,scenario:'catalog'}},
+    {...base,params:{...base.params,product_id:'12'}},{...base,private:'x'}])assert.equal(goal(item,'qr'),null);
+  assert.equal(!!validInit({type:'hm-analytics-init-v1',counterId:'115279045',scenario:'qr'}),true);
+  assert.equal(!!validInit({type:'hm-analytics-init-v1',counterId:'115279045',scenario:'qr',url:'private'}),false);
+  assert.equal(SAFE_INIT.webvisor,false);assert.equal(SAFE_INIT.childIframe,false);
+  assert.equal(SAFE_INIT.disableYtm,true);assert.equal(SAFE_INIT.ecommerce,false);
+  const html=fs.readFileSync(path.join(__dirname,'..','public','analytics-metrika-frame.html'),'utf8');
+  assert.match(html,/default-src 'none'/);assert.match(html,/connect-src https:\/\/mc\.yandex\.ru/);
+  assert.match(html,/form-action 'none'/);assert.match(html,/frame-src 'none'/);
+  assert.doesNotMatch(html,/<input|<form|<noscript|<iframe|dataLayer/i);
 });
 test('cutover fails safe; retain historic incompleteness after rollback',()=>{
   for(const settings of [{},{...external,counterId:''},{...external,firstCutoverUtc:'bad'},shadow])
