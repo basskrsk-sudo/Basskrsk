@@ -212,4 +212,36 @@ async function listReservePaymentCandidates({from,to}) {
     }finally{try{await reader.cancel();}catch{}}
   },{shop:YOOKASSA_SHOP_ID,from,to});
 }
-module.exports = { createPayment, getPayment, cancelPayment, createRefund, isConfigured, listReservePaymentCandidates };
+// Separate diagnostic GET: no change to the actual payment/reconciliation
+// client. Fixed provider, validated ID, no retries, logging or raw errors.
+function diagnosticShopId(){
+  return /^[0-9]{1,32}$/.test(YOOKASSA_SHOP_ID)?YOOKASSA_SHOP_ID:null;
+}
+async function getPaymentForDiagnostics(paymentId){
+  if(typeof paymentId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(paymentId))
+    throw Error('invalid_payment_id');
+  const response=await fetch(API_BASE+'/payments/'+paymentId,{
+    method:'GET',headers:{Authorization:authHeader(),Accept:'application/json'},
+    redirect:'error',credentials:'omit',signal:AbortSignal.timeout(5000)
+  });
+  const reader=response.body?.getReader();
+  if(!reader)return {http_status:response.status,payment:null};
+  let complete=false,total=0;
+  const chunks=[];
+  try{
+    if(!response.ok||response.status!==200)return {http_status:response.status,payment:null};
+    const declared=response.headers.get('content-length');
+    if(declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>131072))throw Error('response_limit');
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done){complete=true;break;}
+      if(!value||total+value.byteLength>131072)throw Error('response_limit');
+      total+=value.byteLength;chunks.push(Buffer.from(value));
+    }
+    return {http_status:200,payment:JSON.parse(Buffer.concat(chunks,total).toString('utf8'))};
+  }finally{
+    if(!complete)try{await reader.cancel();}catch{}
+    reader.releaseLock();
+  }
+}
+module.exports = { createPayment, getPayment, cancelPayment, createRefund, isConfigured, listReservePaymentCandidates, diagnosticShopId, getPaymentForDiagnostics };

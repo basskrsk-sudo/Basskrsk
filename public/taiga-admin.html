@@ -1311,6 +1311,17 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
       </div>
     </div>
 
+    <div id="order-payment-diagnostics-modal" style="display:none;position:fixed;inset:0;background:rgba(28,58,47,.5);align-items:center;justify-content:center;z-index:113;padding:1rem;">
+      <div role="dialog" aria-modal="true" aria-label="Диагностика платежа" style="background:var(--card,#fff);border-radius:14px;padding:1rem;width:min(580px,100%);box-sizing:border-box;max-height:88vh;overflow-y:auto;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;">
+          <h3 style="margin:0;">Диагностика платежа</h3>
+          <button type="button" class="row-btn" onclick="closeOrderPaymentDiagnostics()">Закрыть</button>
+        </div>
+        <p style="font-size:.8rem;color:var(--muted);margin:.8rem 0;">Только чтение. Не создаёт платёж и не изменяет заказ.</p>
+        <pre id="order-payment-diagnostics-content" aria-live="polite" style="font:inherit;font-size:.86rem;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;margin:.6rem 0;"></pre>
+      </div>
+    </div>
+
     <div id="order-recovery-modal" style="display:none;position:fixed;inset:0;background:rgba(28,58,47,.5);align-items:center;justify-content:center;z-index:110;padding:1rem;">
       <form id="order-recovery-form" onsubmit="submitOrderRecovery(event)" style="background:#fff;border-radius:14px;padding:1.3rem;width:min(720px,100%);max-height:90vh;overflow:auto;">
         <div style="display:flex;justify-content:space-between;gap:1rem;"><h3>Восстановить оплаченную продажу</h3><button type="button" class="row-btn" onclick="document.getElementById('order-recovery-modal').style.display='none'">Закрыть</button></div>
@@ -4744,10 +4755,13 @@ function renderOrders() {
       : '<button class="row-btn danger" onclick="deleteOrder(' + o.id + ', \'' + o.order_code + '\')">✕ Удалить</button>';
     const profitButton = o.status === 'paid' && currentAdminRole === 'super'
       ? '<button class="row-btn" onclick="openOrderProfit(' + Number(o.id) + ')">Прибыль</button> ' : '';
-    const actionCell = (o.status === 'paid' && !isRefunded && currentAdminRole === 'super')
+    const diagnosticButton=currentAdminRole==='super'&&Number.isSafeInteger(Number(o.id))&&Number(o.id)>0&&
+      (o.yookassa_payment_id||['yookassa','sbp','bank_card','card'].includes(o.payment_method))
+      ? '<button type="button" class="row-btn" onclick="openOrderPaymentDiagnostics('+Number(o.id)+')">Диагностика</button> ' : '';
+    const actionCell = diagnosticButton+((o.status === 'paid' && !isRefunded && currentAdminRole === 'super')
       ? profitButton+'<button class="row-btn" onclick="openOrderPartnerModal(' + o.id + ')">Грумер</button> ' +
         '<button class="row-btn" onclick="openRefundModal(' + o.id + ')">Возврат</button> ' + deleteBtn
-      : profitButton+deleteBtn;
+      : profitButton+deleteBtn);
     const isPartnerSelfOrder = !!o.is_partner_self_order;
     const isAdvisorSelfChoice = !o.partner_id && o.commission_rate === 0;
     const selfBadge = isPartnerSelfOrder
@@ -4773,6 +4787,91 @@ function renderOrders() {
       '<td>' + statusCell + '</td>' +
       '<td class="r">' + actionCell + '</td></tr>';
   }).join('') : '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:2rem;">Заказов с выбранным статусом нет</td></tr>';
+}
+
+let orderPaymentDiagnosticsSeq=0,orderPaymentDiagnosticsBusy=false;
+function closeOrderPaymentDiagnostics(){
+  orderPaymentDiagnosticsSeq++;
+  const modal=document.getElementById('order-payment-diagnostics-modal');
+  const view=document.getElementById('order-payment-diagnostics-content');
+  if(modal)modal.style.display='none';
+  if(view)view.textContent='';
+}
+function formatOrderPaymentDiagnostics(x){
+  const local=x.local||{},p=x.provider||{},check=x.checks||{};
+  const value=v=>v===null||v===undefined||v===''?'—':String(v);
+  const yes=v=>v===true?'Да':v===false?'Нет':'Неизвестно';
+  const date=v=>{
+    if(!v)return '—';
+    const d=new Date(v);
+    if(!Number.isFinite(d.getTime()))return '—';
+    return d.toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})+' (Красноярск)';
+  };
+  const labels={pending:'Ожидает оплаты',paid:'Оплачен',failed:'Не оплачен',cancelled:'Отменён',
+    succeeded:'Оплачен',canceled:'Отменён',waiting_for_capture:'Ожидает списания'};
+  const choices={self:'Выбрал сам (нет грумера, комиссия 0%)',groomer:'Назначен грумер',
+    groomer_self_order:'Самозаказ грумера',unattributed:'Атрибуция отсутствует'};
+  const states={verified:'Ответ ЮKassa соответствует заказу',no_payment_id:'В SQLite нет ID платежа; запрос не выполнялся',
+    invalid_payment_id:'Сохранённый ID не соответствует формату ЮKassa; запрос не выполнялся',
+    not_configured:'ЮKassa не настроена',not_found:'ЮKassa вернула 404 для сохранённого ID',
+    denied:'ЮKassa отклонила авторизацию/доступ к платежу',unavailable:'Ответ ЮKassa не подтверждён',
+    mismatch:'Ответ не соответствует заказу — не использовать как подтверждение оплаты'};
+  const rows=[
+    'Заказ: '+value(local.order_number),
+    'Создан: '+date(local.created_at),
+    'Сумма: '+value(local.total)+' ₽',
+    'Статус в ХвостМаркет: '+value(labels[local.status]||local.status),
+    'Выбор грумера: '+value(choices[local.advisor_choice]),
+    'Ставка грумера: '+(local.commission_percent==null?'—':value(local.commission_percent)+'%'),
+    'Способ в заказе: '+value(local.payment_method),
+    'Резерв: '+value(local.reservation_status),
+    'Срок резерва: '+date(local.reservation_expires_at),
+    '',
+    'ID платежа (сохранённый): '+value(local.payment_id),
+    'ShopID текущих настроек Amvera: '+value(x.configured_shop_id),
+    'Результат проверки: '+value(states[x.state]||x.state),
+    'HTTP ЮKassa: '+value(x.provider_http_status),
+  ];
+  if(x.state==='verified'){
+    rows.push('Получатель (account_id): '+value(p.account_id),'Шлюз (gateway_id): '+value(p.gateway_id),
+      'Тестовый платёж: '+yes(p.test),'Статус ЮKassa: '+value(labels[p.status]||p.status),
+      'Флаг paid: '+yes(p.paid),'Создан в ЮKassa: '+date(p.created_at),
+      'Подтверждён: '+date(p.captured_at),'Сумма ЮKassa: '+value(p.amount)+' '+value(p.currency),
+      'Способ оплаты ЮKassa: '+value(p.method),'Причина отмены: '+value(p.cancellation_reason),
+      'Инициатор отмены: '+value(p.cancellation_party),'Ссылка на подтверждение сейчас: '+yes(p.confirmation_url_present));
+    if(p.test===true)rows.push('Внимание: платёж тестовый, не считать реальной продажей.');
+    if((local.status==='paid')!==(p.status==='succeeded')||p.status==='succeeded'&&p.paid!==true)
+      rows.push('Внимание: состояние оплаты расходится. Диагностика ничего не исправляет автоматически.');
+  }else if(x.state==='mismatch'){
+    rows.push('Совпадение ID: '+yes(check.id),'Совпадение кода заказа: '+yes(check.order_code),
+      'Совпадение суммы и валюты: '+yes(check.amount));
+  }
+  if(x.historical_alert){
+    rows.push('','Причина из прежнего уведомления: '+value(x.historical_alert.cancellation_reason),
+      'Запись уведомления: '+date(x.historical_alert.recorded_at));
+  }
+  rows.push('','Проверено: '+date(x.checked_at),
+    'ShopID настроек — текущий, а не сохранённый исторический. Отсутствие ссылки сейчас не доказывает, что её не было ранее. Время отмены и открытие страницы покупателем не восстанавливаются из одного GET.');
+  return rows.join('\n');
+}
+async function openOrderPaymentDiagnostics(orderId){
+  if(currentAdminRole!=='super'||orderPaymentDiagnosticsBusy||!Number.isSafeInteger(orderId)||orderId<1)return;
+  const modal=document.getElementById('order-payment-diagnostics-modal');
+  const view=document.getElementById('order-payment-diagnostics-content');
+  if(!modal||!view)return;
+  const seq=++orderPaymentDiagnosticsSeq;
+  const session=adminToken;
+  orderPaymentDiagnosticsBusy=true;
+  modal.style.display='flex';view.textContent='Запрашиваем сведения о сохранённом платеже…';
+  try{
+    const response=await authFetch('/api/orders/'+orderId+'/payment-diagnostics',{cache:'no-store'});
+    const body=await response.json();
+    if(seq!==orderPaymentDiagnosticsSeq||session!==adminToken||currentAdminRole!=='super')return;
+    if(!response.ok){view.textContent=body.error||'Не удалось проверить платёж.';return;}
+    view.textContent=formatOrderPaymentDiagnostics(body);
+  }catch{
+    if(seq===orderPaymentDiagnosticsSeq&&session===adminToken)view.textContent='Не удалось получить диагностику. Закройте окно и повторите.';
+  }finally{orderPaymentDiagnosticsBusy=false;}
 }
 
 let orderProfitRequestSeq=0;
@@ -8054,6 +8153,7 @@ async function authFetch(url, options) {
   if (res.status === 401) {
     // Токен истёк/невалиден — возвращаем на экран входа
     closeAccountProfileEditor();
+    closeOrderPaymentDiagnostics();
     adminToken = null;
     localStorage.removeItem('taiga_admin_token');
     localStorage.removeItem('taiga_admin_role');
@@ -8067,6 +8167,7 @@ async function authFetch(url, options) {
 // при истёкшем токене) — та же очистка, просто вызывается вручную по кнопке.
 function doAdminLogout() {
   closeAccountProfileEditor();
+  closeOrderPaymentDiagnostics();
   adminToken = null;
   localStorage.removeItem('taiga_admin_token');
   localStorage.removeItem('taiga_admin_role');
