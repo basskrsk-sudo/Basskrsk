@@ -36,15 +36,13 @@ test('ordinary bot menus and unapproved report requests keep report builders out
     global.fetch=async()=>({ok:true,status:200,json:async()=>({ok:true,result:{message_id:123}})});
     await poller.processUpdate({message:{chat:{type:'private',id:account},from:{id:account},text:'/start'}});
     assert.match(approvals.menu(String(account)).message,/Выберите раздел/);
-    assert.ok(approvals.groupMenu(String(account),'management').reply_markup.inline_keyboard.some(
-      row=>row[0].callback_data==='report:new:ownerpdf'));
-    assert.equal(approvals.canRequest('73333','ownerpdf'),false);
-    assert.equal(approvals.canRequest('70001','ownerpdf'),false);
-    assert.equal(approvals.canRequest(String(account),'ownerpdf'),true);
-    assert.equal(approvals.canRequest(String(account),'taskpdf'),false);
-    const requested=await approvals.requestReport(String(account),'ownerpdf',{},async()=>({ok:true,data:{ok:true}}));
-    assert.equal(requested.ok,true);
-    assert.equal(approvals.decideReport(String(account),'no',requested.id).cancelled,true);
+    assert.match(approvals.groupMenu(String(account),'management').message,/Нет доступа/);
+    for(const type of ['ownerpdf','taskpdf']){
+      assert.equal(approvals.canRequest(String(account),type),false);
+      assert.equal((await approvals.requestReport(String(account),type,{},async()=>assert.fail('retired request must not send'))).ok,false);
+      const old=Number(db.prepare("INSERT INTO report_approval_requests(chat_id,report_type,params_json) VALUES(?,?,?)").run(String(account),type,'{}').lastInsertRowid);
+      assert.equal(approvals.decideReport(String(account),'yes',old).ok,false);
+    }
     checkUnloaded();
   }finally{global.fetch=oldFetch;}
 });
@@ -86,12 +84,12 @@ test('unapproved work is cancelable, with per-chat isolation',async()=>{
   assert.equal(approvals.decideReport('70002','yes',one.id).ok,false);
 });
 
-test('consolidated Telegram report menu has seven groups while preserving every legacy report',()=>{
-  assert.equal(approvals.REPORT_GROUPS.length,7);
+test('consolidated Telegram report menu has six groups and no retired PDF reports',()=>{
+  assert.equal(approvals.REPORT_GROUPS.length,6);
   const covered=approvals.REPORT_GROUPS.flatMap(g=>g.types);
   assert.equal(new Set(covered).size,covered.length,'report types cannot appear in multiple groups');
   assert.deepEqual(covered.toSorted(),Object.keys(approvals.REPORTS)
-    .filter(type=>type!=='taskpdf'&&type!=='payoutpdf').toSorted());
+    .filter(type=>type!=='payoutpdf').toSorted());
   const superMenu=approvals.menu('70002');
   assert.match(superMenu.message,/Выберите раздел/);
   const choices=superMenu.reply_markup.inline_keyboard.flat().map(x=>x.callback_data);
@@ -109,7 +107,7 @@ test('consolidated Telegram report menu has seven groups while preserving every 
   const denied=approvals.groupMenu('70001','finance');
   assert.match(denied.message,/Нет доступа/,'disabled admin cannot navigate secured reports');
   const task=approvals.groupMenu('70002','taskpdf');
-  assert.match(task.message,/Нет доступа/,'task PDF is available only in the task workspace');
+  assert.match(task.message,/Нет доступа/,'task PDF is retired; task workspace stays available');
 });
 
 test('admin report center exposes seven primary sections, keeping approved report types',()=>{
@@ -131,7 +129,7 @@ test('admin report center exposes seven primary sections, keeping approved repor
   assert.match(bot,/\/salesweek/,'old commands should remain supported by the bot');
 });
 
-test('individual payout PDF remains hidden until separate one-use Telegram approval',async()=>{
+test('individual payout text statement remains hidden until separate one-use Telegram approval',async()=>{
   const recipientKey='e123456789abcdef';
   assert.equal(approvals.REPORT_GROUPS.some(g=>g.types.includes('payoutpdf')),false);
   const req=await approvals.requestReport('70002','payoutpdf',
@@ -145,7 +143,7 @@ test('individual payout PDF remains hidden until separate one-use Telegram appro
   assert.equal(click.request.type,'payoutpdf');
   assert.equal(click.request.params.recipientKey,recipientKey);
   assert.equal(approvals.decideReport('70002','yes',req.id).ok,false,
-    'personal PDF confirmation must not be repeatable');
+    'personal statement confirmation must not be repeatable');
   approvals.finishReport(req.id,true);
 });
 

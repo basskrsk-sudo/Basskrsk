@@ -148,44 +148,34 @@ test('main MAX bot ignores reserve-only commands and callbacks without replying'
   assert.equal(calls.length,0);
 });
 
-test('MAX routes owner PDF commands only through the dedicated owner handler, never through Telegram',async()=>{
-  const module=require('./max-owner-month-report');
-  const original=module.handleMaxOwnerPdf;
-  const commands=[];
-  module.handleMaxOwnerPdf=async(message,arg,reply)=>{
-    commands.push({message,arg});
-    await reply(message.recipient.chat_id,'owner command test');
-  };
+test('MAX retired monthly and operational PDF commands never invoke report builders',async()=>{
+  const id=db.prepare('INSERT INTO admins(login,password_hash,role,active,max_chat_id) VALUES(?,?,?,?,?)').run('max-retired-pdfs','hash','super',1,'88111').lastInsertRowid;
+  const monthly=require('./max-owner-month-report'),operational=require('./max-owner-operational-report.cjs');
+  const a=monthly.handleMaxOwnerPdf,b=operational.handleMaxOwnerOperational;
+  monthly.handleMaxOwnerPdf=async()=>assert.fail('retired monthly renderer');
+  operational.handleMaxOwnerOperational=async()=>assert.fail('retired operational renderer');
+  const command=(text,chat_id='88111',chat_type='dialog')=>({update_type:'message_created',message:{body:{text},recipient:{chat_id,chat_type},sender:{user_id:'99111',is_bot:false}}});
   try{
     const calls=await recordMax(async()=>{
-      await bot.processUpdate({update_type:'message_created',message:{body:{text:'/ownerpdf labels'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}});
-      await bot.processUpdate({update_type:'message_created',message:{body:{text:'/ownerpdf 2026-11'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}});
+      for(const text of ['/ownerpdf','/ownerpdf labels','/ownerpdf 2026-11','/ownerpdf_archive','/ownerops','/ownerops full','/ownerops labels'])await bot.processUpdate(command(text));
+      await bot.processUpdate(command('/ownerops','88001'));
+      await bot.processUpdate(command('/ownerpdf','88111','chat'));
     });
-    assert.deepEqual(commands.map(x=>x.arg),['labels','2026-11']);
-    assert.equal(calls.length,2);
-    assert.ok(calls.every(x=>x.url==='https://platform-api2.max.ru/messages?chat_id=88111'));
-  }finally{module.handleMaxOwnerPdf=original;}
+    assert.equal(calls.length,7);
+    assert.ok(calls.every(x=>x.url==='https://platform-api2.max.ru/messages?chat_id=88111'&&/удалены/.test(x.body.text)));
+  }finally{monthly.handleMaxOwnerPdf=a;operational.handleMaxOwnerOperational=b;db.prepare('DELETE FROM admins WHERE id=?').run(id);}
 });
 test('MAX owner help uses only the linked active super-admin, without a Telegram link',()=>{
   const id=db.prepare('INSERT INTO admins(login,password_hash,role,active,max_chat_id) VALUES(?,?,?,?,?)').run('max-owner-help','hash','super',1,'88111').lastInsertRowid;
   try{
-    assert.match(bot.buildMaxHelp('88111').text,/\/ownerpdf labels/);
+    assert.doesNotMatch(bot.buildMaxHelp('88111').text,/\/ownerpdf/);
     assert.doesNotMatch(bot.buildMaxHelp('88111').text,/\/ownerpdf gdlabels/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerpdf/);
-    assert.match(bot.buildMaxHelp('88111').text,/\/ownerops/);
+    assert.doesNotMatch(bot.buildMaxHelp('88111').text,/\/ownerops/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerops/);
     assert.match(bot.buildMaxHelp('88111').text,/\/diskplan/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/diskplan/);
   }finally{db.prepare('DELETE FROM admins WHERE id=?').run(id);}
-});
-
-test('MAX routes operational command only to the private owner handler',async()=>{
-  const mod=require('./max-owner-operational-report.cjs'),original=mod.handleMaxOwnerOperational,commands=[];
-  mod.handleMaxOwnerOperational=async(message,arg,reply)=>{commands.push(arg);await reply(message.recipient.chat_id,'operational test');};
-  try{
-    const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/ownerops'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
-    assert.deepEqual(commands,['/ownerops']);assert.equal(calls.length,1);
-  }finally{mod.handleMaxOwnerOperational=original;}
 });
 
 test('MAX routes disk inventory only to the private owner handler',async()=>{

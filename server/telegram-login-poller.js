@@ -105,8 +105,6 @@ const TELEGRAM_BOT_COMMANDS = Object.freeze([
       { command: 'phone', description: '🔐 Подтвердить свой номер для кабинета' },
       { command: 'support', description: '🆘 Написать в поддержку ХвостМаркета' },
       { command: 'tasks', description: 'Мои активные поручения' },
-      { command: 'taskpdf', description: 'Свежий PDF моих поручений' },
-      { command: 'ownerpdf', description: '📄 Итоги месяца для собственников' },
       { command: 'reports', description: '📊 Отчёты: сформировать после подтверждения' },
       { command: 'newtask', description: 'Создать новую задачу' },
       { command: 'expense', description: 'Добавить трату бизнеса' },
@@ -259,10 +257,10 @@ function buildWelcomeMessage() {
     'Нажмите «🐾 Открыть ХвостМаркет» или отправьте /app. После подтверждения телефона увидите только доступные вам разделы.',
     'Нужна помощь? /support — бот запросит название точки, контактный телефон и вопрос. Переписка продолжится в этом чате до /support_close. История: /support_history.',
     '',
-    'Сотрудникам: /tasks откроет список задач, /taskpdf пришлёт PDF-сводку, /newtask создаст задачу, а /expense запишет трату бизнеса.',
+    'Сотрудникам: /tasks откроет список задач, /newtask создаст задачу, а /expense запишет трату бизнеса.',
     'Менеджерам и администраторам: /contact ссылка — контакт из Яндекс Карт или 2ГИС с согласованием. /2gis также работает.',
-    'Администраторам: /reports — единое меню из 7 разделов, отчёты создаются после подтверждения. Прежние команды /salesweek, /business, /businesspoints, /stock, /nogroomer и /payouts продолжают работать. /debts — вся задолженность за всё время. /partner10 — итоги последних 10 суток, включая сегодня, для рассылки.',
-    'Супер-администратору: /ownerpdf — PDF-итоги завершённого месяца; /ownerpdf 2026-11 — выбранный месяц; /ownerpdf_archive — архив от 16.11.2026; /newproduct — рассылка новинки; /tierapprovals — заявки на снижение процента грумеров.',
+    'Администраторам: /reports — единое меню из 6 разделов, отчёты создаются после подтверждения. Прежние команды /salesweek, /business, /businesspoints, /stock, /nogroomer и /payouts продолжают работать. /debts — вся задолженность за всё время. /partner10 — итоги последних 10 суток, включая сегодня, для рассылки.',
+    'Супер-администратору: /newproduct — рассылка новинки; /tierapprovals — заявки на снижение процента грумеров.',
     'Администраторам: ответьте /edit на сообщение бота в Клубе партнёров, затем пришлите новый текст боту лично.',
     '',
     'Для быстрого входа в Mini App подтвердите свой номер Telegram — увидите зарегистрированные кабинеты без ввода пароля. Для админки нужна предварительная привязка Telegram из аккаунта сайта.',
@@ -288,10 +286,7 @@ function botActionButtons(chatId) {
     require('./routes-partner-club').isClubModerator(chatId) ||
     tierApprovals.activeSuperAdmin(chatId)
   )) {
-    keyboard.push([{ text: '📊 Отчёты · 7 разделов', callback_data: 'report:menu' }]);
-  }
-  if (chatId && mayReadOwnerReport(chatId,chatId)) {
-    keyboard.push([{ text: '📄 Итоги месяца собственникам', callback_data: 'ownerpdf:send' }]);
+    keyboard.push([{ text: '📊 Отчёты · 6 разделов', callback_data: 'report:menu' }]);
   }
   if (chatId && tierApprovals.activeSuperAdmin(chatId)) {
     keyboard.push([{ text: '📉 Согласования комиссий', callback_data: 'tier:list' }]);
@@ -330,18 +325,9 @@ async function sendTaskInbox(chatId) {
 }
 
 async function requestBotReport(chatId,type,params={}) {
-  if(type==='ownerpdf'&&reportApprovals.canRequest(chatId,type)){
-    try{params={month:require('./owner-month-report').resolveOwnerMonth(params.month).key};}
-    catch(error){await replyToChat(chatId,error.message);return {ok:false,error:error.message};}
-  }
   const result=await reportApprovals.requestReport(chatId,type,params);
   if(!result.ok)await replyToChat(chatId,'🔒 '+result.error);
   return result;
-}
-
-async function sendFreshTaskPdf(chatId) {
-  const result = await require('./task-daily-digest').sendManualTaskPdf(chatId);
-  if (!result.ok) await replyToChat(chatId, result.message);
 }
 
 // В списках поручений обновляем одно сообщение, не засоряя переписку.
@@ -675,7 +661,7 @@ function payoutBriefMenu(report, requestedPage = 0) {
   if (page + 1 < pages) navigation.push({ text:'Вперёд ▶️', callback_data:'payout:page:' + (page + 1) });
   if (navigation.length) keyboard.push(navigation);
   return {
-    message: '📄 Персональные PDF-справки: выберите получателя (' +
+    message: '📄 Персональные текстовые справки: выберите получателя (' +
       (page + 1) + '/' + pages + ').\n' +
       (report.period?'Расчётный период: '+report.period.label+'\n':'')+
       'После выбора нужно отдельно подтвердить формирование в Telegram.',
@@ -729,7 +715,7 @@ async function sendAllTimeDebtReport(chatId) {
   );
 }
 
-async function sendIndividualPayoutPdf(chatId, params = {}) {
+async function sendIndividualPayoutBrief(chatId, params = {}) {
   if (!adminCanReadSales(chatId)) throw new Error('Нет доступа к выплатам');
   if (!/^[0-9a-f]{16}$/.test(String(params.recipientKey || ''))) throw new Error('Некорректный выбор получателя');
   const report = collectPayoutBrief(new Date(), {recipientKey:params.recipientKey,monthly:true});
@@ -744,22 +730,21 @@ async function sendIndividualPayoutPdf(chatId, params = {}) {
     error.publicMessage = true;
     throw error;
   }
-  const pdf = await require('./payout-brief-pdf').renderPayoutBriefPdf(report, { recipient: person });
-  const fileName = 'HvostMarket_payout_' + person.selection_key + '_' +
-    report.generated_at.slice(0, 10) + '.pdf';
+  // Preserve the same audited snapshot and two-step confirmation. No PDF renderer.
   const confirmations=require('./payout-brief-confirmation');
   const approval=confirmations.registerPayoutBrief(chatId,person,report.generated_at);
-  const document=await sendPayoutBriefDocument(chatId, pdf, fileName,
-    'Справка: ' + person.name + ' · ' + person.roles_label + ' · ' +
-    'период ' + (person.period?.label || 'не определён') +
-    ' · к выплате ' + person.total + ' ₽', 'application/pdf',approval?.reply_markup);
-  if(approval&&document.message_id){
-    try{confirmations.rememberDocument(chatId,approval.id,document.message_id);}
-    catch(error){console.warn('[payouts] document reference:',error.message);}
+  const statement=await callBotApi('sendMessage',{
+    chat_id:chatId,
+    text:'Справка: '+person.name+' · '+person.roles_label+'\nПериод: '+(person.period?.label||'не определён')+
+      '\nК выплате: '+person.total+' ₽'+(approval?'\nПосле фактического перевода нажмите «Выплачено» и подтвердите фиксацию.':
+      '\nФиксация доступна только в личном Telegram действующего администратора.'),
+    ...(approval?{reply_markup:approval.reply_markup}:{}),
+  });
+  if(approval&&statement?.message_id){
+    try{confirmations.rememberDocument(chatId,approval.id,statement.message_id);}
+    catch(error){console.warn('[payouts] message reference:',error.message);}
   }
-  await replyToChat(chatId, formatRecipientPayoutMessage(person, report.generated_at)+
-    (approval?'\n\nПосле фактического перевода нажмите «Выплачено» под PDF и подтвердите фиксацию.':
-      person.total>0?'\n\nФиксация выплат доступна только в личном Telegram, привязанном к действующему администратору.':''));
+  await replyToChat(chatId,formatRecipientPayoutMessage(person,report.generated_at));
 }
 
 function accountRoleText(role) {
@@ -806,23 +791,7 @@ function rememberChatForAccount(record, chatId) {
 }
 
 
-async function sendMonthlyOwnerPdf(chatId,senderId,month){
-  const result=await require('./owner-month-report').sendOwnerMonthReport(chatId,senderId,month);
-  await replyToChat(chatId,result.message,undefined,result.parseMode);
-}
-function launchMonthlyOwnerPdf(chatId,senderId,month){
-  // The explicitly requested job has its own single-flight/resource gates;
-  // do not hold getUpdates while SQLite and ImageMagick produce the PDF.
-  void sendMonthlyOwnerPdf(chatId,senderId,month).catch(error=>
-    console.warn('[ownerpdf-month] dispatch:',error.code||'unknown'));
-}
 async function executeApprovedReport({chatId,type,params}) {
-  if(type==='ownerpdf'){
-    const result=await require('./owner-month-report').sendOwnerMonthReport(chatId,chatId,params.month);
-    if(!result.ok)throw Object.assign(new Error(result.message),{publicMessage:true});
-    await replyToChat(chatId,result.message);
-    return;
-  }
   if(type==='salesweek')return sendSalesWeekReport(chatId);
   if(type==='partner10'){
     const report=require('./partner-ten-day-report');
@@ -835,8 +804,7 @@ async function executeApprovedReport({chatId,type,params}) {
   if(type==='nogroomer')return sendNoGroomerReport(chatId,params.days);
   if(type==='payouts')return sendPayoutBriefs(chatId);
   if(type==='debts')return sendAllTimeDebtReport(chatId);
-  if(type==='payoutpdf')return sendIndividualPayoutPdf(chatId,params);
-  if(type==='taskpdf')return sendFreshTaskPdf(chatId);
+  if(type==='payoutpdf')return sendIndividualPayoutBrief(chatId,params);
   if(type==='qrweek'){
     const result=await require('./qr-weekly-telegram').sendWeeklyQrReport({manual:true,approved:true});
     if(!result.ok)throw Error(result.error||result.reason||'QR-отчёт не сформирован');
@@ -874,12 +842,12 @@ async function processUpdate(update) {
       try{
         await callBotApi('answerCallbackQuery',{
           callback_query_id:callback.id,
-          text:allowed?'📄 Подготавливаем PDF':'⛔ Доступ разрешён только супер-администратору',
+          text:allowed?'PDF-отчёт больше не формируется':'⛔ Доступ разрешён только супер-администратору',
           show_alert:!allowed,
         });
       }catch(error){console.warn('[ownerpdf] callback acknowledgement:',error.message)}
       if (!allowed) return;
-      launchMonthlyOwnerPdf(chat.id,callback.from.id);
+      await replyToChat(chat.id,'PDF-отчёты собственников удалены. Используйте кабинет собственника.');
       return;
     }
     if (callback.data === 'support:start') {
@@ -1519,7 +1487,7 @@ async function processUpdate(update) {
       commandMenuRetryTimer = null;
       commandMenuRetryCount = 0;
       await replyToChat(msg.chat.id,
-        '✅ Меню команд Telegram обновлено и проверено. Команды /contact и /ownerpdf опубликованы для личных чатов и русского языка. Закройте и откройте меню бота повторно.');
+        '✅ Меню команд Telegram обновлено и проверено. Команда /contact опубликована для личных чатов и русского языка. Закройте и откройте меню бота повторно.');
     } else {
       await scheduleBotMenuRetry();
       await replyToChat(msg.chat.id,
@@ -1734,20 +1702,15 @@ async function processUpdate(update) {
     );
     return;
   }
-  // Only an explicit private request creates a current report. An optional
-  // YYYY-MM selects a completed calendar month in Krasnoyarsk.
-  const ownerMonth=text.match(/^\/ownerpdf(?:@\w+)?(?:\s+(.+))?$/i);
-  if(msg.chat.type==='private'&&ownerMonth){
-    launchMonthlyOwnerPdf(msg.chat.id,msg.from?.id,ownerMonth[1]);
+  // Retired report commands cannot start a render, even from old messages.
+  if(/^\/ownerpdf(?:_archive)?(?:@\w+)?(?:\s|$)/i.test(text)){
+    if(msg.chat.type==='private'&&mayReadOwnerReport(msg.chat.id,msg.from?.id))
+      await replyToChat(msg.chat.id,'PDF-отчёты собственников удалены. Используйте кабинет собственника.');
     return;
   }
-  if(msg.chat.type==='private'&&/^\/ownerpdf_archive(?:@\w+)?$/i.test(text)){
-    const result=await require('./owner-report-20261116').sendOwnerReport(msg.chat.id,msg.from?.id);
-    await replyToChat(msg.chat.id,result.message);
-    return;
-  }
-  if (/^\/taskpdf(?:@\w+)?$/i.test(text)) {
-    await requestBotReport(msg.chat.id,'taskpdf');
+  if(/^\/taskpdf(?:@\w+)?$/i.test(text)){
+    if(msg.chat.type==='private'&&String(msg.chat.id)===String(msg.from?.id))
+      await sendTaskInbox(msg.chat.id);
     return;
   }
   if (/^\/tasks(?:@\w+)?$/i.test(text) || /^мои поручения$/i.test(text)) {
