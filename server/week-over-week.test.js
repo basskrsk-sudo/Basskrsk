@@ -325,3 +325,11 @@ test('admin UI contains both range selectors and date controls validate correctl
     "wcValidateDates({current_start:'2026-10-29',current_end:'2026-10-30',"+
     "previous_start:'2026-10-29',previous_end:'2026-10-29'})",context),/пересечение/);
 });
+
+test('retired GD routes cannot generate or download archives; interactive comparison survives',()=>{
+  const router=new Router();registerWeeklyReportRoutes(router);
+  for(const [method,url] of [['GET','/api/weekly-reports'],['POST','/api/weekly-reports'],['GET','/api/weekly-reports/1/download']]){
+    assert.ok(!router.match(method,url),method+' '+url);
+  }
+  assert.ok(router.match('GET','/api/weekly-reports/comparison'));
+});

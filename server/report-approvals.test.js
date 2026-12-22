@@ -170,3 +170,16 @@ test('shared access checks use the live database and preserve existing report mo
     assert.equal(access.adminCanReadSales('70002'),false);
   }finally{db.prepare('UPDATE admins SET active=1 WHERE telegram_chat_id=?').run('70002');}
 });
+
+test('retired GD request and previously issued approval never launch a report',async()=>{
+  const promptsBefore=prompts.length;
+  const count=()=>db.prepare('SELECT COUNT(*) AS n FROM report_approval_requests').get().n;
+  const before=count();
+  assert.equal(approvals.canRequest('70002','gdweek'),false);
+  assert.equal((await approvals.requestReport('70002','gdweek',{},send)).ok,false);
+  assert.equal(prompts.length,promptsBefore);
+  assert.equal(count(),before);
+  const old=Number(db.prepare("INSERT INTO report_approval_requests(chat_id,report_type,params_json) VALUES('70002','gdweek','{}')").run().lastInsertRowid);
+  assert.equal(approvals.decideReport('70002','yes',old).ok,false);
+  assert.equal(db.prepare('SELECT status FROM report_approval_requests WHERE id=?').get(old).status,'pending');
+});

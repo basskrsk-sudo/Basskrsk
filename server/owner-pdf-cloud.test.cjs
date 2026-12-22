@@ -424,3 +424,15 @@ test('encoded configuration rejects invalid alphabet, UTF-8, ambiguous mode and 
   assert.throws(()=>readConfig({...env(dir),HM_OWNER_PDF_CONFIG:encode({approved_month:'2026-12'})},now),{code:'OWNER_PDF_CONFIG'});
   assert.throws(()=>encodeCompactValue({...compactApproved(),private_key:'secret'}),{code:'OWNER_PDF_CONFIG'});
 });
+
+test('deployed legacy GD opt-in is accepted but not propagated or used',async t=>{
+  const dir=await tmp(t),candidate=compactApproved({monthly_limit:2});
+  const old=encodeCompactValue({...candidate,weekly_pdf:{mode:'cloud',approved_cities:['Красноярск']}});
+  const settings={...compactEnv(dir,candidate),HM_OWNER_PDF_CONFIG:old};
+  assert.equal(readConfig(settings,now).limit,2);
+  assert.equal(readConfig(settings,now).tag,readConfig(compactEnv(dir,candidate),now).tag);
+  const proposal=proposeCompactConfig(settings,labels(),now);
+  assert.equal(Object.hasOwn(proposal,'weekly_pdf'),false);
+  assert.equal(proposal.monthly_limit,2);
+  assert.equal(require('./owner-pdf-cloud.cjs').selectWeeklyCloud,undefined);
+});

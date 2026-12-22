@@ -598,7 +598,7 @@ async function processUpdate(update) {
     return;
   }
   if(/^\/ownerpdf\s+gdlabels(?:\s|$)/i.test(cleaned)){
-    if(contactType==='dialog'&&require('./report-access').linkedMaxSuperAdmin(String(chatId),db))await sendMaxMessage(chatId,'Отчёт ГД удалён.');
+    if(require('./report-access').maxOwnerIdentity(update.message,db))await sendMaxMessage(chatId,'Отчёт ГД удалён.');
     return;
   }
   const ownerMonth=cleaned.match(/^\/ownerpdf(?:\s+([\s\S]+))?$/i);

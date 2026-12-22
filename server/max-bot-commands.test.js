@@ -197,7 +197,19 @@ test('MAX routes disk inventory only to the private owner handler',async()=>{
   }finally{mod.handleMaxOwnerDiskInventory=original;}
 });
 
-test('retired GD command cannot initiate a report',async()=>{
-  const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/ownerpdf gdlabels'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
-  assert.equal(calls.length,1);
+test('retired GD command cannot initiate a report, only tells a linked super-admin',async()=>{
+  const id=db.prepare('INSERT INTO admins(login,password_hash,role,active,max_chat_id) VALUES(?,?,?,?,?)').run('max-retired-gd','hash','super',1,'88111').lastInsertRowid;
+  const monthly=require('./max-owner-month-report'),original=monthly.handleMaxOwnerPdf;
+  monthly.handleMaxOwnerPdf=async()=>{assert.fail('GD command must not launch monthly report');};
+  const command=(chat_id,chat_type='dialog')=>({update_type:'message_created',message:{body:{text:'/ownerpdf gdlabels'},recipient:{chat_id,chat_type},sender:{user_id:'99111',is_bot:false}}});
+  try{
+    const calls=await recordMax(async()=>{
+      await bot.processUpdate(command('88111'));
+      await bot.processUpdate(command('88001'));
+      await bot.processUpdate(command('88111','chat'));
+    });
+    assert.equal(calls.length,1);
+    assert.match(calls[0].body.text,/Отчёт ГД удалён/);
+    assert.match(calls[0].url,/chat_id=88111$/);
+  }finally{monthly.handleMaxOwnerPdf=original;db.prepare('DELETE FROM admins WHERE id=?').run(id);}
 });

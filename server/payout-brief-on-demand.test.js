@@ -90,7 +90,7 @@ test('large report engines load on demand rather than at server start',()=>{
   assert.match(bot,/const collectSalesWeekReport = lazyReport\('\.\/sales-week-report','collectSalesWeekReport'\)/);
   assert.match(bot,/const collectWarehouseStockReport = lazyReport\('\.\/warehouse-telegram-report','collectWarehouseStockReport'\)/);
   const routes=fs.readFileSync(path.join(__dirname,'routes-weekly-reports.js'),'utf8');
-  assert.match(routes,/const readComparison\(\.\.\.args\)=>require\('\.\/week-over-week'\)\.readComparison\(\.\.\.args\)/);
+  assert.match(routes,/const readComparison=\(\.\.\.args\)=>require\('\.\/week-over-week'\)\.readComparison\(\.\.\.args\)/);
   const approvals=fs.readFileSync(path.join(__dirname,'report-approvals.js'),'utf8');
   assert.match(approvals,/const \{adminCanReadSales,mayReadOwnerReport,assigneeByTelegram\}=require\('\.\/report-access'\)/);
   assert.doesNotMatch(approvals,/require\('\.\/(?:sales-week-report|owner-month-report|task-daily-digest)'\)/);
