@@ -39,9 +39,7 @@ async function sendWorkReport(db, report, admin, options, dependencies = {}) {
   const setFailure = (status, message) => db.prepare("UPDATE payout_report_deliveries SET status=?,error=?,updated_at=datetime('now') WHERE report_id=? AND target_chat_id=?")
     .run(status,String(message || '').slice(0,500),report.id,target.chatId);
   try {
-    const {withPayoutPdfFile}=require('./payout-report-pdf');
-    const send = dependencies.sendDocument || require('./telegram').sendTelegramDocument;
-    return await withPayoutPdfFile(report,async file=>{
+    const send = dependencies.sendMessage || require('./telegram').sendToChat;
       const rub = value => Number(value || 0).toLocaleString('ru-RU') + ' ₽';
       const caption = ['Отчёт ' + (report.role === 'owner' ? 'владельца салона' : report.role === 'manager' ? 'менеджера' : 'грумера') + ' — ХвостМаркет','Отчёт № ' + report.id,
         'Получатель: ' + report.recipient.name,
@@ -51,20 +49,16 @@ async function sendWorkReport(db, report, admin, options, dependencies = {}) {
         report.kind === 'payout' ? 'Сумма выплаты: ' + rub(report.payout_amount) : 'К выплате: ' + rub(report.unpaid)].join('\n');
       require('./payout-cancellations').assertReportActive(db,report.id);
       providerStarted = true;
-      const result = await send(file,caption);
+      const text=require('./telegram-formatting').escapeTelegramHtml(caption.slice(0,3900));
+      const result = await send(target.chatId,text,{noRetry:true});
       if (!(result.ok && result.data?.ok === true && result.data?.result?.message_id)) {
         const uncertain = !result.skipped && (!result.status || result.status >= 500);
         setFailure(uncertain ? 'unknown' : 'failed', result.error || result.data?.description || 'Telegram не подтвердил отправку');
-        throw error(uncertain ? 'Telegram не подтвердил доставку. Проверьте рабочий чат перед повторной отправкой.' : 'Не удалось отправить PDF в рабочий бот. Проверьте настройки бота и доступ к чату.',502,uncertain ? 'DELIVERY_UNCERTAIN' : 'DELIVERY_FAILED');
+        throw error(uncertain ? 'Telegram не подтвердил доставку. Проверьте рабочий чат перед повторной отправкой.' : 'Не удалось отправить сводку в рабочий бот. Проверьте настройки бота и доступ к чату.',502,uncertain ? 'DELIVERY_UNCERTAIN' : 'DELIVERY_FAILED');
       }
       db.prepare("UPDATE payout_report_deliveries SET status='sent',message_id=?,error=NULL,sent_at=datetime('now'),updated_at=datetime('now') WHERE report_id=? AND target_chat_id=?")
         .run(String(result.data.result.message_id),report.id,target.chatId);
       return {already_sent:false,target_label:target.label,sent_at:db.prepare('SELECT sent_at FROM payout_report_deliveries WHERE report_id=? AND target_chat_id=?').get(report.id,target.chatId).sent_at};
-    },{
-      filename:'HvostMarket_report_' + report.id + '.pdf',
-      renderFile:dependencies.renderFile,
-      removeTemporaryDirectory:dependencies.removeTemporaryDirectory,
-    });
   } catch(e) {
     if (!e.code?.startsWith('DELIVERY_')) setFailure(providerStarted ? 'unknown' : 'failed',e.message);
     throw e;

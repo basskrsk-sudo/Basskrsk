@@ -1,6 +1,4 @@
 'use strict';
-const fs=require('node:fs');
-const {pipeline}=require('node:stream/promises');
 const db = require('./db');
 const { requireAuth, requireSuperAdmin, requireActiveAdmin } = require('./routes-auth');
 const {cancelPayout,assertReportActive}=require('./payout-cancellations');
@@ -58,32 +56,13 @@ function registerPayoutReportRoutes(router) {
       sendJson(res,e.statusCode || 500,{error:e.statusCode ? e.message : 'Не удалось отправить отчёт. Проверьте рабочий чат перед повтором.',code:e.code});
     }
   });
-  router.get('/api/payout-reports/:id/pdf', async (req, res, ctx) => {
-    if (!requireAuth(['admin'])(req, res, ctx)) return;
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      const id = positiveId(ctx.params.id);
-      const row = db.prepare('SELECT id, snapshot_json FROM payout_reports WHERE id = ?').get(id);
-      if (!row) return sendJson(res, 404, { error:'Отчёт не найден' });
-      assertReportActive(db,id);
-      const report = { ...enrichReportOrders(db,JSON.parse(row.snapshot_json)), id:row.id };
-      const filename='HvostMarket_report_' + id + '.pdf';
-      if(res.destroyed)return;
-      await require('./payout-report-pdf').withPayoutPdfFile(report,async file=>{
-        if(res.destroyed)return;
-        const stat=await fs.promises.stat(file);
-        if(res.destroyed)return;
-        assertReportActive(db,id);
-        res.writeHead(200, { 'Content-Type':'application/pdf', 'Content-Length':stat.size,
-          'Content-Disposition':'attachment; filename="' + filename + '"' });
-        await pipeline(fs.createReadStream(file),res);
-      },{filename});
-    } catch (e) {
-      if(res.destroyed&&e.code==='ERR_STREAM_PREMATURE_CLOSE')return;
-      if (!e.statusCode) console.error('[payout-pdf]', e);
-      if (!res.destroyed&&!res.headersSent) sendJson(res, e.statusCode || 500, { error:e.statusCode ? e.message : 'Не удалось сформировать PDF. Попробуйте ещё раз или используйте печать отчёта.' });
-    }
-  });
+  // Old cached clients receive a clear retirement response; no renderer or files.
+  router.get('/api/payout-reports/:id/pdf', handler((req,res,ctx) => {
+    const id=positiveId(ctx.params.id);
+    if(!db.prepare('SELECT id FROM payout_reports WHERE id=?').get(id))return sendJson(res,404,{error:'Отчёт не найден'});
+    assertReportActive(db,id);
+    sendJson(res,410,{error:'Генерация PDF отключена. Расчёт доступен в кабинете.'});
+  }));
   router.get('/api/payout-reports/recipients', handler((req, res, ctx) => {
     const role = ctx.query.role;
     const c = roleConfig(role);

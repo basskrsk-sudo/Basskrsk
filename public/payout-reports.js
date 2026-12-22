@@ -137,9 +137,9 @@ function displayPayoutReport(data) {
   document.getElementById('pr-result').innerHTML = `<h3>${reportEscape(r.recipient.name)} · ${reportEscape(r.period_start || 'по составу выплаты')} — ${reportEscape(r.period_end || '')}</h3>
   <div style="display:flex;gap:12px;flex-wrap:wrap;padding:16px;background:#edf5ef;border-radius:10px;margin:12px 0;"><span>Заказов: <strong>${r.items.length}</strong></span><span>Начислено: <strong>${Number(r.accrued).toLocaleString('ru-RU')} ₽</strong></span><span>${r.kind === 'payout' ? 'Выплата' : 'К выплате'}: <strong>${Number(r.kind === 'payout' ? r.payout_amount : r.unpaid).toLocaleString('ru-RU')} ₽</strong></span></div>
   <p>${r.kind==='payout'?'Фактический способ выплаты: ':'Способ выплаты: '}<strong>${reportEscape(actualPayoutMethodLabel(r.kind==='payout'?r.payout_method:r.preferred_payout_method))}</strong></p>
-  <p>${r.id ? 'Сохранён отчёт № ' + Number(r.id) + '. Расчёт зафиксирован.' : 'Предпросмотр. При скачивании PDF будет сформирован и сохранён актуальный расчёт.'}</p>
-  <button class="row-btn" id="pr-pdf-download" onclick="downloadPayoutPdf()">${r.id ? 'Скачать PDF' : 'Сохранить и скачать PDF'}</button> <button class="row-btn" onclick="openPrintablePayoutReport()">Открыть для печати</button> <button class="row-btn" onclick="downloadPayoutReport()">Скачать HTML</button>
-  ${r.id ? '<button class="row-btn" id="pr-telegram-send" onclick="sendPayoutReportToWorkTelegram()">Отправить PDF в рабочий ТГ-бот</button><p id="pr-telegram-status" role="status" style="font-size:.85rem;"></p>' : '<p style="font-size:.8rem;">Для отправки в рабочий ТГ-бот сначала сохраните отчёт.</p>'}
+  <p>${r.id ? 'Сохранён отчёт № ' + Number(r.id) + '. Расчёт зафиксирован.' : 'Предпросмотр. Для фиксации расчёта нажмите «Сформировать и сохранить».'}</p>
+  <button class="row-btn" onclick="openPrintablePayoutReport()">Открыть для печати</button> <button class="row-btn" onclick="downloadPayoutReport()">Скачать HTML</button>
+  ${r.id ? '<button class="row-btn" id="pr-telegram-send" onclick="sendPayoutReportToWorkTelegram()">Отправить сводку в рабочий ТГ-бот</button><p id="pr-telegram-status" role="status" style="font-size:.85rem;"></p>' : '<p style="font-size:.8rem;">Для отправки в рабочий ТГ-бот сначала сохраните отчёт.</p>'}
   <iframe id="pr-preview" title="Предпросмотр отчёта партнёру" sandbox="" style="display:block;width:100%;height:620px;border:1px solid #ddd;border-radius:8px;margin:16px 0;background:#fff;"></iframe>
   <ul style="padding-left:20px;font-size:.8rem;">${r.warnings.map(w => '<li>' + reportEscape(w) + '</li>').join('')}</ul>`;
   document.getElementById('pr-preview').srcdoc = data.html.replace(/<button\b[^>]*>[\s\S]*?<\/button>/g, '');
@@ -225,7 +225,6 @@ async function changeReportRecipient() {
   document.getElementById('pr-error').textContent = '';
   await Promise.all([loadRecipientBonuses(), loadPayoutReportArchive()]).catch(e => { document.getElementById('pr-error').textContent = e.message; });
 }
-let payoutPdfDownloading = false;
 let payoutTelegramSending = false;
 async function sendPayoutReportToWorkTelegram() {
   if (payoutTelegramSending || !payoutReportData?.id) return;
@@ -241,44 +240,19 @@ async function sendPayoutReportToWorkTelegram() {
     if (!target.configured) throw new Error('Рабочий Telegram-бот не настроен. Проверьте TG_TOKEN и TG_CHAT_ID на сервере.');
     if (payoutReportData?.id !== reportId) return;
     if (target.status === 'sent') { if (status) status.textContent = 'Этот отчёт уже отправлен в рабочий ТГ-бот: ' + target.sent_at + ' UTC.'; return; }
-    if (!confirm('Отправить PDF отчёта № ' + reportId + '?\nКуда: ' + target.target_label + '\nОтчёт для: ' + report.recipient.name + '\nПериод: ' + (report.period_start || 'по выплате') + ' — ' + (report.period_end || '') + '\nОтправка не фиксирует выплату денег.')) { if (status) status.textContent = ''; return; }
-    if (status) status.textContent = 'Формируем и отправляем PDF…';
+    if (!confirm('Отправить текстовую сводку отчёта № ' + reportId + '?\nКуда: ' + target.target_label + '\nОтчёт для: ' + report.recipient.name + '\nПериод: ' + (report.period_start || 'по выплате') + ' — ' + (report.period_end || '') + '\nОтправка не фиксирует выплату денег.')) { if (status) status.textContent = ''; return; }
+    if (status) status.textContent = 'Формируем и отправляем сводку…';
     const send = force => reportRequest('/api/payout-reports/' + reportId + '/telegram',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:true,target_key:target.target_key,force})});
     let result;
     try { result = await send(false); }
     catch(e) {
       if (e.code !== 'DELIVERY_UNCERTAIN') throw e;
-      if (!confirm('Предыдущая доставка не подтверждена. Проверьте рабочий чат. Если PDF там есть, нажмите «Отмена». Повторить отправку с возможным дубликатом?')) throw e;
+      if (!confirm('Предыдущая доставка не подтверждена. Проверьте рабочий чат. Если отчёт там есть, нажмите «Отмена». Повторить отправку с возможным дубликатом?')) throw e;
       result = await send(true);
     }
-    if (status) status.textContent = (result.already_sent ? 'Отчёт уже был отправлен' : 'PDF отправлен') + ' в рабочий ТГ-бот. ' + result.sent_at + ' UTC.';
+    if (status) status.textContent = (result.already_sent ? 'Отчёт уже был отправлен' : 'Сводка отправлена') + ' в рабочий ТГ-бот. ' + result.sent_at + ' UTC.';
   } catch(e) { if (status) status.textContent = e.message; }
   finally { payoutTelegramSending = false; if (button) button.disabled = false; }
-}
-async function downloadPayoutPdf() {
-  if (payoutPdfDownloading || !payoutReportData) return;
-  payoutPdfDownloading = true;
-  const button = document.getElementById('pr-pdf-download');
-  if (button) { button.disabled = true; button.textContent = 'Формируем PDF…'; }
-  const epochBefore = payoutReportEpoch;
-  try {
-    let r = payoutReportData;
-    if (!r.id) {
-      const saved = await generatePayoutReport(true);
-      if (!saved) return;
-      r = saved.report;
-    } else if (epochBefore !== payoutReportEpoch) return;
-    const res = await authFetch('/api/payout-reports/' + r.id + '/pdf');
-    if (!res.ok) { const data = await res.json(); throw new Error(data.error || 'Не удалось скачать PDF'); }
-    const blob = await res.blob(), url = URL.createObjectURL(blob), link = document.createElement('a');
-    link.href = url; link.download = 'HvostMarket_report_' + r.id + '.pdf'; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  } catch (e) { document.getElementById('pr-error').textContent = e.message; }
-  finally {
-    payoutPdfDownloading = false;
-    const current = document.getElementById('pr-pdf-download');
-    if (current) { current.disabled = false; current.textContent = payoutReportData?.id ? 'Скачать PDF' : 'Сохранить и скачать PDF'; }
-  }
 }
 function openPrintablePayoutReport() {
   if (!payoutReportDocument) return;

@@ -148,6 +148,8 @@ test('admin endpoints preview, save, retrieve and list an archived report', () =
   const saved=invoke('/api/payout-reports/period',{body:{...body,save:true}});
   assert.equal(saved.status,201);
   assert.equal(invoke('/api/payout-reports/:id',{params:{id:saved.data.report.id}}).data.report.metadata.contract_number,'ABC');
+  assert.equal(invoke('/api/payout-reports/:id/pdf',{params:{id:saved.data.report.id}}).status,410);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM payout_reports').get().n,1);
   assert.equal(invoke('/api/payout-reports',{query:{role:'partner'}}).data.reports.length,1);
   assert.equal(invoke('/api/payout-reports/recipients',{query:{role:'owner'}}).data.recipients[0].full_name,'Владелец');
   db.close();

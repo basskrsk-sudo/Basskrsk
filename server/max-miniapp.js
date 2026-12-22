@@ -323,7 +323,7 @@ function registerMaxMiniAppRoutes(router, { token = () => process.env.MAX_BOT_TO
     if(code>=400&&code<=599&&error.publicMessage)return sendJson(res,code,{error:error.message});
     if(code===400||code===404)return sendJson(res,code,{error:'Проверьте получателя и период отчёта (не более 367 дней).'});
     console.warn('[max-reward-report] export failed',error.name||'Error');
-    return sendJson(res,502,{error:'Не удалось подтвердить отправку PDF в MAX. Проверьте личный чат с ботом перед повтором.'});
+    return sendJson(res,502,{error:'Не удалось подтвердить отправку сводки в MAX. Проверьте личный чат с ботом перед повтором.'});
   }
   router.post('/api/max/miniapp/reward-reports/options',(req,res,ctx)=>{
     const access=reportAdmin(req,res,ctx);if(!access)return;

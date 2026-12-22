@@ -24,7 +24,7 @@ function listRewardReports(db,kind,collect,now=new Date()){
   }
   return {kind,recipients};
 }
-function createMaxRewardReports(db,{collect,renderBrief,generatePeriod,renderPeriod,sendFile,now=()=>new Date()}={}){
+function createMaxRewardReports(db,{collect,generatePeriod,sendText,now=()=>new Date()}={}){
   let busy=false;
   const readBrief=collect||((...args)=>require('./payout-brief').collectPayoutBrief(...args));
   const readPeriod=generatePeriod||((...args)=>require('./payout-reports').generatePeriodReport(...args));
@@ -35,7 +35,7 @@ function createMaxRewardReports(db,{collect,renderBrief,generatePeriod,renderPer
     busy=true;
     try{
       authorize();
-      let caption,pdf,filename;
+      let caption;
       if(body?.kind==='unpaid'){
         if(typeof body.key!=='string'||!/^[a-f0-9]{16}$/.test(body.key)||!Number.isSafeInteger(body.expected_total)||body.expected_total<0)
           throw fail('Выберите получателя справки из списка');
@@ -44,8 +44,6 @@ function createMaxRewardReports(db,{collect,renderBrief,generatePeriod,renderPer
         if(!person||person.total!==body.expected_total||(body.expected_period&&report.period.key!==body.expected_period))throw fail('Начисления изменились. Обновите список получателей.',409);
         const rows=person.statements.reduce((n,s)=>n+(s.sales||[]).length+(s.bonuses||[]).length+(s.refund_adjustments||[]).length+(s.refund_outstanding||[]).length+(s.refund_orders||[]).length+(s.refund_review||[]).length,0);
         if(rows>500)throw fail('Справка слишком объёмна. Используйте отчёт за более короткий период.',413);
-        pdf=await (renderBrief||require('./payout-brief-pdf').renderPayoutBriefPdf)(report,{recipient:person});
-        filename='HvostMarket_payout_'+body.key+'.pdf';
         const {formatSaleDateTime,monthlyBreakdownLines,payoutMethodDescription}=require('./payout-brief');
         caption=['ХвостМаркет — справка к выплате','Получатель: '+person.name,'Роли: '+person.roles_label,
           'Период: '+person.period.label,
@@ -57,17 +55,15 @@ function createMaxRewardReports(db,{collect,renderBrief,generatePeriod,renderPer
         if(!Object.hasOwn(LABELS,body.role)||!Number.isSafeInteger(body.recipient_id)||body.recipient_id<=0)throw fail('Выберите получателя отчёта');
         const report=readPeriod(db,body.role,body.recipient_id,body.start,body.end);
         if((report.items||[]).length+(report.bonuses||[]).length>500)throw fail('Отчёт слишком объёмный. Сократите период.',413);
-        pdf=await (renderPeriod||require('./payout-report-pdf').renderPayoutPdf)(report);
-        filename='HvostMarket_reward_'+body.role+'_'+body.recipient_id+'_'+body.start+'_'+body.end+'.pdf';
         caption=['ХвостМаркет — расчёт вознаграждения','Получатель: '+report.recipient.name,
           'Роль: '+LABELS[body.role],'Период: '+body.start+' — '+body.end,
           'Способ выплаты: '+payoutMethodLabel(report.preferred_payout_method),
           'Начислено за период: '+money(report.accrued)].join('\n');
       }else throw fail('Выберите вид отчёта');
       authorize();
-      const result=await (sendFile||require('./max-reward-report-file').sendMaxRewardFile)({userId,token,pdf,filename,caption,authorize});
-      if(!result?.messageId)throw fail('MAX не подтвердил отправку файла',502);
-      return {ok:true,message:'PDF отправлен в ваш личный чат с ботом MAX. Партнёру отчёт не отправлялся.'};
+      const result=await (sendText||require('./max-reward-report-text').sendMaxRewardText)({userId,token,caption,authorize});
+      if(!result?.messageId)throw fail('MAX не подтвердил отправку сводки',502);
+      return {ok:true,message:'Текстовая сводка отправлена в ваш личный чат с ботом MAX. Партнёру отчёт не отправлялся.'};
     }finally{busy=false;}
   }
   return {options,send};
