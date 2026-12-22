@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const {withMapNetwork,readMapJson,discardMapResponse}=require('./map-network-budget.cjs');
 
 let cachedApiKey;
 
@@ -71,29 +72,29 @@ async function geocodeAddress(address, options = {}) {
   url.searchParams.set('results', '1');
   url.searchParams.set('lang', 'ru_RU');
 
-  let response;
-  try {
-    response = await fetchImpl(url, { signal: AbortSignal.timeout(options.timeoutMs || 8000) });
-  } catch (e) {
-    throw Object.assign(new Error('Сервис определения координат временно недоступен'), {
-      code: 'GEOCODER_UNAVAILABLE',
-      cause: e,
-    });
-  }
-  if (!response.ok) {
-    throw Object.assign(new Error('Сервис определения координат вернул ошибку ' + response.status), {
-      code: 'GEOCODER_UNAVAILABLE',
-    });
-  }
-
   let data;
   try {
-    data = await response.json();
-  } catch (e) {
-    throw Object.assign(new Error('Некорректный ответ сервиса определения координат'), {
-      code: 'GEOCODER_INVALID_RESPONSE',
-      cause: e,
+    data=await withMapNetwork(async()=>{
+      let response;
+      try{
+        response=await fetchImpl(url,{
+          signal:AbortSignal.timeout(options.timeoutMs||8000),
+          redirect:'error',credentials:'omit',
+        });
+      }catch{
+        throw Object.assign(new Error('Сервис определения координат временно недоступен'),{code:'GEOCODER_UNAVAILABLE'});
+      }
+      if(!response.ok){
+        await discardMapResponse(response);
+        throw Object.assign(new Error('Сервис определения координат вернул ошибку '+response.status),{code:'GEOCODER_UNAVAILABLE'});
+      }
+      try{return await readMapJson(response,256*1024);}
+      catch{throw Object.assign(new Error('Некорректный ответ сервиса определения координат'),{code:'GEOCODER_INVALID_RESPONSE'});}
     });
+  }catch(error){
+    if(error.code==='MAP_NETWORK_BUSY')
+      throw Object.assign(new Error('Сервис определения координат занят. Повторите запрос.'),{code:'GEOCODER_UNAVAILABLE'});
+    throw error;
   }
   const result = parseYandexGeocoderResponse(data);
   if (!result) {

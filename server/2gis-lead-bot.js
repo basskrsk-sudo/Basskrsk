@@ -9,6 +9,7 @@ const {parseYandexLink,parseMapShareFields,cityAliasFromAddress} =
   require('./yandex-map-input');
 const {COMMAND,stripLink,extractAnyLink}=require('./bot-map-input');
 const {ensureMapDraftSchema}=require('./bot-draft-schema');
+const {withMapNetwork,readMapJson,discardMapResponse}=require('./map-network-budget.cjs');
 
 const HELP = '📍 Добавить контакт из Яндекс Карт или 2ГИС:\n' +
   '/contact https://yandex.ru/maps/org/tsatsagrum/16856539729\n' +
@@ -64,25 +65,31 @@ async function resolve2gis(text, { fetchImpl = fetch } = {}) {
   let result = parseLink(text);
   if (!result) return null;
   if (!result.short) return result;
-  let next = result.url;
-  for (let i = 0; i < 3; i++) {
-    // The short domain redirects. Never follow arbitrary external hosts.
-    try {
-      const response = await fetchImpl(next, {
-        method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(4500),
-      });
-      if (response.status < 300 || response.status >= 400) break;
-      const location = response.headers?.get?.('location');
-      if (!location) break;
-      const nextUrl = new URL(location, next);
-      const check = parseLink(nextUrl.toString());
-      if (!check) break;
-      result = check;
-      if (check.firmId || check.geoId) return check;
-      next = check.url;
-    } catch (_) { break; }
-  }
-  return result; // Still a supported 2GIS short URL; user supplies its name.
+  try{
+    return await withMapNetwork(async()=>{
+      let next=result.url;
+      const seen=new Set();
+      for(let i=0;i<3;i++){
+        if(seen.has(next))break;
+        seen.add(next);
+        // Follow only manually validated HTTPS targets, never read the page.
+        const response=await fetchImpl(next,{
+          method:'GET',redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(4500),
+        });
+        let location;
+        try{
+          if(response.status>=300&&response.status<400)location=response.headers?.get?.('location');
+        }finally{await discardMapResponse(response);}
+        if(!location)break;
+        const check=parseLink(new URL(location,next).toString());
+        if(!check)break;
+        result=check;
+        if(check.firmId||check.geoId)return check;
+        next=check.url;
+      }
+      return result;
+    });
+  }catch{return result;} // Busy/offline: retain the supported link, ask for details.
 }
 
 function clean(s, max = 200) {
@@ -111,9 +118,11 @@ async function fetch2gisCard(firmId, { key = process.env.DGIS_API_KEY || '', fet
   endpoint.searchParams.set('fields', 'items.full_address_name,items.rubrics,items.contact_groups');
   endpoint.searchParams.set('key', key);
   try {
-    const response = await fetchImpl(endpoint, {signal: AbortSignal.timeout(6000)});
-    if (!response.ok) return null;
-    const body = await response.json();
+    const body=await withMapNetwork(async()=>{
+      const response=await fetchImpl(endpoint,{signal:AbortSignal.timeout(6000),redirect:'error',credentials:'omit'});
+      if(!response.ok){await discardMapResponse(response);return null;}
+      return readMapJson(response,512*1024);
+    });
     if (body?.meta?.code !== 200) return null;
     const item = body?.result?.items?.find(row => String(row.id) === String(firmId) && row.type === 'branch');
     if (!item || !clean(item.name)) return null;
