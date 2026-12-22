@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-const {BUCKET,createPublicMediaRedirect,parseManifest,redirect,createPublicMediaLookup,publicProductImage,downloadVerifiedPublicMedia}=require('./public-media-redirect.cjs');
+const {BUCKET,createPublicMediaRedirect,parseManifest,redirect,createPublicMediaLookup,publicProductImage,publicMediaInventoryReference,downloadVerifiedPublicMedia}=require('./public-media-redirect.cjs');
 const name='product-1111111111111111.webp',sha='a'.repeat(64),entry={name,sha256:sha,bytes:1024};
 const manifest={version:1,bucket:BUCKET,files:[entry]};
 function response(){return {status:null,headers:null,ended:false,writeHead(status,headers){this.status=status;this.headers=headers;},end(){this.ended=true;}};}
@@ -61,6 +61,19 @@ test('direct catalog image resolution only for approved names and local origin',
     'https://other.invalid/images/uploads/'+name,'/images/uploads/'+name+'?v=1','/images/uploads/../'+name])
     assert.equal(publicProductImage(ref,lookup),ref);
   assert.equal(publicProductImage('/images/uploads/'+name,createPublicMediaLookup(manifest,{enabled:false})),'/images/uploads/'+name);
+});
+test('inventory includes only canonical product media references and no private or arbitrary URLs',()=>{
+  const lookup=createPublicMediaLookup(manifest);
+  const target='https://storage.yandexcloud.net/'+BUCKET+'/product/'+sha+'/'+name;
+  assert.equal(publicMediaInventoryReference('/images/uploads/'+name,lookup),target);
+  assert.equal(publicMediaInventoryReference('images/uploads/product-2222222222222222.webp',lookup),'/images/uploads/product-2222222222222222.webp');
+  assert.equal(publicMediaInventoryReference(target,lookup),target);
+  for(const ref of [null,'/images/uploads/'+name+'\n','/images/uploads/'+name+'?token=secret',
+    '/images/uploads/salon-x-1234567890123456.webp','/data/expense-documents/a.pdf',
+    'https://other.invalid/images/uploads/'+name,target+'?secret=x',target+'\n',target.replace(sha,sha+'\n')])
+    assert.equal(publicMediaInventoryReference(ref,lookup),null,ref);
+  assert.throws(()=>parseManifest({...manifest,files:[{...entry,name:name+'\n'}]}));
+  assert.throws(()=>parseManifest({...manifest,files:[{...entry,sha256:sha+'\n'}]}));
 });
 function fixtureImage(){
   const raw=Buffer.concat([Buffer.from('RIFF'),Buffer.from([8,0,0,0]),Buffer.from('WEBPdata')]);

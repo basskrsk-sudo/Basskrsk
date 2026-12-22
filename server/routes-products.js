@@ -9,7 +9,7 @@ const db = require('./db');
 const { sendJson } = require('./http-utils');
 const { requireAuth, requireActiveAdmin, requireSuperAdmin, tryAuth } = require('./routes-auth');
 const { reverseAndDeleteOrdersBy } = require('./order-reversal');
-const { buildCatalog, buildProductDirectory } = require('./product-catalog');
+const { buildCatalog, buildProductDirectory, buildPublicMediaInventory } = require('./product-catalog');
 const { loadKeyTreatSummary, loadFullPointStock } = require('./key-treat-stock-data');
 const { loadQrPreview, loadQrCartPreview } = require('./qr-fast-preview');
 const { createSalesCountCache } = require('./product-sales-cache');
@@ -144,6 +144,15 @@ function registerProductRoutes(router) {
     }
 
     sendJson(res, 201, { ok: true, path: 'images/uploads/' + finalName });
+  });
+
+  // Read-only, tightly scoped image inventory for the off-site migration.
+  // Even an admin token cannot expand it to private or unpublished media.
+  router.get('/api/products/public-media',(req,res)=>{
+    const products=buildPublicMediaInventory();
+    res.setHeader('Cache-Control','no-store');
+    if(!products)return sendJson(res,503,{error:'Список изображений превышает безопасный лимит'});
+    return sendJson(res,200,{products});
   });
 
   // GET /api/products/directory — lightweight active product/variant directory.

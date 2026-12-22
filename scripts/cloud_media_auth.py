@@ -51,10 +51,10 @@ def request(url, token=None, data=None, *, form=False, method=None, label="API")
     except Exception as e:
         raise TrialError(f"{label}: {type(e).__name__}") from None
 
-def run_identity(env):
+def run_identity(env, *, confirmation="HM_PUBLIC_MEDIA_CONFIRMED"):
     require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main"
         and env.get("GITHUB_WORKFLOW_REF")==WORKFLOW and env.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
-        and env.get("GITHUB_RUN_ATTEMPT")=="1" and env.get("HM_PUBLIC_MEDIA_CONFIRMED")=="true",
+        and env.get("GITHUB_RUN_ATTEMPT")=="1" and env.get(confirmation)=="true",
         "Only first, explicitly approved manual main run is allowed")
     run=env.get("GITHUB_RUN_ID","")
     require(re.fullmatch(r"[1-9][0-9]{0,19}",run) is not None,"Unexpected run ID")

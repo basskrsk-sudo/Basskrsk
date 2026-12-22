@@ -5,6 +5,7 @@ const BUCKET='hvostmarket-public-media-b1ga2ubagm7oghmjb5i1';
 const MAX_BUCKET=64*1024*1024,MAX_FILE=2*1024*1024;
 const NAME=/^product-[a-f0-9]{16}\.webp$/,SHA=/^[a-f0-9]{64}$/;
 const BASE='https://storage.yandexcloud.net/'+BUCKET+'/product/';
+const validName=name=>typeof name==='string'&&name.length===29&&NAME.test(name);
 const PREFIXES=['/images/uploads/','images/uploads/',
   'https://xn--80adktilqfjfx.xn--p1ai/images/uploads/','https://хвостмаркет.рф/images/uploads/'];
 function exact(value,keys){
@@ -12,8 +13,8 @@ function exact(value,keys){
     Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
 }
 function validEntry(item){
-  return exact(item,['name','sha256','bytes'])&&typeof item.name==='string'&&NAME.test(item.name)&&
-    typeof item.sha256==='string'&&SHA.test(item.sha256)&&Number.isSafeInteger(item.bytes)&&
+  return exact(item,['name','sha256','bytes'])&&validName(item.name)&&
+    typeof item.sha256==='string'&&item.sha256.length===64&&SHA.test(item.sha256)&&Number.isSafeInteger(item.bytes)&&
     item.bytes>=12&&item.bytes<=MAX_FILE;
 }
 function objectUrl(item){return BASE+item.sha256+'/'+item.name;}
@@ -36,8 +37,25 @@ function createPublicMediaLookup(manifest,{enabled=true}={}){
     const prefix=PREFIXES.find(p=>ref.startsWith(p));
     if(!prefix)return null;
     const name=ref.slice(prefix.length);
-    return NAME.test(name)?files.get(name)||null:null;
+    return validName(name)?files.get(name)||null:null;
   };
+}
+// The inventory exposes only the exact existing public product filename or
+// a canonical dedicated bucket reference. Never expose arbitrary URLs,
+// query strings, salon photos, expense files or other stored fields.
+function publicMediaInventoryReference(ref,lookup=lookupPublicMedia){
+  if(typeof ref!=='string')return null;
+  const prefix=PREFIXES.find(p=>ref.startsWith(p));
+  if(prefix){
+    const name=ref.slice(prefix.length);
+    if(!validName(name))return null;
+    return lookup(ref)?.url||'/images/uploads/'+name;
+  }
+  if(ref.startsWith(BASE)){
+    const parts=ref.slice(BASE.length).split('/');
+    if(parts.length===2&&parts[0].length===64&&SHA.test(parts[0])&&validName(parts[1]))return ref;
+  }
+  return null;
 }
 function createPublicMediaRedirect(manifest,options){
   const lookup=createPublicMediaLookup(manifest,options);
@@ -94,4 +112,4 @@ async function downloadVerifiedPublicMedia(item,{fetchImpl=fetch}={}){
   }
 }
 module.exports={redirect,createPublicMediaRedirect,parseManifest,BUCKET,createPublicMediaLookup,
-  lookupPublicMedia,publicProductImage,downloadVerifiedPublicMedia};
+  lookupPublicMedia,publicProductImage,publicMediaInventoryReference,downloadVerifiedPublicMedia};

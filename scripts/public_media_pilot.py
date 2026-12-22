@@ -23,7 +23,7 @@ META_ROOT = "https://storage.api.cloud.yandex.net/storage/v1/buckets"
 META = META_ROOT + "/" + BUCKET + "?view=VIEW_FULL"
 ORIGIN = "https://xn--80adktilqfjfx.xn--p1ai"
 HEALTH = ORIGIN + "/api/health"
-CATALOG = ORIGIN + "/api/products?view=storefront"
+CATALOG = ORIGIN + "/api/products/public-media"
 BASE = "https://storage.yandexcloud.net/" + BUCKET
 LIST = BASE + "?list-type=2&max-keys=1"
 NAME = re.compile(r"product-[a-f0-9]{16}\.webp")
@@ -46,11 +46,18 @@ TAGS = [{"key": "project", "value": "hvostmarket"},
         {"key": "purpose", "value": "public-product-media"}]
 
 def approved(env):
-    require(env.get("HM_PUBLIC_MEDIA_CONFIRMED") == "true" and all(
+    require(env.get("HM_PUBLIC_MEDIA_CONFIRMED") == "true"
+            and env.get("HM_PUBLIC_MEDIA_AUDIT_CONFIRMED", "false") == "false" and all(
         env.get(k) == "false" for k in ("HM_PDF_TRIAL_CONFIRMED",
             "HM_OWNER_PDF_DEPLOY_CONFIRMED", "HM_OWNER_PDF_BIND_CONFIRMED",
             "HM_OWNER_PDF_V2_CONFIRMED")), "Select only media_pilot after verifying free capacity")
     run_identity(env)
+
+def approved_audit(env):
+    require(env.get("HM_PUBLIC_MEDIA_AUDIT_CONFIRMED") == "true"
+            and env.get("HM_PUBLIC_MEDIA_CONFIRMED") == "false",
+            "Select only the read-only media audit")
+    run_identity(env, confirmation="HM_PUBLIC_MEDIA_AUDIT_CONFIRMED")
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -189,11 +196,37 @@ def verify_reviewed_objects(call, entries):
     return {"reviewedCloudObjectsVerified": count, "reviewedCloudBytesVerified": total,
             "reviewedCloudAuditComplete": count == len(entries)}
 
-def collect(call, excluded_names=(), *, progress=None, reviewed_entries=None):
+def read_catalog(call):
     check_source_health(call)
     status, _, raw = call("GET", CATALOG)
-    require(status == 200, "Public catalog unavailable")
+    require(status == 200, "Lightweight public-media inventory unavailable; verify the new Amvera release")
     catalog = json.loads(raw)
+    require(isinstance(catalog, dict) and isinstance(catalog.get("products"), list)
+            and len(catalog["products"]) <= 300, "Invalid or oversized media inventory")
+    return catalog
+
+def audit_public_media(call, reviewed):
+    names, size = reviewed_manifest(reviewed)
+    catalog = read_catalog(call)
+    progress = reviewed_catalog_counts(catalog, reviewed["files"])
+    progress.update(verify_reviewed_objects(call, reviewed["files"]))
+    progress.update({"reviewedManifestImages": len(names), "reviewedManifestBytes": size,
+                     "eligibleBeforeCopy": len(eligible_names(catalog, names)),
+                     "verifiedPublicImages": 0, "redirectsActivated": False,
+                     "sourceDeletion": False, "billingVerified": False, "readOnly": True})
+    return progress
+
+def merge_verified_manifest(reviewed, delta):
+    old_names, _ = reviewed_manifest(reviewed)
+    new_names, _ = reviewed_manifest(delta)
+    require(not old_names.intersection(new_names), "New manifest overlaps reviewed names; no replacement")
+    merged = {"version": 1, "bucket": BUCKET,
+              "files": sorted([*reviewed["files"], *delta["files"]], key=lambda x: x["name"])}
+    reviewed_manifest(merged)
+    return merged
+
+def collect(call, excluded_names=(), *, progress=None, reviewed_entries=None):
+    catalog = read_catalog(call)
     eligible = eligible_names(catalog, excluded_names)
     if reviewed_entries is not None:
         audit = reviewed_catalog_counts(catalog, reviewed_entries)
@@ -353,12 +386,25 @@ def copy_images(images, iam, api, call, *, existing_only=False):
     return manifest
 
 def main():
-    approved(os.environ)
+    audit_only = os.environ.get("HM_PUBLIC_MEDIA_AUDIT_CONFIRMED") == "true"
+    if audit_only:
+        approved_audit(os.environ)
+    else:
+        approved(os.environ)
+    manifest_path = Path(__file__).resolve().parents[1] / "server" / "public-media-manifest.json"
+    base_bytes = manifest_path.read_bytes()
+    reviewed = json.loads(base_bytes)
+    reviewed_names, reviewed_bytes = reviewed_manifest(reviewed)
+    base_digest = hashlib.sha256(base_bytes).hexdigest()
+    output_dir = Path(os.environ["RUNNER_TEMP"])
+    if audit_only:
+        progress = audit_public_media(transport, reviewed)
+        progress["baseManifestSha256"] = base_digest
+        (output_dir / "public-media-audit.json").write_text(json.dumps(progress, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(progress), flush=True)
+        return
     iam = auth(os.environ)
     api = lambda url, data=None, **kw: request(url, iam, data, **kw)
-    manifest_path = Path(__file__).resolve().parents[1] / "server" / "public-media-manifest.json"
-    reviewed = json.loads(manifest_path.read_text(encoding="utf-8"))
-    reviewed_names, reviewed_bytes = reviewed_manifest(reviewed)
     preflight_existing_bucket(api, required=bool(reviewed_names))
     progress = {}
     images = collect(transport, reviewed_names, progress=progress, reviewed_entries=reviewed["files"])
@@ -371,14 +417,21 @@ def main():
     else:
         check_source_health(transport)
         manifest = copy_images(images, iam, api, transport, existing_only=bool(reviewed_names))
-    output = Path(os.environ["RUNNER_TEMP"]) / "public-media-manifest.json"
-    output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({**progress, "reviewedManifestImages": len(reviewed_names),
-                      "reviewedManifestBytes": reviewed_bytes,
-                      "verifiedPublicImages": len(manifest["files"]),
-                      "verifiedBytes": sum(f["bytes"] for f in manifest["files"]),
-                      "bucketLimitUpperBoundBytes": MAX_CONSOLE_BUCKET, "redirectsActivated": False,
-                      "sourceDeletion": False, "billingVerified": False}), flush=True)
+    candidate = merge_verified_manifest(reviewed, manifest)
+    _, candidate_bytes = reviewed_manifest(candidate)
+    # Keep the original delta artifact for compatibility. The complete candidate
+    # eliminates manual merging, but must be reviewed against the base SHA.
+    (output_dir / "public-media-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (output_dir / "public-media-candidate.json").write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
+    summary = {**progress, "baseManifestSha256": base_digest,
+               "reviewedManifestImages": len(reviewed_names), "reviewedManifestBytes": reviewed_bytes,
+               "verifiedPublicImages": len(manifest["files"]),
+               "verifiedBytes": sum(f["bytes"] for f in manifest["files"]),
+               "candidateImages": len(candidate["files"]), "candidateBytes": candidate_bytes,
+               "bucketLimitUpperBoundBytes": MAX_CONSOLE_BUCKET, "redirectsActivated": False,
+               "sourceDeletion": False, "billingVerified": False}
+    (output_dir / "public-media-copy-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(summary), flush=True)
 
 if __name__ == "__main__":
     try:
