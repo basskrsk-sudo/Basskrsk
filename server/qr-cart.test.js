@@ -203,3 +203,21 @@ test('QR checkout respects explicit local dismissal but keeps unrelated orders a
   context.savePendingQrPayment(b);
   assert.equal(context.readPendingQrPayment().orderId,b.orderId);
 });
+
+test('broken optional external analytics cannot block or change local QR telemetry',async()=>{
+  const start=page.indexOf('var QR_RECORDED_EVENTS=new Set();');
+  const end=page.indexOf("var SUCCESS_PHONE = '';",start);
+  assert.ok(start>=0&&end>start);
+  const local=[],external=[];
+  const context={CTX:{pointId:'salon',product:{id:11}},QR_VISIT_ID:'visit-123456789',
+    trackGoalOnce:(...args)=>{external.push(args);throw Error('SDK unavailable');},
+    fetch:(url,opts)=>{local.push(JSON.parse(opts.body));return Promise.resolve({ok:true});}};
+  vm.createContext(context);vm.runInContext(page.slice(start,end),context);
+  await context.recordQrEvent('open');
+  await context.recordQrEvent('checkout');
+  await context.recordQrEvent('payment_created','TG-test-qr');
+  assert.deepEqual(local.map(x=>x.event_type),['open','checkout','payment_created']);
+  assert.equal(local[2].order_code,'TG-test-qr');
+  assert.deepEqual(external.map(x=>x[0]),['hm_qr_open','hm_qr_checkout']);
+  assert.equal(external.every(x=>!Object.hasOwn(x[2],'order_code')&&!Object.hasOwn(x[2],'visit_id')),true);
+});

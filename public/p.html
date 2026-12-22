@@ -232,9 +232,14 @@ function recordQrEvent(type,orderCode){
   var body={point_id:CTX.pointId,product_id:CTX.product.id,event_type:type,visit_id:QR_VISIT_ID,order_code:orderCode||null};
   var key=JSON.stringify([body.visit_id,body.point_id,body.product_id,type,type==='payment_created'?body.order_code:null]);
   var canRemember=type==='open'||type==='checkout';
-  if(canRemember)trackGoalOnce('hm_qr_'+type,JSON.stringify([body.point_id,body.product_id]),{
-    scenario:'qr',point_id:body.point_id,product_id:body.product_id
-  });
+  // A missing or broken optional analytics script must never interrupt
+  // the existing QR event path, including payment attribution.
+  try{
+    if(canRemember&&typeof trackGoalOnce==='function')
+      trackGoalOnce('hm_qr_'+type,JSON.stringify([body.point_id,body.product_id]),{
+        scenario:'qr',point_id:body.point_id,product_id:body.product_id
+      });
+  }catch(_){}
   if(QR_RECORDED_EVENTS.has(key)||(canRemember&&QR_CONFIRMED_KEYS.has(key)))return;
   var tracked=QR_RECORDED_EVENTS.size<64;
   if(tracked)QR_RECORDED_EVENTS.add(key);
