@@ -302,7 +302,7 @@ function buildMaxHelp(chatId) {
     'SELECT 1 FROM task_assignees WHERE active=1 AND max_chat_id=? LIMIT 1'
   ).get(id);
   const hasStock = !!pointStock().resolveMaxStockAccess(id);
-  const hasOwnerPdf=!!require('./report-access').linkedMaxSuperAdmin(id,db);
+  const hasOwnerTools=!!require('./report-access').linkedMaxSuperAdmin(id,db);
   const lines = [
     '🐾 ХвостМаркет · команды MAX',
     '',
@@ -318,7 +318,7 @@ function buildMaxHelp(chatId) {
     '/support_history номер — история переписки; /support_close номер — закрыть обращение.',
     'Подтверждение отчёта об остатках — кнопкой в боте.',
   ];
-  if(hasOwnerPdf)lines.push('', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.');
+  if(hasOwnerTools)lines.push('', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.', '/archivecleanup — разовая очистка старых файлов ГД, сначала предпросмотр.');
   const buttons = [];
   buttons.push([{ type: 'callback', text: '🆘 Написать в поддержку', payload: 'support:start' }]);
   if (hasTasks) buttons.push([{ type: 'callback', text: '📋 Мои поручения', payload: 'menu:tasks' }]);
@@ -591,6 +591,10 @@ async function processUpdate(update) {
   const contactType=update.message.recipient && update.message.recipient.chat_type;
   if(/^\/ownerops(?:\s|$)/i.test(cleaned)){
     if(require('./report-access').maxOwnerIdentity(update.message,db))await sendMaxMessage(chatId,'Оперативные PDF-сводки удалены. Используйте кабинет собственника.');
+    return;
+  }
+  if(/^\/archivecleanup(?:\s|$)/i.test(cleaned)){
+    await require('./max-owner-archive-cleanup.cjs').handleMaxOwnerArchiveCleanup(update.message,cleaned,sendMaxMessage);
     return;
   }
   if(/^\/diskplan(?:\s|$)/i.test(cleaned)){
