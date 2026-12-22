@@ -22,6 +22,26 @@ function category(name){
   if(name==='salon-pages-backup.json')return 'salon_snapshot';
   return 'other';
 }
+// Fixed extension families only; raw filenames and arbitrary extensions
+// must not escape the metadata scan. This is not content identification.
+const OTHER_UPLOAD_TYPES=Object.freeze({
+  webp:'WebP',jpeg:'JPEG',png:'PNG',image:'Прочие растровые изображения',
+  svg:'SVG',document:'Документы',archive:'Архивы',media:'Аудио/видео',
+  data:'Данные/текст',unknown:'Неизвестный формат',
+});
+function otherUploadType(name){
+  const ext=path.extname(name).toLowerCase();
+  if(ext==='.webp')return 'webp';
+  if(['.jpg','.jpeg'].includes(ext))return 'jpeg';
+  if(ext==='.png')return 'png';
+  if(['.gif','.bmp','.avif','.heic','.heif','.tif','.tiff','.ico'].includes(ext))return 'image';
+  if(ext==='.svg')return 'svg';
+  if(['.pdf','.doc','.docx','.xls','.xlsx','.ppt','.pptx','.odt'].includes(ext))return 'document';
+  if(['.zip','.gz','.tar','.7z','.rar'].includes(ext))return 'archive';
+  if(['.mp4','.mov','.webm','.mp3','.wav','.ogg','.m4a'].includes(ext))return 'media';
+  if(['.json','.csv','.txt','.xml','.db','.sqlite'].includes(ext))return 'data';
+  return 'unknown';
+}
 async function inspectPersistentDisk(root,{
   io=fs,canContinue=()=>true,clock=()=>performance.now(),
   limitMs=4000,maxEntries=600,maxDepth=4,reviewedMedia=defaultReviewed,now=Date.now,
@@ -34,6 +54,8 @@ async function inspectPersistentDisk(root,{
   const archives=Object.fromEntries(['reportsPdf','reportsExcel','reportsOther','restoreOlder30d','maintenanceOlder30d'].map(k=>[k,{files:0,bytes:0}]));
   const newestBackup={restore_backups:null,maintenance_backups:null};
   const uploadKinds=Object.fromEntries(['reviewedProduct','otherProduct','salonWebp','salonOriginal','temporary','other'].map(k=>[k,{files:0,bytes:0}]));
+  const otherUploads={types:Object.fromEntries(Object.keys(OTHER_UPLOAD_TYPES).map(k=>[k,{files:0,bytes:0}])),
+    nested:{files:0,bytes:0}};
   const addArchive=(key,size)=>{archives[key].files++;archives[key].bytes+=size;};
   const buckets=Object.fromEntries(KEYS.map(k=>[k,{files:0,bytes:0}]));
   let visited=0,errors=0,skipped=0,stop=null;
@@ -97,6 +119,13 @@ async function inspectPersistentDisk(root,{
               /^salon-[a-zA-Z0-9_-]{1,40}-[a-f0-9]{16}\.(?:jpg|jpeg|png)$/.test(name)?'salonOriginal':
               /^tmp-upload-[a-f0-9-]{36}\.[a-z0-9]{1,6}$/.test(name)?'temporary':'other';
             uploadKinds[kind].files++;uploadKinds[kind].bytes+=stat.size;
+            if(kind==='other'){
+              const aggregate=otherUploads.types[otherUploadType(name)];
+              aggregate.files++;aggregate.bytes+=stat.size;
+              if(depth!==1||group!=='uploads'){
+                otherUploads.nested.files++;otherUploads.nested.bytes+=stat.size;
+              }
+            }
           }
           if(media&&depth===1&&group==='uploads'&&reviewedMedia.has(entry.name)){
             seenMedia.add(entry.name);
@@ -117,7 +146,7 @@ async function inspectPersistentDisk(root,{
   const complete=!stop&&!errors&&!skipped;
   if(media)media.notSeenLocalFiles=complete?media.manifestFiles-seenMedia.size:null;
   return {at:new Date(asOf).toISOString(),buckets,visited,errors,skipped,stop,
-    complete,publicMedia:media,archives,newestBackup,uploadKinds};
+    complete,publicMedia:media,archives,newestBackup,uploadKinds,otherUploads};
 }
 function createInventoryRunner({scan,allow,describeBlock=null,now=Date.now,cooldownMs=600000,timeoutMs=5000}){
   let active=null,lastResult=null,lastStart=-Infinity;
@@ -141,4 +170,4 @@ function createInventoryRunner({scan,allow,describeBlock=null,now=Date.now,coold
     finally{clearTimeout(timer);}
   };
 }
-module.exports={KEYS,category,inspectPersistentDisk,createInventoryRunner};
+module.exports={KEYS,category,inspectPersistentDisk,createInventoryRunner,OTHER_UPLOAD_TYPES};

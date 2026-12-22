@@ -318,3 +318,44 @@ test('unavailable incident ledger cannot be mistaken for a healthy routine sweep
   }),/incident ledger unavailable/);
   assert.equal(requests,6);
 });
+
+
+test('existing healthy sweep logs only bounded timings and cached health, without extra requests',async()=>{
+  const gh=issuesApi(),logs=[],hits=[];
+  const health={status:'ok',checks:{database:'ok',storage:'ok'},probe_ms:12,
+    sqlite_probe_ms:0,sqlite_probe_cached:true,sqlite_probe_age_ms:1500,
+    sqlite_probe_timed_out:false,probe_storage_ms:21,storage_probe_cached:false,
+    storage_probe_age_ms:10,storage_probe_timed_out:false,
+    secret:'DO_NOT_LOG_RESPONSE',sqlite_probe_phase:'DO_NOT_LOG_PHASE'};
+  const result=await run({api:gh.api,fetchImpl:async(url,opt)=>{
+    const route=new URL(url).pathname;hits.push(route);
+    if(route==='/api/health')return {ok:true,status:200,text:async()=>JSON.stringify(health)};
+    return fakeFetch({})(url,opt);
+  },notify:async()=>assert.fail('no alert expected'),wait:async()=>assert.fail('no extra sweep'),
+  logger:{log:s=>logs.push(s),warn:s=>logs.push(s)}});
+  assert.equal(result.status,'healthy');assert.equal(hits.length,6);
+  assert.equal(new Set(hits).size,6);
+  const rows=logs.filter(x=>x.startsWith('[monitor] timing '));
+  assert.equal(rows.length,1);
+  const report=JSON.parse(rows[0].slice('[monitor] timing '.length));
+  assert.equal(report.attempt,1);assert.equal(report.probes.length,6);
+  const sample=report.probes.find(x=>x.path==='/api/health');
+  assert.equal(sample.ok,true);
+  assert.ok(Number.isInteger(sample.duration_ms)&&sample.duration_ms>=0);
+  assert.deepEqual(sample.health,{server_probe_ms:12,sqlite_ms:null,sqlite_cached:true,
+    sqlite_age_ms:1500,sqlite_timed_out:false,storage_ms:21,storage_cached:false,
+    storage_age_ms:10,storage_timed_out:false});
+  assert.doesNotMatch(logs.join('\n'),/DO_NOT_LOG/);
+});
+test('invalid health timing types and missing cache flags never manufacture a measurement',async()=>{
+  const row=await probe({name:'health',path:'/api/health',verify:()=>true},{
+    fetchImpl:async()=>({ok:true,status:200,text:async()=>JSON.stringify({
+      probe_ms:'private',probe_sqlite_ms:5,sqlite_probe_cached:'false',
+      sqlite_probe_age_ms:-1,sqlite_probe_timed_out:'no',
+      probe_storage_ms:999999999,storage_probe_cached:false,
+      storage_probe_age_ms:99999999999,storage_probe_timed_out:true})}),
+  });
+  assert.deepEqual(row.health_timing,{server_probe_ms:null,sqlite_ms:null,sqlite_cached:null,
+    sqlite_age_ms:null,sqlite_timed_out:null,storage_ms:null,storage_cached:false,
+    storage_age_ms:null,storage_timed_out:true});
+});

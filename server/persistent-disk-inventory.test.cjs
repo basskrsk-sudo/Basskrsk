@@ -128,3 +128,34 @@ test('upload names split the remaining bytes without assuming publication or rea
   assert.match(msg,/не проверка публикации/);
   assert.match(msg,/Фото салонов JPG\/PNG/);
 });
+
+
+test('unknown upload breakdown uses only fixed extension families and existing metadata reads',async t=>{
+  const root=await fixture(t);
+  const files=[['private-name.JPG',100],['nested/private-name.pdf',200],
+    ['private-name.secret-extension',300],['nested/private-name.webp',400]];
+  for(const [name,size] of files){
+    const target=path.join(root,'uploads',name);
+    await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,Buffer.alloc(size));
+  }
+  let stats=0,dirs=0;
+  const io={lstat:async(...args)=>{stats++;return fs.lstat(...args);},
+    opendir:async(...args)=>{dirs++;return fs.opendir(...args);},
+    readFile:()=>assert.fail('must not inspect file contents')};
+  const r=await inspectPersistentDisk(root,{io});
+  assert.equal(r.complete,true);assert.equal(stats,r.visited+1);assert.ok(dirs>0);
+  assert.deepEqual(r.otherUploads.types.jpeg,{files:1,bytes:100});
+  assert.deepEqual(r.otherUploads.types.document,{files:1,bytes:200});
+  assert.deepEqual(r.otherUploads.types.webp,{files:2,bytes:440});
+  assert.deepEqual(r.otherUploads.types.unknown,{files:1,bytes:300});
+  assert.deepEqual(r.otherUploads.nested,{files:2,bytes:600});
+  assert.equal(Object.values(r.otherUploads.types).reduce((n,x)=>n+x.bytes,0),r.uploadKinds.other.bytes);
+  assert.equal(Object.values(r.otherUploads.types).reduce((n,x)=>n+x.files,0),r.uploadKinds.other.files);
+  const rendered=renderInventory({state:'ok',result:r});
+  assert.match(rendered,/предполагаемый формат по расширению/);
+  assert.match(rendered,/Содержимое, назначение и право на публикацию не проверены/);
+  for(const out of [rendered,JSON.stringify(r.otherUploads)]){
+    assert.doesNotMatch(out,/private-name|secret-extension|nested\/private/);
+  }
+  assert.equal((await fs.stat(path.join(root,'uploads','private-name.JPG'))).size,100);
+});
