@@ -556,7 +556,7 @@ jobs:
             timeout 120s sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y imagemagick
           fi
       - name: Verify retired PDF paths, text reports and generic Telegram document delivery
-        run: node --test --test-concurrency=1 server/retired-owner-pdf.test.js server/payout-report-telegram.test.js server/telegram-document.test.js
+        run: node --test --test-concurrency=1 server/retired-owner-pdf.test.js server/retired-archive-cleanup.test.cjs server/payout-report-telegram.test.js server/telegram-document.test.js
       - name: Verify shared Telegram and MAX bot customer support
         run: node --test --test-concurrency=1 server/bot-support.test.js
       - name: Verify MAX phone identity and all four staff roles

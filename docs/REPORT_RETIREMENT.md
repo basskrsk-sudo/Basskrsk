@@ -24,3 +24,7 @@ Known generated GD artifacts are regular top-level weekly-gd-*.pdf and
 weekly-gd-*.xls files. Do not delete unknown files, expense attachments,
 static manuals, database files, restoration backups or payout snapshots.
 No automatic deletion runs on server startup.
+
+## Manual persistent archive cleanup
+
+After this release is running, a linked active super-admin can send `/archivecleanup` in their private MAX dialogue. The preview scans only `/data/reports`, no recursive traversal, at most 300 entries and 24 recognized files per batch, and does not delete anything. Send the returned `/archivecleanup confirm CODE` within five minutes to remove only that previewed set. The confirmation is one-use and bound to the same administrator, chat and sender. Metadata changes, symlinks, hardlinks, unsafe paths and a closed storage-health gate stop or skip the operation. `/archivecleanup status` reads the last in-memory outcome without a new disk scan; a timed-out native operation retains its slot until actual completion. Repeat preview only if more files remain. No startup or scheduled cleanup. No SQL changes. Remove the one-off command after the archive is confirmed empty.
