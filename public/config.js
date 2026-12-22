@@ -26,7 +26,7 @@ window.TAIGA_CONFIG = {
   // Получить номер счётчика: https://metrika.yandex.ru → «Добавить счётчик»
   // (нужен подтверждённый аккаунт Яндекса — тот же, что и для Карт).
   // Просто вставьте число из ссылки вида metrika.yandex.ru/dashboard?id=XXXXXXX
-  YANDEX_METRICA_ID: '',
+  YANDEX_METRICA_ID: '', // Legacy setting is inactive; see analytics-settings.js.
 
   // ── Название компании ─────────────────────────────────────────
   COMPANY_NAME: 'ИП Соколов В.П.',

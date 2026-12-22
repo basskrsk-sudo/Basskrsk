@@ -3669,8 +3669,10 @@ async function loadQrAnalytics(){
     const data=await res.json();
     if(!res.ok)throw new Error(data.error||'Ошибка загрузки');
     const points=data.points||[],total=data.totals||{};
-    summary.textContent='Открытия: '+(total.opens||0)+' · Уникальные QR-сессии: '+(total.visits||0)+' · Начали оплату: '+(total.checkouts||0)+' · Оплачено: '+(total.paid_orders||0)+' · Выручка: '+(total.revenue||0).toLocaleString('ru-RU')+' ₽';
-    body.innerHTML=points.length?points.map(p=>'<tr><td>'+escapeOrderCell(p.point_name||p.point_id)+'</td><td class="r">'+p.opens+'</td><td class="r">'+p.visits+'</td><td class="r">'+p.checkouts+'</td><td class="r">'+p.paid_orders+'</td><td class="r">'+(p.visits?(100*p.paid_orders/p.visits).toFixed(1)+'%':'—')+'</td><td class="r">'+p.revenue.toLocaleString('ru-RU')+' ₽</td></tr>').join(''):'<tr><td colspan="7" style="text-align:center;padding:1.5rem;">Пока нет событий QR за выбранный период</td></tr>';
+    const complete=data.visit_coverage?.complete!==false;
+    const count=value=>complete?String(value||0):'—';
+    summary.textContent='Открытия: '+count(total.opens)+' · Уникальные QR-сессии: '+count(total.visits)+' · Начали оплату: '+count(total.checkouts)+' · Оплачено: '+(total.paid_orders||0)+' · Выручка: '+(total.revenue||0).toLocaleString('ru-RU')+' ₽'+(!complete?' · Локальные визиты неполны после перехода на Метрику; конверсия недоступна.':'');
+    body.innerHTML=points.length?points.map(p=>'<tr><td>'+escapeOrderCell(p.point_name||p.point_id)+'</td><td class="r">'+count(p.opens)+'</td><td class="r">'+count(p.visits)+'</td><td class="r">'+count(p.checkouts)+'</td><td class="r">'+p.paid_orders+'</td><td class="r">'+(complete&&p.visits?(100*p.paid_orders/p.visits).toFixed(1)+'%':'—')+'</td><td class="r">'+p.revenue.toLocaleString('ru-RU')+' ₽</td></tr>').join(''):'<tr><td colspan="7" style="text-align:center;padding:1.5rem;">Пока нет событий QR за выбранный период</td></tr>';
     if(select.options.length===1){
       const pointRes=await authFetch('/api/points');
       const pointData=await pointRes.json();
