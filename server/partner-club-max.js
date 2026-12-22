@@ -25,7 +25,7 @@ function queue(id,html,photos=0){
  const created=db.prepare("INSERT OR IGNORE INTO partner_club_max_delivery(event_id,chat_id,message_html,state) VALUES(?,?,?,'pending')").run(id,cfg.chat_id,maxHtml(html));
  return created.changes?'queued':'existing';
 }
-async function deliver(id){
+async function deliver(id,{relay}={}){
  const entry=db.prepare('SELECT * FROM partner_club_max_delivery WHERE event_id=?').get(id);
  if(!entry)return {ok:false,message:'MAX: нет ожидающей отправки для #'+id+'.'};
  if(entry.state==='sent')return {ok:true,message:'✅ MAX: уже опубликовано.'};
@@ -34,7 +34,13 @@ async function deliver(id){
  const claimed=db.prepare("UPDATE partner_club_max_delivery SET state='sending',updated_at=CURRENT_TIMESTAMP WHERE event_id=? AND state IN ('pending','failed')").run(id);
  if(!claimed.changes)return {ok:false,message:'MAX: отправка уже обрабатывается.'};
  let result;
- try{result=await require('./max-bot').postClubMaxMessage(entry.chat_id,entry.message_html);}
+ try{
+   // Only the already approved and durably claimed text may use the relay.
+   // null means no cloud request was attempted. Every other outcome, even
+   // uncertain, must be finalized without a direct fallback or replay.
+   const remote=await (relay||require('./cloud-club-max-delivery.cjs').deliverClubMax)(entry.chat_id,entry.message_html);
+   result=remote??await require('./max-bot').postClubMaxMessage(entry.chat_id,entry.message_html);
+ }
  catch(_){result={state:'uncertain'};}
  const state=result?.state==='sent'&&result.mid?'sent':result?.state==='failed'?'failed':'uncertain';
  try{await require('./partner-club-delivery-finalize').finalize('max',id,state,state==='sent'?result.mid:null);}
