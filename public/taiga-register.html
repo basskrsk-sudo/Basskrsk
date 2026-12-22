@@ -270,7 +270,7 @@ canvas#sigCanvas.has-sig{border-color:var(--deep);}
 
     <div class="check-row">
       <input type="checkbox" id="chk-agree">
-      <label for="chk-agree">Я согласен(-на) с условиями партнёрства и подтверждаю, что указанные данные верны</label>
+      <label for="chk-agree">Я ознакомился(-ась) с <a href="/partner-agreement.html" target="_blank" rel="noopener noreferrer">общими условиями партнёрского соглашения</a> и подтверждаю, что указанные данные верны</label>
     </div>
     <div class="check-row">
       <input type="checkbox" id="chk-pd">
@@ -386,7 +386,7 @@ async function submitForm() {
 
   if (!validateForm()) return;
   if (!document.getElementById('chk-agree').checked) {
-    errBox.textContent = 'Подтвердите согласие с условиями партнёрства';
+    errBox.textContent = 'Подтвердите ознакомление с условиями партнёрства';
     errBox.style.display = 'block';
     return;
   }
