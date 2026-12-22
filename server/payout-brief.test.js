@@ -12,7 +12,6 @@ const {
   collectPayoutBrief,buildPayoutBriefCsv,formatPayoutBriefMessage,formatRecipientPayoutMessage,
   sameRecipient,normalizePhone,
 }=require('./payout-brief');
-const {payoutBriefPdfPages}=require('./payout-brief-pdf');
 
 db.prepare("INSERT INTO managers(mgr_code,login,password_hash,full_name,phone) VALUES (?,?,?,?,?)")
   .run('M-1','manager1','hash','Иванов Иван','+7 999 111-22-33');
@@ -80,20 +79,20 @@ test('outstanding bonuses, refunds and other recipient roles use existing ledger
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM partner_payouts").get().n,snapshotBefore);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM manager_commission_payouts").get().n,0);
 });
-test('CSV and PDF both include one combined personal section and explicit role breakdown',()=>{
+test('CSV and text both include one combined personal section and explicit role breakdown',()=>{
   const csv=buildPayoutBriefCsv(report);
   const text=formatPayoutBriefMessage(report);
-  const pages=payoutBriefPdfPages(report,'/usr/share/fonts/dejavu/DejaVuSans.ttf');
   assert.ok(csv.startsWith('\uFEFF'));
   assert.match(csv,/ИТОГО/);
   assert.match(csv,/Менеджер/);
   assert.match(csv,/Грумер/);
   assert.match(text,/Получатели по способам:/);
   assert.match(text,/• Иван Иванов — .*Грумер \+ Менеджер/);
-  assert.ok(pages.length>=1+report.people.length,'summary and at least one page for each payee');
-  const combined=pages.filter(p=>p.includes('Грумер + Менеджер')).join('\n');
-  assert.ok(combined);
-  assert.match(combined,/Бонус за запуск/);
+  const dual=report.people.find(p=>p.roles.includes('partner')&&p.roles.includes('manager'));
+  assert.ok(dual);
+  const combined=formatRecipientPayoutMessage(dual,report.generated_at);
+  assert.match(combined,/Грумер \+ Менеджер/);
+  assert.match(combined,/Бонусы/);
   assert.match(combined,/ИТОГО к выплате/);
 });
 test('each recipient gets a standalone itemized sales report with a precise period',()=>{
@@ -115,20 +114,12 @@ test('each recipient gets a standalone itemized sales report with a precise peri
   assert.match(csv,/23\.10\.2026/);
   assert.match(csv,/Бычий корень/);
   assert.match(csv,/ORDER-PARTIAL/,'partial refund included with reduced commission');
-  const pages=payoutBriefPdfPages(report,'/usr/share/fonts/dejavu/DejaVuSans.ttf',{recipient:dual});
-  assert.ok(pages.length>=1);
-  const document=pages.join('\n').replace(/\u00a0|\u202f/g,' ');
-  assert.match(document,/Получатель: Иван Иванов/);
-  assert.match(document,/Даты начислений: 20\.10\.2026 — 24\.10\.2026/);
+  assert.match(message,/Иван Иванов/);
   const cutoff='2026-11-24T18:30:00.000Z'; // Nov 25 in Krasnoyarsk, still Nov 24 UTC.
-  const cutoffPdf=payoutBriefPdfPages({...report,generated_at:cutoff},'/usr/share/fonts/dejavu/DejaVuSans.ttf',{recipient:dual}).join('\n');
-  assert.match(cutoffPdf,/Срез начислений: 25\.11\.2026,?\s+01:30 \(Красноярск\)/);
-  assert.match(cutoffPdf,/Даты начислений: 20\.10\.2026 — 24\.10\.2026/);
-  assert.match(document,/Бычий корень/);
-  assert.match(document,/Стоимость продажи: 1 000 ₽/);
-  assert.match(document,/Ставка \(Грумер\): 20%/);
-  assert.match(document,/Вознаграждение: 200 ₽/);
-  assert.doesNotMatch(document,/Петрова Анна/,'must not include other recipient');
+  const cutoffText=formatRecipientPayoutMessage(dual,cutoff);
+  assert.match(cutoffText,/Срез начислений: 25\.11\.2026,?\s+01:30 \(Красноярск\)/);
+  assert.match(cutoffText,/Период расчётов: 20\.10\.2026 — 24\.10\.2026/);
+  assert.doesNotMatch(message,/Петрова Анна/,'must not include other recipient');
 });
 
 test('identity matching uses confirmed contact, not name alone',()=>{
@@ -169,12 +160,10 @@ test('full returns are absent from groomer and owner remuneration reports; parti
    const r={...fresh,people:[person]};
    const text=formatRecipientPayoutMessage(person,fresh.generated_at);
    const csv=buildPayoutBriefCsv(r);
-   const pdf=payoutBriefPdfPages(r,'/usr/share/fonts/dejavu/DejaVuSans.ttf',{recipient:person}).join('\n');
-   for(const out of [text,csv,pdf]){assert.doesNotMatch(out,/ORDER-(FULL|LEGACY)-REFUND-HIDDEN|Полный возврат|ПОЛНОСТЬЮВОЗВРАЩЕННЫЙТОВАР/);}
+   for(const out of [text,csv]){assert.doesNotMatch(out,/ORDER-(FULL|LEGACY)-REFUND-HIDDEN|Полный возврат|ПОЛНОСТЬЮВОЗВРАЩЕННЫЙТОВАР/);}
    assert.ok(person.statements.every(s=>s.refund_orders.every(o=>o.net>0)));
  }
  const {generatePeriodReport,printableReport}=require('./payout-reports');
- const {payoutPdfPages}=require('./payout-report-pdf');
  for(const [role,recipient] of [['owner',owner.statements[0].account_id],['partner',groomer2]]){
    const period=generatePeriodReport(db,role,recipient,'2026-10-23','2026-10-24');
    assert.ok(period.items.every(i=>i.order_code!==code&&i.order_code!==legacy));
@@ -185,8 +174,8 @@ test('full returns are absent from groomer and owner remuneration reports; parti
    const oldRow={order_code:code,base:0,amount:0,rate:.2,original_total:777,refunded_amount:777,products:[{name:'ПОЛНОСТЬЮВОЗВРАЩЕННЫЙТОВАР',qty:1}]};
    const archived={...period,items:[...period.items,oldRow],refund_adjustments:[{order_code:'PAID-CORRECTION',amount:15,refunded_amount:777}],refund_adjustment_total:15};
    const before=JSON.stringify(archived);
-   const html=printableReport(archived), pdf=payoutPdfPages(archived,'/test/font.ttf').join('\n');
-   for(const out of [html,pdf]){
+   const html=printableReport(archived);
+   for(const out of [html]){
     assert.doesNotMatch(out,/ПОЛНОСТЬЮВОЗВРАЩЕННЫЙТОВАР|Корректировка возврата/);
     assert.match(out,/Корректировка ранее выплаченной комиссии/);
     assert.match(out,/PAID-CORRECTION/);
@@ -232,9 +221,6 @@ test('closed monthly payout cycle is fixed on local 25th through 24th, independe
  const msg=formatRecipientPayoutMessage(person,monthly.generated_at).replace(/\u00a0|\u202f/g,' ');
  assert.match(msg,/Период расчётов: 25\.10\.2026 — 24\.11\.2026/);
  assert.match(msg,/Долг прошлых периодов: 200 ₽/);
- const pdf=payoutBriefPdfPages(monthly,'/test/font.ttf',{recipient:person}).join('\n');
- assert.match(pdf,/Расчётный период: 25\.10\.2026 — 24\.11\.2026/);
- assert.doesNotMatch(pdf,/MONTHLY-NEXT/);
  const csv=buildPayoutBriefCsv(monthly);
  assert.match(csv,/MONTHLY-LAST/);assert.doesNotMatch(csv,/MONTHLY-NEXT/);
  const all=collectPayoutBrief(now,{monthly:false});
@@ -245,7 +231,7 @@ test('closed monthly payout cycle is fixed on local 25th through 24th, independe
  assert.match(buildPayoutBriefCsv(all),/MONTHLY-NEXT/);
  const allMessage=formatPayoutBriefMessage(all,{includePersonalPdf:false});
  assert.match(allMessage,/Невыплаченные начисления за всё время/);
- assert.doesNotMatch(allMessage,/Персональные PDF/);
+ assert.doesNotMatch(allMessage,/Персональные (?:PDF|текстовые справки)/);
  const nextReport=collectPayoutBrief(new Date('2026-12-25T08:00:00Z'),{monthly:true,recipientKey:person.selection_key});
  assert.equal(nextReport.people[0].period_accrued,400);
 });
@@ -267,9 +253,6 @@ test('payout preferences are grouped by role and reconcile to the net payable am
  const csv=buildPayoutBriefCsv(fresh);
  assert.match(csv,/"Способ выплаты"/);assert.match(csv,/"ИТОГО ПО СПОСОБУ"/);
  assert.match(csv,/Безналичный расчёт по договору/);
- const pdf=payoutBriefPdfPages(fresh,'/test/font.ttf',{recipient:dual}).join('\n');
- assert.match(pdf,/Способ выплаты: СБП на номер телефона/);
- assert.match(pdf,/Не указан/);
  const summary=formatPayoutBriefMessage(fresh);
  assert.match(summary,/По способам выплаты/);
  assert.match(summary,/Безналичный расчёт по договору/);

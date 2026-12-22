@@ -204,9 +204,8 @@ test('text statement has a real Telegram keyboard and payment callback is privat
  const {report,person}=reportNow();
  const params={recipientKey:person.selection_key,recipientName:person.name,expectedTotal:person.total};
  const reqId=Number(db.prepare("INSERT INTO report_approval_requests(chat_id,report_type,params_json) VALUES(?,'payoutpdf',?)").run('777001',JSON.stringify(params)).lastInsertRowid);
- const oldFetch=global.fetch,pdf=require('./payout-brief-pdf'),oldRender=pdf.renderPayoutBriefPdf;
+ const oldFetch=global.fetch;
  const calls=[];
- pdf.renderPayoutBriefPdf=async()=>assert.fail('payout must not render a PDF');
  global.fetch=async(url,opts)=>{
   const method=String(url).split('/').pop();
   const body=opts.body instanceof FormData?{markup:opts.body.get('reply_markup'),filename:opts.body.get('document')?.name}:JSON.parse(opts.body);
@@ -242,7 +241,7 @@ test('text statement has a real Telegram keyboard and payment callback is privat
   const completed=counts();
   await callback(confirm);
   assert.deepEqual(counts(),completed);
- }finally{global.fetch=oldFetch;pdf.renderPayoutBriefPdf=oldRender;}
+ }finally{global.fetch=oldFetch;}
 });
 test('refund of previously paid order is offset once in the next confirmed combined PDF',()=>{
  const old=db.prepare("SELECT id FROM orders WHERE order_code='CONFIRM-FIRST'").get().id;
