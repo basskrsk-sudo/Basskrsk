@@ -397,3 +397,53 @@ test('Telegram and MAX bot buttons call approval handlers, not automatic insert'
     assert.ok(outbound.some(x=>x.url.includes('/answers?')&&x.body?.message?.text));
   }finally{global.fetch=prior;}
 });
+
+
+test('optional map requests share two slots without a queue or persistent cache',async()=>{
+ const {geocodeAddress}=require('./geocoding');
+ let releaseA,releaseB,started=0;
+ const a=importer.fetch2gisCard(FIRMA,{key:'test-key',fetchImpl:async()=>{
+   started++;return new Promise(resolve=>{releaseA=resolve;});
+ }});
+ const b=geocodeAddress('Test',{apiKey:'test-key',fetchImpl:async()=>{
+   started++;return new Promise(resolve=>{releaseB=resolve;});
+ }});
+ assert.equal(started,2);
+ const forbidden=()=>assert.fail('busy optional provider must not run');
+ try{
+   assert.equal(await importer.fetch2gisCard(FIRM_B,{key:'test-key',fetchImpl:forbidden}),null);
+   assert.equal((await importer.resolve2gis('https://go.2gis.ru/AbCd',{fetchImpl:forbidden})).short,true);
+   await assert.rejects(geocodeAddress('Test',{apiKey:'test-key',fetchImpl:forbidden}),
+     error=>error.code==='GEOCODER_UNAVAILABLE'&&/занят/.test(error.message));
+   assert.equal(started,2);
+ }finally{
+   releaseA(new Response('{}',{status:503}));
+   releaseB(new Response('{}',{status:503}));
+   await Promise.allSettled([a,b]);
+ }
+ let recovered=0;
+ await importer.fetch2gisCard(FIRMA,{key:'test-key',fetchImpl:async()=>{
+   recovered++;return new Response('{}');
+ }});
+ assert.equal(recovered,1);
+});
+test('2GIS short-link bodies are cancelled and redirect cycles stop without fetching pages',async()=>{
+ let calls=0,cancels=0;
+ const result=await importer.resolve2gis('https://go.2gis.ru/AbCd',{fetchImpl:async(url,opt)=>{
+   calls++;assert.equal(opt.redirect,'manual');assert.equal(opt.credentials,'omit');
+   return {status:302,headers:{get:()=>url},body:{cancel:async()=>{cancels++;}}};
+ }});
+ assert.equal(result.short,true);assert.equal(calls,1);assert.equal(cancels,1);
+});
+test('2GIS refuses oversized provider JSON and keeps manual contact entry available',async()=>{
+ let cancelled=false;
+ const response=new Response(new ReadableStream({
+   start(controller){controller.enqueue(new Uint8Array(512*1024+1));},
+   cancel(){cancelled=true;}
+ }));
+ const result=await importer.fetch2gisCard(FIRM_B,{key:'test-key',fetchImpl:async(url,opt)=>{
+   assert.equal(opt.redirect,'error');assert.equal(opt.credentials,'omit');
+   return response;
+ }});
+ assert.equal(result,null);assert.equal(cancelled,true);
+});

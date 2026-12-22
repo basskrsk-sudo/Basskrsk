@@ -79,3 +79,23 @@ test('не ставит точку в центр города при слишк�
     (error) => error.code === 'ADDRESS_TOO_IMPRECISE'
   );
 });
+
+
+test('geocoding rejects oversized streamed responses and does not follow provider redirects',async()=>{
+ let cancelled=false;
+ const response=new Response(new ReadableStream({
+   start(controller){controller.enqueue(new Uint8Array(256*1024+1));},
+   cancel(){cancelled=true;}
+ }));
+ await assert.rejects(geocodeAddress('Тестовый адрес',{
+   apiKey:'test-key',fetchImpl:async(url,opt)=>{
+     assert.equal(opt.redirect,'error');assert.equal(opt.credentials,'omit');
+     return response;
+   }
+ }),error=>error.code==='GEOCODER_INVALID_RESPONSE');
+ assert.equal(cancelled,true);
+ const recovered=await geocodeAddress('Тестовый адрес',{
+   apiKey:'test-key',fetchImpl:async()=>new Response(JSON.stringify(yandexResult))
+ });
+ assert.equal(recovered.lat,56.010569);
+});
