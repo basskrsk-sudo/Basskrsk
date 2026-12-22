@@ -1,4 +1,4 @@
-// Only loaded by MAX. The administrator explicitly requests each PDF.
+// Only loaded by MAX. The administrator explicitly requests each text summary.
 (function(){
   'use strict';
   var sending=false;
@@ -7,7 +7,7 @@
     var root=config.root;
     root.innerHTML='<button type="button" class="work-back" id="maxRewardBack">← В кабинет</button>'+
       '<div class="work-surface"><h2>💸 Расчёт вознаграждений</h2>'+
-      '<p class="work-note">PDF придёт только в ваш личный чат с ботом MAX. После проверки вы можете сами переслать его партнёру. Выплаты не фиксируются.</p>'+
+      '<p class="work-note">Текстовая сводка придёт только в ваш личный чат с ботом MAX. После проверки вы можете сами переслать его партнёру. Выплаты не фиксируются.</p>'+
       '<form id="maxRewardForm"><label class="work-label" for="maxRewardKind">Вид отчёта</label>'+
       '<select id="maxRewardKind" class="work-register-input"><option value="unpaid">Текущая справка к выплате</option><option value="period">Расчёт за выбранный период</option></select>'+
       '<label class="work-label" for="maxRewardRecipient">На кого сформировать отчёт</label>'+
@@ -16,7 +16,7 @@
       '<div id="maxRewardDates" hidden><label class="work-label" for="maxRewardStart">Начало периода (UTC)</label>'+
       '<input type="date" id="maxRewardStart" class="work-register-input">'+
       '<label class="work-label" for="maxRewardEnd">Конец периода (UTC)</label><input type="date" id="maxRewardEnd" class="work-register-input"></div>'+
-      '<button class="work-primary" id="maxRewardSend" type="submit" disabled>📄 Отправить PDF мне в MAX</button>'+
+      '<button class="work-primary" id="maxRewardSend" type="submit" disabled>📄 Отправить сводку мне в MAX</button>'+
       '<p role="status" aria-live="polite" id="maxRewardStatus" class="work-note"></p></form></div>';
     var get=id=>root.querySelector('#'+id);
     var form=get('maxRewardForm'),kind=get('maxRewardKind'),recipient=get('maxRewardRecipient'),dates=get('maxRewardDates');
@@ -65,10 +65,10 @@
         {kind:'period',role:r.role,recipient_id:r.id,start:start.value,end:end.value};
       if(body.kind==='period'&&(!body.start||!body.end||body.start>body.end)){status.textContent='Укажите корректный период.';return;}
       sending=true;recipient.disabled=true;controls();
-      status.textContent='Формируем PDF и отправляем в ваш MAX…';
+      status.textContent='Формируем сводку и отправляем в ваш MAX…';
       try{
         var result=await config.identity.sendRewardReport(body,config.token);
-        if(valid())status.textContent=result.message||'PDF отправлен в ваш личный чат MAX.';
+        if(valid())status.textContent=result.message||'Сводка отправлена в ваш личный чат MAX.';
       }catch(error){if(valid())status.textContent=error.message;}
       finally{sending=false;if(valid()){recipient.disabled=false;controls();}}
     });

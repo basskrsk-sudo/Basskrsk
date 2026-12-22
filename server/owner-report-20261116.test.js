@@ -95,8 +95,8 @@ test('Telegram sendDocument uses a PDF attachment and a date-specific caption',a
   assert.match(form.get('caption'),/16\.11\.2026/);
 });
 
-test('historic owner PDF remains available only through the private archive command',async()=>{
-  assert.equal(poller.TELEGRAM_BOT_COMMANDS.some(x=>x.command==='ownerpdf'),true);
+test('retired historic owner command never sends an archive',async()=>{
+  assert.equal(poller.TELEGRAM_BOT_COMMANDS.some(x=>x.command==='ownerpdf'),false);
   const calls=[];
   const origFetch=global.fetch;
   const originalSend=report.sendOwnerReport;
@@ -110,13 +110,11 @@ test('historic owner PDF remains available only through the private archive comm
     await poller.processUpdate({message:{
       chat:{type:'private',id:9111101},from:{id:9111101},text:'/ownerpdf_archive'
     }});
-    assert.equal(calls.length,1);
-    assert.equal(String(calls[0].chat),'9111101');
-    assert.equal(String(calls[0].sender),'9111101');
+    assert.equal(calls.length,0);
     await poller.processUpdate({message:{
       chat:{type:'group',id:-100101},from:{id:9111101},text:'/ownerpdf_archive'
     }});
-    assert.equal(calls.length,1);
+    assert.equal(calls.length,0);
   }finally{
     report.sendOwnerReport=originalSend;
     global.fetch=origFetch;

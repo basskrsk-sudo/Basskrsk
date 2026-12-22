@@ -52,25 +52,27 @@ test('payout menu sends at most eight recipient buttons and stable pages',()=>{
 test('payout default request produces CSV and never batch-renders personal PDFs',()=>{
   const src=fs.readFileSync(path.join(__dirname,'telegram-login-poller.js'),'utf8');
   const standard=src.split('async function sendPayoutBriefs(chatId) {')[1]
-    .split('async function sendIndividualPayoutPdf(')[0];
+    .split('async function sendIndividualPayoutBrief(')[0];
   assert.match(standard,/buildPayoutBriefCsv\(report\)/);
   assert.match(standard,/payoutBriefMenu\(report\)/);
   assert.doesNotMatch(standard,/renderPayoutBriefPdf\(/);
   assert.doesNotMatch(standard,/for \(const person of report\.people\)/);
-  const personal=src.split('async function sendIndividualPayoutPdf(')[1]
+  const personal=src.split('async function sendIndividualPayoutBrief(')[1]
     .split('function accountRoleText(')[0];
   assert.match(personal,/recipientKey/);
   assert.match(personal,/expectedTotal/);
   assert.match(personal,/collectPayoutBrief\(new Date\(\), \{recipientKey:params.recipientKey,monthly:true\}\)/);
-  assert.match(personal,/renderPayoutBriefPdf\(report, \{ recipient: person \}\)/);
-  assert.match(src,/if\(type==='payoutpdf'\)return sendIndividualPayoutPdf\(chatId,params\)/);
+  assert.doesNotMatch(personal,/renderPayoutBriefPdf|sendPayoutBriefDocument/);
+  assert.match(personal,/registerPayoutBrief\(chatId,person,report.generated_at\)/);
+  assert.match(personal,/callBotApi\('sendMessage'/);
+  assert.match(src,/if\(type==='payoutpdf'\)return sendIndividualPayoutBrief\(chatId,params\)/);
   assert.match(src,/show_alert:!allowed/,'only an authorized private admin may request a payee');
 });
 
 test('all-time debts are an approved, read-only report without monthly PDF selection',()=>{
   const src=fs.readFileSync(path.join(__dirname,'telegram-login-poller.js'),'utf8');
   const debts=src.split('async function sendAllTimeDebtReport(chatId) {')[1]
-    .split('async function sendIndividualPayoutPdf(')[0];
+    .split('async function sendIndividualPayoutBrief(')[0];
   assert.ok(debts.includes('adminCanReadSales(chatId)'));
   assert.ok(debts.includes('collectPayoutBrief(new Date(),{monthly:false})'));
   assert.ok(debts.includes('buildPayoutBriefCsv(report)'));
@@ -92,7 +94,7 @@ test('large report engines load on demand rather than at server start',()=>{
   const routes=fs.readFileSync(path.join(__dirname,'routes-weekly-reports.js'),'utf8');
   assert.match(routes,/const readComparison=\(\.\.\.args\)=>require\('\.\/week-over-week'\)\.readComparison\(\.\.\.args\)/);
   const approvals=fs.readFileSync(path.join(__dirname,'report-approvals.js'),'utf8');
-  assert.match(approvals,/const \{adminCanReadSales,mayReadOwnerReport,assigneeByTelegram\}=require\('\.\/report-access'\)/);
+  assert.match(approvals,/const \{adminCanReadSales,assigneeByTelegram\}=require\('\.\/report-access'\)/);
   assert.doesNotMatch(approvals,/require\('\.\/(?:sales-week-report|owner-month-report|task-daily-digest)'\)/);
 });
 
@@ -198,13 +200,12 @@ test('refund after PDF or deactivation of admin blocks confirmation',()=>{
  try{assert.equal(act(id,'confirm').ok,false);assert.deepEqual(counts(),before);}
  finally{db.prepare("UPDATE orders SET refunded_amount=0,refund_status='none' WHERE order_code='CONFIRM-LATER'").run();}
 });
-test('PDF document has a real Telegram keyboard and payment callback is private, authorized, audited',async()=>{
+test('text statement has a real Telegram keyboard and payment callback is private, authorized, audited',async()=>{
  const {report,person}=reportNow();
  const params={recipientKey:person.selection_key,recipientName:person.name,expectedTotal:person.total};
  const reqId=Number(db.prepare("INSERT INTO report_approval_requests(chat_id,report_type,params_json) VALUES(?,'payoutpdf',?)").run('777001',JSON.stringify(params)).lastInsertRowid);
- const oldFetch=global.fetch,pdf=require('./payout-brief-pdf'),oldRender=pdf.renderPayoutBriefPdf;
+ const oldFetch=global.fetch;
  const calls=[];
- pdf.renderPayoutBriefPdf=async()=>Buffer.from('%PDF-1.4');
  global.fetch=async(url,opts)=>{
   const method=String(url).split('/').pop();
   const body=opts.body instanceof FormData?{markup:opts.body.get('reply_markup'),filename:opts.body.get('document')?.name}:JSON.parse(opts.body);
@@ -214,10 +215,11 @@ test('PDF document has a real Telegram keyboard and payment callback is private,
  const callback=(data,chat='777001',type='private',from=chat)=>processUpdate({callback_query:{id:'cb-test',data,from:{id:Number(from)},message:{message_id:1001,chat:{id:Number(chat),type}}}});
  try{
   await callback('report:yes:'+reqId);
-  const document=calls.find(c=>c.method==='sendDocument');
-  assert.ok(document);
-  assert.match(document.body.filename,/\.pdf$/);
-  const button=JSON.parse(document.body.markup).inline_keyboard[0][0];
+  assert.equal(calls.some(c=>c.method==='sendDocument'),false);
+  const statement=calls.find(c=>c.method==='sendMessage'&&c.body.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data?.startsWith('payout:paid:'));
+  assert.ok(statement);
+  assert.match(statement.body.text,/К выплате:/);
+  const button=statement.body.reply_markup.inline_keyboard[0][0];
   assert.equal(button.text,'✅ Выплачено');
   const before=counts();
   await callback(button.callback_data,'777001','group');
@@ -239,7 +241,7 @@ test('PDF document has a real Telegram keyboard and payment callback is private,
   const completed=counts();
   await callback(confirm);
   assert.deepEqual(counts(),completed);
- }finally{global.fetch=oldFetch;pdf.renderPayoutBriefPdf=oldRender;}
+ }finally{global.fetch=oldFetch;}
 });
 test('refund of previously paid order is offset once in the next confirmed combined PDF',()=>{
  const old=db.prepare("SELECT id FROM orders WHERE order_code='CONFIRM-FIRST'").get().id;

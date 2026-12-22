@@ -35,17 +35,11 @@ test('single gate refuses overlapping PDFs, low headroom, and mid-render pressur
  used=100;const second=gate.acquire('weekly');second.release();
  assert.equal(logs.length,2);assert.match(logs[0],/sampled_peak_mb":240/);
 });
-test('all main PDF renderers share the slot; payout uses streaming assembly and one ImageMagick thread',()=>{
+test('payout and task PDF generators are physically absent; report preview memory gate remains',()=>{
  const fs=require('node:fs'),path=require('node:path');
- for(const name of ['payout-brief-pdf.js','payout-report-pdf.js','task-daily-digest-pdf.js']){
-  const source=fs.readFileSync(path.join(__dirname,name),'utf8');
-  assert.match(source,/acquirePdfSlot/);
-  if(!name.includes('runner')){
-   assert.match(source,/writePdfFromJpegsAsync/);
-   assert.match(source,/'-limit','thread','1'/);
-   assert.doesNotMatch(source,/require\('\.\/weekly-report'\)/);
-  }
- }
+ for(const name of ['payout-brief-pdf.js','payout-report-pdf.js','task-daily-digest-pdf.js','task-daily-digest.js'])
+   assert.equal(fs.existsSync(path.join(__dirname,name)),false,name);
+ assert.match(fs.readFileSync(path.join(__dirname,'payout-period-preview.js'),'utf8'),/acquirePdfSlot/);
 });
 
 test('active-only sampling captures memory between page checkpoints',async()=>{

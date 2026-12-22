@@ -133,7 +133,7 @@ function handlePayoutConfirmation(chatId,data){
     const snapshot=JSON.parse(row.snapshot_json);
     const labels={partner:'Грумер',owner:'Владелец салона',manager:'Менеджер'};
     const details=snapshot.statements.map(s=>labels[s.role]+': '+payoutMethodLabel(s.payout_method)+' · '+rub(s.commission+s.bonus));
-    return {ok:true,message:'Подтвердите, что деньги фактически переведены.\n\nПолучатель: '+row.recipient_name+'\nСумма по справке: '+rub(row.amount)+'\n\nСпособы выплаты по справке:\n'+details.join('\n')+'\n\nПодтвердите указанные способы или выберите один фактический способ для всей суммы. Будут закрыты только начисления из этого PDF. Бот не переводит деньги.',
+    return {ok:true,message:'Подтвердите, что деньги фактически переведены.\n\nПолучатель: '+row.recipient_name+'\nСумма по справке: '+rub(row.amount)+'\n\nСпособы выплаты по справке:\n'+details.join('\n')+'\n\nПодтвердите указанные способы или выберите один фактический способ для всей суммы. Будут закрыты только начисления из этой справки. Бот не переводит деньги.',
       reply_markup:{inline_keyboard:[[{text:'✅ Подтвердить выплату',callback_data:'payout:confirm:'+id}],
         ...Object.entries(PAYOUT_METHODS).map(([key,label])=>[{text:'✅ '+label,callback_data:'payout:confirm-'+key+':'+id}]),
         [{text:'✅ Способ не указан',callback_data:'payout:confirm-unknown:'+id}],

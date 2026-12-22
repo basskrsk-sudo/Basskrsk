@@ -16,12 +16,10 @@ const {registerMaxMiniAppRoutes,verifyMaxBridgeContact}=require('./max-miniapp')
 const BOT_TOKEN='hm-max-test-bot';
 const router=new Router();
 const sentReports=[];
-let renderCount=0,denyBeforeSend=false;
+let denyBeforeSend=false;
 const rewardReports=require('./max-reward-reports').createMaxRewardReports(db,{
  now:()=>new Date('2026-11-25T07:10:00Z'),
- renderBrief:async(report,options)=>{renderCount++;assert.equal(report.people.length,1);assert.equal(options.recipient.name,'Получатель отчёта');return Buffer.from('%PDF-test');},
- renderPeriod:async report=>{renderCount++;assert.equal(report.recipient.name,'Получатель отчёта');return Buffer.from('%PDF-period');},
- sendFile:async args=>{if(denyBeforeSend)db.prepare("UPDATE admins SET active=0 WHERE phone='79135550999'").run();args.authorize();sentReports.push(args);return {messageId:'test-mid'};},
+ sendText:async args=>{if(denyBeforeSend)db.prepare("UPDATE admins SET active=0 WHERE phone='79135550999'").run();args.authorize();assert.equal(Object.hasOwn(args,'pdf'),false);assert.equal(Object.hasOwn(args,'filename'),false);sentReports.push(args);return {messageId:'test-mid'};},
 });
 registerMaxMiniAppRoutes(router,{token:()=>BOT_TOKEN,rewardReports});
 const NOW=Math.floor(Date.now()/1000);
@@ -244,7 +242,6 @@ test('MAX reward reports require active admin, same signed private chat and send
  denyBeforeSend=true;
  const denied=await api(sendPath,{init_data,kind:'unpaid',key:selected.key,expected_total:75},token);
  assert.equal(denied.status,403);assert.equal(sentReports.length,2);
- assert.equal(renderCount,3);
  denyBeforeSend=false;
  assert.equal((await api(optionsPath,{init_data,kind:'unpaid'},token)).status,401);
 });

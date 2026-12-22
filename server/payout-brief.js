@@ -453,7 +453,7 @@ function formatPayoutBriefMessage(report,{includePersonalPdf=true}={}){
     }
   }
   lines.push('','📊 CSV: общая детализация по получателям, ролям и точкам.',
-    ...(includePersonalPdf?['📄 Персональные PDF: только после выбора получателя и отдельного подтверждения.']:[]));
+    ...(includePersonalPdf?['📄 Персональные текстовые справки: после выбора получателя и отдельного подтверждения.']:[]));
   if(report.held_orders)lines.push('⚠️ Исторических возвратов без сохранённой ставки: '+report.held_orders+'. Требуется проверка.');
   if(report.identities_to_verify.length)lines.push('⚠️ ФИО совпадают, но личность не подтверждена: '+
     report.identities_to_verify.slice(0,5).join(', ')+'. Не объединены.');
@@ -489,7 +489,7 @@ function formatRecipientPayoutMessage(person,generatedAt){
     }
   }
   if(!shown)output.push('Продаж к расчёту нет.');
-  if(totalSales>shown)output.push('…ещё '+(totalSales-shown)+' продаж. Все строки — в отдельном PDF.');
+  if(totalSales>shown)output.push('…ещё '+(totalSales-shown)+' продаж. Все строки — в общем CSV из /payouts.');
   if(person.bonus){
     output.push('','🎁 Начисленные бонусы: '+money(person.bonus));
     for(const section of person.statements)for(const bonus of section.bonuses||[])
@@ -510,8 +510,8 @@ function formatRecipientPayoutMessage(person,generatedAt){
     'Бонусы: '+money(person.bonus),
     ...monthlyBreakdownLines(person),
     '💚 ИТОГО к выплате: '+money(person.total));
-  if(person.held_orders)output.push('⚠️ Исторических возвратов без подтверждённой ставки: '+person.held_orders+'. Подробности в PDF.');
-  output.push('📎 Полная детализация по датам, товарам и ставкам — в персональном PDF.',
+  if(person.held_orders)output.push('⚠️ Исторических возвратов без подтверждённой ставки: '+person.held_orders+'. Требуется проверка начислений.');
+  output.push('📎 Полная детализация по датам, товарам и ставкам — в общем CSV из /payouts.',
     'Справка предварительная: деньги не перечислены.');
   return output.join('\n').slice(0,3950);
 }

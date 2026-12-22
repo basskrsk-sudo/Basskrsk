@@ -191,7 +191,7 @@ test('owner sender checks access, limits duplicate requests and removes the temp
   assert.equal(releases,2);
   assert.equal(maintenance,2);
 });
-test('Telegram command and existing button use the current monthly report, not the historical snapshot',async()=>{
+test('retired Telegram monthly commands and old buttons never start a renderer',async()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hm-owner-month-bot-'));
   process.env.DATA_DIR=directory;
   process.env.TG_TOKEN='mock-owner-month-bot';
@@ -205,17 +205,16 @@ test('Telegram command and existing button use the current monthly report, not t
     db.prepare('INSERT INTO admins(login,password_hash,role,active,telegram_chat_id) VALUES(?,?,?,?,?)').run('owner-month-admin','hash','admin',1,'9111102');
     reportModule.sendOwnerMonthReport=async(chat,from,month)=>{calls.push({chat,from,month});return {ok:true,message:'test delivered'};};
     global.fetch=async()=>({ok:true,status:200,json:async()=>({ok:true,result:{message_id:555}})});
-    assert.equal(approvals.canRequest('9111101','ownerpdf'),true);
+    assert.equal(approvals.canRequest('9111101','ownerpdf'),false);
     assert.equal(approvals.canRequest('9111102','ownerpdf'),false);
-    assert.ok(approvals.groupMenu('9111101','management').reply_markup.inline_keyboard.flat().some(x=>x.callback_data==='report:new:ownerpdf'));
+    assert.match(approvals.groupMenu('9111101','management').message,/Нет доступа/);
     await poller.processUpdate({message:{chat:{type:'private',id:9111101},from:{id:9111101},text:'/ownerpdf'}});
     await poller.processUpdate({message:{chat:{type:'private',id:9111101},from:{id:9111101},text:'/ownerpdf 2026-11'}});
     await poller.processUpdate({message:{chat:{type:'group',id:-100101},from:{id:9111101},text:'/ownerpdf'}});
     await poller.processUpdate({callback_query:{id:'owner-month-button',from:{id:9111101},message:{chat:{type:'private',id:9111101}},data:'ownerpdf:send'}});
     await poller.processUpdate({callback_query:{id:'owner-month-denied',from:{id:9111102},message:{chat:{type:'private',id:9111102}},data:'ownerpdf:send'}});
     await new Promise(r=>setImmediate(r));
-    assert.deepEqual(calls.map(x=>x.month),[undefined,'2026-11',undefined]);
-    assert.ok(calls.every(x=>String(x.chat)==='9111101'));
+    assert.deepEqual(calls,[]);
   }finally{
     reportModule.sendOwnerMonthReport=old;
     global.fetch=oldFetch;

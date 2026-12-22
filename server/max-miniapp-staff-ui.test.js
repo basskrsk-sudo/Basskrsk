@@ -128,7 +128,7 @@ test('MAX reward report UI is admin-only, explicit, and never exposes forwarding
  assert.match(work,/action==='max-reward-reports'&&isMaxMiniApp&&adminRegisterAuthorized\(\)/);
  assert.match(panel,/Текущая справка к выплате/);
  assert.match(panel,/Расчёт за выбранный период/);
- assert.match(panel,/Отправить PDF мне в MAX/);
+ assert.match(panel,/Отправить сводку мне в MAX/);
  assert.match(panel,/sendRewardReport\(body,config.token\)/);
  assert.doesNotMatch(panel,/target_user_id|chat_id|confirm_transferred/);
  const h=harness();

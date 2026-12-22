@@ -4,7 +4,7 @@
 const db = require('./db');
 const { sendToChat } = require('./telegram');
 // The report menu and approval checks never need to import a report builder.
-const {adminCanReadSales,mayReadOwnerReport,assigneeByTelegram}=require('./report-access');
+const {adminCanReadSales,assigneeByTelegram}=require('./report-access');
 const REPORTS = Object.freeze({
   salesweek: {title:'Продажи за 7 дней',role:'admin'},
   partner10: {title:'Итоги 10 дней для рассылки партнёрам',role:'admin'},
@@ -14,11 +14,9 @@ const REPORTS = Object.freeze({
   nogroomer: {title:'Заказы без грумера',role:'admin'},
   payouts: {title:'Сводка выплат и общий CSV',role:'admin'},
   debts: {title:'Вся задолженность · за всё время',role:'admin'},
-  // Hidden from the seven-group menu. A recipient button requests a separate
-  // one-use confirmation before its PDF is ever rendered.
-  payoutpdf: {title:'Персональная справка к выплате · PDF',role:'admin'},
-  taskpdf: {title:'Мои поручения · PDF',role:'assignee'},
-  ownerpdf: {title:'Итоги месяца для собственников · PDF',role:'super'},
+  // Hidden from the six-group menu. A recipient button requests a separate
+  // one-use confirmation before the text statement is sent.
+  payoutpdf: {title:'Персональная справка к выплате · текст',role:'admin'},
   qrweek: {title:'QR-аналитика за неделю · CSV',role:'super'},
   clubdaily: {title:'Клуб партнёров · итоги дня',role:'club'},
   clubweekly: {title:'Клуб партнёров · итоги недели',role:'club'},
@@ -26,7 +24,7 @@ const REPORTS = Object.freeze({
   clubtopall: {title:'Клуб партнёров · топ за всё время',role:'club'},
   clubrecordday: {title:'Клуб партнёров · проверить рекорд за вчера (Красноярск)',role:'club'},
 });
-// Seven report families in the bot. Legacy type IDs remain valid for
+// Six report families in the bot. Legacy type IDs remain valid for
 // existing messages, commands and pending one-use Telegram confirmations.
 const REPORT_GROUPS = Object.freeze([
   {id:'sales', title:'📈 Продажи', types:['salesweek','partner10','nogroomer']},
@@ -34,7 +32,6 @@ const REPORT_GROUPS = Object.freeze([
   {id:'network', title:'🏪 Сеть и точки', types:['businesspoints']},
   {id:'stock', title:'📦 Остатки', types:['stock']},
   {id:'qr', title:'📱 QR и маркетинг', types:['qrweek']},
-  {id:'management', title:'🧭 Управление', types:['ownerpdf']},
   {id:'club', title:'🐾 Клуб партнёров', types:['clubdaily','clubweekly','clubtopweek','clubtopall','clubrecordday']},
 ]);
 db.exec(
@@ -52,7 +49,6 @@ function canRequest(chatId,type) {
   const spec=REPORTS[type],id=String(chatId==null?'':chatId);
   if(!spec||!/^[1-9][0-9]{0,19}$/.test(id))return false;
   if(spec.role==='admin')return adminCanReadSales(id);
-  if(type==='ownerpdf')return mayReadOwnerReport(id,id);
   if(spec.role==='super')return !!require('./partner-tier-approvals').activeSuperAdmin(id);
   if(spec.role==='assignee')return !!assigneeByTelegram(id);
   if(spec.role==='club')return require('./routes-partner-club').isClubModerator(id);
@@ -60,13 +56,13 @@ function canRequest(chatId,type) {
 }
 function menu(chatId){
   const groups=REPORT_GROUPS.filter(group=>group.types.some(type=>canRequest(chatId,type)));
-  const tasks=canRequest(chatId,'taskpdf');
+  const tasks=!!assigneeByTelegram(chatId);
   if(!groups.length)return {message:tasks
-    ? '📋 Мои поручения: /tasks — список, /taskpdf — PDF после подтверждения.'
+    ? '📋 Мои поручения: /tasks — список.'
     : 'Отчёты доступны только подключённым администраторам и модераторам.'};
   return {
     message:'📊 Выберите раздел отчётности. Файлы формируются только после подтверждения в личном Telegram.'+
-      (tasks?'\n\nПоручения находятся в /tasks и /taskpdf.':''),
+      (tasks?'\n\nПоручения находятся в /tasks.':''),
     reply_markup:{inline_keyboard:groups.map(group=>[
       {text:group.title,callback_data:'report:group:'+group.id}])},
   };
