@@ -1,0 +1,27 @@
+name: Real Metrika transport preflight
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/metrika-real-preflight.yml'
+      - 'scripts/metrika-real-preflight.cjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-real-transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated pinned browser dependency
+        run: npm install --no-save --package-lock=false --ignore-scripts playwright@1.57.0
+      - name: Install Chromium and WebKit
+        run: npx playwright install --with-deps chromium webkit
+      - name: Verify actual isolated transport using synthetic inputs only
+        run: node scripts/metrika-real-preflight.cjs

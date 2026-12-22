@@ -95,3 +95,34 @@ or silently fall back to executing the provider in the payment document.
 If compatibility fails, consider the documented server-side Measurement
 Protocol separately (secret, consent, quotas, load and client identity).
 Do not change the local visit policy or historical cutoff in this batch.
+
+## Proposed activation gate: shadow only
+
+Owner's screenshots on 2026-12-22 show automatic goals, Webvisor,
+ecommerce, content analytics and tag manager off, restricted mode on and
+additional tracking, vendor promotion, market-report sharing, surveys and
+Measurement Protocol off/unavailable. No access to provider settings API;
+the screenshots are the basis for this review.
+
+This activation PR proposes mode shadow, not external. Merge only if
+the real transport preflight passes in both browser engines AND all
+ordinary checkout, reserve, storage and synthetic isolation tests pass.
+If real transport fails, keep main off; do not bypass the gate or relax
+CSP/sandbox to make it work. There is no cutover timestamp and all local
+SQLite analytics remain unchanged.
+
+The one-off CI test uses the real production counter with two synthetic,
+empty shop documents at the canonical origin (all first-party requests
+are fulfilled locally; no actual Amvera requests). Only the Yandex host
+is contacted, after explicit simulated consent. It checks SDK download
+and actual successful transport for the named product_opened goal;
+private synthetic markers in attempted URLs, headers and bodies are
+blocked before transmission. It does not expose raw requests or attach
+browser traces. No real data, account credentials or payment actions.
+The two diagnostic visits may appear in reports. This is a conservative
+transport gate, not evidence that every SDK field is harmless or that
+the owner's goal has been registered. No recurring live test is added.
+
+After successful deployment, create the seven JavaScript event goals
+listed above in the counter if not already present and verify actual
+consented hits in reports. Assess coverage before any local write cutover.

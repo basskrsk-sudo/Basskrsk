@@ -31,19 +31,23 @@ function browser({location={pathname:'/',search:'',hash:''},consent=false}={}){
     localStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)}};
   return {win,frames,calls,init,timers,load(){frames.at(-1).onload();parentPort?.onmessage?.({data:'ready'});}};
 }
-test('registered production counter remains off until the separate shadow review',()=>{
+test('production shadow configuration keeps local visits and requires explicit consent',()=>{
   const settings=require('../public/analytics-settings.js');
   assert.equal(settings.counterId,'115279045');
-  assert.equal(settings.mode,'off');
+  assert.equal(settings.mode,'shadow');
   assert.equal(settings.firstCutoverUtc,'');
   assert.equal(visitPolicy(settings,time).localVisits,true);
-  const b=browser({consent:true}),a=create(b.win,settings);
-  a.setConsent(true);
+  const b=browser(),a=create(b.win,settings);
   assert.equal(a.track('product_opened',{product_id:1}),false);
   assert.equal(b.frames.length,0);
+  a.setConsent(true);
+  assert.equal(b.frames.length,1);
+  assert.equal(b.frames[0].attrs.sandbox,'allow-scripts');
+  a.setConsent(false);
+  assert.equal(b.frames[0].removed,true);
 });
 test('default and invalid settings make no external calls; sensitive URL routes cannot activate',()=>{
-  for(const settings of [require('../public/analytics-settings.js'),{...shadow,counterId:'abc'},{...shadow,mode:'off'}]){
+  for(const settings of [{...require('../public/analytics-settings.js'),mode:'off'},{...shadow,counterId:'abc'},{...shadow,mode:'off'}]){
     const b=browser({consent:true}),a=create(b.win,settings);
     a.setConsent(true);a.track('product_opened',{product_id:1});assert.equal(b.frames.length,0);
   }
