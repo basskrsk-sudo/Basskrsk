@@ -274,6 +274,10 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, `http://${req.headers.host}`);
   const pathname = url.pathname;
+  // Private synthetic Telegram ingress probe. Authenticate before reading
+  // any body; never dispatch this path through the live bot or generic parser.
+  if(pathname==='/api/telegram/webhook-preflight')
+    return require('./telegram-webhook-preflight.cjs').handleProbe(req,res,url);
   if(launchProbe.handleHttp(req,res,url))return;
   launchProbe.observeMain(req,res,url);
   const query = Object.fromEntries(url.searchParams.entries());
