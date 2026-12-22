@@ -21,6 +21,17 @@ function browser({location={pathname:'/',search:'',hash:''},consent=false}={}){
     events.get('yacounter12345678inited')?.();
   }};
 }
+test('registered production counter remains off until the separate shadow review',()=>{
+  const settings=require('../public/analytics-settings.js');
+  assert.equal(settings.counterId,'115279045');
+  assert.equal(settings.mode,'off');
+  assert.equal(settings.firstCutoverUtc,'');
+  assert.equal(visitPolicy(settings,time).localVisits,true);
+  const b=browser({consent:true}),a=create(b.win,settings);
+  a.setConsent(true);
+  assert.equal(a.track('product_opened',{product_id:1}),false);
+  assert.equal(b.scripts.length,0);
+});
 test('default and invalid settings make no external calls; sensitive URL routes cannot activate',()=>{
   for(const settings of [require('../public/analytics-settings.js'),{...shadow,counterId:'abc'},{...shadow,mode:'off'}]){
     const b=browser({consent:true}),a=create(b.win,settings);
