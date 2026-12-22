@@ -662,3 +662,23 @@ test('dismissed local pointer stays gone across tabs and reloads but other order
  assert.deepEqual(Array.from(other.api.orders(),v=>v.code),[d]);assert.equal(other.api.snapshot(c),null);
  assert.match(source('p.html'),/wasDismissed\?\.\(data\.orderId\)/);
 });
+
+
+test('catalog retains a native continuation link before attempting navigation',()=>{
+ const html=source('index.html');
+ const start=html.indexOf('function openCatalogHostedHandoff('),end=html.indexOf('function allowCatalogEmergency(',start);
+ assert.ok(start>=0&&end>start);
+ const link={style:{},href:''},button={style:{}},navigations=[];
+ const context={window:{HvostAndroidPayment:{url:c=>'/pay.html?order='+c,go:c=>{
+   navigations.push(c);
+   assert.equal(link.href,'/pay.html?order='+c);
+   assert.equal(link.style.display,'block');
+   throw Error('WebView navigation unavailable');
+ }}},document:{getElementById:id=>id==='hosted-payment-continue'?link:button}};
+ vm.createContext(context);vm.runInContext(html.slice(start,end),context);
+ assert.equal(context.openCatalogHostedHandoff(code),true);
+ assert.equal(button.style.display,'none');
+ assert.equal(link.href,'/pay.html?order='+code);
+ assert.deepEqual(navigations,[code]);
+ assert.match(html,/<a id="hosted-payment-continue"[^>]+rel="noreferrer"/);
+});

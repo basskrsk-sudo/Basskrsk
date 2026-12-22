@@ -1,0 +1,34 @@
+name: Mobile payment browser checks
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/mobile-payment-browser.yml'
+      - 'scripts/mobile-payment-browser-check.cjs'
+      - 'public/p.html'
+      - 'public/pay.html'
+      - 'public/android-payment.js'
+      - 'public/payment-handoff.js'
+      - 'public/payment-countdown.js'
+      - 'public/physical-stock-confirmation.js'
+      - 'server/yookassa.js'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser-engines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated pinned browser test dependency
+        run: npm install --no-save --package-lock=false --ignore-scripts playwright@1.57.0
+      - name: Install Chromium and WebKit for this test
+        run: npx playwright install --with-deps chromium webkit
+      - name: Verify real browser engines with fully intercepted synthetic payment responses
+        run: node scripts/mobile-payment-browser-check.cjs

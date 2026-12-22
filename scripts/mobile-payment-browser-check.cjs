@@ -1,0 +1,114 @@
+'use strict';
+// Browser-engine checks using production QR recovery helpers and pay.html.
+// Every request, including the fake provider, is intercepted. No real orders,
+// credentials, Amvera, Telegram, bank application or cloud invocation.
+const {chromium,webkit,devices}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const root=path.join(__dirname,'..','public');
+const source=name=>fs.readFileSync(path.join(root,name),'utf8');
+const qr=source('p.html');
+const helpers=qr.slice(qr.indexOf('var QR_PAYMENT_STORAGE_KEY ='),qr.indexOf('\nfunction state(html)'));
+assert.ok(helpers.startsWith('var QR_PAYMENT_STORAGE_KEY ='));
+const origin='https://shop.invalid';
+const code='TG-1795194600000-abcdef1234567890';
+const bank='https://yookassa.ru/synthetic-payment-only';
+const orderPath='/pay.html?order='+code;
+const body={orderId:code,confirmationMode:'redirect',returnPath:'/p/salon/lung',pointId:'salon',amount:250,
+  customerPhone:'+79990000000',cartItems:[{variantId:12,qty:1}]};
+function fixture(rescan){
+ return '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><meta charset="utf-8"></head>'+
+  '<body><main id="app"></main><script src="/android-payment.js"></script><script>'+
+  "var CTX={pointId:'salon',productSlug:"+(rescan?"'toy'":"'lung'")+",product:{name:'Synthetic',id:1}};"+
+  "function esc(v){return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\\x22/g,'&quot;');}"+
+  "function fmtPrice(v){return v+' ₽';}function state(s){document.getElementById('app').innerHTML=s;}"+
+  "function trackGoal(){}function trackGoalOnce(){}function recordQrEvent(){}"+
+  "function boot(){throw Error('unexpected boot');}function showSuccess(){throw Error('unexpected success');}"+
+  "var QR_PUBLIC_NUMBER='';"+helpers+
+  (rescan?"showPendingQrPayment('Продолжите сохранённый заказ.');":
+   "var synthetic={orderId:"+JSON.stringify(code)+",pointId:'salon',productSlug:'lung',variantId:12,productName:'Synthetic',amount:250,createdAt:Date.now(),body:"+JSON.stringify(body)+"};"+
+   "savePendingQrPayment(synthetic);window.HvostAndroidPayment.go=function(){throw Error('Simulated blocked automatic navigation');};"+
+   "state('<button id=\"start\">Оплатить</button>');document.getElementById('start').onclick=function(){runQrPayment(synthetic);};")+
+  '</script></body></html>';
+}
+function payPage(){
+ return source('pay.html').replace('<!-- HM_DIRECT_PAGE -->',
+   '<a id="directPage" class="btn secondary" href="/api/redirect-payment/'+code+'/direct">Открыть запасную страницу оплаты</a>');
+}
+async function run(browserType,device){
+ const browser=await browserType.launch({headless:true});
+ const context=await browser.newContext({...devices[device],serviceWorkers:'block'});
+ let createCalls=[],statusCalls=0,unexpected=[],paid=false,missing=false;
+ const reply=(route,obj,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(obj)});
+ const status=()=>({status:paid?'paid':'pending',paid,order_code:code,display_number:'ХМ-00017',
+   return_path:'/p/salon/lung?payment_return='+code,amount:250,
+   confirmation_url:paid?null:bank,server_now_ms:Date.now(),payment_deadline_ms:Date.now()+900000});
+ try{
+  await context.route('**/*',async route=>{
+   const request=route.request(),u=new URL(request.url());
+   if(request.url()===bank&&request.method()==='GET')
+     return route.fulfill({status:200,contentType:'text/html',body:'<h1>Synthetic provider only</h1>'});
+   if(u.origin!==origin){unexpected.push('external');return route.abort();}
+   if(u.pathname==='/p/salon/lung'||u.pathname==='/p/salon/toy')
+     return route.fulfill({contentType:'text/html',body:fixture(u.pathname.endsWith('/toy'))});
+   if(u.pathname==='/pay.html'&&u.searchParams.get('order')===code)
+     return route.fulfill({contentType:'text/html',body:payPage()});
+   if(['/android-payment.js','/physical-stock-confirmation.js','/payment-countdown.js','/payment-handoff.js'].includes(u.pathname))
+     return route.fulfill({contentType:'application/javascript',body:source(u.pathname.slice(1))});
+   if(u.pathname==='/api/create-payment'&&request.method()==='POST'){
+     createCalls.push(request.postDataJSON());missing=false;
+     return reply(route,{display_number:'ХМ-00017',confirmation_url:bank},201);
+   }
+   if(u.pathname==='/api/order-payment-status/'+code&&request.method()==='GET'){
+     statusCalls++;return missing?reply(route,{error:'missing'},404):reply(route,status());
+   }
+   if(u.pathname==='/favicon.ico')return route.fulfill({status:204,body:''});
+   unexpected.push(u.pathname);return route.abort();
+  });
+  const page=await context.newPage();page.setDefaultTimeout(10000);
+  await page.goto(origin+'/p/salon/lung');
+  await page.locator('#start').click();
+  await page.locator('a#retryQrPayment').waitFor({state:'visible'});
+  assert.equal(await page.locator('#retryQrPayment').getAttribute('href'),orderPath);
+  assert.equal(createCalls.length,1);
+  assert.deepEqual(createCalls[0],body);
+  await page.locator('#retryQrPayment').click();
+  await page.waitForURL(origin+orderPath);
+  await page.locator('#payLink').waitFor({state:'visible'});
+  assert.equal(await page.locator('#payLink').getAttribute('href'),bank);
+  await page.locator('#payLink').click();
+  await page.waitForURL(bank);
+  assert.equal(await page.locator('h1').innerText(),'Synthetic provider only');
+  paid=true;
+  await page.goto(origin+orderPath);
+  await page.locator('#result').waitFor({state:'visible'});
+  assert.equal(await page.locator('#payLink').isVisible(),false);
+  assert.equal(createCalls.length,1);
+  await page.close();
+  // Fresh tab, exact old QR record remains. Simulate an earlier lost
+  // create response for this separate scenario, not a second paid order.
+  paid=false;missing=true;createCalls=[];
+  const reopened=await context.newPage();reopened.setDefaultTimeout(10000);
+  await reopened.goto(origin+'/p/salon/toy');
+  await reopened.locator('a#retryQrPayment').waitFor({state:'visible'});
+  assert.equal(createCalls.length,0);
+  const snap=await reopened.evaluate(c=>window.HvostAndroidPayment.snapshot(c),code);
+  assert.deepEqual(snap,body);
+  await reopened.locator('#retryQrPayment').click();
+  await reopened.waitForURL(origin+orderPath);
+  await reopened.locator('#recover').waitFor({state:'visible'});
+  assert.equal(createCalls.length,0);
+  await reopened.locator('#recover').click();
+  await reopened.locator('#payLink').waitFor({state:'visible'});
+  assert.deepEqual(createCalls,[body]);
+  assert.equal(await reopened.locator('#payLink').getAttribute('href'),bank);
+  assert.equal(unexpected.length,0,JSON.stringify(unexpected));
+  assert.ok(statusCalls>=3);
+  console.log(device+' / '+browserType.name()+': native handoff, synthetic provider navigation, paid confirmation, new-tab recovery OK');
+ }finally{await context.close();await browser.close();}
+}
+(async()=>{
+ await run(chromium,'Pixel 7');
+ await run(webkit,'iPhone 13');
+})().catch(error=>{console.error(error);process.exitCode=1;});
