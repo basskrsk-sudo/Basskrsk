@@ -290,6 +290,9 @@ jobs:
           node --check server/graceful-shutdown.test.js
           node --check public/telegram-login-polling.js
           node --check server/telegram-login-polling.test.js
+          node --check server/telegram-webhook-preflight.cjs
+          node --check server/telegram-webhook-preflight.test.cjs
+          node --check cloud/telegram-webhook-preflight/index.js
           node --check server/telegram-message-edit.js
           node --check server/telegram-message-edit.test.js
           node --check server/telegram-command-menu.test.js
@@ -454,7 +457,7 @@ jobs:
       - name: Verify secure groomer MAX website sign-in and UI
         run: node --test --test-concurrency=1 server/groomer-max-login.test.js server/groomer-max-login-ui.test.js
       - name: Verify Telegram login polling limits and cold optional bot flows
-        run: node --test server/telegram-login-polling.test.js server/bot-optional-flows.test.js
+        run: node --test server/telegram-login-polling.test.js server/bot-optional-flows.test.js server/telegram-webhook-preflight.test.cjs
       - name: Verify one-minute reservation expiry, safe stock release and predeploy cleanup
         run: node --test --test-concurrency=1 server/reservation-one-minute.test.js server/reservation-cleanup-scheduler.test.js server/reservation-predeploy-release.test.js
       - name: Verify point equipment costs, economics, founder and salon access
