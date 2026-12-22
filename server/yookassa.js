@@ -24,7 +24,7 @@ function isConfigured() {
 // таймаут короче наших прежних 15 секунд, он сдаётся первым и подменяет
 // наш ответ своей HTML-страницей "502 Bad Gateway" — тогда клиент получает
 // именно её вместо валидного JSON-ответа от этого кода, каким бы он ни был.
-async function fetchWithTimeout(url, options, timeoutMs = 8000) {
+async function fetchWithTimeout(url, options, context, timeoutMs = 8000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = Date.now();
@@ -32,7 +32,10 @@ async function fetchWithTimeout(url, options, timeoutMs = 8000) {
   try {
     const res = await fetch(url, { ...options, signal: controller.signal });
     console.log(`[ЮKassa] ← ответ за ${Date.now() - startedAt} мс, статус ${res.status}`);
-    return res;
+    // fetch resolves on headers. Keep the deadline active until the JSON
+    // body is received too, otherwise a stalled provider body can hang forever.
+    const data = await parseJsonSafe(res, context);
+    return { res, data };
   } catch (e) {
     console.error(`[ЮKassa] ✕ сбой за ${Date.now() - startedAt} мс: ${e.name} ${e.message}` + (e.cause ? ` | причина: ${JSON.stringify({ code: e.cause.code, errno: e.cause.errno, syscall: e.cause.syscall, address: e.cause.address })}` : ' (без деталей причины)'));
     if (e.name === 'AbortError') {
@@ -98,7 +101,7 @@ async function createPayment({ amount, description, orderCode, receiptItems, cus
     };
   }
 
-  const res = await fetchWithTimeout(`${API_BASE}/payments`, {
+  const { res, data } = await fetchWithTimeout(`${API_BASE}/payments`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -106,8 +109,7 @@ async function createPayment({ amount, description, orderCode, receiptItems, cus
       'Idempotence-Key': idempotenceKey,
     },
     body: JSON.stringify(body),
-  });
-  const data = await parseJsonSafe(res, 'создании платежа');
+  }, 'создании платежа');
   if (!res.ok) {
     // ЮKassa при 400 обычно возвращает {type, id, code, description, parameter} —
     // выводим всё целиком в лог, иначе причина отказа остаётся невидимой.
@@ -127,10 +129,9 @@ async function createPayment({ amount, description, orderCode, receiptItems, cus
 }
 
 async function getPayment(paymentId) {
-  const res = await fetchWithTimeout(`${API_BASE}/payments/${paymentId}`, {
+  const { res, data } = await fetchWithTimeout(`${API_BASE}/payments/${paymentId}`, {
     headers: { 'Authorization': authHeader() },
-  });
-  const data = await parseJsonSafe(res, 'получении статуса платежа');
+  }, 'получении статуса платежа');
   if (!res.ok) {
     const err = new Error(data.description || 'Ошибка получения статуса платежа');
     err.statusCode = 502;
@@ -143,7 +144,7 @@ async function getPayment(paymentId) {
 // pending ожидает подтверждения/истечения у провайдера; до подтверждённого
 // canceled товар не возвращаем в остаток, чтобы не допустить перепродажу.
 async function cancelPayment(paymentId) {
-  const res = await fetchWithTimeout(`${API_BASE}/payments/${paymentId}/cancel`, {
+  const { res, data } = await fetchWithTimeout(`${API_BASE}/payments/${paymentId}/cancel`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -151,8 +152,7 @@ async function cancelPayment(paymentId) {
       'Idempotence-Key': `cancel-${paymentId}`,
     },
     body: '{}',
-  });
-  const data = await parseJsonSafe(res, 'отмене платежа');
+  }, 'отмене платежа');
   if (!res.ok) {
     const err = new Error(data.description || 'Ошибка отмены платежа в ЮKassa');
     err.statusCode = 502;
@@ -167,7 +167,7 @@ async function cancelPayment(paymentId) {
 // передавать receipt не нужно.
 async function createRefund({ paymentId, amount, description, orderCode }) {
   const idempotenceKey = 'refund-' + orderCode + '-' + Date.now();
-  const res = await fetchWithTimeout(`${API_BASE}/refunds`, {
+  const { res, data } = await fetchWithTimeout(`${API_BASE}/refunds`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -179,8 +179,7 @@ async function createRefund({ paymentId, amount, description, orderCode }) {
       payment_id: paymentId,
       description: description || ('Возврат по заказу ' + orderCode),
     }),
-  });
-  const data = await parseJsonSafe(res, 'создании возврата');
+  }, 'создании возврата');
   if (!res.ok) {
     const err = new Error(data.description || 'Ошибка создания возврата в ЮKassa');
     err.statusCode = 502;
@@ -213,4 +212,36 @@ async function listReservePaymentCandidates({from,to}) {
     }finally{try{await reader.cancel();}catch{}}
   },{shop:YOOKASSA_SHOP_ID,from,to});
 }
-module.exports = { createPayment, getPayment, cancelPayment, createRefund, isConfigured, listReservePaymentCandidates };
+// Separate diagnostic GET: no change to the actual payment/reconciliation
+// client. Fixed provider, validated ID, no retries, logging or raw errors.
+function diagnosticShopId(){
+  return /^[0-9]{1,32}$/.test(YOOKASSA_SHOP_ID)?YOOKASSA_SHOP_ID:null;
+}
+async function getPaymentForDiagnostics(paymentId){
+  if(typeof paymentId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(paymentId))
+    throw Error('invalid_payment_id');
+  const response=await fetch(API_BASE+'/payments/'+paymentId,{
+    method:'GET',headers:{Authorization:authHeader(),Accept:'application/json'},
+    redirect:'error',credentials:'omit',signal:AbortSignal.timeout(5000)
+  });
+  const reader=response.body?.getReader();
+  if(!reader)return {http_status:response.status,payment:null};
+  let complete=false,total=0;
+  const chunks=[];
+  try{
+    if(!response.ok||response.status!==200)return {http_status:response.status,payment:null};
+    const declared=response.headers.get('content-length');
+    if(declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>131072))throw Error('response_limit');
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done){complete=true;break;}
+      if(!value||total+value.byteLength>131072)throw Error('response_limit');
+      total+=value.byteLength;chunks.push(Buffer.from(value));
+    }
+    return {http_status:200,payment:JSON.parse(Buffer.concat(chunks,total).toString('utf8'))};
+  }finally{
+    if(!complete)try{await reader.cancel();}catch{}
+    reader.releaseLock();
+  }
+}
+module.exports = { createPayment, getPayment, cancelPayment, createRefund, isConfigured, listReservePaymentCandidates, diagnosticShopId, getPaymentForDiagnostics };

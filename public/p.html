@@ -267,7 +267,13 @@ var QR_CHECKOUT_REVISION = '';
 var QR_CART_AVAILABLE = Object.create(null);
 var QR_CART_READY = false;
 var QR_CART_MESSAGE = '';
-function androidQrHandoff(){return typeof window!=='undefined'&&window.HvostAndroidPayment&&window.HvostAndroidPayment.hosted();}
+function androidQrHandoff(){
+  try{return typeof window!=='undefined'&&typeof window.HvostAndroidPayment?.hosted==='function'&&window.HvostAndroidPayment.hosted();}
+  catch(_){return false;}
+}
+function qrHandoffPath(saved){
+  try{return androidQrHandoff()?window.HvostAndroidPayment.url(saved.orderId):'';}catch(_){return '';}
+}
 
 function sharedPaymentKey(){return 'hm_qr_pending_v1:'+String(CTX.pointId);}
 function readPendingQrPayment() {
@@ -321,22 +327,35 @@ function allowQrEmergency(event){
   if(QR_PAYMENT_BUSY||QR_PAYMENT_PREPARING||readPendingQrPayment()){event.preventDefault();if(!QR_PAYMENT_BUSY&&!QR_PAYMENT_PREPARING)showPendingQrPayment();return false;}
   return window.HvostAndroidPayment?.allowEmergency(event,false)!==false;
 }
-function showPendingQrPayment(message) {
-  var saved = readPendingQrPayment();
+function showPendingQrPayment(message,attempt) {
+  var saved = attempt || readPendingQrPayment();
   if (!saved) { boot(); return; }
+  var handoff=qrHandoffPath(saved);
+  // A rescan may open a fresh tab. Rehydrate only the exact existing QR
+  // request into THIS tab before its native same-tab payment link is used.
+  // Never create a new order here, even when the original POST was lost.
+  if(handoff)try{window.HvostAndroidPayment.remember(saved.orderId,'qr',saved.body);}catch(_){}
   state('<div class="panel" style="padding:24px 16px;text-align:center">'
     + '<div style="font-size:40px;margin-bottom:10px">📶</div>'
     + '<h2>Покупка сохранена</h2>'
     + '<p class="small muted" style="line-height:1.6;margin-bottom:16px">'
     + esc(message || 'Продолжите оплату после восстановления интернета.') + '</p>'
     + '<div class="note" style="display:block;text-align:left;margin-bottom:16px">'
-    + '<b>Заказ:</b> ' + esc(saved.items&&saved.items.length ? saved.items.reduce(function(n,i){return n+i.qty;},0)+' шт. в заказе' : (saved.productName||CTX.product.name)) + ' · ' + fmtPrice(saved.amount)
+    + '<b>Заказ:</b> ' + esc(saved.items&&saved.items.length ? saved.items.reduce(function(n,i){return n+i.qty;},0)+' шт. в заказе' : (saved.productName||CTX.product?.name||'Товар по заказу')) + ' · ' + fmtPrice(saved.amount)
     + '<br>Если связь прервалась, мы проверим предыдущий платёж, прежде чем продолжать.'
     + '</div>'
     + '<p class="checkout-vpn-notice" style="background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>'
-    + '<button class="cta" id="retryQrPayment" onclick="resumePendingQrPayment()">Проверить и продолжить оплату</button>'
-    + (androidQrHandoff()&&window.HvostAndroidPayment.url(saved.orderId)?'<a class="link-btn" href="'+esc(window.HvostAndroidPayment.url(saved.orderId))+'">Открыть страницу проверки и оплаты</a>':'')
+    + (handoff?'<a class="cta" id="retryQrPayment" href="'+esc(handoff)+'" rel="noreferrer">Проверить и продолжить оплату →</a>'
+      + '<p class="small muted" style="line-height:1.55">Если автоматический переход не сработал, нажмите кнопку выше. Если ЮKassa не открывается во встроенном браузере, откройте ссылку в Safari или Chrome через меню браузера. Сначала проверьте этот же заказ.</p>'
+      :'<button class="cta" id="retryQrPayment" onclick="resumePendingQrPayment()">Проверить и продолжить оплату</button>')
     + '<p class="small muted" style="margin-top:14px">Если оплата уже начата, сначала проверьте статус этого же заказа. Повторное нажатие не создаст второй платёж.</p></div>');
+}
+// Keep a real tappable link on screen BEFORE attempting automatic navigation.
+function openSavedQrHandoff(saved,message){
+  if(!qrHandoffPath(saved))return false;
+  showPendingQrPayment(message,saved);
+  try{window.HvostAndroidPayment.go(saved.orderId);}catch(_){}
+  return true;
 }
 // Preflight checks should not hold the checkout hostage during a network switch.
 async function fetchQrPrecheck(url) {
@@ -364,10 +383,7 @@ async function resumePendingQrPayment() {
   var saved = readPendingQrPayment();
   if (!saved) { boot(); return; }
   // Check the existing order first. Only explicit recovery can repeat its request.
-  if(androidQrHandoff()){
-    window.HvostAndroidPayment.remember(saved.orderId,'qr',saved.body);
-    window.HvostAndroidPayment.go(saved.orderId);return;
-  }
+  if(openSavedQrHandoff(saved,'Продолжите оплату сохранённого заказа.'))return;
   await runQrPayment(saved);
 }
 async function runQrPayment(saved) {
@@ -403,12 +419,13 @@ async function runQrPayment(saved) {
       return;
     }
     if (response.status === 202 || data.status === 'initializing') {
-      if(androidQrHandoff()){window.HvostAndroidPayment.go(saved.orderId);return;}
+      if(openSavedQrHandoff(saved,'Заказ сохранён. ЮKassa ещё готовит платёж. Проверьте этот же заказ.'))return;
       showPendingQrPayment('ЮKassa ещё создаёт платёж. Проверьте соединение и нажмите кнопку ещё раз.');
       return;
     }
     if (!response.ok) {
-      if(androidQrHandoff()&&['PAYMENT_RETRY_REQUIRED','RESERVATION_CLOSED','PAYMENT_RETRY_MISMATCH'].includes(data.code)){window.HvostAndroidPayment.go(saved.orderId);return;}
+      if(['PAYMENT_RETRY_REQUIRED','RESERVATION_CLOSED','PAYMENT_RETRY_MISMATCH'].includes(data.code)&&
+         openSavedQrHandoff(saved,'Проверим состояние прежнего заказа, прежде чем продолжить.'))return;
       if (['PAYMENT_RETRY_REQUIRED','ORDER_TOTAL_CHANGED','FIRST_PURCHASE_PROMO_INVALID','STOCK_UNAVAILABLE','STOCK_CONFIRMATION_REQUIRED','VARIANT_NOT_FOUND','VARIANT_INACTIVE','POINT_UNAVAILABLE','ADVISOR_SELECTION_REQUIRED','PARTNER_POINT_MISMATCH','INVALID_QUANTITY','INVALID_CATALOG_PRICE','PAYMENT_NOT_CONFIGURED'].indexOf(data.code)>=0) {
         clearPendingQrPayment(saved.orderId);
         QR_PAYMENT_PREFILL = saved.body;
@@ -422,7 +439,7 @@ async function runQrPayment(saved) {
       return;
     }
     if (!data.confirmation_url) {
-      if(androidQrHandoff()){window.HvostAndroidPayment.go(saved.orderId);return;}
+      if(openSavedQrHandoff(saved,'Пока нет ссылки ЮKassa. Проверьте этот же заказ.'))return;
       showPendingQrPayment('Подтверждение оплаты ещё не готово. Попробуйте проверить статус снова.');
       return;
     }
@@ -434,7 +451,7 @@ async function runQrPayment(saved) {
       confirmation_mode: 'redirect',
     });
     // Redirect to YooKassa rather than loading and retrying an embedded widget.
-    if(androidQrHandoff()){window.HvostAndroidPayment.go(saved.orderId);return;}
+    if(openSavedQrHandoff(saved,'Заказ создан. Откройте страницу оплаты, если переход не произошёл автоматически.'))return;
     location.assign(data.confirmation_url);
   } catch (error) {
     trackGoal('qr_payment_connection_error', {
@@ -910,12 +927,27 @@ async function startPayment() {
     if(saved.cartRevision?current.revision!==saved.cartRevision:current.items.length>0)return null;
     savePendingQrPayment(saved);return saved;
   }
-  var attempt=(typeof navigator!=='undefined'&&navigator.locks)
-    ? await navigator.locks.request('hm-qr-payment:'+CTX.pointId,commitAttempt) : commitAttempt();
+  var attempt,lockEntered=false;
+  if(typeof navigator!=='undefined'&&typeof navigator.locks?.request==='function'){
+    try{
+      attempt=await navigator.locks.request('hm-qr-payment:'+CTX.pointId,function(){
+        lockEntered=true;return commitAttempt();
+      });
+    }catch(error){
+      // Some private/in-app browsers expose Web Locks but reject access.
+      // Only fall back when the protected callback never started.
+      if(lockEntered)throw error;
+      attempt=commitAttempt();
+    }
+  }else attempt=commitAttempt();
   if(!attempt){await openQrCart('Корзина изменилась. Проверьте её перед оплатой.');return;}
   if(attempt.orderId!==saved.orderId){showPendingQrPayment('Незавершённая оплата уже сохранена. Продолжите тот же платёж.');return;}
   recordQrEvent('checkout');
   await runQrPayment(saved);
+  } catch(error) {
+    var pending=readPendingQrPayment();
+    if(pending)showPendingQrPayment('Не удалось открыть оплату автоматически. Продолжите этот же заказ.');
+    else showErr('Не удалось начать оформление. Проверьте интернет и нажмите «Оплатить» ещё раз.');
   } finally {
     QR_PAYMENT_PREPARING = false;
     if (paymentButton && paymentButton.isConnected) {

@@ -99,3 +99,76 @@ test('QR checkout uses direct redirect without an embedded widget and bounds net
   assert.doesNotMatch(page, /YooMoneyCheckoutWidget|prepareWidget\(/);
   assert.match(recoverySource, /controller\.abort\(\); \}, 12000/);
 });
+
+
+test('QR handoff leaves a real same-tab link if an in-app browser blocks navigation',async()=>{
+  for(const ua of ['iPhone Safari','Android Chrome','iPhone Telegram','Android WebView']){
+    for(const result of [{status:201,confirmation_url:'https://yoomoney.ru/pay/one'},
+      {status:202,statusName:'initializing'}]){
+      const h=harness(async()=>({ok:true,status:result.status,json:async()=>({
+        status:result.statusName,confirmation_url:result.confirmation_url,display_number:'ХМ-0042'})}));
+      const saved=attempt();saved.orderId='TG-1795194600000-abcdef1234567890';saved.body.orderId=saved.orderId;
+      const snapshots=[],attempts=[];
+      h.ctx.window={navigator:{userAgent:ua},HvostAndroidPayment:{
+        hosted:()=>true,url:code=>'/pay.html?order='+code,
+        remember:(code,flow,body)=>snapshots.push({code,flow,body}),
+        go:code=>{attempts.push(code);throw Error('navigation blocked');}
+      }};
+      h.ctx.savePendingQrPayment(saved);
+      await h.ctx.runQrPayment(saved);
+      assert.equal(h.requests.length,1,ua);
+      assert.deepEqual(attempts,[saved.orderId],ua);
+      assert.match(h.screens.at(-1),/<a class="cta" id="retryQrPayment" href="\/pay\.html\?order=TG-1795194600000-abcdef1234567890"/);
+      assert.equal(snapshots.at(-1).body.orderId,saved.orderId);
+      assert.equal(h.ctx.readPendingQrPayment().orderId,saved.orderId);
+    }
+  }
+});
+test('a fresh QR tab rehydrates the exact shared request before showing the native recovery link',()=>{
+  const h=harness(()=>assert.fail('rescan must not POST'));
+  const saved=attempt();saved.orderId='TG-1795194600000-abcdef1234567890';saved.body.orderId=saved.orderId;
+  const shared=new Map();
+  h.ctx.localStorage={getItem:k=>shared.get(k)||null,setItem:(k,v)=>shared.set(k,v),removeItem:k=>shared.delete(k)};
+  h.ctx.savePendingQrPayment(saved);
+  h.ctx.CTX.productSlug='another-product';
+  let snapshot;
+  h.ctx.window={HvostAndroidPayment:{hosted:()=>true,url:c=>'/pay.html?order='+c,
+    remember:(code,flow,body)=>{snapshot={code,flow,body};}}};
+  h.ctx.showPendingQrPayment();
+  assert.equal(snapshot.code,saved.orderId);
+  assert.equal(snapshot.flow,'qr');
+  assert.equal(snapshot.body.returnPath,saved.body.returnPath);
+  assert.equal(snapshot.body.amount,saved.body.amount);
+  assert.equal(h.requests.length,0);
+  assert.match(h.screens.at(-1),/<a class="cta" id="retryQrPayment"/);
+});
+test('YooKassa deadline covers response body and timeout leaves original idempotency key recoverable',async()=>{
+  const src=fs.readFileSync(path.join(__dirname,'yookassa.js'),'utf8');
+  const timers=new Set(),keys=[];
+  let stall=true;
+  const context={module:{exports:{}},require,Buffer,Date,JSON,AbortController,console:{log(){},warn(){},error(){}},
+    process:{env:{YOOKASSA_SHOP_ID:'test',YOOKASSA_SECRET_KEY:'synthetic'}},
+    setTimeout(fn){timers.add(fn);return fn;},clearTimeout(fn){timers.delete(fn);},
+    fetch:async(url,opt)=>{
+      keys.push(opt.headers['Idempotence-Key']);
+      return {ok:true,status:200,text:async()=>{
+        assert.equal(timers.size,1,'deadline must remain active during body read');
+        if(stall){
+          return await new Promise((resolve,reject)=>{
+            opt.signal.addEventListener('abort',()=>reject(Object.assign(Error('aborted body'),{name:'AbortError'})),{once:true});
+            Array.from(timers)[0]();
+          });
+        }
+        return JSON.stringify({id:'synthetic-payment',status:'pending'});
+      }};
+    }};
+  vm.createContext(context);vm.runInContext(src,context);
+  const args={amount:250,orderCode:'TG-test-same',confirmationMode:'redirect',returnUrl:'https://shop.invalid/'};
+  await assert.rejects(context.module.exports.createPayment(args),
+    e=>e.statusCode===504&&e.providerDefinitive!==true);
+  assert.equal(timers.size,0);
+  assert.equal(keys.length,1,'no automatic retry');
+  stall=false;
+  assert.equal((await context.module.exports.createPayment(args)).id,'synthetic-payment');
+  assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);assert.equal(timers.size,0);
+});

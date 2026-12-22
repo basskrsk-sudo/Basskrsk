@@ -23,6 +23,7 @@ const {
 
 function registerOrderRoutes(router) {
   initializeRecovery(db);
+  require('./admin-payment-diagnostics.cjs').registerOrderPaymentDiagnostics(router);
   router.get('/api/orders/recovery-log', (req, res, ctx) => {
     if (!requireSuperAdmin(req, res, ctx)) return;
     sendJson(res, 200, { entries: db.prepare('SELECT order_code, payment_id, admin_login, reason, created_at FROM order_recovery_log ORDER BY id DESC LIMIT 100').all() });
