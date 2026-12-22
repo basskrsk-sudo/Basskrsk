@@ -2,7 +2,7 @@ import hashlib
 import json
 import unittest
 from unittest.mock import patch
-from analytics_pdf_cloud_trial import REPO, WORKFLOW, TrialError, CloudHTTPError
+from cloud_media_auth import REPO, WORKFLOW, TrialError, CloudHTTPError
 from public_media_pilot import (
     BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, MAX_FILE, MAX_BATCH_BYTES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
     approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket, preflight_existing_bucket, reviewed_manifest,

@@ -21,8 +21,7 @@ const send=async(chat,text,options)=>{
 };
 test('ordinary bot menus and unapproved report requests keep report builders out of the module cache',async()=>{
   const unloaded=[
-    './sales-week-report','./owner-report-20261116','./owner-month-report',
-    './owner-month-report-data',
+    './sales-week-report',
     './payout-report-compact'
   ];
   function checkUnloaded(){
@@ -151,11 +150,7 @@ test('individual payout text statement remains hidden until separate one-use Tel
 test('shared access checks use the live database and preserve existing report module exports',()=>{
   const access=require('./report-access');
   const sales=require('./sales-week-report');
-  const monthly=require('./owner-month-report');
-  const historical=require('./owner-report-20261116');
   assert.equal(sales.adminCanReadSales,access.adminCanReadSales);
-  assert.equal(monthly.mayReadOwnerReport,access.mayReadOwnerReport);
-  assert.equal(historical.mayReadOwnerReport,access.mayReadOwnerReport);
   assert.equal(typeof access.assigneeByTelegram,'function');
   assert.equal(access.mayReadOwnerReport('70002','70002'),true);
   assert.equal(access.mayReadOwnerReport('70002','70001'),false);

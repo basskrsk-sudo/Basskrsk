@@ -37,7 +37,7 @@ test('single gate refuses overlapping PDFs, low headroom, and mid-render pressur
 });
 test('payout and task PDF generators are physically absent; report preview memory gate remains',()=>{
  const fs=require('node:fs'),path=require('node:path');
- for(const name of ['payout-brief-pdf.js','payout-report-pdf.js','task-daily-digest-pdf.js','task-daily-digest.js'])
+ for(const name of ['payout-brief-pdf.js','payout-report-pdf.js','task-daily-digest-pdf.js','task-daily-digest.js','weekly-report-pdf.js','owner-month-report-pdf.js','owner-report-20261116.js'])
    assert.equal(fs.existsSync(path.join(__dirname,name)),false,name);
  assert.match(fs.readFileSync(path.join(__dirname,'payout-period-preview.js'),'utf8'),/acquirePdfSlot/);
 });

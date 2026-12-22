@@ -27,11 +27,11 @@ test('payment core, database, PDF, workflow and unknown files keep the full suit
   assert.equal(classify({event:'schedule',files:['scripts/reserve-flow.cjs']}).full,true);
   assert.equal(classify({event:'workflow_dispatch',files:[]}).full,true);
 });
-test('workflow retains critical, stress, full manual and nightly runs, and bounded PDF setup',()=>{
+test('workflow retains critical, stress, full manual and nightly runs, and bounded image setup',()=>{
   const y=fs.readFileSync('.github/workflows/miniapp-checks.yml','utf8');
   for(const s of ['workflow_dispatch:','schedule:','critical:','checkout-stress:','full-core:','full-integrations:',
     "needs.plan.outputs.full == 'true'","node --test scripts/reserve-*.test.cjs",
     'server/order-recovery.test.js','server/stock-inventory-transactions.test.js',
-    'server/checkout-storage-stress.test.js','server/owner-month-report.test.js','timeout 90s','timeout 120s'])
+    'server/checkout-storage-stress.test.js','server/retired-owner-pdf.test.js','timeout 90s','timeout 120s'])
     assert.ok(y.includes(s),s);
 });
