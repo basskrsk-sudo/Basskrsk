@@ -5,8 +5,9 @@
 (function(root){
   'use strict';
   const settings=Object.freeze({
+    // Counter created 2026-12-22; keep off until provider privacy review.
     mode:'off',
-    counterId:'',
+    counterId:'115279045',
     firstCutoverUtc:'',
   });
   if(typeof module==='object'&&module.exports)module.exports=settings;
