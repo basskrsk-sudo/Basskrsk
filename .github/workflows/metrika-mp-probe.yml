@@ -1,0 +1,43 @@
+name: Metrika Measurement Protocol probe
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/metrika-mp-probe.yml'
+      - 'scripts/metrika-mp-probe*.cjs'
+  workflow_dispatch:
+    inputs:
+      confirm_one_synthetic_visit:
+        description: Send one labeled synthetic pageview to counter 115279045
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test scripts/metrika-mp-probe.test.cjs
+  one-synthetic-visit:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_one_synthetic_visit
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Send one synthetic visit with secret from Actions
+        env:
+          HM_METRIKA_MP_TOKEN: ${{ secrets.HM_METRIKA_MP_TOKEN }}
+        run: node scripts/metrika-mp-probe.cjs --confirm-one-synthetic-visit
