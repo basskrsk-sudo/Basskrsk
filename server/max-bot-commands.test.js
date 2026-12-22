@@ -150,10 +150,8 @@ test('main MAX bot ignores reserve-only commands and callbacks without replying'
 
 test('MAX retired monthly and operational PDF commands never invoke report builders',async()=>{
   const id=db.prepare('INSERT INTO admins(login,password_hash,role,active,max_chat_id) VALUES(?,?,?,?,?)').run('max-retired-pdfs','hash','super',1,'88111').lastInsertRowid;
-  const monthly=require('./max-owner-month-report'),operational=require('./max-owner-operational-report.cjs');
-  const a=monthly.handleMaxOwnerPdf,b=operational.handleMaxOwnerOperational;
-  monthly.handleMaxOwnerPdf=async()=>assert.fail('retired monthly renderer');
-  operational.handleMaxOwnerOperational=async()=>assert.fail('retired operational renderer');
+  assert.throws(()=>require.resolve('./max-owner-month-report'),{code:'MODULE_NOT_FOUND'});
+  assert.throws(()=>require.resolve('./max-owner-operational-report.cjs'),{code:'MODULE_NOT_FOUND'});
   const command=(text,chat_id='88111',chat_type='dialog')=>({update_type:'message_created',message:{body:{text},recipient:{chat_id,chat_type},sender:{user_id:'99111',is_bot:false}}});
   try{
     const calls=await recordMax(async()=>{
@@ -163,7 +161,7 @@ test('MAX retired monthly and operational PDF commands never invoke report build
     });
     assert.equal(calls.length,7);
     assert.ok(calls.every(x=>x.url==='https://platform-api2.max.ru/messages?chat_id=88111'&&/удалены/.test(x.body.text)));
-  }finally{monthly.handleMaxOwnerPdf=a;operational.handleMaxOwnerOperational=b;db.prepare('DELETE FROM admins WHERE id=?').run(id);}
+  }finally{db.prepare('DELETE FROM admins WHERE id=?').run(id);}
 });
 test('MAX owner help uses only the linked active super-admin, without a Telegram link',()=>{
   const id=db.prepare('INSERT INTO admins(login,password_hash,role,active,max_chat_id) VALUES(?,?,?,?,?)').run('max-owner-help','hash','super',1,'88111').lastInsertRowid;
@@ -189,8 +187,7 @@ test('MAX routes disk inventory only to the private owner handler',async()=>{
 
 test('retired GD command cannot initiate a report, only tells a linked super-admin',async()=>{
   const id=db.prepare('INSERT INTO admins(login,password_hash,role,active,max_chat_id) VALUES(?,?,?,?,?)').run('max-retired-gd','hash','super',1,'88111').lastInsertRowid;
-  const monthly=require('./max-owner-month-report'),original=monthly.handleMaxOwnerPdf;
-  monthly.handleMaxOwnerPdf=async()=>{assert.fail('GD command must not launch monthly report');};
+  assert.throws(()=>require.resolve('./max-owner-month-report'),{code:'MODULE_NOT_FOUND'});
   const command=(chat_id,chat_type='dialog')=>({update_type:'message_created',message:{body:{text:'/ownerpdf gdlabels'},recipient:{chat_id,chat_type},sender:{user_id:'99111',is_bot:false}}});
   try{
     const calls=await recordMax(async()=>{
@@ -201,5 +198,5 @@ test('retired GD command cannot initiate a report, only tells a linked super-adm
     assert.equal(calls.length,1);
     assert.match(calls[0].body.text,/Отчёт ГД удалён/);
     assert.match(calls[0].url,/chat_id=88111$/);
-  }finally{monthly.handleMaxOwnerPdf=original;db.prepare('DELETE FROM admins WHERE id=?').run(id);}
+  }finally{db.prepare('DELETE FROM admins WHERE id=?').run(id);}
 });

@@ -12,7 +12,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from analytics_pdf_cloud_trial import (
+from cloud_media_auth import (
     CloudHTTPError, TrialError, auth, inherited_scopes, request, require,
     run_identity, wait,
 )
@@ -50,7 +50,7 @@ def approved(env):
         env.get(k) == "false" for k in ("HM_PDF_TRIAL_CONFIRMED",
             "HM_OWNER_PDF_DEPLOY_CONFIRMED", "HM_OWNER_PDF_BIND_CONFIRMED",
             "HM_OWNER_PDF_V2_CONFIRMED")), "Select only media_pilot after verifying free capacity")
-    run_identity({**env, "HM_PDF_TRIAL_CONFIRMED": "true"})
+    run_identity(env)
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -354,7 +354,7 @@ def copy_images(images, iam, api, call, *, existing_only=False):
 
 def main():
     approved(os.environ)
-    iam = auth({**os.environ, "HM_PDF_TRIAL_CONFIRMED": "true"})
+    iam = auth(os.environ)
     api = lambda url, data=None, **kw: request(url, iam, data, **kw)
     manifest_path = Path(__file__).resolve().parents[1] / "server" / "public-media-manifest.json"
     reviewed = json.loads(manifest_path.read_text(encoding="utf-8"))
