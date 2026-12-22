@@ -123,7 +123,8 @@ function registerProductRoutes(router) {
       // (ENOENT), а не если она есть, но упала по другой причине.
       // Decode/resize outside /data; persist only the finished image.
       await storeUploadedImage(buffer,{extension:srcExt,destination:finalPath,
-        resize:'800x800>',quality:'85',persistentRoot:DATA_DIR});
+        resize:'800x800>',quality:'85',persistentRoot:DATA_DIR,
+        remoteConvert:require('./cloud-product-image.cjs').convertProductImage});
     } catch (e) {
       // Настоящая причина сбоя ImageMagick (stderr) гораздо информативнее общей
       // фразы — например, "no decode delegate for this image format" означает,

@@ -209,3 +209,31 @@ test('metadata stripping never allows original fallback and empty capped output 
   assert.deepEqual(await fs.readdir(f.uploads),[]);
   assert.deepEqual(await fs.readdir(f.tempRoot),[]);
 });
+
+test('opt-in product cloud result publishes once, without original or local converter',async t=>{
+  const f=await uploadFixture(t);
+  const bytes=Buffer.from('original photo'),finished=Buffer.from('verified cloud result');
+  const result=await storeUploadedImage(bytes,{...f,fallbackDestination:null,
+    remoteConvert:async(raw,options)=>{
+      assert.deepEqual(raw,bytes);
+      assert.deepEqual(options,{extension:'jpg',resize:'800x800>',quality:'85'});
+      const work=await fs.readdir(f.tempRoot);
+      assert.equal(work.length,1);
+      assert.deepEqual(await fs.readdir(path.join(f.tempRoot,work[0])),[]);
+      return finished;
+    },convert:async()=>assert.fail('local conversion must not run')});
+  assert.equal(result.path,f.destination);
+  assert.deepEqual(await fs.readFile(f.destination),finished);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
+});
+test('unavailable cloud uses local conversion and private photo options never call the pilot',async t=>{
+  const f=await uploadFixture(t);let remoteCalls=0,localCalls=0;
+  const remoteConvert=async()=>{remoteCalls++;throw Error('offline');};
+  const convert=async args=>{localCalls++;assert.deepEqual(await fs.readFile(args[0]),Buffer.from('photo'));await fs.writeFile(args.at(-1),'local');};
+  await storeUploadedImage(Buffer.from('photo'),{...f,fallbackDestination:null,remoteConvert,convert});
+  assert.equal(remoteCalls,1);assert.equal(localCalls,1);
+  await storeUploadedImage(Buffer.from('photo'),{...f,remoteConvert,convert});
+  await storeUploadedImage(Buffer.from('photo'),{...f,fallbackDestination:null,stripMetadata:true,maxOutputBytes:10,remoteConvert,convert});
+  assert.equal(remoteCalls,1);assert.equal(localCalls,3);
+  assert.deepEqual(await fs.readdir(f.tempRoot),[]);
+});

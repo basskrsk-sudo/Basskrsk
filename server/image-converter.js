@@ -85,7 +85,7 @@ async function storeUploadedImage(buffer,{
   extension,destination,resize,quality,fallbackDestination=null,
   stripMetadata=false,maxOutputBytes=null,
   persistentRoot=process.env.DATA_DIR||path.join(__dirname,'..','data'),
-  tempRoot=os.tmpdir(),convert=convertImage,log=console.warn
+  tempRoot=os.tmpdir(),convert=convertImage,remoteConvert=null,log=console.warn
 }){
   // Admission before writing the decoded original. At most one active
   // conversion and two queued upload workspaces, including final publishing.
@@ -107,10 +107,20 @@ async function storeUploadedImage(buffer,{
     workspace=await fs.mkdtemp(path.join(root,'hm-image-'));
     const source=path.join(workspace,'source.'+extension);
     const output=path.join(workspace,'converted.webp');
-    await fs.writeFile(source,buffer,{flag:'wx',mode:0o600});
+    let remote=null;
+    if(typeof remoteConvert==='function'&&!fallbackDestination&&!stripMetadata&&maxOutputBytes===null){
+      try{
+        const candidate=await remoteConvert(buffer,{extension,resize,quality});
+        if(Buffer.isBuffer(candidate)&&candidate.length)remote=candidate;
+      }catch{/* Opt-in product pilot only: preserve the existing local path. */}
+    }
+    // A successful cloud conversion needs no original on local disk.
+    // Local write errors are not conversion failures and are never retried.
+    if(remote)await fs.writeFile(output,remote,{flag:'wx',mode:0o600});
+    else await fs.writeFile(source,buffer,{flag:'wx',mode:0o600});
     let selected=output,storedPath=destination,conversionError=null;
     try{
-      await convert([source,'-auto-orient',...(stripMetadata?['-strip']:[]),
+      if(!remote)await convert([source,'-auto-orient',...(stripMetadata?['-strip']:[]),
         '-resize',resize,'-quality',quality,output]);
     }catch(error){
       // Only a conversion failure may choose the validated original.
