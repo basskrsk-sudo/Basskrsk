@@ -188,3 +188,56 @@ during a future shadow run must be compared with the original QR counts;
 do not infer a complete conversion funnel. If CPU/RAM or checkout latency
 increases or counts are unreliable, disable the pilot, remove its temporary
 Amvera variables and retain local analytics. Actual live savings unknown.
+
+
+## Owner-approved limited activation — 2026-12-23
+
+Owner agreed to proceed with business analytics after the successful
+synthetic visit in reports. This supersedes the earlier requirement to
+leave the public capability flag false until another PR. The SDK remains
+off, the cutoff empty, and all local QR records continue to be written.
+The capability flag mpQrShadow is now true, but the live relay still
+requires both protected Amvera variables (no default token or expiry).
+The current GitHub Actions secret is not an Amvera runtime secret.
+
+To start one bounded pilot, create a separate Measurement Protocol token
+in the already configured counter, keep restricted mode and the other
+settings unchanged, and enter it directly in protected Amvera settings
+as HM_METRIKA_MP_TOKEN. Set HM_METRIKA_MP_SHADOW_UNTIL to an absolute UTC
+timestamp no more than six hours in the future at process startup
+(example format 2026-12-23T09:00:00Z; choose the actual future date).
+Apply both changes together after the code is deployed. Never place the
+token in a screenshot, chat, source or public config. No extra resources.
+To disable early, remove the expiry variable (or the token) and restart;
+otherwise expiry prevents future sends automatically, and the per-process
+20-attempt limit remains. A restart can reset attempt counts before the
+absolute expiry. The test token stored in GitHub is not read or copied.
+
+The existing successful QR preview includes one boolean
+qr_mp_pilot_available from process-local state. It is false when missing
+configuration, expired or out of attempts; no extra network or SQLite
+read. The optional footer is offered only for a valid clean QR preview
+while the pilot is available. Previously granted permission can be
+withdrawn even when the pilot is off. New consent applies to subsequent
+new QR opens; no replay. Existing cached clients or an unavailable
+browser storage fail closed. UI availability is a snapshot, not
+authorization: server checks remain mandatory for each send.
+
+Current Russian API documentation lists dr as optional for direct visits,
+so real QR views omit it rather than invent a referrer. The documented
+pageview/params format is used with a fixed analytical URL, title,
+pseudonymous numeric cid and public point/product IDs. The probe already
+established the base pageview transport; the first real consented views
+must still confirm that the parameters appear in reports. The server
+does not forward device metadata, so this pilot cannot establish an
+Android/iOS breakdown or a full funnel.
+
+After deploy and configuration, /diskplan qr should show "ограниченный
+пилот"; one new QR visit after permission should increment attempted and
+accepted. Open a different QR product or a fresh tab after consenting
+(the existing local dedup prevents a reload from replaying a view).
+Check /__hm_qr_view and visit parameters in Metrika; compare the owner
+counters, including skips, with local counts. Use /diskplan qr before
+and after and existing Amvera CPU/RAM metrics; do not claim relief from
+the small earlier baseline (109 seconds, zero QR events). No automatic
+goal, device report, checkout or purchase event in this batch.

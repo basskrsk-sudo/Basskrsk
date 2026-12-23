@@ -12,6 +12,7 @@ const { reverseAndDeleteOrdersBy } = require('./order-reversal');
 const { buildCatalog, buildProductDirectory, buildPublicMediaInventory } = require('./product-catalog');
 const { loadKeyTreatSummary, loadFullPointStock } = require('./key-treat-stock-data');
 const { loadQrPreview, loadQrCartPreview } = require('./qr-fast-preview');
+const {shadow:qrMpShadow}=require('./qr-mp-shadow.cjs');
 const { createSalesCountCache } = require('./product-sales-cache');
 const { sendTelegram } = require('./telegram');
 const { logManagerAction } = require('./audit-log');
@@ -63,8 +64,13 @@ function registerProductRoutes(router) {
   router.get('/api/qr-preview/:pointId/:product', (req, res, ctx) => {
     const preview = loadQrPreview(db, ctx.params.pointId, ctx.params.product);
     if (!preview) return sendJson(res, 404, { error: 'Точка или товар не найдены' });
-    // Only the photo URL changes; prices, stock and identities stay local.
-    return sendJson(res, 200, {...preview,product:{...preview.product,img:publicProductImage(preview.product.img)}});
+    // No additional storage/network request: an optional boolean computed
+    // from the existing in-memory pilot gate, never credentials or identifiers.
+    // Fail closed on optional analytics error; checkout preview is independent.
+    let qrMpAvailable=false;
+    try{qrMpAvailable=qrMpShadow.available()===true;}catch{}
+    return sendJson(res, 200, {...preview,qr_mp_pilot_available:qrMpAvailable,
+      product:{...preview.product,img:publicProductImage(preview.product.img)}});
   });
   router.get('/api/qr-cart-preview/:pointId', (req,res,ctx)=>{
     const raw=String(ctx.query.variants||'');

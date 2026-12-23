@@ -175,7 +175,7 @@ test('both public pages use one consented module and keep local QR payment attri
   assert.match(qr,/recordQrEvent\('payment_created', saved\.orderId\)/);
   assert.match(qr,/fetch\('\/api\/qr-analytics\/event'/);
 });
-test('QR server-side shadow remains off and never exposes the visit ID or order data',async()=>{
+test('QR pilot requires runtime credentials and expiry, never exposes visit ID or order data',async()=>{
   const {createQrMpShadow,ENDPOINT,PAGE}=require('./qr-mp-shadow.cjs');
   const settings={mode:'off',counterId:'115279045',firstCutoverUtc:'',mpQrShadow:true};
   const env={HM_METRIKA_MP_TOKEN:'synthetic-secret-not-real',HM_METRIKA_MP_SHADOW_UNTIL:'2026-12-22T09:00:00Z'};
@@ -189,9 +189,23 @@ test('QR server-side shadow remains off and never exposes the visit ID or order 
     bodies.push(Object.fromEntries(new URLSearchParams(opt.body)));
     return new Response('<!-- OK -->',{status:200});
   }};
-  const disabled=createQrMpShadow({...opts,settings:require('../public/analytics-settings.js')});
-  assert.equal(await disabled.offer(e),false);assert.equal(bodies.length,0);
-  const a=createQrMpShadow(opts);
+  const production=require('../public/analytics-settings.js');
+  assert.equal(production.mpQrShadow,true);
+  assert.equal(production.mode,'off');assert.equal(production.firstCutoverUtc,'');
+  assert.equal(visitPolicy(production,time).localVisits,true);
+  for(const candidate of [
+    {...opts,settings:{...production,mpQrShadow:false}},
+    {...opts,settings:production,env:{}},
+    {...opts,settings:production,env:{HM_METRIKA_MP_TOKEN:env.HM_METRIKA_MP_TOKEN}},
+    {...opts,settings:production,env:{...env,HM_METRIKA_MP_SHADOW_UNTIL:'2026-12-22T07:00:00Z'}}
+  ]){
+    const disabled=createQrMpShadow(candidate);
+    assert.equal(disabled.available(),false);
+    assert.equal(await disabled.offer(e),false);
+  }
+  assert.equal(bodies.length,0);
+  const a=createQrMpShadow({...opts,settings:production});
+  assert.equal(a.available(),true);
   for(const changed of [{consent:false},{eventType:'checkout'},{eventType:'payment_created'},
     {result:'duplicate'},{visitId:'customer-id'},{pointId:'79135559999'}])
     assert.equal(await a.offer({...e,...changed}),false);
@@ -208,8 +222,9 @@ test('QR server-side shadow remains off and never exposes the visit ID or order 
   for(let i=2;i<20;i++)assert.equal(await a.offer({...e,visitId:i.toString(16).padStart(32,'0')}),true);
   assert.equal(await a.offer(e),false);assert.equal(bodies.length,20);
   assert.equal(a.snapshot().accepted,20);assert.equal(a.snapshot().skipped_limit,1);
+  assert.equal(a.available(),false);assert.equal(a.snapshot().available,false);
   assert.doesNotMatch(JSON.stringify(a.snapshot()),/synthetic-secret|test-point/);
-  current+=3600000;assert.equal(await a.offer(e),false);
+  current+=3600000;assert.equal(a.available(),false);assert.equal(await a.offer(e),false);
   const invalid=createQrMpShadow({...opts,now:()=>time,env:{...env,HM_METRIKA_MP_SHADOW_UNTIL:'2026-12-23T09:00:00Z'}});
   assert.equal(await invalid.offer(e),false);
 });
@@ -226,20 +241,31 @@ test('one in-flight Measurement Protocol request; ambiguous reply is never retri
   release();assert.equal(await first,false);assert.equal(a.snapshot().failed,1);
   assert.equal(a.snapshot().skipped_busy,1);assert.equal(calls,1);
 });
-test('MP consent is disabled by default, verified-QR only, never retroactive',()=>{
+test('MP consent is unavailable until live preview authorizes it, verified-QR only, never retroactive',()=>{
   const {create,KEY,ORIGIN}=require('../public/qr-mp-consent.js');
   const values=new Map();
   const win={location:{origin:ORIGIN,pathname:'/p/test/one',search:'',hash:''},
     document:{querySelector:()=>null},localStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)}};
-  const off=create(win,require('../public/analytics-settings.js'));
-  off.render();assert.equal(off.set(true),false);assert.equal(off.allowed(),false);
-  const cfg={mode:'off',firstCutoverUtc:'',mpQrShadow:true};
-  const a=create(win,cfg);
+  const production=require('../public/analytics-settings.js');
+  const off=create(win,{...production,mpQrShadow:false});
+  off.render(true);assert.equal(off.set(true),false);assert.equal(off.allowed(),false);
+  const a=create(win,production);
   assert.equal(a.set(true),false);a.render();assert.equal(a.allowed(),false);
+  assert.equal(a.set(true),false);
+  a.render(true);assert.equal(a.allowed(),false);
   assert.equal(a.set(true),true);assert.equal(values.get(KEY),'yes');assert.equal(a.allowed(),true);
-  const next=create(win,cfg);assert.equal(next.allowed(),false);next.render();assert.equal(next.allowed(),true);
+  const next=create(win,production);assert.equal(next.allowed(),false);next.render(true);assert.equal(next.allowed(),true);
   win.location.search='?payment_return=private';assert.equal(next.allowed(),false);
-  win.location.search='';assert.equal(next.set(false),true);assert.equal(a.allowed(),false);
+  win.location.search='';next.render(false);
+  assert.equal(next.allowed(),false);
+  assert.equal(next.set(true),false);
+  assert.equal(next.set(false),true);assert.equal(a.allowed(),false);
+  const qr=fs.readFileSync(path.join(__dirname,'..','public','p.html'),'utf8');
+  assert.match(qr,/HvostQrMpConsent\?\.render\(data\.qr_mp_pilot_available===true\)/);
+  assert.match(qr,/type==='open'&&window\.HvostQrMpConsent\?\.allowed\(\)/);
+  const routes=fs.readFileSync(path.join(__dirname,'routes-products.js'),'utf8');
+  assert.match(routes,/qrMpAvailable=qrMpShadow\.available\(\)===true/);
+  assert.match(routes,/qr_mp_pilot_available:qrMpAvailable/);
 });
 test('QR shadow receives only a new consented open after HTTP acknowledgement; payment and local writes unchanged',async()=>{
   const {createQrBaseline}=require('./qr-load-baseline.cjs');
