@@ -9,6 +9,8 @@
     mode:'off',
     counterId:'115279045',
     firstCutoverUtc:'',
+    // Separate bounded server-side QR pageview experiment, never a cutover.
+    mpQrShadow:false,
   });
   if(typeof module==='object'&&module.exports)module.exports=settings;
   else root.HvostAnalyticsSettings=settings;

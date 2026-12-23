@@ -91,18 +91,38 @@ function renderInventory({state,result:r,readiness}){
     'Ничего не удалено и не отправлено в облако. SQLite, её журналы и ожидающее восстановление не переносить.',
   ].join('\n');
 }
+function renderQrLoad({baseline,mp}){
+  const labels={open:'QR-просмотры',checkout:'Начало оформления',payment_created:'Привязка платежа (сохраняем)'};
+  const date=v=>new Date(v).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'});
+  return ['ХвостМаркет · нагрузка QR',
+    'С начала текущего процесса: '+date(baseline.since)+' — '+date(baseline.at)+' (Красноярск)',
+    ...Object.entries(labels).map(([type,label])=>{
+      const r=baseline.rows[type];
+      return label+': '+r.requests+' запросов, '+r.inserted+' записано, '+r.duplicate+' дублей, '+r.invalid+' отклонено, '+r.failed+' ошибок, '+r.cutover+' пропущено по политике. Среднее / максимум: '+(r.avg_ms===null?'—':r.avg_ms+' / '+r.max_ms+' мс');
+    }),
+    'Метрика QR: '+(mp.active?'ограниченный пилот':mp.configured?'срок пилота истёк':'выключена')+
+      '; попыток '+mp.attempted+'/'+mp.limit+', API принял '+mp.accepted+', не подтверждено '+mp.failed+'.',
+    'Время включает ожидание общего писателя SQLite; это не замер CPU или времени диска. Счётчики сбрасываются при перезапуске.',
+    'Новых проверок диска, запросов к Метрике и записей в SQLite не выполняли.'
+  ].join('\n');
+}
+function readQrLoad(){
+  return {baseline:require('./qr-load-baseline.cjs').baseline.snapshot(),
+    mp:require('./qr-mp-shadow.cjs').shadow.snapshot()};
+}
 function allow(){return require('./site-health').canInspectPersistentStorage();}
 function readInspectionStatus(){return require('./site-health').persistentStorageInspectionStatus();}
 const runner=createInventoryRunner({allow,describeBlock:readInspectionStatus,scan:()=>inspectPersistentDisk(
   path.resolve(process.env.DATA_DIR||path.join(__dirname,'..','data')),{canContinue:allow})});
-async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,status=readInspectionStatus}={}){
+async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,status=readInspectionStatus,qrLoad=readQrLoad}={}){
   const identity=maxOwnerIdentity(message,database);
   if(!identity)return {ok:false,denied:true};
   const text=/^\/diskplan$/i.test(command)?renderInventory(await run()):
     /^\/diskplan status$/i.test(command)?'ХвостМаркет · допуск к инвентаризации\n'+renderReadiness(status()):
-      'Команды: /diskplan — замер, /diskplan status — причина допуска без замера.';
+      /^\/diskplan qr$/i.test(command)?renderQrLoad(qrLoad()):
+      'Команды: /diskplan — замер, /diskplan status — причина допуска без замера, /diskplan qr — текущие счётчики QR.';
   if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return {ok:false,denied:true};
   await reply(identity.chatId,text);
   return {ok:true};
 }
-module.exports={handleMaxOwnerDiskInventory,renderInventory,renderReadiness};
+module.exports={handleMaxOwnerDiskInventory,renderInventory,renderReadiness,renderQrLoad};
