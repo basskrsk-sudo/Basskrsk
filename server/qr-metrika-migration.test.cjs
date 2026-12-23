@@ -175,4 +175,100 @@ test('both public pages use one consented module and keep local QR payment attri
   assert.match(qr,/recordQrEvent\('payment_created', saved\.orderId\)/);
   assert.match(qr,/fetch\('\/api\/qr-analytics\/event'/);
 });
+test('QR server-side shadow remains off and never exposes the visit ID or order data',async()=>{
+  const {createQrMpShadow,ENDPOINT,PAGE}=require('./qr-mp-shadow.cjs');
+  const settings={mode:'off',counterId:'115279045',firstCutoverUtc:'',mpQrShadow:true};
+  const env={HM_METRIKA_MP_TOKEN:'synthetic-secret-not-real',HM_METRIKA_MP_SHADOW_UNTIL:'2026-12-22T09:00:00Z'};
+  const e={eventType:'open',result:'inserted',consent:true,pointId:'test-point',productId:7,
+    visitId:'a'.repeat(32),orderCode:'PRIVATE',phone:'PRIVATE'};
+  const bodies=[];
+  let current=time,pressure=false;
+  const opts={env,settings,now:()=>current,paused:()=>pressure,fetchImpl:async(url,opt)=>{
+    assert.equal(url,ENDPOINT);assert.equal(opt.method,'POST');assert.equal(opt.redirect,'error');
+    assert.equal(opt.credentials,'omit');assert.ok(opt.signal instanceof AbortSignal);
+    bodies.push(Object.fromEntries(new URLSearchParams(opt.body)));
+    return new Response('<!-- OK -->',{status:200});
+  }};
+  const disabled=createQrMpShadow({...opts,settings:require('../public/analytics-settings.js')});
+  assert.equal(await disabled.offer(e),false);assert.equal(bodies.length,0);
+  const a=createQrMpShadow(opts);
+  for(const changed of [{consent:false},{eventType:'checkout'},{eventType:'payment_created'},
+    {result:'duplicate'},{visitId:'customer-id'},{pointId:'79135559999'}])
+    assert.equal(await a.offer({...e,...changed}),false);
+  pressure=true;assert.equal(await a.offer(e),false);pressure=false;
+  assert.equal(bodies.length,0);
+  assert.equal(await a.offer(e),true);
+  const b=bodies[0];
+  assert.deepEqual(Object.keys(b).sort(),['cid','dl','dt','ms','params','t','tid']);
+  assert.equal(b.dl,PAGE);assert.equal(b.t,'pageview');assert.equal(b.tid,'115279045');
+  assert.match(b.cid,/^[1-9]\d{0,18}$/);
+  assert.deepEqual(JSON.parse(b.params),{hm_source:'qr_mp_shadow',point_id:'test-point',product_id:7});
+  assert.doesNotMatch(JSON.stringify(b),/PRIVATE|a{32}/);
+  assert.equal(await a.offer(e),true);assert.equal(bodies[1].cid,b.cid);
+  for(let i=2;i<20;i++)assert.equal(await a.offer({...e,visitId:i.toString(16).padStart(32,'0')}),true);
+  assert.equal(await a.offer(e),false);assert.equal(bodies.length,20);
+  assert.equal(a.snapshot().accepted,20);assert.equal(a.snapshot().skipped_limit,1);
+  assert.doesNotMatch(JSON.stringify(a.snapshot()),/synthetic-secret|test-point/);
+  current+=3600000;assert.equal(await a.offer(e),false);
+  const invalid=createQrMpShadow({...opts,now:()=>time,env:{...env,HM_METRIKA_MP_SHADOW_UNTIL:'2026-12-23T09:00:00Z'}});
+  assert.equal(await invalid.offer(e),false);
+});
+test('one in-flight Measurement Protocol request; ambiguous reply is never retried',async()=>{
+  const {createQrMpShadow}=require('./qr-mp-shadow.cjs');
+  const e={eventType:'open',result:'inserted',consent:true,pointId:'point',productId:1,visitId:'b'.repeat(32)};
+  let release,calls=0;
+  const pending=new Promise(resolve=>{release=resolve;});
+  const a=createQrMpShadow({settings:{mode:'off',counterId:'115279045',firstCutoverUtc:'',mpQrShadow:true},
+    env:{HM_METRIKA_MP_TOKEN:'synthetic-secret-not-real',HM_METRIKA_MP_SHADOW_UNTIL:'2026-12-22T09:00:00Z'},
+    now:()=>time,paused:()=>false,fetchImpl:async()=>{calls++;await pending;return new Response('uncertain',{status:200});}});
+  const first=a.offer(e);
+  assert.equal(await a.offer(e),false);assert.equal(calls,1);
+  release();assert.equal(await first,false);assert.equal(a.snapshot().failed,1);
+  assert.equal(a.snapshot().skipped_busy,1);assert.equal(calls,1);
+});
+test('MP consent is disabled by default, verified-QR only, never retroactive',()=>{
+  const {create,KEY,ORIGIN}=require('../public/qr-mp-consent.js');
+  const values=new Map();
+  const win={location:{origin:ORIGIN,pathname:'/p/test/one',search:'',hash:''},
+    document:{querySelector:()=>null},localStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)}};
+  const off=create(win,require('../public/analytics-settings.js'));
+  off.render();assert.equal(off.set(true),false);assert.equal(off.allowed(),false);
+  const cfg={mode:'off',firstCutoverUtc:'',mpQrShadow:true};
+  const a=create(win,cfg);
+  assert.equal(a.set(true),false);a.render();assert.equal(a.allowed(),false);
+  assert.equal(a.set(true),true);assert.equal(values.get(KEY),'yes');assert.equal(a.allowed(),true);
+  const next=create(win,cfg);assert.equal(next.allowed(),false);next.render();assert.equal(next.allowed(),true);
+  win.location.search='?payment_return=private';assert.equal(next.allowed(),false);
+  win.location.search='';assert.equal(next.set(false),true);assert.equal(a.allowed(),false);
+});
+test('QR shadow receives only a new consented open after HTTP acknowledgement; payment and local writes unchanged',async()=>{
+  const {createQrBaseline}=require('./qr-load-baseline.cjs');
+  const measurement=createQrBaseline({now:()=>time});
+  const handlers=new Map(),local=[],offered=[],acks=[];
+  let outcome='inserted';
+  registerQrAnalyticsRoutes({post:(p,f)=>handlers.set(p,f),get(){}},{
+    settings:{mode:'off',counterId:'115279045',firstCutoverUtc:''},now:()=>time,observe:measurement.record,
+    enqueue:async e=>{local.push(e);return outcome;},
+    offerMp:e=>{assert.equal(acks.at(-1),200);offered.push(e);return new Promise(()=>{});}
+  });
+  const fn=handlers.get('/api/qr-analytics/event');
+  async function run(type,extra={}){
+    const res={writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);acks.push(this.status);}};
+    await fn({},res,{body:{point_id:'point',product_id:1,event_type:type,visit_id:'c'.repeat(32),...extra}});
+    return res;
+  }
+  await run('open');
+  await run('open',{mp_consent:true,order_code:'TG-PRIVATE'});
+  await run('checkout',{mp_consent:true});
+  await run('payment_created',{mp_consent:true,order_code:'TG-PRIVATE'});
+  outcome='duplicate';await run('open',{mp_consent:true});
+  outcome='unavailable';await run('open',{mp_consent:true});
+  assert.equal(local.length,6);assert.equal(local[3].orderCode,'TG-PRIVATE');
+  assert.deepEqual(offered,[{eventType:'open',result:'inserted',consent:true,pointId:'point',productId:1,visitId:'c'.repeat(32)}]);
+  const s=measurement.snapshot();
+  assert.equal(s.rows.open.requests,4);assert.equal(s.rows.open.inserted,2);
+  assert.equal(s.rows.open.duplicate,1);assert.equal(s.rows.open.invalid,1);
+  assert.equal(s.rows.checkout.inserted,1);assert.equal(s.rows.payment_created.inserted,1);
+  assert.doesNotMatch(JSON.stringify(s),/TG-PRIVATE|c{32}/);
+});
 test.after(()=>{try{db.close();}catch{}fs.rmSync(tmp,{recursive:true,force:true});});

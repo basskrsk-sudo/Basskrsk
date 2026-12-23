@@ -219,6 +219,9 @@ jobs:
           node --check server/redirect-payment-capability.js
           node --check server/android-payment.test.js
           node --check public/analytics-settings.js
+          node --check public/qr-mp-consent.js
+          node --check server/qr-mp-shadow.cjs
+          node --check server/qr-load-baseline.cjs
           node --check public/analytics-metrika.js
           node --check public/analytics-metrika-frame.js
           node --check server/qr-analytics-policy.cjs

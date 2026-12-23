@@ -134,3 +134,57 @@ bounded batching, a secure relay, an assessment of quotas, actual
 device attribution and checkout latency. If this adds cost or increases
 load relative to existing local analytics, keep the current local system.
 Do not set a historical cutoff or remove SQLite writes at this stage.
+
+
+## Confirmed report and bounded next-stage candidate — 2026-12-23
+
+Manual run 51217230220 returned HTTP 200 / accepted at 01:19:50 UTC.
+The owner's screenshot subsequently showed exactly one visit and one
+pageview at /__hm_metrika_probe with the expected synthetic title. Transport
+and reporting are confirmed for this artificial pageview, not real QR
+traffic. Exclude the test path from business metrics.
+
+Do not expose the Measurement Protocol token in the browser or open an
+anonymous billable Cloud Function. The next candidate is an optional,
+direct server-side QR pageview shadow using the existing QR request and
+only after a confirmed NEW local insert. No new resource, endpoint,
+database read/write, recurring task, queue or retry. It is not yet a
+migration away from Amvera: a separate HTTPS call may cost more CPU and
+memory than the current batched SQLite write. Measure first.
+
+Owner-only MAX /diskplan qr shows constant-size per-process counters for
+existing open, checkout and payment-created requests and observed
+end-to-end enqueue durations, not CPU or actual disk timings. It adds
+no new scan or probe and contains no identifiers. Use two readings over
+a representative interval with no restart. If volume and actual load
+do not justify the pilot, leave it off.
+
+The separate public flag mpQrShadow remains false, mode off, cutoff empty.
+Activation requires a later reviewed change setting only mpQrShadow true
+and protected Amvera variables HM_METRIKA_MP_TOKEN and
+HM_METRIKA_MP_SHADOW_UNTIL (exact UTC whole seconds, no more than six
+hours ahead at process start). Do not copy the token into public config.
+Before enabling, review current provider terms, privacy notice/consent,
+resource headroom and the actual baseline. One request in flight, at
+most 20 attempts per process (restarts reset this, not a global budget),
+2.5-second fetch/body deadline, no replay on failure or ambiguous reply.
+During existing storage pressure do not start a relay request.
+
+The QR UI asks separately for permission, only after verified product
+preview on canonical clean QR URLs. The choice is stored in browser
+localStorage and applies to subsequent new opens only; no replay of the
+page opened before consent. Withdraw at the same footer. The browser
+never receives the token or calls the provider. The backend forwards only
+new locally inserted consented open events with a random-format visit ID,
+deriving a numeric pseudonym using a domain-separated HMAC. It sends a
+fixed analytical page URL /__hm_qr_view, public point/product IDs and
+a source label. No real URL, referrer, phone, customer, order/payment
+data or device attribution. Token rotation changes pseudonyms.
+Reports show synthetic QR visit identifiers, not full user/device identity.
+The current SQLite reporting, checkout/payment attribution, reserves and
+commission calculations remain untouched. No checkout goals in this
+first pilot; verify views first before planning more. The data accepted
+during a future shadow run must be compared with the original QR counts;
+do not infer a complete conversion funnel. If CPU/RAM or checkout latency
+increases or counts are unreliable, disable the pilot, remove its temporary
+Amvera variables and retain local analytics. Actual live savings unknown.

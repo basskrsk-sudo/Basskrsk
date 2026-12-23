@@ -4,18 +4,25 @@ const { sendJson } = require('./http-utils');
 const { requireAuth } = require('./routes-auth');
 const {enqueueQrAnalyticsEvent}=require('./miniapp-diagnostics');
 const {visitPolicy,visitCoverage}=require('./qr-analytics-policy.cjs');
+const {baseline}=require('./qr-load-baseline.cjs');
+const {shadow:mpShadow}=require('./qr-mp-shadow.cjs');
+const {performance}=require('node:perf_hooks');
 
-function registerQrAnalyticsRoutes(router,{enqueue=enqueueQrAnalyticsEvent,settings,now=Date.now}={}) {
+function registerQrAnalyticsRoutes(router,{enqueue=enqueueQrAnalyticsEvent,settings,now=Date.now,observe=baseline.record,offerMp=mpShadow.offer}={}) {
   router.post('/api/qr-analytics/event',async(req,res,ctx)=>{
     const {point_id,product_id,event_type,visit_id,order_code}=ctx.body||{};
     if(!['open','checkout','payment_created'].includes(event_type)
       || !/^[a-z0-9_-]{1,80}$/i.test(String(point_id||''))
       || !Number.isSafeInteger(Number(product_id)) || Number(product_id)<=0
       || !/^[a-z0-9_-]{12,100}$/i.test(String(visit_id||'')))return sendJson(res,400,{error:'Недопустимое событие'});
+    const started=performance.now();
+    const measure=result=>{try{observe(event_type,result,performance.now()-started);}catch{}};
     // Only a reviewed cutover can bypass disposable visit events.
     // Always retain order attribution, even with cached legacy clients.
-    if(event_type!=='payment_created'&&!visitPolicy(settings,now()).localVisits)
+    if(event_type!=='payment_created'&&!visitPolicy(settings,now()).localVisits){
+      measure('cutover');
       return sendJson(res,200,{ok:true,stored:false,source:'metrika'});
+    }
     // Optional analytics must not run a synchronous SQLite operation on
     // the HTTP/payment event loop. Share the existing bounded writer.
     const pointId=String(point_id),productId=Number(product_id),visitId=String(visit_id);
@@ -24,13 +31,20 @@ function registerQrAnalyticsRoutes(router,{enqueue=enqueueQrAnalyticsEvent,setti
     try{
       result=await enqueue({pointId,productId,eventType:event_type,visitId,orderCode});
     }catch(_){
+      measure('failed');
       return sendJson(res,503,{error:'Статистика QR временно не сохранена'});
     }
+    measure(result==='inserted'||result==='duplicate'?result:['unavailable','order_required','order_missing'].includes(result)?'invalid':'failed');
     if(result==='unavailable')return sendJson(res,404,{error:'Точка или товар недоступны'});
     if(result==='order_required')return sendJson(res,400,{error:'Не указан номер заказа'});
     if(result==='order_missing')return sendJson(res,404,{error:'Заказ не найден'});
     if(result!=='inserted'&&result!=='duplicate')return sendJson(res,503,{error:'Статистика QR временно не сохранена'});
     sendJson(res,200,{ok:true});
+    // Only after the existing acknowledgement and successful local insert.
+    // No awaiting, no order code, no additional queue or payment dependency.
+    if(event_type==='open'&&result==='inserted'&&ctx.body?.mp_consent===true){
+      try{void Promise.resolve(offerMp({eventType:'open',result,consent:true,pointId,productId,visitId})).catch(()=>{});}catch{}
+    }
   });
 
   router.get('/api/admin/qr-analytics',(req,res,ctx)=>{
