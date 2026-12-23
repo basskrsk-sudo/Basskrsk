@@ -118,7 +118,7 @@ commit, browser script, screenshot, workflow input or URL.
 The manual workflow "Metrika Measurement Protocol probe" on main
 requires explicit confirmation of one synthetic visit. Pull request
 checks use only mocked fetch. The live job sends exactly one synthetic
-pageview, labeled /__hm_metrika_probe, through the official HTTPS
+pageview, labeled /__hm_metrika_probe (with the required referrer parameter), through the official HTTPS
 endpoint. No store requests, customer data, real orders, retries,
 scheduled work, cloud functions, or production analytics activation.
 Only a sanitized result is logged, not the token or request body.

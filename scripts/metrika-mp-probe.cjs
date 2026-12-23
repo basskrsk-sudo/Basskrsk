@@ -10,7 +10,7 @@ function syntheticId(){
 function buildRequest(token,cid=syntheticId()){
  if(typeof token!=='string'||!TOKEN.test(token))throw new Error('invalid_token_configuration');
  if(typeof cid!=='string'||!/^[1-9]\d{0,18}$/.test(cid))throw new Error('invalid_synthetic_id');
- return new URLSearchParams({tid:COUNTER,cid,t:'pageview',dl:PAGE,dt:'HM synthetic transport probe',ms:token}).toString();
+ return new URLSearchParams({tid:COUNTER,cid,t:'pageview',dl:PAGE,dr:'https://xn--80adktilqfjfx.xn--p1ai/',dt:'HM synthetic transport probe',ms:token}).toString();
 }
 async function smallBody(response){
  const reader=response.body?.getReader();

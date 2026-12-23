@@ -14,7 +14,7 @@ test('exactly one documented POST with only fixed synthetic pageview parameters'
   assert.equal(opt.credentials,'omit');
   assert.ok(opt.signal instanceof AbortSignal);
   assert.deepEqual(Object.fromEntries(new URLSearchParams(opt.body)),{
-   tid:COUNTER,cid,t:'pageview',dl:PAGE,dt:'HM synthetic transport probe',ms:token});
+   tid:COUNTER,cid,t:'pageview',dl:PAGE,dr:'https://xn--80adktilqfjfx.xn--p1ai/',dt:'HM synthetic transport probe',ms:token});
   assert.ok(!url.includes(token));
   return new Response('<!-- OK -->',{status:200});
  }});
