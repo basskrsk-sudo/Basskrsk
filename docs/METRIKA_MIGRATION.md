@@ -95,3 +95,42 @@ or silently fall back to executing the provider in the payment document.
 If compatibility fails, consider the documented server-side Measurement
 Protocol separately (secret, consent, quotas, load and client identity).
 Do not change the local visit policy or historical cutoff in this batch.
+
+
+## Actual isolated SDK result — 2026-12-22
+
+PR #636 was closed without merging. Run 51081903998 recorded SDK HTTP
+200, one provider request, zero measurement/goal requests, five CSP
+errors, and no detected synthetic private marker. The real Chromium
+test failed before real WebKit was reached. The synthetic browser and
+core suites passed. Main remains off; do not weaken the sandbox.
+
+## Alternative: single Measurement Protocol transport probe
+
+Official documentation:
+https://yandex.ru/dev/metrika/ru/data-import/measurement-upload
+The owner may enable Measurement Protocol while leaving restricted mode
+and all other privacy settings unchanged. If the UI requires weakening
+privacy controls or upgrading to a paid plan, stop instead.
+Create a dedicated token for this test and store it as the GitHub
+Actions repository secret HM_METRIKA_MP_TOKEN. Never put it in a chat,
+commit, browser script, screenshot, workflow input or URL.
+The manual workflow "Metrika Measurement Protocol probe" on main
+requires explicit confirmation of one synthetic visit. Pull request
+checks use only mocked fetch. The live job sends exactly one synthetic
+pageview, labeled /__hm_metrika_probe (with the required referrer parameter), through the official HTTPS
+endpoint. No store requests, customer data, real orders, retries,
+scheduled work, cloud functions, or production analytics activation.
+Only a sanitized result is logged, not the token or request body.
+HTTP 200 with the documented OK marker confirms acceptance, not that
+the visit is already present in reports. Verify the test URL in Metrika
+before planning a transport change; exclude this URL from business
+reports. Remove the test secret and revoke its token after the probe
+if no further use has been agreed.
+
+This is not a decision to route live visits through Amvera. A future
+implementation would require a consented, pseudonymous visit ID,
+bounded batching, a secure relay, an assessment of quotas, actual
+device attribution and checkout latency. If this adds cost or increases
+load relative to existing local analytics, keep the current local system.
+Do not set a historical cutoff or remove SQLite writes at this stage.
