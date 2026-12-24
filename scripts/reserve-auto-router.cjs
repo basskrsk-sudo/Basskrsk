@@ -5,7 +5,7 @@
 const manual=require('./reserve-manual-router.cjs');
 const {getDriver}=require('./reserve-cloud-entry.cjs');
 const {createController,createRepository,heartbeatReady,classifyObservation,MINUTE,MAX_AGE,ECONOMY_STEP,TEN_STEP,COMBINED_PROFILE,WARM_STEP,WARM_PROFILE,OUTAGE_CLASSES,recoveredTimeout,probeSummary}=require('./reserve-failover-control.cjs');
-const {observe,observeCombined,observeWarmFirst,probe,PROBES}=require('./reserve-health-observer.cjs');
+const {observe,observeCombined,observeWarmFirst,probe,probeCombined,PROBES}=require('./reserve-health-observer.cjs');
 const {resolveCatalog,validateRemoteCatalog}=require('./build-emergency-payment.cjs');
 const {createPrivateTransport}=require('./reserve-club-max-ingress.cjs');
 const {createWebhook,ROUTE,createPublicHelp,createHelpClaim,createHelpTransport}=require('./reserve-failover-max.cjs');
@@ -303,6 +303,14 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
        return json(200,{ok:true,routeNoticesEnabled:c.routeNotices,customerHelpEnabled:c.customerHelp,sourceSha:c.sourceSha});
      if(event?.action==='reserve-customer-help-status'&&Object.keys(event).length===1)
        return json(200,{ok:true,customerHelpEnabled:c.customerHelp,sourceSha:c.sourceSha});
+     // Exact IAM-private, positive-only incident preflight. No storage, timer,
+     // payment, notification or owner-mode mutation; never reachable via HTTP.
+     if(event?.action==='reserve-health-hotfix-probe'&&Object.keys(event).length===1&&c.routeNotices){
+       const live=await probe(PROBES[0]);
+       if(live.state!=='ok')return json(200,{ok:true,sourceSha:c.sourceSha,ready:false});
+       const [pair,reserve]=await Promise.all([probeCombined(),probe(PROBES[3])]);
+       return json(200,{ok:true,sourceSha:c.sourceSha,ready:pair.health.state==='ok'&&pair.checkout.state==='ok'&&reserve.state==='ok'});
+     }
      if(event?.action==='reserve-auto-status'&&Object.keys(event).length===1){
        const status=await createController((await openProfile()).repo,{now:clock,cadenceMinutes:c.cadenceMinutes}).status();
        return json(200,{ok:true,status:{...status,...(c.profile?{probeProfile:c.profile}:{}),...([COMBINED_PROFILE,WARM_PROFILE].includes(c.profile)?{sourceSha:c.sourceSha}:{})}});

@@ -6,9 +6,9 @@ on:
         description: 'Inspect, enable/rollback customer MAX help, or existing reviewed QR operations'
         type: choice
         default: inspect
-        options: [inspect, notice-preflight, notice-enable, notice-resume, notice-rollback, help-preflight, help-enable, help-rollback, start-v6-monitor, promote-v6-monitor, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
+        options: [inspect, health-hotfix-preflight, health-hotfix-enable, notice-preflight, notice-enable, notice-resume, notice-rollback, help-preflight, help-enable, help-rollback, start-v6-monitor, promote-v6-monitor, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
       confirmation:
-        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6 / start-v6-monitor / promote-v6-monitor: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS; help-enable/help-rollback: REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP; help-enable with expired failed trial retirement: REVIEWED_BUDGET_AND_RETIRE_FAILED_QR_TRIAL; notice-enable/notice-rollback: REVIEWED_BUDGET_AND_MAX_ROUTE_NOTICES; notice-enable replacing old help rollback: REVIEWED_BUDGET_AND_REPLACE_HELP_ROLLBACK; notice-resume: REVIEWED_BUDGET_AND_RESUME_MAX_NOTICES'
+        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6 / start-v6-monitor / promote-v6-monitor: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS; help-enable/help-rollback: REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP; help-enable with expired failed trial retirement: REVIEWED_BUDGET_AND_RETIRE_FAILED_QR_TRIAL; notice-enable/notice-rollback: REVIEWED_BUDGET_AND_MAX_ROUTE_NOTICES; notice-enable replacing old help rollback: REVIEWED_BUDGET_AND_REPLACE_HELP_ROLLBACK; notice-resume: REVIEWED_BUDGET_AND_RESUME_MAX_NOTICES; health-hotfix-enable: REVIEWED_QR_HEALTH_HOTFIX (or REVIEWED_QR_HEALTH_HOTFIX_AND_REPLACE_OLD_ROLLBACK if preflight requires exact old rollback replacement)'
         type: string
         required: false
   push:
@@ -20,6 +20,7 @@ on:
       - 'scripts/reserve_auto_stage.py'
       - 'scripts/reserve_auto_release.py'
       - 'scripts/reserve_max_help_release.py'
+      - 'scripts/reserve_health_hotfix.py'
       - 'scripts/reserve_v6_activation.py'
   pull_request:
     paths:
@@ -31,8 +32,10 @@ on:
       - 'scripts/test_reserve_auto_stage.py'
       - 'scripts/reserve_auto_release.py'
       - 'scripts/reserve_max_help_release.py'
+      - 'scripts/reserve_health_hotfix.py'
       - 'scripts/test_reserve_auto_release.py'
       - 'scripts/test_reserve_max_help_release.py'
+      - 'scripts/test_reserve_health_hotfix.py'
       - 'scripts/reserve-auto-router*.cjs'
       - 'scripts/reserve-failover-control*.cjs'
       - 'scripts/reserve-failover-max*.cjs'
@@ -68,6 +71,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_stage.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_max_help_release.py'
+          python3 -m unittest discover -s scripts -p 'test_reserve_health_hotfix.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_budget.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_combined_diagnostic.py'
           node --test scripts/reserve-combined-diagnostic.test.cjs scripts/reserve-v6-cycle.test.cjs
@@ -176,8 +180,14 @@ jobs:
           fi
           if [ "$AUTO_QR_CONFIRM" = 'REVIEWED_BUDGET_AND_MAX_ROUTE_NOTICES' ]; then exit 0; fi
           test "$AUTO_QR_ACTION" = 'notice-enable' && test "$AUTO_QR_CONFIRM" = 'REVIEWED_BUDGET_AND_REPLACE_HELP_ROLLBACK'
+      - name: Verify explicit incident hotfix review before cloud authentication
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'health-hotfix-enable'
+        env:
+          AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
+        run: |
+          test "$AUTO_QR_CONFIRM" = 'REVIEWED_QR_HEALTH_HOTFIX' || test "$AUTO_QR_CONFIRM" = 'REVIEWED_QR_HEALTH_HOTFIX_AND_REPLACE_OLD_ROLLBACK'
       - name: Assemble one private live candidate after explicit review
-        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate-v5' || inputs.action == 'activate-v6' || inputs.action == 'verify-v6-timer' || inputs.action == 'help-enable' || inputs.action == 'notice-enable')
+        if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate-v5' || inputs.action == 'activate-v6' || inputs.action == 'verify-v6-timer' || inputs.action == 'help-enable' || inputs.action == 'notice-enable' || inputs.action == 'health-hotfix-enable')
         run: |
           set -euo pipefail
           umask 077
@@ -269,7 +279,7 @@ jobs:
               from reserve_combined_diagnostic import run
               run(cloud,os.environ,Path(os.environ["GITHUB_WORKSPACE"]),tmp/"auto-prepare-report.json")
           else:
-              release(cloud,os.environ,tmp/"auto-prepare-report.json",bundle=tmp/"auto-v5.zip" if os.environ.get("AUTO_QR_ACTION") in ("activate-v5","activate-v6","verify-v6-timer","help-enable","notice-enable") else None,catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
+              release(cloud,os.environ,tmp/"auto-prepare-report.json",bundle=tmp/"auto-v5.zip" if os.environ.get("AUTO_QR_ACTION") in ("activate-v5","activate-v6","verify-v6-timer","help-enable","notice-enable","health-hotfix-enable") else None,catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
           # auto-prepare-end
           PY
       - uses: actions/upload-artifact@v4
