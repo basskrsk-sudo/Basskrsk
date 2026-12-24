@@ -7,7 +7,7 @@ function pointId(value){if(typeof value!=='string'||!value.length||value.length>
 function account(body){if(!['partner','owner'].includes(body.role)||!Number.isSafeInteger(body.recipient)||body.recipient<=0)throw fail('Выберите получателя');return [body.role,body.recipient,pointId(body.point)];}
 function overview(db,body){
  const ledger=openLedger(db);
- const points=db.prepare('SELECT p.id,p.name,p.active,COALESCE(d.enabled,0) enabled FROM points p LEFT JOIN partner_deposit_points d ON d.point_id=p.id WHERE p.active=1 OR d.enabled=1 OR EXISTS(SELECT 1 FROM partner_deposit_entries e WHERE e.point_id=p.id) ORDER BY p.name,p.id').all();
+ const points=db.prepare('SELECT p.id,p.name,p.active,COALESCE(d.enabled,0) enabled FROM points p LEFT JOIN partner_deposit_points d ON d.point_id=p.id WHERE (p.active=1 AND COALESCE(p.is_hub,0)=0) OR d.enabled=1 OR EXISTS(SELECT 1 FROM partner_deposit_entries e WHERE e.point_id=p.id) ORDER BY p.name,p.id').all();
  if(!body.point)return {points};
  const point=pointId(body.point);
  if(!points.some(p=>p.id===point))throw fail('Точка не найдена');
