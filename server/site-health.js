@@ -9,6 +9,11 @@ const os = require('node:os');
 const { monitorEventLoopDelay, performance } = require('node:perf_hooks');
 const db = require('./db');
 const { sendJson } = require('./http-utils');
+const { readFingerprint } = require('../scripts/release-fingerprint.cjs');
+const RELEASE_FINGERPRINT=readFingerprint(path.join(__dirname,'..'));
+function releaseHeader(res){
+  if(RELEASE_FINGERPRINT)res.setHeader('X-HM-Release-Fingerprint',RELEASE_FINGERPRINT);
+}
 const { requireActiveAdmin } = require('./routes-auth');
 const { sendTelegram } = require('./telegram');
 const { snapshotApiPerformance } = require('./api-performance');
@@ -699,6 +704,7 @@ function stopHealthWatcher() {
 }
 function registerSiteHealthRoutes(router) {
   router.get('/api/live',(req,res)=>{
+    releaseHeader(res);
     res.setHeader('Cache-Control','no-store');
     sendJson(res,200,{status:'ok'});
   });
@@ -731,6 +737,7 @@ function registerSiteHealthRoutes(router) {
     const healthy=health.status==='ok'&&health.checks?.database==='ok'&&
       health.checks?.storage==='ok'&&checkout.status==='ok'&&checkout.code==='ok';
     res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
+    releaseHeader(res);
     sendJson(res,healthy?200:503,{version:1,status:healthy?'ok':'degraded',health,checkout});
   });
   router.get('/api/admin/system-health',async(req,res,ctx)=>{

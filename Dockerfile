@@ -85,6 +85,10 @@ COPY scripts/restore-doc-aliases.js ./scripts/restore-doc-aliases.js
 # Shared reserve-payment validator is required by the server import route.
 COPY scripts/reserve-event-journal.cjs ./scripts/reserve-event-journal.cjs
 RUN node -e 'require("./server/reserve-order-import")'
+# Fingerprint actual application inputs, not a possibly newer GitHub HEAD.
+COPY Dockerfile ./Dockerfile
+COPY scripts/release-fingerprint.cjs ./scripts/release-fingerprint.cjs
+RUN node ./scripts/release-fingerprint.cjs > runtime-release.json
 RUN node ./scripts/restore-doc-aliases.js
 
 # Stamp every image with a unique build version and the GitHub HEAD at build time.
