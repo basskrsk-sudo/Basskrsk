@@ -22,5 +22,6 @@ test('projection fetches only requested orders and preserves other recipients',(
  assert.equal(result[0].commission_amount,50);
  assert.equal(result[1].commission_amount,150);
  assert.equal(result[129].commission_amount,150);
+ assert.deepEqual(require('./advance-payout-projection').previewCashDue(db,'partner',7,orders),{cash:19400,covered:100});
  db.close();
 });

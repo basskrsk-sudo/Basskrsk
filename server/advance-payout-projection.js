@@ -23,4 +23,14 @@ function projectOrders(db,role,recipientId,orders){
  }
  return orders.map(o=>project(o,byId.get(Number(o.id))));
 }
-module.exports={project,projectOrders};
+// Preview only: preserve legacy refund offsets separately until the
+// cash-paid snapshot and refund-offset writers are migrated together.
+function previewCashDue(db,role,id,orders){
+ const projected=projectOrders(db,role,id,orders);
+ return projected.reduce((out,o)=>{
+  out.cash+=Number(o.commission_amount||0);
+  out.covered+=Number(o.advance_covered||0);
+  return out;
+ },{cash:0,covered:0});
+}
+module.exports={project,projectOrders,previewCashDue};
