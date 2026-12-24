@@ -103,6 +103,10 @@ function execute(db,body,adminId){
    db.exec('COMMIT');return {ok:true,...result};
   }catch(e){try{db.exec('ROLLBACK')}catch(_){}throw e;}
  }
+ if(body.action==='hour_entries'){
+  const id=body.id;if(!Number.isSafeInteger(id)||id<=0)throw fail('Выберите менеджера',400);
+  return {rows:db.prepare('SELECT id,work_day,minutes,rate,amount,payout_id FROM manager_hour_entries WHERE manager_id=? ORDER BY work_day DESC,id DESC LIMIT 60').all(id)};
+ }
  if(body.action==='history'){
   const {role,id}=selection({...body,kind:'all'});
   const reports=db.prepare("SELECT r.id,r.snapshot_json,r.created_at,EXISTS(SELECT 1 FROM payout_cancelled_reports c WHERE c.report_id=r.id) cancelled FROM payout_reports r WHERE r.role=? AND r.recipient_id=? AND json_extract(r.snapshot_json,'$.kind')='payout' ORDER BY r.id DESC LIMIT 50").all(role,id).map(r=>{const s=JSON.parse(r.snapshot_json);return {id:r.id,amount:s.payout_amount,method:s.payout_method,paid_at:s.paid_at||r.created_at,type:s.payout_type||'commission',cancelled:!!r.cancelled};});
