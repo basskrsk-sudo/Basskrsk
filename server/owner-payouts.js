@@ -7,6 +7,8 @@ const db = require('./db');
 const {netOrder,isPayable,planCommission,verifyPlan,recordOffsets}=require('./commission-refunds');
 const { snapshotPayout } = require('./payout-reports');
 const {parseActualPayoutMethod}=require('./payout-methods');
+const {openLedger,assertNoOutstandingAdvance,consumeAdvance}=require('./partner-deposit-ledger');
+const DEPOSIT_SETTLEMENT=Symbol('internal deposit settlement');
 const {unpaidOrderQuery,readUnpaidSummary}=require('./payout-read-batches');
 
 function getOwnerUnpaidOrders(ownerId) {
@@ -41,7 +43,8 @@ function listAllOwnerPayouts(limit = 100) {
 function createOwnerPayout(ownerId, adminPayload, options = {}) {
   if(!options.inTransaction) db.exec('BEGIN IMMEDIATE');
   try {
-    require('./partner-deposit-ledger').assertNoOutstandingAdvance(db,'owner',ownerId);
+    const settlement=options[DEPOSIT_SETTLEMENT];
+    if(!settlement)assertNoOutstandingAdvance(db,'owner',ownerId);
     const owner = db.prepare(`
       SELECT so.id, so.full_name, so.owner_code, so.point_id, p.name AS point_name
       FROM salon_owners so
@@ -64,6 +67,12 @@ function createOwnerPayout(ownerId, adminPayload, options = {}) {
       throw error;
     }
 
+    if(settlement){
+      if(owner.point_id!==settlement.point||amount!==settlement.expectedAmount||plan.review.length)
+        throw new Error('Сумма, точка или возвраты изменились. Обновите расчёт.');
+      if(!Number.isSafeInteger(amount*100)||openLedger(db).balance(settlement.point,'owner',owner.id)<amount*100)
+        throw new Error('Депозита недостаточно для полного зачёта.');
+    }
     const payoutInfo = db.prepare(`
       INSERT INTO owner_payouts
         (owner_id, owner_name, owner_code, point_id, point_name,
@@ -79,7 +88,7 @@ function createOwnerPayout(ownerId, adminPayload, options = {}) {
       orders.length,
       adminPayload.id || null,
       adminPayload.login || null,
-      parseActualPayoutMethod(options.payout_method)
+      settlement?'deposit':parseActualPayoutMethod(options.payout_method)
     );
     const payoutId = Number(payoutInfo.lastInsertRowid);
     const insertItem = db.prepare(`
@@ -91,6 +100,7 @@ function createOwnerPayout(ownerId, adminPayload, options = {}) {
       insertItem.run(payoutId, order.id, order.order_code, order.commission_amount);
     });
     recordOffsets(db,'owner',owner.id,payoutId,plan);
+    if(settlement)consumeAdvance(db,{point:settlement.point,role:'owner',recipient:owner.id,kopecks:amount*100,actor:Number(adminPayload.id),payoutId});
     const payout = db.prepare(payoutSelect('WHERE id = ?')).get(payoutId, 1);
     const report = snapshotPayout(db, 'owner', { ...owner, code: owner.owner_code }, orders, payout, adminPayload.id,plan.adjustments);
     if(!options.inTransaction) db.exec('COMMIT');
@@ -101,7 +111,15 @@ function createOwnerPayout(ownerId, adminPayload, options = {}) {
   }
 }
 
+// Only callable by trusted server code; no transfer is initiated.
+function settleOwnerDeposit(ownerId,adminPayload,point,expectedAmount){
+  if(!Number.isSafeInteger(expectedAmount)||expectedAmount<=0)throw new Error('Invalid expected amount');
+  const admin=db.prepare("SELECT id,login FROM admins WHERE id=? AND active=1 AND role='super'").get(adminPayload.id);
+  if(!admin)throw new Error('Требуется суперадминистратор');
+  return createOwnerPayout(ownerId,admin,{[DEPOSIT_SETTLEMENT]:{point,expectedAmount}});
+}
 module.exports = {
+  settleOwnerDeposit,
   createOwnerPayout,
   getOwnerUnpaidOrders,
   getOwnerUnpaidSummary,
