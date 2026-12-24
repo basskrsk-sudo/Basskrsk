@@ -5,11 +5,8 @@ on:
     paths:
       - '.github/workflows/mobile-payment-browser.yml'
       - 'scripts/mobile-payment-browser-check.cjs'
-      - 'scripts/analytics-frame-browser-check.cjs'
-      - 'public/analytics-metrika*.js'
-      - 'public/analytics-metrika-frame.html'
-      - 'public/analytics-settings.js'
-      - 'public/qr-mp-consent.js'
+      - 'scripts/qr-metrika-browser-check.cjs'
+      - 'public/qr-metrika.js'
       - 'public/p.html'
       - 'public/pay.html'
       - 'public/android-payment.js'
@@ -38,5 +35,5 @@ jobs:
         run: npx playwright install --with-deps chromium webkit
       - name: Verify real browser engines with fully intercepted synthetic payment responses
         run: node scripts/mobile-payment-browser-check.cjs
-      - name: Check optional analytics sandbox and consent using synthetic provider
-        run: node scripts/analytics-frame-browser-check.cjs
+      - name: Check optional QR image consent using intercepted requests
+        run: node scripts/qr-metrika-browser-check.cjs

@@ -805,13 +805,6 @@ async function executeApprovedReport({chatId,type,params}) {
   if(type==='payouts')return sendPayoutBriefs(chatId);
   if(type==='debts')return sendAllTimeDebtReport(chatId);
   if(type==='payoutpdf')return sendIndividualPayoutBrief(chatId,params);
-  if(type==='qrweek'){
-    const result=await require('./qr-weekly-telegram').sendWeeklyQrReport({manual:true,approved:true});
-    if(!result.ok)throw Error(result.error||result.reason||'QR-отчёт не сформирован');
-    await replyToChat(chatId,result.skipped?'QR-отчёт за неделю уже отправлен.':
-      '✅ QR-отчёт подтверждён и отправлен в служебный Telegram.');
-    return;
-  }
   if(['clubdaily','clubweekly','clubtopweek','clubtopall','clubrecordday'].includes(type)){
     const result=await require('./routes-partner-club').generateApprovedClubReport(type,{approved:true,chatId});
     if(!result.ok)throw Object.assign(Error(result.error||'Не удалось сформировать отчёт для Клуба партнёров'),{publicMessage:true});

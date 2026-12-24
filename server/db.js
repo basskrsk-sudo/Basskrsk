@@ -874,35 +874,7 @@ ON partner_map_candidate_contact_log(candidate_id, id DESC);
 // archived_prev_active восстанавливает исходную видимость на сайте после возврата.
 ensureColumn('products', 'archived_at', 'TEXT');
 ensureColumn('products', 'archived_prev_active', 'INTEGER');
-db.exec(`
-CREATE TABLE IF NOT EXISTS qr_funnel_events (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- point_id TEXT NOT NULL,
- product_id INTEGER NOT NULL,
- event_type TEXT NOT NULL CHECK(event_type IN ('open','checkout','payment_created')),
- visit_id TEXT NOT NULL,
- order_code TEXT,
- created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_qr_funnel_point_date ON qr_funnel_events(point_id,created_at);
-CREATE INDEX IF NOT EXISTS idx_qr_funnel_event ON qr_funnel_events(event_type,created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_qr_funnel_dedup ON qr_funnel_events(visit_id,point_id,product_id,event_type);
--- All-point reports use a time range. Paid-order attribution must not scan
--- unrelated QR events per order. The latter index contains payment events only.
-CREATE INDEX IF NOT EXISTS idx_qr_funnel_created_point ON qr_funnel_events(created_at,point_id);
-CREATE INDEX IF NOT EXISTS idx_qr_funnel_payment_order_point_date
-  ON qr_funnel_events(order_code,point_id,created_at) WHERE event_type='payment_created';
-`);
-// Сканирования QR бесплатных пробников хранятся независимо от воронки покупок.
-db.exec(`
-CREATE TABLE IF NOT EXISTS sample_qr_scans (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  point_id TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_sample_qr_scans_point_date
-  ON sample_qr_scans(point_id, created_at);
-`);
+// QR analytics retired: historical tables, if present, remain untouched.
 // Гостевые отзывы не требуют клиентского аккаунта и не меняют историю
 // product_reviews (там строгое ограничение customer_id).
 db.exec(`

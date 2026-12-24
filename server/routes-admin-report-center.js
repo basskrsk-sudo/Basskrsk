@@ -6,7 +6,7 @@ const {sendJson}=require('./http-utils');
 const {requireActiveAdmin}=require('./routes-auth');
 
 const SUPPORTED=new Set(['salesweek','business','businesspoints','stock',
-  'nogroomer','payouts','debts','qrweek']);
+  'nogroomer','payouts','debts']);
 
 function reportParams(type,body){
   const params={};
@@ -43,8 +43,6 @@ function registerAdminReportCenterRoutes(router){
     const body=ctx.body||{},type=String(body.type||'');
     if(!SUPPORTED.has(type))
       return sendJson(res,400,{error:'Отчёт не поддерживает запуск из центра'});
-    if(type==='qrweek'&&admin.role!=='super')
-      return sendJson(res,403,{error:'QR-отчёт доступен супер-администратору'});
     if(!admin.telegram_chat_id)
       return sendJson(res,409,{error:'Подключите личный Telegram в системе интеграций'});
     try{

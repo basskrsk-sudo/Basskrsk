@@ -318,7 +318,7 @@ function buildMaxHelp(chatId) {
     '/support_history номер — история переписки; /support_close номер — закрыть обращение.',
     'Подтверждение отчёта об остатках — кнопкой в боте.',
   ];
-  if(hasOwnerTools)lines.push('', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.', '/diskplan qr — нагрузка QR по текущему процессу, без чтения диска.');
+  if(hasOwnerTools)lines.push('', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.');
   const buttons = [];
   buttons.push([{ type: 'callback', text: '🆘 Написать в поддержку', payload: 'support:start' }]);
   if (hasTasks) buttons.push([{ type: 'callback', text: '📋 Мои поручения', payload: 'menu:tasks' }]);

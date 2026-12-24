@@ -14,24 +14,22 @@ const REPORTS = Object.freeze({
   nogroomer: {title:'Заказы без грумера',role:'admin'},
   payouts: {title:'Сводка выплат и общий CSV',role:'admin'},
   debts: {title:'Вся задолженность · за всё время',role:'admin'},
-  // Hidden from the six-group menu. A recipient button requests a separate
+  // Hidden from the five-group menu. A recipient button requests a separate
   // one-use confirmation before the text statement is sent.
   payoutpdf: {title:'Персональная справка к выплате · текст',role:'admin'},
-  qrweek: {title:'QR-аналитика за неделю · CSV',role:'super'},
   clubdaily: {title:'Клуб партнёров · итоги дня',role:'club'},
   clubweekly: {title:'Клуб партнёров · итоги недели',role:'club'},
   clubtopweek: {title:'Клуб партнёров · топ недели',role:'club'},
   clubtopall: {title:'Клуб партнёров · топ за всё время',role:'club'},
   clubrecordday: {title:'Клуб партнёров · проверить рекорд за вчера (Красноярск)',role:'club'},
 });
-// Six report families in the bot. Legacy type IDs remain valid for
+// Five report families in the bot. Legacy type IDs remain valid for
 // existing messages, commands and pending one-use Telegram confirmations.
 const REPORT_GROUPS = Object.freeze([
   {id:'sales', title:'📈 Продажи', types:['salesweek','partner10','nogroomer']},
   {id:'finance', title:'💰 Финансы и выплаты', types:['business','payouts','debts']},
   {id:'network', title:'🏪 Сеть и точки', types:['businesspoints']},
   {id:'stock', title:'📦 Остатки', types:['stock']},
-  {id:'qr', title:'📱 QR и маркетинг', types:['qrweek']},
   {id:'club', title:'🐾 Клуб партнёров', types:['clubdaily','clubweekly','clubtopweek','clubtopall','clubrecordday']},
 ]);
 db.exec(

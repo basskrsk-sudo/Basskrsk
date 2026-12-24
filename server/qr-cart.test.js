@@ -110,83 +110,10 @@ test('explicit removal deletes all units, persists and preserves other products'
 });
 
 
-test('QR page suppresses in-flight and successful duplicate telemetry, retries failures and keeps different orders separate',async()=>{
-  const start=page.indexOf('var QR_RECORDED_EVENTS=new Set();');
-  const end=page.indexOf("var SUCCESS_PHONE = '';",start);
-  assert.ok(start>=0&&end>start);
-  const calls=[],pending=[];
-  const context={CTX:{pointId:'salon',product:{id:11}},QR_VISIT_ID:'visit-123456789',
-    fetch:(url,opts)=>{
-      calls.push({url,opts,body:JSON.parse(opts.body)});
-      return new Promise((resolve,reject)=>pending.push({resolve,reject}));
-    }};
-  vm.createContext(context);vm.runInContext(page.slice(start,end),context);
-  const first=context.recordQrEvent('open');
-  assert.equal(context.recordQrEvent('open'),undefined);
-  assert.equal(calls.length,1);assert.equal(calls[0].opts.keepalive,true);
-  pending.shift().resolve({ok:true});
-  await first;
-  assert.equal(context.recordQrEvent('open'),undefined);
-  const checkout=context.recordQrEvent('checkout');
-  pending.shift().resolve({ok:false});
-  await checkout;
-  const retried=context.recordQrEvent('checkout');
-  pending.shift().reject(Error('offline'));
-  await retried;
-  const retryAgain=context.recordQrEvent('checkout');
-  pending.shift().resolve({ok:true});await retryAgain;
-  const a=context.recordQrEvent('payment_created','TG-a');
-  const b=context.recordQrEvent('payment_created','TG-b');
-  assert.equal(context.recordQrEvent('payment_created','TG-a'),undefined);
-  assert.equal(calls.length,6);
-  assert.deepEqual(calls.slice(-2).map(c=>c.body.order_code),['TG-a','TG-b']);
-  pending.shift().resolve({ok:true});pending.shift().resolve({ok:true});await Promise.all([a,b]);
-  context.CTX.product={id:12};
-  const other=context.recordQrEvent('open');
-  pending.shift().resolve({ok:true});await other;
-  assert.equal(calls.length,7);
-  for(let i=0;i<70;i++){
-    const job=context.recordQrEvent('payment_created','TG-bound-'+i);
-    pending.shift().resolve({ok:true});await job;
-  }
-  assert.equal(context.QR_RECORDED_EVENTS.size,64);
-});
 
 
-test('acknowledged QR opens and checkouts survive reloads but failed events and payment attribution do not',async()=>{
-  const start=page.indexOf('var QR_RECORDED_EVENTS=new Set();');
-  const end=page.indexOf("var SUCCESS_PHONE = '';",start);
-  assert.ok(start>=0&&end>start);
-  const store=storage(),calls=[];
-  let response=true;
-  const load=(visit='visit-123456789')=>{
-    const context={CTX:{pointId:'salon',product:{id:11}},QR_VISIT_ID:visit,sessionStorage:store,
-      fetch:(url,opts)=>{calls.push(JSON.parse(opts.body));return Promise.resolve({ok:response});}};
-    vm.createContext(context);vm.runInContext(page.slice(start,end),context);
-    return context;
-  };
-  let context=load();
-  await context.recordQrEvent('open');
-  response=false;await context.recordQrEvent('checkout');
-  response=true;await context.recordQrEvent('payment_created','TG-test');
-  context=load();
-  assert.equal(context.recordQrEvent('open'),undefined);
-  await context.recordQrEvent('checkout');
-  await context.recordQrEvent('payment_created','TG-test');
-  assert.equal(calls.length,5);
-  context=load();
-  assert.equal(context.recordQrEvent('checkout'),undefined);
-  context.CTX.product={id:12};await context.recordQrEvent('open');
-  context=load('visit-new-123456');await context.recordQrEvent('open');
-  assert.equal(calls.length,7);
-  for(let i=0;i<70;i++){
-    context.CTX.product={id:100+i};await context.recordQrEvent('open');
-  }
-  assert.equal(JSON.parse(store.getItem('hvost_qr_confirmed_v1')).length,64);
-  store.setItem('hvost_qr_confirmed_v1','not valid JSON');
-  await load().recordQrEvent('open');
-  assert.equal(calls.length,78);
-});
+
+
 
 
 test('QR checkout respects explicit local dismissal but keeps unrelated orders and supports missing payment helper',()=>{
@@ -204,20 +131,4 @@ test('QR checkout respects explicit local dismissal but keeps unrelated orders a
   assert.equal(context.readPendingQrPayment().orderId,b.orderId);
 });
 
-test('broken optional external analytics cannot block or change local QR telemetry',async()=>{
-  const start=page.indexOf('var QR_RECORDED_EVENTS=new Set();');
-  const end=page.indexOf("var SUCCESS_PHONE = '';",start);
-  assert.ok(start>=0&&end>start);
-  const local=[],external=[];
-  const context={CTX:{pointId:'salon',product:{id:11}},QR_VISIT_ID:'visit-123456789',
-    trackGoalOnce:(...args)=>{external.push(args);throw Error('SDK unavailable');},
-    fetch:(url,opts)=>{local.push(JSON.parse(opts.body));return Promise.resolve({ok:true});}};
-  vm.createContext(context);vm.runInContext(page.slice(start,end),context);
-  await context.recordQrEvent('open');
-  await context.recordQrEvent('checkout');
-  await context.recordQrEvent('payment_created','TG-test-qr');
-  assert.deepEqual(local.map(x=>x.event_type),['open','checkout','payment_created']);
-  assert.equal(local[2].order_code,'TG-test-qr');
-  assert.deepEqual(external.map(x=>x[0]),['hm_qr_open','hm_qr_checkout']);
-  assert.equal(external.every(x=>!Object.hasOwn(x[2],'order_code')&&!Object.hasOwn(x[2],'visit_id')),true);
-});
+

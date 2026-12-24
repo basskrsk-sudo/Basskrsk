@@ -25,10 +25,6 @@ const HM_REPORTS=Object.freeze([
   detail:'Сводка остатков складов городов',mode:'telegram',city:true},
  {type:'pointstock',cat:'Остатки',title:'Остатки минимаркетов',
   detail:'Актуальные остатки на полках',target:'stock',mode:'view'},
- {type:'qrview',cat:'QR и маркетинг',title:'QR-воронка',
-  detail:'Открытия, оплаты и конверсия по точкам',target:'qr-analytics',mode:'view',city:true,point:true,days:true},
- {type:'qrweek',cat:'QR и маркетинг',title:'Еженедельный QR-отчёт',
-  detail:'CSV по точкам после подтверждения в Telegram',mode:'telegram',super:true},
  {type:'payoutarchive',cat:'Выплаты',title:'Архив выплат партнёрам',
   detail:'История и подтверждённые выплаты',target:'payout-reports',mode:'view'},
  {type:'club',cat:'Клуб партнёров',title:'Публикации для партнёров',
@@ -40,7 +36,6 @@ const HM_REPORT_GROUPS=Object.freeze([
  {name:'Финансы',detail:'Годовые итоги и экономика сети'},
  {name:'Сеть',detail:'Реестр и эффективность минимаркетов'},
  {name:'Остатки',detail:'Центральный склад и товар на полках'},
- {name:'QR и маркетинг',detail:'Сканирования, конверсия и CSV'},
  {name:'Выплаты',detail:'Вся задолженность, справки и история перечислений'},
  {name:'Клуб партнёров',detail:'Итоги дня, недели и рейтинги товаров'},
 ]);
@@ -48,7 +43,7 @@ const hmReportState={loaded:false,points:[],selected:'salesweek',result:''};
 function visibleReportCatalog(){
  return HM_REPORTS.filter(r=>!r.super||currentAdminRole==='super');
 }
-// Keep the full set of report types, but expose only seven top-level cards.
+// Keep the full set of report types, but expose only six top-level cards.
 // Their submenus link to existing analytics and Telegram approvals.
 function renderReportCenterGroups(){
  const cards=document.getElementById('rc-categories');
@@ -191,18 +186,7 @@ async function reportCenterRun(){
    return;
  }
  if(report.mode==='view'){
-   if(report.target==='qr-analytics'){
-     const days=Number(document.getElementById('rc-days')?.value||30);
-     const point=document.getElementById('rc-point')?.value||'';
-     await showSection(report.target);
-     const dayEl=document.getElementById('qr-analytics-days');
-     const pointEl=document.getElementById('qr-analytics-point');
-     if(dayEl)dayEl.value=String([7,30,90].includes(days)?days:30);
-     if(pointEl && [...pointEl.options].some(o=>o.value===point))pointEl.value=point;
-     if(typeof loadQrAnalytics==='function')await loadQrAnalytics();
-   } else{
-     await showSection(report.target);
-   }
+   await showSection(report.target);
    return;
  }
  const body={type:report.type};

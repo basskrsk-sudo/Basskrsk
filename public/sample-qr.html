@@ -27,16 +27,14 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;border-bottom:1p
   .sticker-copy small{display:block;font:8pt/1.3 Arial,sans-serif;margin-top:2mm}
 }
 </style></head><body>
-<header><h1 style="margin:0">🎁 QR-коды пробников</h1><p style="margin-bottom:0">Отдельная аналитика сканирований по точкам сети</p></header>
+<header><h1 style="margin:0">🎁 QR-коды пробников</h1><p style="margin-bottom:0">Создание и печать QR-кодов пробников</p></header>
 <main>
 <p><a id="returnLink" href="/taiga-admin.html">← Назад в кабинет</a></p>
 <section class="panel">
  <div class="controls">
   <label>Торговая точка<select id="point"></select></label>
-  <label>Период<select id="days"><option value="7">7 дней</option><option selected value="30">30 дней</option><option value="90">90 дней</option></select></label>
-  <button id="refresh">Обновить статистику</button>
  </div>
- <p class="note">Для каждой точки создаётся своя ссылка. Сканирование записывается на сервере, после чего открывается инструкция покупки. Не смешивается с воронкой товарных QR.</p>
+ <p class="note">Для каждой точки создаётся своя ссылка на инструкцию покупки. Сканирования не записываются.</p>
  <div id="error" class="error" role="alert"></div>
 </section>
 <section class="panel">
@@ -49,10 +47,6 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;border-bottom:1p
   <button id="download" class="secondary">Скачать QR PNG</button>
   <button id="copy" class="secondary">Копировать ссылку</button>
  </div>
-</section>
-<section class="panel">
- <h2>Сканирования пробников <span id="count" class="number">0</span></h2>
- <table><thead><tr><th>Точка</th><th>Сканирования</th><th>Последнее сканирование (UTC)</th></tr></thead><tbody id="rows"></tbody></table>
 </section>
 </main>
 <div id="sheet"></div>
@@ -90,25 +84,17 @@ function updatePreview(){
  createQR(container,qrURL(point),160);
  document.getElementById('url').textContent=qrURL(point);
 }
-async function loadStats(){
- const point=selected(),days=document.getElementById('days').value;
- const result=await api('/api/sample-qr/stats?days='+days+(point?'&point='+encodeURIComponent(point):''));
- document.getElementById('count').textContent=Number(result.total_scans).toLocaleString('ru-RU');
- document.getElementById('rows').innerHTML=result.points.map(p=>'<tr><td>'+safe(p.name)+'</td><td>'+Number(p.scans)+'</td><td>'+safe(p.last_scan||'—')+'</td></tr>').join('')||'<tr><td colspan="3">Нет данных</td></tr>';
-}
 async function init(){
  try{
   const result=await api('/api/sample-qr/points');allowedPoints=result.points;
   const select=document.getElementById('point');
-  select.innerHTML='<option value="">Все точки (статистика)</option>';
+  select.innerHTML='<option value="">Выберите точку</option>';
   allowedPoints.forEach(p=>{const o=document.createElement('option');o.value=p.id;o.textContent=p.name;select.appendChild(o);});
   if(allowedPoints.length)select.value=allowedPoints[0].id;
-  updatePreview();await loadStats();
+  updatePreview();
  }catch(e){err(e);}
 }
-document.getElementById('point').addEventListener('change',()=>{updatePreview();loadStats().catch(err);});
-document.getElementById('days').addEventListener('change',()=>loadStats().catch(err));
-document.getElementById('refresh').addEventListener('click',()=>loadStats().catch(err));
+document.getElementById('point').addEventListener('change',updatePreview);
 document.getElementById('print').addEventListener('click',()=>{
  const point=selected();if(!point)return alert('Выберите одну конкретную торговую точку.');
  const p=allowedPoints.find(x=>x.id===point);if(!p)return alert('Точка недоступна.');

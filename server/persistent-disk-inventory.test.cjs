@@ -161,21 +161,14 @@ test('unknown upload breakdown uses only fixed extension families and existing m
 });
 
 
-test('owner QR load uses only existing RAM counters and preserves private authorization',async()=>{
-  const {createQrBaseline}=require('./qr-load-baseline.cjs');
-  const b=createQrBaseline({now:()=>Date.UTC(2026,11,23)});
-  b.record('open','inserted',14);b.record('checkout','duplicate',6);
-  let reads=0;
+test('retired QR command never reads counters or disk and remains private',async()=>{
   const message={recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}};
   const database={rows:[{id:7,role:'super'}],prepare(){return {all:id=>id==='88111'?this.rows:[]};}};
   const replies=[],reply=async(...args)=>replies.push(args);
-  const opts={database,run:()=>{throw Error('must not scan');},status:()=>{throw Error('must not probe');},
-    qrLoad:()=>{reads++;return {baseline:b.snapshot(),mp:{configured:false,active:false,attempted:0,limit:20,accepted:0,failed:0}};}};
+  const opts={database,run:()=>{throw Error('must not scan');},status:()=>{throw Error('must not probe');},qrLoad:()=>{throw Error('must not read');}};
   assert.equal((await handleMaxOwnerDiskInventory(message,'/diskplan qr',reply,opts)).ok,true);
-  assert.match(replies[0][1],/QR-просмотры: 1 запросов, 1 записано/);
-  assert.match(replies[0][1],/14 \/ 14 мс/);
-  assert.match(replies[0][1],/Метрика QR: выключена/);
+  assert.match(replies[0][1],/QR-аналитика на Amvera отключена/);
   database.rows=[];
   assert.equal((await handleMaxOwnerDiskInventory(message,'/diskplan qr',reply,opts)).denied,true);
-  assert.equal(reads,1);assert.equal(replies.length,1);
+  assert.equal(replies.length,1);
 });

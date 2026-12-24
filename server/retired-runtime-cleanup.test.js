@@ -23,10 +23,10 @@ test('existing reports and payment entry points remain connected',()=>{
   const source=name=>fs.readFileSync(path.join(__dirname,name),'utf8');
   assert.doesNotMatch(source('telegram-login-poller.js'),/sendManualTaskPdf\(|task-daily-digest-pdf/);
   assert.match(source('telegram-login-poller.js'),/await sendTaskInbox\(msg.chat.id\)/);
-  assert.match(source('telegram-login-poller.js'),/sendWeeklyQrReport\(\{manual:true,approved:true\}\)/);
+  assert.doesNotMatch(source('telegram-login-poller.js'),/sendWeeklyQrReport\(\{manual:true,approved:true\}\)/);
   assert.match(source('routes-task-page.js'),/sendTaskReminder\(task.id, \{ manual: true \}\)/);
   assert.match(source('server.js'),/registerPaymentRoutes\(router\)/);
-  assert.match(source('server.js'),/registerQrWeeklyTelegramRoutes\(router\)/);
+  assert.doesNotMatch(source('server.js'),/registerQrWeeklyTelegramRoutes\(router\)/);
   assert.doesNotMatch(source('db.js'),/DROP TABLE(?: IF EXISTS)? (?:task_daily_digest_log|site_health_events|site_health_heartbeat)/i);
 });
 

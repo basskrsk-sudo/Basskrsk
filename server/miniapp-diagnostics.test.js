@@ -266,82 +266,10 @@ test('queue capacity accepts whole diagnostic requests, never partial requests',
  assert.equal(writer.snapshot().batches_committed,1);
 });
 
-test('QR and Mini App telemetry share one bounded queue and one in-flight worker batch',async()=>{
- const calls=[],gates=[];
- const item={day:'2026-12-17',...event};
- const qr={pointId:'point',productId:1,eventType:'open',visitId:'visit-123456789',orderCode:null};
- const writer=createDiagnosticWriter('unused',{delayMs:0,maxBatch:8,maxPending:8,
-   persist:(source,rows,prune,kind='telemetry')=>new Promise(resolve=>{calls.push({kind,rows,prune});gates.push(resolve);})});
- const t=writer.enqueue(item);
- const a=writer.enqueueQrEvent(qr),b=writer.enqueueQrEvent(qr);
- await new Promise(resolve=>setTimeout(resolve,10));
- assert.equal(calls.length,1);
- assert.equal(calls[0].kind,'telemetry');
- assert.equal(writer.snapshot().active_batches,1);
- const later=writer.enqueue(item);
- gates[0]();
- await t;
- await new Promise(resolve=>setTimeout(resolve,10));
- assert.equal(calls.length,2);
- assert.equal(calls[1].kind,'qr');
- assert.equal(calls[1].rows.length,2);
- gates[1](['inserted','duplicate']);
- assert.deepEqual(await Promise.all([a,b]),['inserted','duplicate']);
- await new Promise(resolve=>setTimeout(resolve,10));
- assert.equal(calls.length,3);
- assert.equal(calls[2].kind,'telemetry');
- gates[2]();await later;
- const stats=writer.snapshot();
- assert.equal(stats.pending_events,0);
- assert.equal(stats.committed_events,2);
- assert.equal(stats.qr_events.inserted_events,1);
- assert.equal(stats.qr_events.duplicate_events,1);
- assert.equal(stats.qr_events.batches_completed,1);
-});
-test('failed optional QR writes do not acknowledge success, or prevent the next telemetry batch',async()=>{
- const item={day:'2026-12-17',...event};
- const qr={pointId:'p',productId:1,eventType:'checkout',visitId:'visit-123456789',orderCode:null};
- const writer=createDiagnosticWriter('unused',{delayMs:0,persist:async(source,rows,prune,kind)=>{
-   if(kind==='qr')throw Error('SQLITE_IOERR');
- }});
- await assert.rejects(writer.enqueueQrEvent(qr),/SQLITE_IOERR/);
- await writer.enqueue(item);
- assert.equal(writer.snapshot().qr_events.failed_events,1);
- assert.equal(writer.snapshot().committed_events,1);
-});
 
-test('sample scans share the bounded optional writer and do not retry an uncertain insert',async()=>{
- const item={day:'2026-12-17',...event};
- const sample={pointId:'sample-test'};
- const calls=[],gates=[];
- const started=[];
- const waitForStart=index=>calls.length>index?Promise.resolve():new Promise(resolve=>{started[index]=resolve;});
- const writer=createDiagnosticWriter('unused',{delayMs:0,maxBatch:3,maxPending:3,
-   persist:(source,rows,prune,kind='telemetry')=>new Promise((resolve,reject)=>{
-     calls.push({kind,rows});gates.push({resolve,reject});started[calls.length-1]?.();
-   })});
- const t=writer.enqueue(item);
- const a=writer.enqueueSampleScan(sample);
- const b=writer.enqueueSampleScan(sample);
- const failed=assert.rejects(b,/SQLITE_IOERR/);
- const failedA=assert.rejects(a,/SQLITE_IOERR/);
- // Both scans are independent, but together with telemetry share the limit.
- await assert.rejects(writer.enqueueSampleScan(sample),/DIAGNOSTIC_QUEUE_FULL/);
- await waitForStart(0);
- assert.equal(calls.length,1);
- assert.equal(calls[0].kind,'telemetry');
- gates[0].resolve();await t;
- await waitForStart(1);
- assert.equal(calls.length,2);
- assert.equal(calls[1].kind,'sample');
- assert.equal(calls[1].rows.length,2);
- gates[1].reject(Error('SQLITE_IOERR'));
- await Promise.all([failedA,failed]);
- assert.equal(writer.snapshot().sample_scans.failed_events,2);
- assert.equal(writer.snapshot().sample_scans.rejected_events,1);
- assert.equal(writer.snapshot().pending_events,0);
- assert.equal(calls.length,2,'no automatic replay of ambiguous sample writes');
-});
+
+
+
 
 
 test('bulk maintenance retires idle diagnostic workers early but never interrupts active or queued writes',async()=>{
@@ -389,69 +317,40 @@ test('bulk maintenance retires idle diagnostic workers early but never interrupt
 });
 
 
-test('known storage pressure rejects optional telemetry and sales QR analytics without opening a connection; sample redirects survive',async()=>{
+test('storage pressure rejects telemetry before a connection is opened',async()=>{
   let paused=true;
-  const calls=[];
   const item={day:'2026-12-21',...event};
-  const qr={pointId:'p',productId:1,eventType:'payment_created',visitId:'visit-123456789',orderCode:'TG-test'};
+  const calls=[];
   const writer=createDiagnosticWriter('unused',{delayMs:0,optionalWritesPaused:()=>paused,
-    persist:async(source,rows,prune,kind='telemetry')=>{
-      calls.push(kind);
-      if(kind==='sample')return rows.map(r=>({id:r.pointId,city_id:null}));
-      if(kind==='qr')return rows.map(()=> 'inserted');
-    }});
+    persist:async()=>{calls.push('telemetry');}});
   await assert.rejects(writer.enqueueBatch([item,item]),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});
-  await assert.rejects(writer.enqueueQrEvent(qr),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});
   assert.deepEqual(calls,[]);
   assert.equal(writer.snapshot().pressure_rejected_events,2);
-  assert.equal(writer.snapshot().qr_events.pressure_rejected_events,1);
-  assert.equal(writer.snapshot().optional_writes_paused,true);
   assert.equal(writer.snapshot().pending_events,0);
-  assert.deepEqual(await writer.enqueueSampleScan({pointId:'p'}),{id:'p',city_id:null});
-  assert.deepEqual(calls,['sample']);
   paused=false;
   await writer.enqueue(item);
-  assert.equal(await writer.enqueueQrEvent(qr),'inserted');
-  assert.deepEqual(calls,['sample','telemetry','qr']);
   assert.equal(writer.snapshot().committed_events,1);
-  assert.equal(writer.snapshot().qr_events.inserted_events,1);
-  assert.equal(writer.snapshot().optional_writes_paused,false);
+  assert.deepEqual(calls,['telemetry']);
 });
 
-test('pressure arising while one batch runs drops only queued optional work, without cancelling the active commit or replaying dropped events',async()=>{
+test('pressure drops queued telemetry without interrupting an active write',async()=>{
   let paused=false,finish,started;
   const began=new Promise(resolve=>{started=resolve;});
-  const calls=[],item={day:'2026-12-21',...event};
-  const qr={pointId:'p',productId:1,eventType:'open',visitId:'visit-123456789',orderCode:null};
+  const item={day:'2026-12-21',...event};
+  let calls=0;
   const writer=createDiagnosticWriter('unused',{delayMs:0,optionalWritesPaused:()=>paused,
-    persist:(source,rows,prune,kind='telemetry')=>{
-      calls.push(kind);
-      if(calls.length===1)return new Promise(resolve=>{finish=resolve;started();});
-      if(kind==='sample')return Promise.resolve(rows.map(r=>({id:r.pointId,city_id:null})));
-      return Promise.resolve();
-    }});
+    persist:()=>{calls++;if(calls===1)return new Promise(resolve=>{finish=resolve;started();});return Promise.resolve();}});
   const active=writer.enqueue(item);
   await began;
-  const a=assert.rejects(writer.enqueue(item),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});
-  const sample=writer.enqueueSampleScan({pointId:'p'});
-  const b=assert.rejects(writer.enqueueQrEvent(qr),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});
+  const queued=assert.rejects(writer.enqueue(item),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});
   paused=true;
-  assert.equal(writer.snapshot().active_batches,1);
-  assert.deepEqual(calls,['telemetry']);
-  finish();await active;
-  await Promise.all([a,b]);
-  assert.deepEqual(await sample,{id:'p',city_id:null});
-  assert.deepEqual(calls,['telemetry','sample']);
-  const stats=writer.snapshot();
-  assert.equal(stats.committed_events,1);
-  assert.equal(stats.pressure_dropped_events,1);
-  assert.equal(stats.qr_events.pressure_dropped_events,1);
-  assert.equal(stats.pending_events,0);
-  assert.equal(stats.batches_started,1);
+  finish();await active;await queued;
+  assert.equal(writer.snapshot().pressure_dropped_events,1);
+  assert.equal(writer.snapshot().committed_events,1);
+  assert.equal(writer.snapshot().pending_events,0);
   paused=false;
   await writer.enqueue(item);
-  assert.deepEqual(calls,['telemetry','sample','telemetry']);
-  assert.equal(writer.snapshot().committed_events,2);
+  assert.equal(calls,2);
 });
 
 test('pressure rejection stays an HTTP 503; no false persistence acknowledgement',async()=>{

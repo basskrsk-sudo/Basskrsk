@@ -1150,17 +1150,11 @@
 @media(max-width:560px){.success-notify-grid{grid-template-columns:1fr}.success-product-item{grid-template-columns:56px minmax(0,1fr) auto}.success-product-image{width:56px;height:56px}}
 </style>
 <script src="config.js"></script>
-<script src="/analytics-settings.js"></script>
-<script src="/analytics-metrika.js"></script>
 <script src="/telegram-login-polling.js?v=1"></script>
 <script>
-  // Optional analytics is never awaited by checkout.
-  function trackGoal(goalName, params) {
-    try { window.HvostMetrika?.track(goalName, params); } catch (_) {}
-  }
-  function trackGoalOnce(goalName, uniqueKey, params) {
-    try { window.HvostMetrika?.once(goalName, uniqueKey, params); } catch (_) {}
-  }
+  // Retired analytics hooks kept as harmless compatibility shims.
+  function trackGoal(){}
+  function trackGoalOnce(){}
 </script>
 </head>
 <body>
@@ -2731,7 +2725,6 @@
   </div>
   <div class="footer-bottom">
     © 2026 ИП Соколов В.П. Все права защищены.
-    <div data-hm-analytics-consent hidden></div>
   </div>
 </footer>
 

@@ -1,14 +1,11 @@
 'use strict';
-// One short-lived worker and bounded FIFO for optional Mini App telemetry
-// and sales/sample QR analytics. No business/audit writes. A successful response
-// follows persistence; no extra worker is started for QR traffic.
+// One short-lived worker and bounded FIFO for optional Mini App reliability telemetry.
+// No business/audit writes; acknowledgement follows persistence.
 const {Worker,isMainThread,workerData,parentPort}=require('node:worker_threads');
 const FLUSH_DELAY_MS=500;
 const MAX_BATCH=128;
 const MAX_PENDING=256;
 const WORKER_IDLE_MS=2000;
-const MAX_QR_BATCH=8;
-const QR_RESULTS=new Set(['inserted','duplicate','unavailable','order_required','order_missing']);
 const columns=['day','stage','result','code','platform','build','telegram_version'];
 
 function aggregateEvents(events){
@@ -25,21 +22,12 @@ function aggregateEvents(events){
 }
 // Reuse only the thread, never the SQLite connection or transaction.
 function writeBatch(job){
-  let db,ok=false,error,retire=false,results;
+  let db,ok=false,error,retire=false;
   try{
+    if(job.kind!=='telemetry')throw Error('UNSUPPORTED_DIAGNOSTIC_KIND');
     const {DatabaseSync}=require('node:sqlite');
     db=new DatabaseSync(job.source);
     db.exec('PRAGMA busy_timeout=2000');
-    if(job.kind==='qr'){
-      // Reuse the current worker and SQLite connection for up to eight
-      // events. The writer validates first, then uses one atomic INSERT;
-      // no explicit write transaction spans validation or unrelated work.
-      results=require('./qr-analytics-write').writeQrEvents(db,job.rows);
-      ok=true;
-    }else if(job.kind==='sample'){
-      results=require('./qr-analytics-write').writeSampleScans(db,job.rows);
-      ok=true;
-    }else{
     db.exec('BEGIN IMMEDIATE');
     if(job.prune)db.prepare("DELETE FROM miniapp_diagnostic_aggregate WHERE day<date('now','-30 days')").run();
     const upsert=db.prepare(
@@ -52,12 +40,11 @@ function writeBatch(job){
     for(const row of job.rows)upsert.run(...row.values,row.occurrences,row.duration_sum_ms);
     db.exec('COMMIT');
     ok=true;
-    }
   }catch(e){
     error=String(e.code||'DIAGNOSTIC_BATCH_FAILED');
     try{db?.exec('ROLLBACK');}catch(_){}
   }finally{try{db?.close();}catch(_){retire=true;}}
-  return {id:job.id,ok,error,retire,...(ok&&(job.kind==='qr'||job.kind==='sample')?{results}:{})};
+  return {id:job.id,ok,error,retire};
 }
 if(!isMainThread&&workerData?.kind==='miniapp-diagnostic-batch'){
   parentPort.on('message',job=>{
@@ -108,7 +95,7 @@ function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_M
   }
   function settle(task,message,failure){
     if(!task)return;
-    if(!failure&&message?.ok===true)task.resolve(task.kind==='telemetry'?undefined:message.results);
+    if(!failure&&message?.ok===true)task.resolve();
     else task.reject(failure||Error(message?.error||'DIAGNOSTIC_BATCH_WORKER_FAILED'));
   }
   function start(){
@@ -158,6 +145,7 @@ function createDiagnosticBatchPersister({WorkerClass=Worker,idleMs=WORKER_IDLE_M
     return entry;
   }
   async function persist(source,rows,prune,kind='telemetry'){
+    if(kind!=='telemetry')throw Error('UNSUPPORTED_DIAGNOSTIC_KIND');
     // A batch arriving just as the idle timer expires must wait for actual
     // worker exit, even if termination takes longer than expected.
     while(slot?.retiring){
@@ -190,94 +178,43 @@ function createDiagnosticWriter(source,{persist=null,maintenance=null,delayMs=FL
   persist ||= createDiagnosticBatchPersister({maintenance,hasQueuedWork:()=>waiting.length>0});
   const counts={accepted_events:0,committed_events:0,failed_events:0,rejected_events:0,
     batches_started:0,batches_committed:0,pressure_rejected_events:0,pressure_dropped_events:0};
-  const qrCounts={accepted_events:0,inserted_events:0,duplicate_events:0,invalid_events:0,
-    failed_events:0,rejected_events:0,batches_started:0,batches_completed:0,
-    pressure_rejected_events:0,pressure_dropped_events:0};
-  const sampleCounts={accepted_events:0,inserted_events:0,invalid_events:0,
-    failed_events:0,rejected_events:0,batches_started:0,batches_completed:0};
-  function statsFor(kind){return kind==='qr'?qrCounts:kind==='sample'?sampleCounts:counts;}
-  // Cached process-local health only. Sample QR redirects require the existing
-  // validated point lookup and are deliberately outside the optional gate.
   function paused(){
     try{return optionalWritesPaused()===true;}catch{return true;}
   }
   function pressureError(){return Object.assign(Error('DIAGNOSTIC_STORAGE_PRESSURE'),{code:'DIAGNOSTIC_STORAGE_PRESSURE'});}
   function dropWaitingOptional(){
     if(!paused())return;
-    const keep=[];
-    for(const item of waiting){
-      if(item.kind==='sample'){keep.push(item);continue;}
-      const stats=statsFor(item.kind);
-      stats.failed_events++;
-      stats.pressure_dropped_events++;
+    const dropped=waiting;
+    waiting=[];
+    for(const item of dropped){
+      counts.failed_events++;
+      counts.pressure_dropped_events++;
       pending--;
       item.reject(pressureError());
     }
-    waiting=keep;
   }
   function schedule(){
     if(active||timer!==null||!waiting.length)return;
-    // The sample redirect is user-facing: do not intentionally wait to
-    // collect another batch when it is already at the front of the FIFO.
-    timer=setTimeout(()=>{timer=null;void flush();},waiting[0].kind==='sample'?0:delayMs);
+    timer=setTimeout(()=>{timer=null;void flush();},delayMs);
   }
   async function flush(){
     if(active||!waiting.length)return;
     // Never interrupt an in-flight native operation. Drop optional queued
     // work before opening any new connection if conditions have deteriorated.
-    // Preserve all sample redirects and their relative order.
     dropWaitingOptional();
     if(!waiting.length)return;
     active=true;
-    const kind=waiting[0].kind;
-    // Keep FIFO fairness and the existing single worker slot. A small QR
-    // batch limits time spent on validation and the atomic write.
-    const limit=kind==='telemetry'?maxBatch:Math.min(maxBatch,MAX_QR_BATCH);
-    let length=1;
-    while(length<limit&&length<waiting.length&&waiting[length].kind===kind)length++;
-    const batch=waiting.splice(0,length);
-    const isQr=kind==='qr';
-    const stats=statsFor(kind);
-    stats.batches_started++;
+    const batch=waiting.splice(0,maxBatch);
+    counts.batches_started++;
     const day=new Date(now()).toISOString().slice(0,10);
     try{
-      if(isQr){
-        const results=await persist(source,batch.map(item=>item.event),false,'qr');
-        if(!Array.isArray(results)||results.length!==batch.length||!results.every(result=>QR_RESULTS.has(result)))
-          throw Error('INVALID_QR_BATCH_RESPONSE');
-        qrCounts.batches_completed++;
-        for(let i=0;i<batch.length;i++){
-          const result=results[i];
-          if(result==='inserted')qrCounts.inserted_events++;
-          else if(result==='duplicate')qrCounts.duplicate_events++;
-          else qrCounts.invalid_events++;
-          batch[i].resolve(result);
-        }
-      }else if(kind==='sample'){
-        const results=await persist(source,batch.map(item=>item.event),false,'sample');
-        if(!Array.isArray(results)||results.length!==batch.length||
-           !results.every((point,i)=>point===null||(point&&point.id===batch[i].event.pointId&&
-             (point.city_id===null||typeof point.city_id==='string'))))
-          throw Error('INVALID_SAMPLE_BATCH_RESPONSE');
-        sampleCounts.batches_completed++;
-        for(let i=0;i<batch.length;i++){
-          const result=results[i];
-          if(result===null)sampleCounts.invalid_events++;
-          else sampleCounts.inserted_events++;
-          batch[i].resolve(result);
-        }
-      }else{
-        await persist(source,aggregateEvents(batch.map(item=>item.event)),lastPrunedDay!==day);
-        lastPrunedDay=day;
-        counts.batches_committed++;
-        counts.committed_events+=batch.length;
-        for(const item of batch)item.resolve();
-      }
+      await persist(source,aggregateEvents(batch.map(item=>item.event)),lastPrunedDay!==day);
+      lastPrunedDay=day;
+      counts.batches_committed++;
+      counts.committed_events+=batch.length;
+      for(const item of batch)item.resolve();
     }catch(error){
-      stats.failed_events+=batch.length;
-      // An ambiguous worker/connection failure can follow a commit. Never
-      // claim success. The QR unique index protects an explicit retry;
-      // sample scans are not automatically replayed.
+      counts.failed_events+=batch.length;
       for(const item of batch)item.reject(error);
     }finally{
       pending-=batch.length;
@@ -285,12 +222,12 @@ function createDiagnosticWriter(source,{persist=null,maintenance=null,delayMs=FL
       schedule();
     }
   }
-  function enqueueBatch(events,kind='telemetry'){
+  function enqueueBatch(events){
     if(!Array.isArray(events)||!events.length)return Promise.reject(Error('INVALID_DIAGNOSTIC_BATCH'));
     // Admit the whole request or none. Preserve the existing queue bound
     // even when a client supplies several events in one HTTP call.
-    const stats=statsFor(kind);
-    if(kind!=='sample'&&paused()){
+    const stats=counts;
+    if(paused()){
       stats.rejected_events+=events.length;
       stats.pressure_rejected_events+=events.length;
       return Promise.reject(pressureError());
@@ -301,15 +238,13 @@ function createDiagnosticWriter(source,{persist=null,maintenance=null,delayMs=FL
     }
     pending+=events.length;
     stats.accepted_events+=events.length;
-    const jobs=events.map(event=>new Promise((resolve,reject)=>waiting.push({kind,event:{...event},resolve,reject})));
+    const jobs=events.map(event=>new Promise((resolve,reject)=>waiting.push({event:{...event},resolve,reject})));
     schedule();
     return Promise.all(jobs);
   }
   function enqueue(event){return enqueueBatch([event]).then(()=>undefined);}
-  function enqueueQrEvent(event){return enqueueBatch([event],'qr').then(results=>results[0]);}
-  function enqueueSampleScan(event){return enqueueBatch([event],'sample').then(results=>results[0]);}
-  return {enqueue,enqueueBatch,enqueueQrEvent,enqueueSampleScan,snapshot:()=>({...counts,pending_events:pending,
-    queued_events:waiting.length,active_batches:active?1:0,optional_writes_paused:paused(),qr_events:{...qrCounts},sample_scans:{...sampleCounts},
+  return {enqueue,enqueueBatch,snapshot:()=>({...counts,pending_events:pending,
+    queued_events:waiting.length,active_batches:active?1:0,optional_writes_paused:paused(),
     ...(typeof persist.snapshot==='function'?{worker:persist.snapshot()}:{})})};
 }
 module.exports={createDiagnosticWriter,createDiagnosticBatchPersister,aggregateEvents,FLUSH_DELAY_MS,MAX_BATCH,MAX_PENDING,WORKER_IDLE_MS};
