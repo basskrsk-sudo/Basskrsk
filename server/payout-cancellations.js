@@ -86,6 +86,7 @@ function cancelPayout(db,body,adminId){
     assertPaymentActive(db,role,type,id);
     const payout=db.prepare('SELECT * FROM '+c.table+' WHERE id=?'+(c.filterRole?' AND role=?':'')).get(...(c.filterRole?[id,role]:[id]));
     if(!payout)throw failure('Выплата не найдена.',404);
+    if(payout.payout_method==='deposit')throw failure('Зачёт депозита требует отдельной сверки. Обычная отмена недоступна.');
     if(Number(payout.amount)!==expected)throw failure('Сумма выплаты изменилась. Обновите данные.');
     const recipientId=Number(payout[c.id]);
     if(!Number.isSafeInteger(recipientId)||recipientId<=0)throw failure('Получатель удалён. Нужна ручная сверка.');
