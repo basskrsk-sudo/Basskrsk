@@ -174,3 +174,15 @@ test('deposit panel is lazy, does not initiate transfers and requires an adminis
  await assert.rejects(()=>h.api.deposits({action:'overview'},'max-session-token'),/администратора/);
  assert.equal(h.sent.some(x=>x.pathname.includes('/deposits')),false);
 });
+
+test('superadmin opens deposits directly from MAX rewards without the reports panel',()=>{
+ const panel=fs.readFileSync(path.join(root,'public/max-admin-reward-reports.js'),'utf8');
+ assert.match(work,/isMaxMiniApp&&currentUser&&currentUser.role==='super'\?'<button[^>]+data-work-action="max-deposits"/);
+ assert.match(work,/action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized\(\)&&currentUser.role==='super'/);
+ assert.match(work,/HvostMaxRewardReports.openDeposits/);
+ assert.match(panel,/openDeposits:openDeposits/);
+ assert.match(panel,/if\(!busy\)config.onBack\(\)/);
+ assert.match(work,/Получить текстовую сводку в MAX/);
+ assert.doesNotMatch(work,/Получить PDF в MAX/);
+ assert.match(html,/miniapp-work\.js\?v=deposit-20261224/);
+});
