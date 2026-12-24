@@ -1,0 +1,21 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {initialize,state}=require('./advance-ledger');
+const {settlePaidOrderInTransaction}=require('./advance-settlement');
+test('paid transaction allocates both roles separately and rolls back together',()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec("CREATE TABLE orders(id INTEGER,status TEXT,partner_id INTEGER,point_id TEXT,total INTEGER,commission_rate REAL); INSERT INTO orders VALUES(1,'paid',7,'p',1000,.15),(2,'pending',7,'p',1000,.15); CREATE TABLE partners(id INTEGER,commission_rate REAL); INSERT INTO partners VALUES(7,.2); CREATE TABLE salon_owners(id INTEGER,point_id TEXT,commission_rate REAL); INSERT INTO salon_owners VALUES(8,'p',.05); CREATE TABLE partner_payout_items(order_id INTEGER); CREATE TABLE owner_payout_items(order_id INTEGER);");
+ initialize(db);
+ db.exec("INSERT INTO partner_advance_accounts VALUES('partner',7,1,100),('owner',8,1,500)");
+ db.exec('BEGIN IMMEDIATE');
+ const r=settlePaidOrderInTransaction(db,1);
+ assert.deepEqual(r.allocations,[{role:'partner',id:7,covered:100,payable:50},{role:'owner',id:8,covered:50,payable:0}]);
+ assert.deepEqual(settlePaidOrderInTransaction(db,1),r);
+ assert.throws(()=>settlePaidOrderInTransaction(db,2),/not_paid/);
+ assert.equal(settlePaidOrderInTransaction(db,1,{reserve:true}).review,true);
+ db.exec('ROLLBACK');
+ assert.equal(state(db,'partner',7).balance,100);
+ assert.equal(state(db,'owner',8).balance,500);
+ db.close();
+});
