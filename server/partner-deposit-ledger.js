@@ -16,6 +16,11 @@ function openLedger(db){
       actor_id INTEGER NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS partner_deposit_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,point_id TEXT NOT NULL,partner_id INTEGER NOT NULL,owner_id INTEGER NOT NULL,
+      actor_id INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(point_id,partner_id),UNIQUE(point_id,owner_id)
+    );
     CREATE INDEX IF NOT EXISTS partner_deposit_account_idx
       ON partner_deposit_entries(point_id,role,account_id);
     CREATE INDEX IF NOT EXISTS partner_deposit_recipient_idx ON partner_deposit_entries(role,account_id,point_id);
@@ -38,7 +43,7 @@ function openLedger(db){
   }
   function balance(point,role,recipient){
     account(point,role,recipient);
-    return db.prepare('SELECT COALESCE(SUM(amount_kopecks),0) AS balance FROM partner_deposit_entries WHERE point_id=? AND role=? AND account_id=?').get(point,role,recipient).balance;
+    return poolState(db,point,role,recipient).balance;
   }
   // Record only confirmed advances. Offset integration must be atomic with
   // the existing payout bookkeeping; it is deliberately not exposed here.
@@ -77,14 +82,48 @@ function openLedger(db){
       db.exec('COMMIT');return true;
     }catch(error){db.exec('ROLLBACK');throw error;}
   }
-  return {enabled,setEnabled,balance,recordAdvance,recordRepayment};
+  // Permanent, explicit superadmin association. Never merge by display name.
+  function linkPerson(point,partnerId,ownerId,actor){
+    id(actor);account(point,'partner',partnerId);account(point,'owner',ownerId);
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      const a=linked(db,point,'partner',partnerId),b=linked(db,point,'owner',ownerId);
+      if(a||b){
+        if(!a||!b||a.id!==b.id)throw new Error('Одна из ролей уже привязана к другому получателю');
+        db.exec('COMMIT');return false;
+      }
+      const total=balance(point,'partner',partnerId)+balance(point,'owner',ownerId);
+      if(!Number.isSafeInteger(total)||total<0)throw new Error('Некорректный остаток');
+      db.prepare('INSERT INTO partner_deposit_links(point_id,partner_id,owner_id,actor_id) VALUES(?,?,?,?)').run(point,partnerId,ownerId,actor);
+      db.exec('COMMIT');return true;
+    }catch(error){db.exec('ROLLBACK');throw error;}
+  }
+  return {enabled,setEnabled,balance,recordAdvance,recordRepayment,linkPerson};
+}
+function hasLinks(db){return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='partner_deposit_links'").get();}
+function linked(db,point,role,id){
+ if(!hasLinks(db))return null;
+ const column=role==='partner'?'partner_id':role==='owner'?'owner_id':null;
+ return column?db.prepare('SELECT * FROM partner_deposit_links WHERE point_id=? AND '+column+'=?').get(point,id):null;
+}
+function poolState(db,point,role,id){
+ const link=linked(db,point,role,id);
+ const members=link?[{role:'partner',id:link.partner_id},{role:'owner',id:link.owner_id}]:[{role,id}];
+ const where=link?"((role='partner' AND account_id=?) OR (role='owner' AND account_id=?))":"role=? AND account_id=?";
+ const args=link?[link.partner_id,link.owner_id]:[role,id];
+ const state=db.prepare('SELECT COALESCE(SUM(amount_kopecks),0) balance,COALESCE(MAX(rowid),0) revision FROM partner_deposit_entries WHERE point_id=? AND '+where).get(point,...args);
+ return {...state,members,link_id:link?.id||null};
 }
 // Fail closed for existing payout writers while an advance remains outstanding.
 // Read only; do not create tables on the normal payout path.
 function assertNoOutstandingAdvance(db,role,accountId){
   if(!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='partner_deposit_entries'").get())return;
-  const row=db.prepare('SELECT point_id FROM partner_deposit_entries WHERE role=? AND account_id=? GROUP BY point_id HAVING SUM(amount_kopecks)>0 LIMIT 1').get(role,accountId);
-  if(row){
+  const points=new Set(db.prepare('SELECT DISTINCT point_id FROM partner_deposit_entries WHERE role=? AND account_id=?').all(role,accountId).map(r=>r.point_id));
+  if(hasLinks(db)&&['partner','owner'].includes(role)){
+    const col=role==='partner'?'partner_id':'owner_id';
+    for(const r of db.prepare('SELECT point_id FROM partner_deposit_links WHERE '+col+'=?').all(accountId))points.add(r.point_id);
+  }
+  if([...points].some(point=>poolState(db,point,role,accountId).balance>0)){
     const error=new Error('Есть незачтённый депозит. Обычная выплата заблокирована до сверки.');
     error.code='DEPOSIT_SETTLEMENT_REQUIRED';
     error.statusCode=409;
@@ -97,7 +136,7 @@ function consumeAdvance(db,{point,role,recipient,kopecks,actor,payoutId}){
   if(typeof point!=='string'||!point.length)throw new Error('Invalid point ID');
   for(const n of [recipient,kopecks,actor,payoutId])if(!Number.isSafeInteger(n)||n<=0)throw new Error('Invalid settlement');
   if(!['partner','owner'].includes(role))throw new Error('Invalid role');
-  const row=db.prepare('SELECT COALESCE(SUM(amount_kopecks),0) AS balance FROM partner_deposit_entries WHERE point_id=? AND role=? AND account_id=?').get(point,role,recipient);
+  const row=poolState(db,point,role,recipient);
   if(row.balance<kopecks)throw new Error('Insufficient deposit for full settlement');
   db.prepare('INSERT INTO partner_deposit_entries(operation_id,point_id,role,account_id,amount_kopecks,actor_id) VALUES(?,?,?,?,?,?)').run('offset:'+role+':'+payoutId,point,role,recipient,-kopecks,actor);
 }
@@ -111,4 +150,4 @@ function reverseAdvance(db,{role,payoutId,recipient,kopecks,actor}){
  db.prepare('INSERT INTO partner_deposit_entries(operation_id,point_id,role,account_id,amount_kopecks,actor_id) VALUES(?,?,?,?,?,?)').run('reverse:'+role+':'+payoutId,original.point_id,role,recipient,kopecks,actor);
  return original;
 }
-module.exports={openLedger,assertNoOutstandingAdvance,consumeAdvance,reverseAdvance};
+module.exports={openLedger,assertNoOutstandingAdvance,consumeAdvance,reverseAdvance,poolState};
