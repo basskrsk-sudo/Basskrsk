@@ -17,7 +17,7 @@ function overview(db,body){
   const totals=readUnpaidSummaries(db,role,rows.map(r=>r.id));
   for(const row of rows)accounts.push({role,id:row.id,name:row.full_name,active:row.active,balance_kopecks:ledger.balance(point,role,row.id),pending_amount:totals.get(row.id).amount});
  }
- const history=db.prepare('SELECT e.operation_id,e.role,e.account_id,e.amount_kopecks,e.created_at,EXISTS(SELECT 1 FROM partner_deposit_entries r WHERE r.operation_id='reverse:'||substr(e.operation_id,8)) AS reversed FROM partner_deposit_entries e WHERE e.point_id=? ORDER BY e.rowid DESC LIMIT 50').all(point);
+ const history=db.prepare(`SELECT e.operation_id,e.role,e.account_id,e.amount_kopecks,e.created_at,EXISTS(SELECT 1 FROM partner_deposit_entries r WHERE r.operation_id='reverse:'||substr(e.operation_id,8)) AS reversed FROM partner_deposit_entries e WHERE e.point_id=? ORDER BY e.rowid DESC LIMIT 50`).all(point);
  return {points,accounts,history,enabled:ledger.enabled(point)};
 }
 function execute(db,body,adminId){
