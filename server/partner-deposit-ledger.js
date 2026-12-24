@@ -16,6 +16,12 @@ function openLedger(db){
       actor_id INTEGER NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS partner_deposit_auto (
+      point_id TEXT PRIMARY KEY, actor_id INTEGER NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+    );
+    CREATE TABLE IF NOT EXISTS partner_deposit_auto_orders (
+      order_id INTEGER PRIMARY KEY,point_id TEXT NOT NULL,amount INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
     CREATE TABLE IF NOT EXISTS partner_deposit_links (
       id INTEGER PRIMARY KEY AUTOINCREMENT,point_id TEXT NOT NULL,partner_id INTEGER NOT NULL,owner_id INTEGER NOT NULL,
       actor_id INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,

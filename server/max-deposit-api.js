@@ -26,7 +26,7 @@ function overview(db,body){
   const complete=members.every(Boolean);
   people.push({...a,key,roles:pool.members,linked:!!pool.link_id,complete,balance_kopecks:pool.balance,pending_amount:members.filter(Boolean).reduce((n,m)=>n+m.pending_amount,0)});
  }
- return {points,accounts,people,history,enabled:ledger.enabled(point)};
+ return {points,accounts,people,history,enabled:ledger.enabled(point),auto:db.prepare('SELECT enabled FROM partner_deposit_auto WHERE point_id=?').get(point)?.enabled===1};
 }
 function execute(db,body,adminId){
  body=body||{};
@@ -36,7 +36,14 @@ function execute(db,body,adminId){
  const ledger=openLedger(db);
  if(body.action==='mode'){
   if(typeof body.enabled!=='boolean')throw fail('Укажите режим');
-  ledger.setEnabled(pointId(body.point),body.enabled);
+  const point=pointId(body.point);ledger.setEnabled(point,body.enabled);
+  if(!body.enabled)db.prepare('UPDATE partner_deposit_auto SET enabled=0 WHERE point_id=?').run(point);
+  return {ok:true};
+ }
+ if(body.action==='auto_mode'){
+  const point=pointId(body.point);
+  if(typeof body.enabled!=='boolean'||body.confirmed!==true||!ledger.enabled(point))throw fail('Сначала включите депозит точки и подтвердите автозачёт');
+  db.prepare('INSERT INTO partner_deposit_auto(point_id,actor_id,enabled) VALUES(?,?,?) ON CONFLICT(point_id) DO UPDATE SET actor_id=excluded.actor_id,enabled=excluded.enabled').run(point,admin.id,Number(body.enabled));
   return {ok:true};
  }
  if(body.action==='link_person'){

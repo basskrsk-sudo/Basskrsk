@@ -120,5 +120,18 @@ test('one advance covers both explicitly linked roles without duplicate cash pay
  const op=result.payouts.find(x=>x.role==='owner');
  api(db,{action:'reverse',point:p,role:'owner',recipient:o,payout_id:op.id,expected_amount:50,reason:'Test shared reversal',confirmed:true},admin.id);
  assert.equal(ledger.balance(p,'partner',g),280000);
+ const auto=require('./automatic-deposit-settlement').onPaid;
+ const id=Number(db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate) VALUES('SHARED-AUTO','Client','79990000003','Shared',?,?,1000,1000,'sbp','paid',.2)").run(p,g).lastInsertRowid);
+ const order=db.prepare('SELECT * FROM orders WHERE id=?').get(id);
+ assert.equal(auto(db,order).status,'off');
+ api(db,{action:'auto_mode',point:p,enabled:true,confirmed:true},admin.id);
+ assert.deepEqual(auto(db,order),{status:'settled',amount:250});
+ assert.equal(ledger.balance(p,'owner',o),255000);
+ assert.equal(auto(db,order).status,'duplicate');
+ assert.equal(ledger.balance(p,'partner',g),255000);
+ // The earlier manually reversed owner claim is not re-settled automatically.
+ assert.equal(owner.getOwnerUnpaidSummary(o).amount,50);
+ api(db,{action:'mode',point:p,enabled:false},admin.id);
+ assert.equal(auto(db,order).status,'off');
 });
 test.after(()=>{db.close();fs.rmSync(process.env.DATA_DIR,{recursive:true,force:true});});

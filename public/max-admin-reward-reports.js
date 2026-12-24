@@ -78,8 +78,8 @@
   function openDeposits(config){
     if(!config.isValid())return;
     var root=config.root;
-    root.innerHTML='<button type="button" class="work-back" id="depBack">← В кабинет</button><div class="work-surface"><h2>Депозиты партнёров</h2><p class="work-note">Учёт уже перечисленных авансов. Банковские переводы не выполняются.</p><label class="work-label">Точка</label><select class="work-register-input" id="depPoint"></select><button class="work-secondary" type="button" id="depMode" disabled>Режим</button><label class="work-label">Получатель</label><select class="work-register-input" id="depAccount"></select><p id="depBalance"></p><button type="button" class="work-secondary" id="depLink" disabled>Объединить роли одного человека</button><p class="work-note">Если грумер и владелец — один человек, объедините роли перед внесением аванса.</p><label class="work-label">Сумма переведённого аванса, ₽</label><input id="depAmount" class="work-register-input" inputmode="decimal" placeholder="1000,00"><label class="work-label">Уникальный ID перевода</label><input id="depTransfer" class="work-register-input" maxlength="80"><button type="button" class="work-secondary" id="depCredit" disabled>Зафиксировать аванс</button><button type="button" class="work-secondary" id="depRepay" disabled>Зафиксировать возврат аванса партнёром</button><button type="button" class="work-primary" id="depPreview" disabled>Рассчитать зачёт</button><p id="depQuote"></p><button type="button" class="work-primary" id="depSettle" disabled>Подтвердить зачёт</button><h3>Последние операции</h3><div id="depHistory"></div><p id="depStatus" role="status" aria-live="polite"></p></div>';
-    var get=id=>root.querySelector('#'+id),back=get('depBack'),point=get('depPoint'),account=get('depAccount'),mode=get('depMode'),credit=get('depCredit'),link=get('depLink'),repay=get('depRepay'),preview=get('depPreview'),settle=get('depSettle'),status=get('depStatus'),quoteText=get('depQuote'),history=get('depHistory'),balance=get('depBalance');
+    root.innerHTML='<button type="button" class="work-back" id="depBack">← В кабинет</button><div class="work-surface"><h2>Депозиты партнёров</h2><p class="work-note">Учёт уже перечисленных авансов. Банковские переводы не выполняются.</p><label class="work-label">Точка</label><select class="work-register-input" id="depPoint"></select><button class="work-secondary" type="button" id="depMode" disabled>Режим</button><button class="work-secondary" type="button" id="depAuto" disabled>Автозачёт после продажи</button><label class="work-label">Получатель</label><select class="work-register-input" id="depAccount"></select><p id="depBalance"></p><button type="button" class="work-secondary" id="depLink" disabled>Объединить роли одного человека</button><p class="work-note">Если грумер и владелец — один человек, объедините роли перед внесением аванса.</p><label class="work-label">Сумма переведённого аванса, ₽</label><input id="depAmount" class="work-register-input" inputmode="decimal" placeholder="1000,00"><label class="work-label">Уникальный ID перевода</label><input id="depTransfer" class="work-register-input" maxlength="80"><button type="button" class="work-secondary" id="depCredit" disabled>Зафиксировать аванс</button><button type="button" class="work-secondary" id="depRepay" disabled>Зафиксировать возврат аванса партнёром</button><button type="button" class="work-primary" id="depPreview" disabled>Рассчитать зачёт</button><p id="depQuote"></p><button type="button" class="work-primary" id="depSettle" disabled>Подтвердить зачёт</button><h3>Последние операции</h3><div id="depHistory"></div><p id="depStatus" role="status" aria-live="polite"></p></div>';
+    var get=id=>root.querySelector('#'+id),back=get('depBack'),point=get('depPoint'),account=get('depAccount'),mode=get('depMode'),auto=get('depAuto'),credit=get('depCredit'),link=get('depLink'),repay=get('depRepay'),preview=get('depPreview'),settle=get('depSettle'),status=get('depStatus'),quoteText=get('depQuote'),history=get('depHistory'),balance=get('depBalance');
     var busy=false,data={},quote=null;
     var valid=()=>back.isConnected&&config.isValid();
     var money=n=>Number(n||0).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
@@ -91,6 +91,7 @@
       mode.disabled=busy||!point.value||data.selectedPoint!==point.value;credit.disabled=busy||!a||!data.enabled;repay.disabled=busy||!a||a.balance_kopecks<=0;
       link.disabled=busy||!a||a.linked||!(data.people||[]).some(x=>!x.linked&&x.role!==a.role);preview.disabled=busy||!a||a.complete===false;settle.disabled=busy||!quote?.token;
       balance.textContent=a?'Остаток: '+money(a.balance_kopecks/100)+' · начислено: '+money(a.pending_amount):'';
+      auto.disabled=busy||!data.enabled||data.selectedPoint!==point.value;auto.textContent=data.auto?'Выключить автозачёт после продажи':'Включить автозачёт после продажи';
       mode.textContent=data.enabled?'Выключить депозитный режим':'Включить депозитный режим';
     }
     function options(el,rows,label,value,empty){
@@ -130,6 +131,11 @@
       var p=point.value,enabled=!data.enabled;
       if(!window.confirm(enabled?'Включить депозит для этой точки?':'Выключить новые авансы? Остатки сохранятся.'))return;
       await api({action:'mode',point:p,enabled});await load(p);
+    }));
+    auto.addEventListener('click',()=>run(async()=>{
+      var p=point.value,enabled=!data.auto;
+      if(!window.confirm(enabled?'Автоматически зачитывать комиссии новых оплаченных заказов из аванса? Старые начисления закрываются вручную.':'Остановить автоматические зачёты?'))return;
+      await api({action:'auto_mode',point:p,enabled,confirmed:true});await load(p);
     }));
     link.addEventListener('click',()=>run(async()=>{
       var a=selected(),p=point.value;if(!a||a.linked)return;

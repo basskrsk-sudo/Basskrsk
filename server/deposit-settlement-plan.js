@@ -4,11 +4,11 @@ const {openLedger,poolState}=require('./partner-deposit-ledger');
 const {netOrder,isPayable,corrections,planCommissionFromCorrections}=require('./commission-refunds');
 const {unpaidOrderQuery}=require('./payout-read-batches');
 const fail=message=>Object.assign(new Error(message),{code:'DEPOSIT_REVIEW_REQUIRED'});
-function buildSettlementPlan(db,role,recipient,point,limit){
+function buildSettlementPlan(db,role,recipient,point,limit,orderId){
  if(!['partner','owner'].includes(role)||!Number.isSafeInteger(recipient)||recipient<=0||typeof point!=='string')throw fail('Некорректный получатель');
  const ledger=openLedger(db),actual=ledger.balance(point,role,recipient),state=poolState(db,point,role,recipient);
  const balance=limit===undefined?actual:Math.min(actual,limit);
- const pending=db.prepare(unpaidOrderQuery(role)).all(recipient).map(netOrder).filter(isPayable);
+ const pending=db.prepare(unpaidOrderQuery(role)).all(recipient).map(netOrder).filter(isPayable).filter(o=>orderId===undefined||o.id===orderId);
  // A partner can move between points; do not silently spend another point's advance.
  if(pending.some(o=>o.point_id!==point))throw fail('Есть заказы другой точки. Требуется отдельная сверка.');
  if(pending.some(o=>!Number.isSafeInteger(o.commission_amount)||o.commission_amount<0))throw fail('Некорректное начисление');
@@ -35,12 +35,12 @@ function preview(db,role,recipient,point){
  const {orders,adjustments,...result}=buildSettlementPlan(db,role,recipient,point);
  return {...result,orders_count:orders.length,refund_offset:adjustments.reduce((n,x)=>n+x.amount,0)};
 }
-function buildPersonPlan(db,point,role,id){
+function buildPersonPlan(db,point,role,id,orderId){
  const ledger=openLedger(db),balance=ledger.balance(point,role,id),state=poolState(db,point,role,id);
  let remaining=balance;
  // Stable order, with the groomer's claim first if the advance is insufficient.
  const plans=state.members.map(member=>{
-   const plan=buildSettlementPlan(db,member.role,member.id,point,remaining);
+   const plan=buildSettlementPlan(db,member.role,member.id,point,remaining,orderId);
    remaining-=plan.amount*100;return plan;
  });
  const amount=plans.reduce((n,p)=>n+p.amount,0);
@@ -66,4 +66,4 @@ function settlePerson(db,point,role,id,token,adminId){
   db.exec('COMMIT');return {ok:true,amount:plan.amount,remaining_kopecks:plan.remaining_kopecks,payouts};
  }catch(e){try{db.exec('ROLLBACK')}catch(_){}throw e;}
 }
-module.exports={buildSettlementPlan,preview,previewPerson,settlePerson};
+module.exports={buildSettlementPlan,preview,previewPerson,settlePerson,buildPersonPlan};
