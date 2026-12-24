@@ -83,6 +83,7 @@
     var busy=false,data={},quote=null,linkPanel=null;
     function closeLink(){if(linkPanel){linkPanel.remove();linkPanel=null;}}
     function confirmInline(message){return new Promise(resolve=>{var panel=document.createElement('div');panel.className='work-surface';var note=document.createElement('p');note.textContent=message;panel.append(note);for(const [label,value] of [['Подтвердить',true],['Отмена',false]]){var b=document.createElement('button');b.type='button';b.className=value?'work-primary':'work-secondary';b.textContent=label;b.addEventListener('click',()=>{panel.remove();resolve(value);},{once:true});panel.append(b);}status.after(panel);panel.scrollIntoView({block:'center'});});}
+    function reasonInline(){return new Promise(resolve=>{var panel=document.createElement('div');panel.className='work-surface';var label=document.createElement('p');label.textContent='Причина отмены зачёта (не банковский возврат)';var input=document.createElement('input');input.className='work-register-input';input.maxLength=500;panel.append(label,input);for(const [name,ok] of [['Продолжить',true],['Отмена',false]]){var b=document.createElement('button');b.type='button';b.className=ok?'work-primary':'work-secondary';b.textContent=name;b.addEventListener('click',()=>{if(ok&&input.value.trim().length<3){label.textContent='Укажите причину (минимум 3 символа)';return;}panel.remove();resolve(ok?input.value:null);});panel.append(b);}status.after(panel);panel.scrollIntoView({block:'center'});});}
     var valid=()=>back.isConnected&&config.isValid();
     var money=n=>Number(n||0).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
     var api=body=>config.identity.deposits(body,config.token);
@@ -120,7 +121,7 @@
         if(r.operation_id.startsWith('offset:')&&!r.reversed){
           var b=document.createElement('button');b.type='button';b.className='work-secondary';b.textContent='Отменить зачёт';
           b.addEventListener('click',()=>run(async()=>{
-            var reason=window.prompt('Причина отмены зачёта (не банковский возврат)');if(!reason||reason.trim().length<3)return;
+            var reason=await reasonInline();if(!reason||reason.trim().length<3)return;
             if(!await confirmInline('Восстановить авансовый остаток и открыть заказы для расчёта?'))return;
             await api({action:'reverse',point:p,role:r.role,recipient:r.account_id,payout_id:Number(r.operation_id.split(':').at(-1)),expected_amount:-r.amount_kopecks/100,reason:reason.trim(),confirmed:true});
             await load(p);if(valid())status.textContent='Зачёт отменён.';
@@ -134,12 +135,12 @@
     get('depReload').addEventListener('click',()=>run(()=>load(point.value,selected())));
     mode.addEventListener('click',()=>run(async()=>{
       var p=point.value,enabled=!data.enabled;
-      if(!window.confirm(enabled?'Включить депозит для этой точки?':'Выключить новые авансы? Остатки сохранятся.'))return;
+      if(!await confirmInline(enabled?'Включить депозит для этой точки?':'Выключить новые авансы? Остатки сохранятся.'))return;
       var a=selected();await api({action:'mode',point:p,enabled});await load(p,a);
     }));
     auto.addEventListener('click',()=>run(async()=>{
       var p=point.value,enabled=!data.auto;
-      if(!window.confirm(enabled?'Автоматически зачитывать комиссии новых оплаченных заказов из аванса? Старые начисления закрываются вручную.':'Остановить автоматические зачёты?'))return;
+      if(!await confirmInline(enabled?'Автоматически зачитывать комиссии новых оплаченных заказов из аванса? Старые начисления закрываются вручную.':'Остановить автоматические зачёты?'))return;
       var a=selected();await api({action:'auto_mode',point:p,enabled,confirmed:true});await load(p,a);
     }));
     link.addEventListener('click',()=>run(async()=>{
@@ -156,7 +157,7 @@
       ok.addEventListener('click',()=>run(async()=>{
         if(panel.isConnected===false||selected()!==a||point.value!==p)return;
         var b=choice.value===''?null:candidates[Number(choice.value)];if(!b)throw Error('Выберите вторую роль.');
-        if(!window.confirm('Подтверждаете, что '+a.name+' и '+b.name+' — один получатель? Остатки авансов будут объединены. Начисления останутся раздельными.'))return;
+        if(!await confirmInline('Подтверждаете, что '+a.name+' и '+b.name+' — один получатель? Остатки авансов будут объединены. Начисления останутся раздельными.'))return;
         await api({action:'link_person',point:p,partner_id:a.role==='partner'?a.id:b.id,owner_id:a.role==='owner'?a.id:b.id,confirmed:true});
         closeLink();await load(p,a);if(valid())status.textContent='Общий депозит создан.';
       }));
@@ -165,7 +166,7 @@
       var a=selected(),p=point.value,raw=get('depAmount').value.trim().replace(',','.'),id=get('depTransfer').value.trim();
       if(!a||!/^\d{1,7}(?:\.\d{1,2})?$/.test(raw)||!id)throw Error('Введите сумму и ID фактического перевода.');
       var kopecks=Math.round(Number(raw)*100);
-      if(kopecks<=0||!window.confirm('Подтверждаете уже выполненный перевод '+money(kopecks/100)+'? Новый перевод не выполняется.'))return;
+      if(kopecks<=0||!await confirmInline('Подтверждаете уже выполненный перевод '+money(kopecks/100)+'? Новый перевод не выполняется.'))return;
       var result=await api({action:'credit',point:p,role:a.role,recipient:a.id,kopecks,transfer_id:id,confirmed:true});
       await load(p,a);if(valid()){get('depAmount').value='';get('depTransfer').value='';status.textContent=result.inserted?'Аванс зарегистрирован.':'Перевод уже зарегистрирован.';}
     }));
@@ -174,7 +175,7 @@
       if(!a||!/^\d{1,7}(?:\.\d{1,2})?$/.test(raw)||!id)throw Error('Введите сумму и ID фактического возврата аванса.');
       var kopecks=Math.round(Number(raw)*100);
       if(kopecks<=0||kopecks>a.balance_kopecks)throw Error('Возврат превышает остаток аванса.');
-      if(!window.confirm('Партнёр уже вернул компании '+money(kopecks/100)+'? Это не зачёт продаж и не новый перевод.'))return;
+      if(!await confirmInline('Партнёр уже вернул компании '+money(kopecks/100)+'? Это не зачёт продаж и не новый перевод.'))return;
       var result=await api({action:'repayment',point:p,role:a.role,recipient:a.id,kopecks,transfer_id:id,confirmed:true});
       await load(p,a);if(valid()){get('depAmount').value='';get('depTransfer').value='';status.textContent=result.inserted?'Возврат аванса зарегистрирован.':'Возврат уже зарегистрирован.';}
     }));
@@ -184,7 +185,7 @@
       if(valid())quoteText.textContent='К зачёту: '+money(quote.amount)+' · заказов: '+quote.orders_count+' · удержания за возвраты: '+money(quote.refund_offset)+' · останется начислений: '+money(quote.remaining_due)+' · остаток аванса после зачёта: '+money(quote.remaining_kopecks/100)+' · '+(quote.roles||[]).map(r=>(r.role==='partner'?'Грумер':'Владелец')+': '+money(r.amount)).join('; ');
     }));
     settle.addEventListener('click',()=>run(async()=>{
-      var a=selected(),p=point.value,q=quote;if(!a||!q?.token||!window.confirm('Зачесть '+money(q.amount)+' без нового перевода?'))return;
+      var a=selected(),p=point.value,q=quote;if(!a||!q?.token||!await confirmInline('Зачесть '+money(q.amount)+' без нового перевода?'))return;
       await api({action:'person_settle',point:p,role:a.role,recipient:a.id,token:q.token,confirmed:true});
       await load(p,a);if(valid())status.textContent='Зачёт зарегистрирован.';
     }));
