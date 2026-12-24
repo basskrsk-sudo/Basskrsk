@@ -31,6 +31,8 @@ const MAX_BOT_COMMANDS = Object.freeze([
   { name: 'stock', description: 'Остатки на точках (для сотрудников)' },
   { name: '2gis', description: 'Добавить организацию из 2ГИС в обзвон' },
   { name: 'contact', description: 'Контакт из Яндекс Карт или 2ГИС' },
+  { name: 'payouts', description: 'Расчёт выплат по точкам (супер-администратор)' },
+  { name: 'debts', description: 'Вся задолженность (супер-администратор)' },
   { name: 'app', description: 'Каталог и рабочие кабинеты ХвостМаркета' },
 ]);
 
@@ -318,6 +320,7 @@ function buildMaxHelp(chatId) {
     '/support_history номер — история переписки; /support_close номер — закрыть обращение.',
     'Подтверждение отчёта об остатках — кнопкой в боте.',
   ];
+  if(hasOwnerTools)lines.push('', '/payouts — выплаты по точкам; /debts — вся задолженность. Следующая страница: /payouts 2 или /debts 2.');
   if(hasOwnerTools)lines.push('', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.');
   const buttons = [];
   buttons.push([{ type: 'callback', text: '🆘 Написать в поддержку', payload: 'support:start' }]);
@@ -591,6 +594,10 @@ async function processUpdate(update) {
   const contactType=update.message.recipient && update.message.recipient.chat_type;
   if(/^\/ownerops(?:\s|$)/i.test(cleaned)){
     if(require('./report-access').maxOwnerIdentity(update.message,db))await sendMaxMessage(chatId,'Оперативные PDF-сводки удалены. Используйте кабинет собственника.');
+    return;
+  }
+  if(/^\/(?:payouts|debts)(?:\s|$)/i.test(cleaned)){
+    await require('./max-payout-report').handle(update.message,cleaned,sendMaxMessage);
     return;
   }
   if(/^\/diskplan(?:\s|$)/i.test(cleaned)){
