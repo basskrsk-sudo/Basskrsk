@@ -94,7 +94,7 @@ function buildReport(role, recipient, orders, options = {}) {
     version: 2, role, recipient: { id: recipient.id || null, name: recipient.full_name, code: recipient.code || '', point: recipient.point_name || '', inn: recipient.inn || '' },
     kind: options.kind || 'period', period_start: options.start || null, period_end: options.end || null,
     preferred_payout_method:options.kind==='payout'?null:payoutMethodCode(recipient.payout_method),
-    payout_method:options.kind==='payout'?payoutMethodCode(options.payout_method):null,
+    payout_method:options.kind==='payout'?(options.payout_method==='deposit'?'deposit':payoutMethodCode(options.payout_method)):null,
     date_basis: 'created_at_utc', generated_at: new Date().toISOString(),
     items, bonuses, bonus_payments: options.bonus_payments || [], undated_bonuses: options.undated_bonuses || [],
     point_totals: role === 'manager' ? summarizePoints(items) : [],

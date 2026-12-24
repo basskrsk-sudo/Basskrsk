@@ -137,6 +137,8 @@ function registerOwnerRoutes(router) {
   router.get('/api/salon-owners/:id/payout-preview', (req, res, ctx) => {
     const payload = requireAuth(['admin'])(req, res, ctx);
     if (!payload) return;
+    try{require('./partner-deposit-ledger').assertNoOutstandingAdvance(db,'owner',Number(ctx.params.id));}
+    catch(error){if(error.code==='DEPOSIT_SETTLEMENT_REQUIRED')return sendJson(res,409,{code:error.code,error:error.message});throw error;}
     const preview = previewOwnerPayout(Number(ctx.params.id));
     if (!preview) return sendJson(res, 404, { error: 'Владелец салона не найден' });
     if (preview.amount <= 0 || preview.orders_count <= 0) {
@@ -180,6 +182,7 @@ function registerOwnerRoutes(router) {
     } catch (error) {
       if (error.statusCode===400&&error.publicMessage) return sendJson(res,400,{error:error.message});
       if (error.code === 'OWNER_NOT_FOUND') return sendJson(res, 404, { error: error.message });
+      if (error.code === 'DEPOSIT_SETTLEMENT_REQUIRED') return sendJson(res, 409, { code:error.code,error:error.message });
       if (error.code === 'NOTHING_TO_PAY') return sendJson(res, 409, { error: error.message });
       console.error('[owner-payout] Не удалось зафиксировать выплату:', error);
       sendJson(res, 500, { error: 'Не удалось зафиксировать выплату владельцу' });

@@ -320,6 +320,7 @@ function buildMaxHelp(chatId) {
     '/support_history номер — история переписки; /support_close номер — закрыть обращение.',
     'Подтверждение отчёта об остатках — кнопкой в боте.',
   ];
+  if(hasOwnerTools)lines.push('', '/deposit ID — состояние депозита; /deposit ID on или off — режим точки.');
   if(hasOwnerTools)lines.push('', '/payouts — выплаты по точкам; /debts — вся задолженность. Следующая страница: /payouts 2 или /debts 2.');
   if(hasOwnerTools)lines.push('', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.');
   const buttons = [];
@@ -594,6 +595,10 @@ async function processUpdate(update) {
   const contactType=update.message.recipient && update.message.recipient.chat_type;
   if(/^\/ownerops(?:\s|$)/i.test(cleaned)){
     if(require('./report-access').maxOwnerIdentity(update.message,db))await sendMaxMessage(chatId,'Оперативные PDF-сводки удалены. Используйте кабинет собственника.');
+    return;
+  }
+  if(/^\/deposit(?:\s|$)/i.test(cleaned)){
+    await require('./max-deposit-report').handle(update.message,cleaned,sendMaxMessage,db);
     return;
   }
   if(/^\/(?:payouts|debts)(?:\s|$)/i.test(cleaned)){

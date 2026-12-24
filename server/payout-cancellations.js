@@ -71,7 +71,7 @@ function hasInvalidCommissionClaim(db,role,itemsTable,payoutId,recipientId){
     WHERE i.payout_id=? AND (o.id IS NULL OR o.status IS NOT 'paid' OR NOT (${recipientMatches})) LIMIT 1`)
     .get(payoutId,recipientId);
 }
-function cancelPayout(db,body,adminId){
+function cancelPayout(db,body,adminId,{depositReversal=false}={}){
   const {role,payout_type:type='commission'}=body||{};
   const c=payoutConfig(role,type);
   const id=Number(body.payout_id),expected=Number(body.expected_amount);
@@ -86,6 +86,7 @@ function cancelPayout(db,body,adminId){
     assertPaymentActive(db,role,type,id);
     const payout=db.prepare('SELECT * FROM '+c.table+' WHERE id=?'+(c.filterRole?' AND role=?':'')).get(...(c.filterRole?[id,role]:[id]));
     if(!payout)throw failure('Выплата не найдена.',404);
+    if((payout.payout_method==='deposit')!==depositReversal)throw failure('Зачёт депозита требует отдельной сверки. Обычная отмена недоступна.');
     if(Number(payout.amount)!==expected)throw failure('Сумма выплаты изменилась. Обновите данные.');
     const recipientId=Number(payout[c.id]);
     if(!Number.isSafeInteger(recipientId)||recipientId<=0)throw failure('Получатель удалён. Нужна ручная сверка.');
@@ -120,7 +121,8 @@ function cancelPayout(db,body,adminId){
       :db.prepare(reportProjection+"(r.source_key=? OR (json_extract(r.snapshot_json,'$.payout_type')=? AND json_extract(r.snapshot_json,'$.bonus_payout_id')=?))").all(role,role+':'+type+':'+id,type,id);
     if(reports.some(report=>report.sending))
       throw failure('Отчёт сейчас отправляется. Повторите отмену после окончания отправки.');
-    const archive={payout,items,offsets,report_ids:reports.map(r=>r.id)};
+    const deposit_entry=depositReversal?require('./partner-deposit-ledger').reverseAdvance(db,{role,payoutId:id,recipient:recipientId,kopecks:expected*100,actor:admin.id}):null;
+    const archive={payout,items,offsets,report_ids:reports.map(r=>r.id),...(deposit_entry?{deposit_entry}:{})};
     const cancellationId=Number(db.prepare(`INSERT INTO payout_cancellations
       (role,payout_type,payout_id,recipient_id,recipient_name,amount,paid_at,reason,admin_id,admin_login,snapshot_json)
       VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(role,type,id,recipientId,payout[c.name],expected,payout.paid_at||null,reason,admin.id,admin.login,JSON.stringify(archive)).lastInsertRowid);

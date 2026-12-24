@@ -315,7 +315,7 @@ function registerMaxMiniAppRoutes(router, { token = () => process.env.MAX_BOT_TO
         throw Object.assign(new Error('Доступ администратора изменён. Войдите заново.'),{statusCode:403,publicMessage:true});
     };
     try{authorize();}catch(error){sendJson(res,error.statusCode||403,{error:error.message});return null;}
-    return {userId:user.id,token:token(),authorize};
+    return {userId:user.id,adminId:claims.id,token:token(),authorize};
   }
   function reportError(res,error){
     // Do not expose private document data, upload URLs or access tokens.
@@ -325,6 +325,14 @@ function registerMaxMiniAppRoutes(router, { token = () => process.env.MAX_BOT_TO
     console.warn('[max-reward-report] export failed',error.name||'Error');
     return sendJson(res,502,{error:'Не удалось подтвердить отправку сводки в MAX. Проверьте личный чат с ботом перед повтором.'});
   }
+  router.post('/api/max/miniapp/deposits',(req,res,ctx)=>{
+    const access=reportAdmin(req,res,ctx);if(!access)return;
+    try{access.authorize();sendJson(res,200,require('./max-deposit-api').execute(db,ctx.body,access.adminId));}
+    catch(error){
+      const code=Number(error.statusCode);
+      sendJson(res,code>=400&&code<500?code:409,{error:error.publicMessage||error.code==='DEPOSIT_REVIEW_REQUIRED'?error.message:'Операция не подтверждена. Обновите данные и проверьте историю.'});
+    }
+  });
   router.post('/api/max/miniapp/reward-reports/options',(req,res,ctx)=>{
     const access=reportAdmin(req,res,ctx);if(!access)return;
     try{sendJson(res,200,rewardReports.options(ctx.body));}

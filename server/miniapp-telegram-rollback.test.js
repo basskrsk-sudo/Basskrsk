@@ -235,7 +235,13 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   const currentHtml=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
   assert.match(currentHtml,/src="\/miniapp-work\.js\?v=payout-mode-20261220"/);
-  const html=undoPayoutMode(currentHtml,PAYOUT_MODE_MAX_SHELL);
+  // Only the two MAX-only deposit asset versions are changed. Keep the
+  // Telegram baseline and the rest of the MAX shell byte-for-byte protected.
+  const depositBaseline=undoMaxFounderChanges(currentHtml,[
+    ['/max-miniapp-identity.js?v=4','/max-miniapp-identity.js?v=3'],
+    ['/max-admin-reward-reports.js?v=4','/max-admin-reward-reports.js?v=3'],
+  ]);
+  const html=undoPayoutMode(depositBaseline,PAYOUT_MODE_MAX_SHELL);
   assert.doesNotMatch(html,/telegram-20261127|telegram-20261203/);
   assert.match(html,/miniapp-work\.js\?v=max-founder-20261217/);
   assert.match(html,/data-hm-lazy="founder"/);

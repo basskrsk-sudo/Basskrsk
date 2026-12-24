@@ -16,7 +16,7 @@ function format(report){
   const delta=Number(s.total)-allocated;
   if(Math.abs(delta)>0.000001)add('Корректировки / без распределения',p.name,s.role_label,delta);
  }
- const lines=['ХвостМаркет · расчёт выплат',report.period?.label||'Вся невыплаченная задолженность','Срез: '+new Date(report.generated_at).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})+' (Красноярск)','Всего: '+money(report.total),'Грумеры: '+money(report.role_totals.partner),'Владельцы: '+money(report.role_totals.owner),'Менеджеры: '+money(report.role_totals.manager),'Бонусы включены: '+money(report.bonus),'Возвраты учтены. Выплаты не отмечаются.'];
+ const lines=['ХвостМаркет · расчёт выплат',report.period?.label||'Вся невыплаченная задолженность','Срез: '+new Date(report.generated_at).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})+' (Красноярск)','Всего: '+money(report.total),'Грумеры: '+money(report.role_totals.partner),'Владельцы: '+money(report.role_totals.owner),'Менеджеры: '+money(report.role_totals.manager),'Бонусы включены: '+money(report.bonus),'Возвраты учтены. Выплаты не отмечаются.','При авансе сумма начислений не равна сумме к переводу: сначала проверьте /deposit или раздел «Депозиты и зачёт» в MAX.'];
  if(report.held_orders)lines.push('Требуют проверки возвраты: '+report.held_orders);
  if(report.identities_to_verify?.length)lines.push('Есть совпадающие ФИО без подтверждения личности; получатели не объединены.');
  for(const [point,rows] of points){
