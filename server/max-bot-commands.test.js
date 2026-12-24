@@ -42,7 +42,7 @@ function updateCallback(chatId,payload){
   return {update_type:'message_callback',chat_id:String(chatId),
     callback:{payload,callback_id:'menu-test-callback'}};
 }
-test('MAX official slash-command registration matches the 4 implemented entry points',async()=>{
+test('MAX official slash-command registration matches the implemented entry points',async()=>{
   const calls=await recordMax(async list=>{
     const result=await bot.configureMaxCommands();
     assert.equal(result.ok,true);
@@ -52,7 +52,7 @@ test('MAX official slash-command registration matches the 4 implemented entry po
   assert.equal(request.url,'https://platform-api2.max.ru/me/commands');
   assert.equal(request.method,'PATCH');
   assert.equal(request.headers.Authorization,'mock-max-help-token');
-  assert.deepEqual(request.body.commands.map(x=>x.name),['start','help','support','tasks','stock','2gis','contact','app']);
+  assert.deepEqual(request.body.commands.map(x=>x.name),['start','help','support','tasks','stock','2gis','contact','payouts','debts','app']);
   assert.ok(request.body.commands.every(x=>x.description.length<=128));
 });
 test('help command lists actual commands with buttons only for permitted roles',()=>{
@@ -172,6 +172,9 @@ test('MAX owner help uses only the linked active super-admin, without a Telegram
     assert.doesNotMatch(bot.buildMaxHelp('88111').text,/\/ownerops/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerops/);
     assert.match(bot.buildMaxHelp('88111').text,/\/diskplan/);
+    assert.match(bot.buildMaxHelp('88111').text,/\/payouts/);
+    assert.match(bot.buildMaxHelp('88111').text,/\/debts/);
+    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/payouts|\/debts/);
     assert.doesNotMatch(bot.buildMaxHelp('88111').text,/\/archivecleanup/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/archivecleanup/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/diskplan/);
