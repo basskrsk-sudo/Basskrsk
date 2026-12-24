@@ -1,0 +1,61 @@
+name: Amvera release confirmation
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'package.json'
+      - 'backlog.json'
+      - 'server/**'
+      - 'public/**'
+      - 'cloud/club-max-delivery/protocol.cjs'
+      - 'scripts/restore-doc-aliases.js'
+      - 'scripts/reserve-event-journal.cjs'
+      - 'scripts/release-fingerprint.cjs'
+      - 'scripts/verify-amvera-release.cjs'
+      - '.github/workflows/amvera-release-confirmation.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'server/site-health.js'
+      - 'scripts/release-fingerprint.cjs'
+      - 'scripts/verify-amvera-release.cjs'
+      - 'scripts/verify-amvera-release.test.cjs'
+      - '.github/workflows/amvera-release-confirmation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --test scripts/verify-amvera-release.test.cjs
+          node scripts/release-fingerprint.cjs
+  verify:
+    needs: validate
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    concurrency:
+      group: amvera-release-confirmation
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Confirm actual deployed application and checkout readiness
+        run: node scripts/verify-amvera-release.cjs
