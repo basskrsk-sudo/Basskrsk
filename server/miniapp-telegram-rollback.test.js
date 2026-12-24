@@ -235,7 +235,7 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   const currentHtml=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
   assert.match(currentHtml,/src="\/miniapp-work\.js\?v=settlements-20261224"/);
-  const html=undoPayoutMode(currentHtml,PAYOUT_MODE_MAX_SHELL);
+  const html=undoPayoutMode(undoPayoutMode(currentHtml,[["/miniapp-work.js?v=settlements-20261224","/miniapp-work.js?v=payout-mode-20261220"],["/max-miniapp-identity.js?v=4","/max-miniapp-identity.js?v=3"],["<script type=\"application/json\" data-hm-lazy=\"max-settlements\" data-src=\"/max-settlements.js?v=1\"></script>\n",""]]),PAYOUT_MODE_MAX_SHELL);
   assert.doesNotMatch(html,/telegram-20261127|telegram-20261203/);
   assert.match(html,/miniapp-work\.js\?v=max-founder-20261217/);
   assert.match(html,/data-hm-lazy="founder"/);
@@ -247,7 +247,7 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
   // Only explicitly tested MAX optimizations may differ from the baseline.
-  const work=undoFullStock(undoMaxFounderChanges(undoPayoutMode(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),PAYOUT_MODE_WORK),MAX_FOUNDER_WORK_CHANGES),false);
+  const work=undoFullStock(undoMaxFounderChanges(undoPayoutMode(undoPayoutMode(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),[["      (currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-settlements\">💰 Расчёты с партнёрами</button>':'')+\n",""],["    if(action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser?.role==='super')\n      return openLazyAdminPanel(button,'max-settlements','HvostMaxSettlements',function(token){\n        var request=serial;\n        return window.HvostMaxSettlements.open({root,identity,token,isValid:function(){return request===serial&&adminRegisterAuthorized()&&currentUser?.role==='super'&&getToken('admin')===token&&workStillVisible();},onBack:function(){return chooseRole('admin');}});\n      });\n",""]]),PAYOUT_MODE_WORK),MAX_FOUNDER_WORK_CHANGES),false);
   const guard="      // A verified referrer has no salon or sales commission. Their dashboard\n      // already uses currentUser.referrals from the authenticated profile.\n      var urls=role==='partner'&&currentUser&&currentUser.partner_type==='referrer'?[]:endpoints[role];\n      var normalCalls=urls.map(function(url) { return fetchJSON(url, token); });";
   assert.ok(work.includes(guard));
   const stockNew="        // The server returns only the six requested pack types and authorized\n        // live points, with the same shared replenishment calculation.\n        var summary=await fetchJSON('/api/staff/key-treat-stock',token);\n        if(!current())return;\n        if(!Array.isArray(summary.rows)||!Array.isArray(summary.missing)||\n          !['need','needsPoints','outPoints'].every(function(key){return Number.isFinite(summary[key])&&summary[key]>=0;}))\n          throw new Error('Данные остатков пока недоступны. Обновите приложение.');\n";
