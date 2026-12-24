@@ -130,8 +130,8 @@
     var old=orders().find(v=>v.code===code);
     return !!old&&(old.missing===true||old.can_discard===true);
   }
-  function discard(code,confirmed){
-    if(confirmed!==true||!canDiscard(code))return false;
+  function discard(code,confirmed,fromList){
+    if(confirmed!==true||!(fromList===true?orders().some(v=>v.code===code):canDiscard(code)))return false;
     // Keep an explicit marker across reloads. If storage is unavailable,
     // clear only this tab; no server changes or payment POST is performed.
     var k=dismissedPrefix+code,at=JSON.stringify(Date.now());
@@ -225,7 +225,7 @@
       if(style)node.style.cssText=style;parent.appendChild(node);return node;
     }
     var heading=add(dialog,'h2','Незавершённые заказы','font-size:21px;font-weight:800;margin:0 0 8px');heading.id='hmPendingOrdersHeading';
-    add(dialog,'p','Заказы сохранены в этом браузере. Откройте заказ, чтобы проверить статус оплаты. Старые недоступные или отменённые записи можно убрать после проверки банка.','font-size:14px;color:#51675c;margin:0 0 14px');
+    add(dialog,'p','Заказы сохранены в этом браузере. Откройте заказ, чтобы проверить статус оплаты. Ненужный заказ можно удалить из списка после проверки банка.','font-size:14px;color:#51675c;margin:0 0 14px');
     var list=add(dialog,'div',null,'display:grid;gap:10px');
     records.forEach(function(record){
       var card=add(list,'div',null,'border:1px solid #dfe8dc;border-radius:12px;padding:12px');
@@ -236,11 +236,19 @@
       if(record.missing)add(card,'p','Заказ не найден на сервере. Статус оплаты не подтверждён.','font-size:13px;color:#76511f;margin:6px 0');
       var a=add(card,'a',record.missing?'Проверить статус →':record.retryable?'Повторить оплату →':'Проверить и продолжить оплату →','display:block;text-align:center;padding:12px 8px;border-radius:10px;background:#0a4a38;color:white;font-size:15px;font-weight:700;text-decoration:none');
       a.href=url(record.code);a.rel='noreferrer';
-      if(record.missing||record.can_discard){
-        var remove=add(card,'button','Убрать из списка','width:100%;margin-top:8px;padding:10px;border:0;background:transparent;color:#76511f;font:600 14px system-ui;text-decoration:underline;cursor:pointer');
+      {
+        var remove=add(card,'button','🗑 Удалить','width:100%;margin-top:8px;padding:10px;border:0;background:transparent;color:#76511f;font:600 14px system-ui;text-decoration:underline;cursor:pointer');
         remove.type='button';remove.addEventListener('click',function(){
-          if(!confirmDiscard(record.code))return;
-          dialog.close();if(orders().length)openOrders();
+          remove.disabled=true;
+          var warning=add(card,'p','Проверьте банк: деньги не списаны? Удаляется только запись в браузере. Платёж не отменяется. Если деньги списаны или платёж ещё обрабатывается, сохраните заказ.','font-size:13px;color:#76511f;margin:8px 0');
+          var yes=add(card,'button','Удалить запись','width:100%;padding:12px;border:1px solid #a34a40;border-radius:10px;background:white;color:#a34a40;font-weight:700');
+          var no=add(card,'button','Оставить заказ','width:100%;padding:12px;border:0;background:white;color:#163d31');
+          yes.type=no.type='button';
+          no.addEventListener('click',function(){warning.remove();yes.remove();no.remove();remove.disabled=false;});
+          yes.addEventListener('click',function(){
+            if(!discard(record.code,true,true)){warning.textContent='Не удалось удалить запись. Обновите страницу.';return;}
+            dialog.close();dialog.remove();if(orders().length)openOrders();
+          });
         });
       }
     });

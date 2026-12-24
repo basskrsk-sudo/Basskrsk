@@ -82,7 +82,7 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
   let savedOrdersBaseline=html;
   for(const [after,before] of [
   [
-    "android-payment.js?v=20261220-pending-orders",
+    "android-payment.js?v=20261224-delete-orders",
     "android-payment.js?v=20261220-retry"
   ],
   [
