@@ -6,7 +6,7 @@ const {openLedger}=require('./partner-deposit-ledger');
 test('deposit is opt-in, scoped to point and role, and idempotent',()=>{
  const db=new DatabaseSync(':memory:');
  try{
- db.exec('CREATE TABLE points(id TEXT PRIMARY KEY); CREATE TABLE partners(id INTEGER PRIMARY KEY,point_id TEXT); CREATE TABLE salon_owners(id INTEGER PRIMARY KEY,point_id TEXT); INSERT INTO points VALUES('salon-one'),('salon-two'); INSERT INTO partners VALUES(1,'salon-one'); INSERT INTO salon_owners VALUES(1,'salon-one')');
+ db.exec(`CREATE TABLE points(id TEXT PRIMARY KEY); CREATE TABLE partners(id INTEGER PRIMARY KEY,point_id TEXT); CREATE TABLE salon_owners(id INTEGER PRIMARY KEY,point_id TEXT); INSERT INTO points VALUES('salon-one'),('salon-two'); INSERT INTO partners VALUES(1,'salon-one'); INSERT INTO salon_owners VALUES(1,'salon-one')`);
  const ledger=openLedger(db);
  const advance={operationId:'advance-1',point:'salon-one',role:'partner',recipient:1,kopecks:100000,actor:1};
  assert.equal(ledger.enabled('salon-one'),false);
@@ -28,7 +28,7 @@ test('deposit is opt-in, scoped to point and role, and idempotent',()=>{
 test('settlement and payout transaction roll back together',()=>{
  const db=new DatabaseSync(':memory:');
  try{
- db.exec('CREATE TABLE points(id TEXT PRIMARY KEY); CREATE TABLE partners(id INTEGER PRIMARY KEY,point_id TEXT); INSERT INTO points VALUES('salon-one'); INSERT INTO partners VALUES(1,'salon-one')');
+ db.exec(`CREATE TABLE points(id TEXT PRIMARY KEY); CREATE TABLE partners(id INTEGER PRIMARY KEY,point_id TEXT); INSERT INTO points VALUES('salon-one'); INSERT INTO partners VALUES(1,'salon-one')`);
  const ledger=openLedger(db);
  const {consumeAdvance,assertNoOutstandingAdvance}=require('./partner-deposit-ledger');
  ledger.setEnabled('salon-one',true);
