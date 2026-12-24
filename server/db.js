@@ -1031,6 +1031,23 @@ ensureColumn('admins', 'active', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('admins', 'phone', 'TEXT');
 // A verified personal MAX identity, never supplied by a user message.
 ensureColumn('admins', 'max_chat_id', 'TEXT');
+// Optional MAX-only number; the primary phone remains the Telegram identity.
+ensureColumn('admins', 'max_phone', "TEXT CHECK(max_phone IS NULL OR (length(max_phone)=11 AND substr(max_phone,1,2)='79' AND max_phone NOT GLOB '*[^0-9]*'))");
+ensureColumn('admins', 'max_admin_auth_version', 'INTEGER NOT NULL DEFAULT 0');
+db.exec(`
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_max_phone_unique
+    ON admins(max_phone) WHERE max_phone IS NOT NULL;
+  CREATE TRIGGER IF NOT EXISTS trg_admins_max_phone_revoke
+  AFTER UPDATE OF phone,max_phone,active ON admins
+  WHEN COALESCE(NEW.max_phone,NEW.phone) IS NOT COALESCE(OLD.max_phone,OLD.phone)
+       OR (OLD.active=1 AND NEW.active<>1)
+  BEGIN
+    UPDATE admins SET max_chat_id=NULL,max_admin_auth_version=OLD.max_admin_auth_version+1
+    WHERE id=NEW.id;
+    UPDATE max_login_tokens SET verified=0,expires_at='1970-01-01T00:00:00.000Z'
+    WHERE role='admin' AND account_id=NEW.id;
+  END;
+`);
 // Revokes Mini App sessions immediately on changes to this account's access.
 ensureColumn('admins', 'miniapp_auth_version', 'INTEGER NOT NULL DEFAULT 0');
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_phone_unique ON admins(phone) WHERE phone IS NOT NULL AND phone <> ''");

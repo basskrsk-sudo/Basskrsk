@@ -571,3 +571,50 @@ test('MAX settlements use original commission and bonus registries and one-time 
  db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
  assert.equal((await call({action:'list'},signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
 });
+
+
+test('admin MAX override is independent of Telegram and revokes previous MAX sessions',async()=>{
+ const primary='79135558401',secondary='79135558402',third='79135558403';
+ const id=admin(primary,'88778401'),user=81298401,chat='88778401';
+ const {recordVerifiedTelegramContact,issueTelegramAccountSession}=require('./miniapp-phone-identity');
+ recordVerifiedTelegramContact({from:{id:user},chat:{id:user,type:'private'},contact:{user_id:user,phone_number:primary}});
+ const telegram=issueTelegramAccountSession(user,'admin');
+ assert.ok(telegram);
+ const oldInit=signedLaunch(user,chat);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data:oldInit,contact:signedContact(user,primary)})).status,200);
+ const oldMax=await api('/api/max/miniapp/session',{init_data:oldInit,role:'admin'});
+ assert.equal(oldMax.status,200);
+ assert.equal(verifyToken(oldMax.json.token).adminMaxAuthVersion,0);
+ db.prepare('UPDATE admins SET max_phone=? WHERE id=?').run(secondary,id);
+ const row=db.prepare('SELECT phone,max_phone,max_chat_id,telegram_chat_id,max_admin_auth_version FROM admins WHERE id=?').get(id);
+ assert.equal(row.phone,primary);assert.equal(row.max_phone,secondary);
+ assert.equal(row.max_chat_id,null);assert.equal(row.telegram_chat_id,String(user));
+ assert.equal(row.max_admin_auth_version,1);
+ assert.equal(verifyToken(oldMax.json.token),null);
+ assert.ok(verifyToken(telegram.token));
+ assert.ok(issueTelegramAccountSession(user,'admin'));
+ assert.equal((await api('/api/max/miniapp/session',{init_data:oldInit,role:'admin'})).status,403);
+ const user2=user+1,init2=signedLaunch(user2,'88778402');
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data:init2,contact:signedContact(user2,secondary)})).status,200);
+ const newMax=await api('/api/max/miniapp/session',{init_data:init2,role:'admin'});
+ assert.equal(newMax.status,200);
+ const claims=verifyToken(newMax.json.token);
+ assert.equal(claims.id,id);assert.equal(claims.adminRole,'super');assert.equal(claims.adminMaxAuthVersion,1);
+ assert.equal(issueTelegramAccountSession(user2,'admin'),null);
+ db.prepare('UPDATE admins SET max_phone=? WHERE id=?').run(secondary,id);
+ assert.ok(verifyToken(newMax.json.token));
+ db.prepare('UPDATE admins SET max_phone=? WHERE id=?').run(third,id);
+ assert.equal(verifyToken(newMax.json.token),null);
+ assert.equal((await api('/api/max/miniapp/session',{init_data:init2,role:'admin'})).status,403);
+ db.prepare('UPDATE admins SET max_phone=NULL WHERE id=?').run(id);
+ assert.equal((await api('/api/max/miniapp/session',{init_data:oldInit,role:'admin'})).status,200);
+});
+
+test('admin with only an explicit MAX number can open MAX but not Telegram',async()=>{
+ const id=admin(null),phone='79135558409',user=81298409;
+ db.prepare('UPDATE admins SET max_phone=? WHERE id=?').run(phone,id);
+ const init_data=signedLaunch(user,'88778409');
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ const result=await api('/api/max/miniapp/session',{init_data,role:'admin'});
+ assert.equal(result.status,200);assert.equal(verifyToken(result.json.token).id,id);
+});

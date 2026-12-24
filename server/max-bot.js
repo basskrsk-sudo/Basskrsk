@@ -423,8 +423,11 @@ async function handleContactMessage(message) {
   // Administrators get stock access only after MAX confirms the actual
   // sender owns the number assigned by their super-administrator.
   if (pending.role === 'admin') {
-    const admin = db.prepare('SELECT phone FROM admins WHERE id=? AND active=1').get(pending.account_id);
-    if (!admin || normalizePhone(admin.phone) !== confirmedPhone) {
+    const admin = db.prepare('SELECT COALESCE(max_phone,phone) AS phone FROM admins WHERE id=? AND active=1').get(pending.account_id);
+    const raw=String(contact.payload.vcf_info||'').replace(/\r?\n[ \t]/g,'').match(/^TEL(?:;[^:]*)?:(.+)$/im)?.[1];
+    const {normalizeRussianPhone}=require('./miniapp-phone-identity');
+    const verified=normalizeRussianPhone(raw);
+    if (!admin || !verified || !/^79\d{9}$/.test(verified) || normalizeRussianPhone(admin.phone)!==verified || normalizeRussianPhone(pending.phone)!==verified) {
       await sendMaxMessage(chatId, 'Привязка устарела: номер или доступ администратора изменён. Запросите новую ссылку.');
       return true;
     }

@@ -126,3 +126,33 @@ test('deactivating admin clears personal MAX and blocks subsequent stock queries
   assert.equal(db.prepare('SELECT max_chat_id FROM admins WHERE id=?').get(staffId).max_chat_id,null);
   assert.equal(stock.resolveMaxStockAccess('990002'),null);
 });
+
+
+test('MAX-specific phone links only the chosen number and old pending links cannot restore access',async()=>{
+ const primary='79005550141',secondary='79005550142',next='79005550143';
+ const id=createAdmin('hm-max-override-admin',primary,'admin');
+ const token=signToken({role:'admin',id,adminRole:'admin'});
+ const put=body=>api('PUT','/api/admins/'+id,{body});
+ assert.equal((await put({max_phone:'8 (900) 555-01-42'})).status,200);
+ const oldChat='990141',newChat='990142';
+ db.prepare('INSERT INTO task_assignees(code,full_name,phone,max_chat_id) VALUES(?,?,?,?)')
+  .run('max-override-legacy','Legacy',primary,oldChat);
+ assert.equal(stock.resolveMaxStockAccess(oldChat),null);
+ const link=(await api('POST','/api/max/connect/start',{token})).payload.token;
+ assert.equal(db.prepare('SELECT phone FROM max_login_tokens WHERE token=?').get(link).phone,secondary);
+ await mockMax(async()=>{
+  await bot.processUpdate({update_type:'bot_started',chat_id:newChat,payload:link});
+  await bot.processUpdate(contact(newChat,'142','142',primary));
+  assert.equal(stock.resolveMaxStockAccess(newChat),null);
+  await bot.processUpdate(contact(newChat,'142','142','+7 900 555-01-42'));
+  assert.equal(stock.resolveMaxStockAccess(newChat).all,true);
+ });
+ assert.equal((await api('GET','/api/max/connect/check',{token,query:{token:link}})).payload.verified,true);
+ assert.equal((await put({max_phone:next})).status,200);
+ assert.equal(stock.resolveMaxStockAccess(newChat),null);
+ assert.equal((await api('GET','/api/max/connect/check',{token,query:{token:link}})).status,410);
+ assert.equal(db.prepare('SELECT phone FROM admins WHERE id=?').get(id).phone,primary);
+ assert.equal((await put({max_phone:null})).status,200);
+ const fallback=(await api('POST','/api/max/connect/start',{token})).payload.token;
+ assert.equal(db.prepare('SELECT phone FROM max_login_tokens WHERE token=?').get(fallback).phone,primary);
+});

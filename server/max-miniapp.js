@@ -180,7 +180,7 @@ function maxRoleMatches(role, verified, userId=null) {
     rows = db.prepare('SELECT '+fields+' FROM managers WHERE active=1 AND phone_last10=? AND max_phone IS NULL').all(phone.slice(-10));
     rows.push(...db.prepare('SELECT '+fields+' FROM managers WHERE active=1 AND max_phone=?').all(phone));
   } else if (role === 'admin') {
-    rows = db.prepare('SELECT id,login,full_name,phone,active,max_chat_id,role,miniapp_auth_version FROM admins WHERE active=1 AND phone IS NOT NULL').all();
+    rows = db.prepare('SELECT id,login,full_name,phone,max_phone,active,max_chat_id,role,miniapp_auth_version,max_admin_auth_version FROM admins WHERE active=1 AND COALESCE(max_phone,phone) IS NOT NULL').all();
   } else if (role === 'founder') {
     // Existing founders are provisioned only by the super-admin, with a
     // canonical Russian mobile number. No founder is inferred from an owner
@@ -189,7 +189,7 @@ function maxRoleMatches(role, verified, userId=null) {
       "FROM business_founders WHERE active=1 AND phone=? AND login IS NOT NULL AND login<>'' "+
       "AND password_hash IS NOT NULL AND password_hash<>''").all(phone);
   } else return {allowed:[],ambiguous:false};
-  const samePhone = rows.filter(row => normalizeVerifiedMaxPhone(role==='manager' ? (row.max_phone??row.phone) : row.phone) === phone);
+  const samePhone = rows.filter(row => normalizeVerifiedMaxPhone(['manager','admin'].includes(role) ? (row.max_phone??row.phone) : row.phone) === phone);
   if (samePhone.length > 1) return {allowed:[],ambiguous:true};
   const allowed = samePhone.filter(row =>
     (!row.max_chat_id || (chatId && String(row.max_chat_id) === chatId)) &&
@@ -197,7 +197,7 @@ function maxRoleMatches(role, verified, userId=null) {
       (!row.max_founder_user_id||String(row.max_founder_user_id)===normalizeMaxId(userId))))
   ).map(row => ({
     role,id:row.id,login:row.login,name:row.full_name||row.login,
-    ...(role === 'admin' ? {adminRole:row.role,miniappAuthVersion:Number(row.miniapp_auth_version || 0)} : {}),
+    ...(role === 'admin' ? {adminRole:row.role,miniappAuthVersion:Number(row.miniapp_auth_version || 0),adminMaxAuthVersion:Number(row.max_admin_auth_version)} : {}),
     ...(role === 'manager' ? {managerMaxAuthVersion:Number(row.max_manager_auth_version)} : {}),
     ...(role === 'founder' ? {founderPhone:row.phone,
       founderMaxUserId:row.max_founder_user_id||null,
@@ -253,6 +253,7 @@ function issueMaxStaffSession(userId, role, now = Math.floor(Date.now() / 1000))
     ...(role==='admin'?{
       adminRole:account.adminRole,
       miniappAuthVersion:account.miniappAuthVersion,
+      adminMaxAuthVersion:account.adminMaxAuthVersion,
     }:{}),
   });
   return {
@@ -308,10 +309,11 @@ function registerMaxMiniAppRoutes(router, { token = () => process.env.MAX_BOT_TO
       if(!user.chat_id||!verified?.chatId||verified.chatId!==user.chat_id||
           !current||current.ambiguous||!current.allowed.some(a=>a.id===claims.id))
         throw Object.assign(new Error('Для отчётов откройте личный чат с ботом MAX и заново подтвердите номер администратора.'),{statusCode:403,publicMessage:true});
-      const latest=db.prepare('SELECT active,role,miniapp_auth_version FROM admins WHERE id=?').get(claims.id);
+      const latest=db.prepare('SELECT active,role,miniapp_auth_version,max_admin_auth_version FROM admins WHERE id=?').get(claims.id);
       if(!latest||Number(latest.active)!==1||
           (claims.adminRole&&latest.role!==claims.adminRole)||
-          (Object.hasOwn(claims,'miniappAuthVersion')&&Number(latest.miniapp_auth_version||0)!==Number(claims.miniappAuthVersion)))
+          (Object.hasOwn(claims,'miniappAuthVersion')&&Number(latest.miniapp_auth_version||0)!==Number(claims.miniappAuthVersion))||
+          (claims.adminMaxAuthVersion!==null&&Number(latest.max_admin_auth_version)!==(claims.adminMaxAuthVersion??0)))
         throw Object.assign(new Error('Доступ администратора изменён. Войдите заново.'),{statusCode:403,publicMessage:true});
     };
     try{authorize();}catch(error){sendJson(res,error.statusCode||403,{error:error.message});return null;}

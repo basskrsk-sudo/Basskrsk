@@ -112,7 +112,12 @@ test('ordinary admins and unauthenticated callers cannot check, restore or read 
   const { signToken } = require('./auth');
   const router = new Router();
   require('./routes-orders').registerOrderRoutes(router);
-  for (const token of [null,signToken({role:'admin',adminRole:'admin',id:2})]) {
+  const makeAdmin=(login,role)=>Number(db.prepare(
+    'INSERT INTO admins(login,password_hash,role,active) VALUES(?,?,?,1)'
+  ).run(login,'test-only',role).lastInsertRowid);
+  const regularId=makeAdmin('recovery-test-regular','admin');
+  const superId=makeAdmin('recovery-test-super','super');
+  for (const token of [null,signToken({role:'admin',adminRole:'admin',id:regularId})]) {
     for (const [method,url] of [['POST','/api/orders/recovery/check'],['POST','/api/orders/recovery'],['GET','/api/orders/recovery-log']]) {
       const response = { writeHead(status) { this.status = status; }, end(body) { this.body = body; } };
       await router.match(method,url).handler({headers:token ? {authorization:'Bearer '+token} : {}},response,{body:{},query:{},params:{}});
@@ -120,6 +125,6 @@ test('ordinary admins and unauthenticated callers cannot check, restore or read 
     }
   }
   const response = { writeHead(status) { this.status = status; }, end(body) { this.body = body; } };
-  await router.match('GET','/api/orders/recovery-log').handler({headers:{authorization:'Bearer '+signToken({role:'admin',adminRole:'super',id:1})}},response,{query:{}});
+  await router.match('GET','/api/orders/recovery-log').handler({headers:{authorization:'Bearer '+signToken({role:'admin',adminRole:'super',id:superId})}},response,{query:{}});
   assert.equal(response.status,200); assert.deepEqual(JSON.parse(response.body).entries,[]);
 });

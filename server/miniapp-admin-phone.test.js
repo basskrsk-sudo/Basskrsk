@@ -193,3 +193,32 @@ test('clearing assigned phone resets binding instead of retaining a legacy backd
   assert.equal(saved.telegram_chat_id, null);
   assert.equal(issueTelegramAccountSession(userB, 'admin'), null);
 });
+
+
+test('MAX-only number is managed by a live super admin and cannot collide with another administrator',async()=>{
+ const one=testUser('admin','79135558451'),two=testUser('admin','79135558452');
+ const update=(id,body,token=superAdmin.token)=>invoke('put','/api/admins/:id',{token,params:{id:String(id)},body});
+ const maxPhone='79135558453';
+ assert.equal((await update(one.id,{max_phone:maxPhone},one.token)).status,403);
+ assert.equal((await update(one.id,{max_phone:'wrong'})).status,400);
+ assert.equal((await update(one.id,{max_phone:'79135558452'})).status,409);
+ assert.equal((await update(one.id,{max_phone:'8 (913) 555-84-53'})).status,200);
+ assert.equal((await update(two.id,{max_phone:maxPhone})).status,409);
+ assert.equal((await update(two.id,{phone:maxPhone})).status,409);
+ const list=await invoke('get','/api/admins',{token:superAdmin.token});
+ const row=list.result.admins.find(a=>a.id===one.id);
+ assert.equal(row.phone,'79135558451');assert.equal(row.max_phone,maxPhone);
+ assert.equal(row.max_connected,0);assert.equal(Object.hasOwn(row,'max_chat_id'),false);
+ const disabled=testUser('super');
+ db.prepare('UPDATE admins SET active=0 WHERE id=?').run(disabled.id);
+ assert.equal((await update(one.id,{max_phone:null},disabled.token)).status,403);
+ const created=await invoke('post','/api/admins',{token:superAdmin.token,
+  body:{login:'max-override-created',password:'strong-password',max_phone:'79135558454'}});
+ assert.equal(created.status,201);
+ assert.equal(db.prepare('SELECT max_phone FROM admins WHERE id=?').get(created.result.id).max_phone,'79135558454');
+ assert.equal((await update(one.id,{max_phone:null})).status,200);
+ const html=fs.readFileSync(path.join(__dirname,'../public/taiga-admin.html'),'utf8');
+ assert.match(html,/id="am-max-phone-input"/);
+ assert.match(html,/id="am-create-max-phone"/);
+ assert.match(html,/body: \{ phone, max_phone \}/);
+});
