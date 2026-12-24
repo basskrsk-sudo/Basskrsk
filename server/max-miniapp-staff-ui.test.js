@@ -165,7 +165,7 @@ test('MAX founder cabinet loads lazily and uses only the independent MAX role se
 test('deposit panel is lazy, does not initiate transfers and requires an administrator session',async()=>{
  const panel=fs.readFileSync(path.join(root,'public/max-admin-reward-reports.js'),'utf8');
  for(const name of ['depPoint','depAccount','depCredit','depRepay','depPreview','depSettle','depHistory'])assert.ok(panel.includes(name),name);
- assert.match(panel,/action:'settle'.*token:q.token/);
+ assert.match(panel,/action:'person_settle'.*token:q.token/);
  assert.match(panel,/action:'repayment'/);
  assert.doesNotMatch(panel,/\/api\/create-payment/);
  const h=harness();
@@ -195,4 +195,12 @@ test('unified MAX settlements have explicit actual payment confirmation and isol
  assert.match(panel,/action:'record_hours'/);
  const h=harness();await h.api.init({id:123},'signed-max-initData');await h.api.requestContact();
  await assert.rejects(()=>h.api.settlements({action:'list'},'max-session-token'),/администратора/);
+});
+
+test('MAX deposit panel offers explicit shared person link and one multi-role settlement',()=>{
+ const panel=fs.readFileSync(path.join(root,'public/max-admin-reward-reports.js'),'utf8');
+ assert.match(panel,/action:'link_person'/);
+ assert.match(panel,/action:'person_preview'/);
+ assert.match(panel,/action:'person_settle'/);
+ assert.match(panel,/Грумер \+ владелец/);
 });

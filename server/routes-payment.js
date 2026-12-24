@@ -315,6 +315,9 @@ async function finalizePaidOrder(orderId) {
     for(const notify of afterCommit){
       try{notify();}catch(error){console.warn('[paid-order] Referral notification:',error.message);}
     }
+    // Deposit accounting runs after the successful payment transaction.
+    try{require('./automatic-deposit-settlement').onPaid(db,finalized.order);}
+    catch(error){console.warn('[deposit-auto] Needs manual reconciliation, order_id='+finalized.order.id);}
     // One explicitly armed sandbox order only; never await in checkout.
     void sandboxAutoPayout.onPaid(finalized.order).catch(()=>console.warn('[sandbox-auto-payout] test not confirmed'));
     runPaidOrderSideEffects(finalized.order, finalized.items).catch((error) =>

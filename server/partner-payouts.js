@@ -127,12 +127,17 @@ function settlePartnerDeposit(partnerId,adminPayload,point,token){
     if(!admin)throw new Error('Требуется суперадминистратор');
     const plan=require('./deposit-settlement-plan').buildSettlementPlan(db,'partner',partnerId,point);
     if(!plan.token||plan.token!==token)throw new Error('Расчёт изменился. Получите новый расчёт.');
-    const payout=createPartnerPayout(partnerId,admin,{inTransaction:true,[DEPOSIT_SETTLEMENT]:{point,expectedAmount:plan.amount},statementOrders:plan.orders,statementAdjustments:plan.adjustments});
+    const payout=applyPartnerDepositPlan(partnerId,admin,point,plan);
     db.exec('COMMIT');
     return payout;
   }catch(error){try{db.exec('ROLLBACK')}catch(_){}throw error;}
 }
+// Internal only: caller has locked and verified the complete person plan.
+function applyPartnerDepositPlan(partnerId,admin,point,plan){
+  return createPartnerPayout(partnerId,admin,{inTransaction:true,[DEPOSIT_SETTLEMENT]:{point,expectedAmount:plan.amount},statementOrders:plan.orders,statementAdjustments:plan.adjustments});
+}
 module.exports = {
+  applyPartnerDepositPlan,
   settlePartnerDeposit,
   createPartnerPayout,
   getUnpaidOrders,

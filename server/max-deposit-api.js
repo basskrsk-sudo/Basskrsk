@@ -1,6 +1,6 @@
 'use strict';
-const {openLedger}=require('./partner-deposit-ledger');
-const {preview}=require('./deposit-settlement-plan');
+const {openLedger,poolState}=require('./partner-deposit-ledger');
+const {preview,previewPerson,settlePerson}=require('./deposit-settlement-plan');
 const {readUnpaidSummaries}=require('./payout-read-batches');
 const fail=message=>Object.assign(new Error(message),{statusCode:400,publicMessage:true});
 function pointId(value){if(typeof value!=='string'||!value.length||value.length>160)throw fail('Выберите точку');return value;}
@@ -18,7 +18,15 @@ function overview(db,body){
   for(const row of rows)accounts.push({role,id:row.id,name:row.full_name,active:row.active,balance_kopecks:ledger.balance(point,role,row.id),pending_amount:totals.get(row.id).amount});
  }
  const history=db.prepare(`SELECT e.operation_id,e.role,e.account_id,e.amount_kopecks,e.created_at,EXISTS(SELECT 1 FROM partner_deposit_entries r WHERE r.operation_id='reverse:'||substr(e.operation_id,8)) AS reversed FROM partner_deposit_entries e WHERE e.point_id=? ORDER BY e.rowid DESC LIMIT 50`).all(point);
- return {points,accounts,history,enabled:ledger.enabled(point)};
+ const people=[],seen=new Set();
+ for(const a of accounts){
+  const pool=poolState(db,point,a.role,a.id),key=pool.link_id?'link:'+pool.link_id:a.role+':'+a.id;
+  if(seen.has(key))continue;seen.add(key);
+  const members=pool.members.map(m=>accounts.find(x=>x.role===m.role&&x.id===m.id));
+  const complete=members.every(Boolean);
+  people.push({...a,key,roles:pool.members,linked:!!pool.link_id,complete,balance_kopecks:pool.balance,pending_amount:members.filter(Boolean).reduce((n,m)=>n+m.pending_amount,0)});
+ }
+ return {points,accounts,people,history,enabled:ledger.enabled(point),auto:db.prepare('SELECT enabled FROM partner_deposit_auto WHERE point_id=?').get(point)?.enabled===1};
 }
 function execute(db,body,adminId){
  body=body||{};
@@ -28,8 +36,26 @@ function execute(db,body,adminId){
  const ledger=openLedger(db);
  if(body.action==='mode'){
   if(typeof body.enabled!=='boolean')throw fail('Укажите режим');
-  ledger.setEnabled(pointId(body.point),body.enabled);
+  const point=pointId(body.point);ledger.setEnabled(point,body.enabled);
+  if(!body.enabled)db.prepare('UPDATE partner_deposit_auto SET enabled=0 WHERE point_id=?').run(point);
   return {ok:true};
+ }
+ if(body.action==='auto_mode'){
+  const point=pointId(body.point);
+  if(typeof body.enabled!=='boolean'||body.confirmed!==true||!ledger.enabled(point))throw fail('Сначала включите депозит точки и подтвердите автозачёт');
+  db.prepare('INSERT INTO partner_deposit_auto(point_id,actor_id,enabled) VALUES(?,?,?) ON CONFLICT(point_id) DO UPDATE SET actor_id=excluded.actor_id,enabled=excluded.enabled').run(point,admin.id,Number(body.enabled));
+  return {ok:true};
+ }
+ if(body.action==='link_person'){
+  const point=pointId(body.point);
+  if(body.confirmed!==true||!Number.isSafeInteger(body.partner_id)||body.partner_id<=0||!Number.isSafeInteger(body.owner_id)||body.owner_id<=0)throw fail('Подтвердите, что обе роли принадлежат одному человеку');
+  return {ok:true,linked:ledger.linkPerson(point,body.partner_id,body.owner_id,admin.id)};
+ }
+ if(body.action==='person_preview'){const [role,id,point]=account(body);return previewPerson(db,point,role,id);}
+ if(body.action==='person_settle'){
+  const [role,id,point]=account(body);
+  if(body.confirmed!==true||typeof body.token!=='string'||! /^[a-f0-9]{64}$/.test(body.token)||db!==require('./db'))throw fail('Подтвердите актуальный расчёт');
+  return settlePerson(db,point,role,id,body.token,admin.id);
  }
  if(body.action==='credit'){
   const [role,recipient,point]=account(body);
