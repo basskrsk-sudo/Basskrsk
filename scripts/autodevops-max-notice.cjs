@@ -42,11 +42,37 @@ function render(env,r){
   'https://github.com/'+REPO+'/actions/runs/'+env.GITHUB_RUN_ID,
   'Реальные платежи не проверялись.','С уважением, команда ХвостМаркет'].join('\n');
 }
-async function notify(env,r,makeTransport=createPrivateTransport){
+// Track only fixed diagnostic codes. Do not log addresses, credentials or bodies.
+function diagnosticTransport(fetchImpl=fetch){
+ let code='not_started',sent=false;
+ async function transport(url,options){
+  const u=new URL(url);
+  const post=options.method==='POST';
+  const step=post?'message':u.pathname==='/me'?'bot':'dialog';
+  if(post)sent=true;
+  try{
+   const response=await fetchImpl(url,options);
+   if(!response.ok){
+    const status=response.status;
+    code=step+'_http_'+([400,401,403,404,409,429].includes(status)?status:status>=500&&status<600?'5xx':'other');
+   }else if(code==='not_started'||code==='identity_response'||post)code=post?'message_response':'identity_response';
+   return response;
+  }catch(error){
+   code=step+(error?.name==='TimeoutError'||error?.name==='AbortError'?'_timeout':'_network');
+   throw error;
+  }
+ }
+ return {transport,reason:()=>{
+  if(code==='identity_response')return 'identity_or_response_unconfirmed';
+  if(code==='message_response')return 'message_receipt_unconfirmed';
+  return code;
+ },sendAttempted:()=>sent};
+}
+async function notify(env,r,makeTransport=createPrivateTransport,diagnostic=null){
  if(!allowed(env))return 'skipped';
  try{
   const reviewer=binding(env.RESERVE_CLUB_BINDING);
-  const transport=makeTransport({token:env.RESERVE_MAX_BOT_TOKEN,reviewer});
+  const transport=makeTransport({token:env.RESERVE_MAX_BOT_TOKEN,reviewer,...(diagnostic?{transport:diagnostic.transport}:{})});
   // One attempt. No retries on ambiguous acceptance; no send on reruns.
   return await transport.deliver({text:render(env,r)})===true?'confirmed':'unconfirmed';
  }catch{return 'unconfirmed';}
@@ -57,11 +83,13 @@ async function main(){
   const file=process.env.HM_RELEASE_REPORT;
   if(file&&fs.statSync(file).size<=4096)r=JSON.parse(fs.readFileSync(file,'utf8'));
  }catch{}
- const status=await notify(process.env,r);
+ const diagnostic=diagnosticTransport();
+ const status=await notify(process.env,r,createPrivateTransport,diagnostic);
  console.log('AutoDevOps private MAX notice: '+status);
+ if(status==='unconfirmed')console.log('AutoDevOps MAX diagnostic: '+JSON.stringify({reason:diagnostic.reason(),sendAttempted:diagnostic.sendAttempted()}));
  if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
   '\nPrivate MAX notification: '+status+'. No retry on ambiguous delivery.\n');
  if(status==='unconfirmed')process.exitCode=1;
 }
 if(require.main===module)main().catch(()=>{console.error('AutoDevOps private notification unavailable');process.exitCode=1;});
-module.exports={allowed,binding,reportState,render,notify};
+module.exports={allowed,binding,reportState,render,notify,diagnosticTransport};

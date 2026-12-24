@@ -30,3 +30,13 @@ test('no false success or retry on unavailable transport',async()=>{
  a.equal(await notify(env,null,()=>({deliver:async body=>{n++;a.match(body.text,/не завершена/);throw Error('timeout');}})),'unconfirmed');
  a.equal(n,1);
 });
+
+test('fixed diagnostic codes distinguish failure before send from ambiguous message receipt',async()=>{
+ const {diagnosticTransport}=require('./autodevops-max-notice.cjs');
+ const pre=diagnosticTransport(async()=>new Response('{}',{status:403}));
+ await pre.transport('https://platform-api2.max.ru/me',{method:'GET'});
+ a.equal(pre.reason(),'bot_http_403');a.equal(pre.sendAttempted(),false);
+ const post=diagnosticTransport(async()=>{throw new Error('never log this');});
+ await a.rejects(post.transport('https://platform-api2.max.ru/messages?chat_id=-1',{method:'POST'}));
+ a.equal(post.reason(),'message_network');a.equal(post.sendAttempted(),true);
+});

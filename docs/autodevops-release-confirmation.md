@@ -12,3 +12,6 @@ Existing reserve-auto-prepare read-only inspection on relevant main pushes now i
 
 ## Phase 3 — private MAX release result
 The existing Amvera verification workflow sends at most one concise result to the already bound private moderator dialog on the first attempt of a main push. Bot/dialog identity is verified by the existing transport. No group delivery, new secret, timer, payment call or retries on ambiguous delivery. Reruns do not resend. A delivery failure is separately reported and does not change the deployment verdict. Actual delivery requires a live run; fixture tests do not establish it.
+
+## Phase 4 — bounded cloud release planning
+The inspected QR controller is compared to the exact 13 Git source blobs accepted in cloud run 115. A source-only comparison is not an attestation of dependencies. No runtime difference means no publication is needed. A different serving version, changed non-observer code, unavailable rollback capacity, or unknown latest version requires review. Occupied tags are not treated as free slots. The report never publishes a version or replaces a tag. Existing approval gates and billing protections remain. The MAX sender also records only fixed transport-stage/status codes, without extra requests or retries.
