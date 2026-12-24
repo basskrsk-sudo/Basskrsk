@@ -41,6 +41,7 @@ function listAllOwnerPayouts(limit = 100) {
 function createOwnerPayout(ownerId, adminPayload, options = {}) {
   if(!options.inTransaction) db.exec('BEGIN IMMEDIATE');
   try {
+    require('./partner-deposit-ledger').assertNoOutstandingAdvance(db,'owner',ownerId);
     const owner = db.prepare(`
       SELECT so.id, so.full_name, so.owner_code, so.point_id, p.name AS point_name
       FROM salon_owners so
