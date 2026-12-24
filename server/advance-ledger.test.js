@@ -1,0 +1,21 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {initialize,state,adminOperation}=require('./advance-ledger');
+test('opt-in, authorization, idempotency and separate roles',()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec("CREATE TABLE admins(id INTEGER,active INTEGER,role TEXT); INSERT INTO admins VALUES(1,1,'super'),(2,1,'admin'); CREATE TABLE partners(id INTEGER); INSERT INTO partners VALUES(7); CREATE TABLE salon_owners(id INTEGER); INSERT INTO salon_owners VALUES(7);");
+ initialize(db);
+ const base={role:'partner',id:7,actor:1,reference:'confirmed transfer'};
+ const op=(kind,operation,amount=0,extra={})=>adminOperation(db,{...base,kind,operation,amount,...extra});
+ assert.deepEqual(state(db,'partner',7),{enabled:0,balance:0});
+ assert.throws(()=>op('enable','enable-operation-01',0,{actor:2}),/forbidden/);
+ assert.throws(()=>op('fund','fund-operation-0001',3000),/fund_not_allowed/);
+ op('enable','enable-operation-01');
+ op('fund','fund-operation-0001',3000);
+ assert.equal(op('fund','fund-operation-0001',3000).balance,3000);
+ assert.throws(()=>op('fund','fund-operation-0001',4000),/operation_conflict/);
+ assert.equal(op('disable','disable-operation-01').balance,3000);
+ assert.equal(state(db,'owner',7).balance,0);
+ db.close();
+});

@@ -1,0 +1,39 @@
+'use strict';
+// Isolated ledger. Explicit initialization only; not called by production yet.
+function initialize(db){
+ db.exec(`CREATE TABLE IF NOT EXISTS partner_advance_accounts (
+ role TEXT NOT NULL CHECK(role IN ('partner','owner')), recipient_id INTEGER NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), balance INTEGER NOT NULL DEFAULT 0 CHECK(balance>=0),
+ PRIMARY KEY(role,recipient_id));
+ CREATE TABLE IF NOT EXISTS partner_advance_events (
+ operation_id TEXT PRIMARY KEY, role TEXT NOT NULL, recipient_id INTEGER NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('enable','disable','fund','allocate')),
+ amount INTEGER NOT NULL CHECK(amount>=0), actor_id INTEGER, reference TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY(role,recipient_id) REFERENCES partner_advance_accounts(role,recipient_id));
+ CREATE INDEX IF NOT EXISTS partner_advance_events_account ON partner_advance_events(role,recipient_id,created_at);`);
+}
+function key(role,id){if(!['partner','owner'].includes(role)||!Number.isSafeInteger(id)||id<=0)throw Error('invalid_recipient');}
+function state(db,role,id){key(role,id);return db.prepare('SELECT enabled,balance FROM partner_advance_accounts WHERE role=? AND recipient_id=?').get(role,id)||{enabled:0,balance:0};}
+function adminOperation(db,{role,id,actor,operation,kind,amount=0,reference}){
+ key(role,id);
+ if(!Number.isSafeInteger(actor)||!Number.isSafeInteger(amount)||amount<0||!['enable','disable','fund'].includes(kind)||typeof operation!=='string'||!/^[-a-zA-Z0-9_]{16,100}$/.test(operation)||typeof reference!=='string'||!reference.trim()||reference.length>200|| (kind==='fund'?amount===0:amount!==0))throw Error('invalid_operation');
+ db.exec('BEGIN IMMEDIATE');
+ try{
+  if(!db.prepare("SELECT id FROM admins WHERE id=? AND active=1 AND role='super'").get(actor))throw Error('forbidden');
+  const table=role==='partner'?'partners':'salon_owners';
+  if(!db.prepare('SELECT id FROM '+table+' WHERE id=?').get(id))throw Error('recipient_missing');
+  const prior=db.prepare('SELECT * FROM partner_advance_events WHERE operation_id=?').get(operation);
+  if(prior){
+   if(prior.role!==role||prior.recipient_id!==id||prior.actor_id!==actor||prior.kind!==kind||prior.amount!==amount||prior.reference!==reference)throw Error('operation_conflict');
+  }else{
+   db.prepare('INSERT OR IGNORE INTO partner_advance_accounts(role,recipient_id) VALUES(?,?)').run(role,id);
+   const current=state(db,role,id);
+   if(kind==='fund'&&(!current.enabled||!Number.isSafeInteger(current.balance+amount)))throw Error('fund_not_allowed');
+   db.prepare('UPDATE partner_advance_accounts SET enabled=?,balance=? WHERE role=? AND recipient_id=?').run(kind==='enable'?1:kind==='disable'?0:current.enabled,current.balance+amount,role,id);
+   db.prepare('INSERT INTO partner_advance_events(operation_id,role,recipient_id,kind,amount,actor_id,reference) VALUES(?,?,?,?,?,?,?)').run(operation,role,id,kind,amount,actor,reference);
+  }
+  const result=state(db,role,id);db.exec('COMMIT');return result;
+ }catch(e){try{db.exec('ROLLBACK');}catch(_){}throw e;}
+}
+module.exports={initialize,state,adminOperation};
