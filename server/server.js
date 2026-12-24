@@ -159,6 +159,7 @@ registerExpenseDocumentRoutes(router);
 registerAuditRoutes(router);
 registerPublicMessageRoutes(router);
 registerMaxWebhookRoutes(router);
+require('./autodevops-max-relay.cjs').registerAutoDevOpsRelay(router);
 registerMaxMiniAppRoutes(router);
 registerMaxAdminRoutes(router);
 registerAdminPointWorkspaceRoutes(router);

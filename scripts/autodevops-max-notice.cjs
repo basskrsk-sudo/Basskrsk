@@ -1,9 +1,9 @@
 'use strict';
-// Private operational status only. No partner groups, customer data or payments.
-// Existing private MAX transport verifies the bot and dialog on every send.
+// Send only a fixed signed result to Amvera. GitHub runners have no verified
+// connection to the MAX API. Do not retry an uncertain relay request.
 const fs=require('node:fs');
-const {createPrivateTransport}=require('./reserve-club-max-ingress.cjs');
-const REPO='basskrsk-sudo/Basskrsk';
+const {ROUTE,sign}=require('../server/autodevops-max-relay.cjs');
+const REPO='basskrsk-sudo/Basskrsk',ORIGIN=new URL('https://хвостмаркет.рф').origin;
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const safeId=(v,positive=false)=>typeof v==='string'&&/^-?[1-9]\d{0,15}$/.test(v)&&Number.isSafeInteger(Number(v))&&(!positive||Number(v)>0);
 function binding(raw){
@@ -31,51 +31,25 @@ function reportState(r){
     (r.ready&&(!r.deployed||r.reason!=='confirmed')))return 'unknown';
  return r.ready?'ready':r.deployed?'readiness_unconfirmed':'revision_unconfirmed';
 }
-function render(env,r){
- const labels={
-  ready:'✅ Версия на Amvera подтверждена. База, хранилище и готовность оформления покупок проверены.',
-  readiness_unconfirmed:'⚠️ Новая версия на Amvera подтверждена, но готовность оформления покупок или хранилища не подтверждена.',
-  revision_unconfirmed:'⚠️ Доставка ожидаемой версии на Amvera не подтверждена. Это не доказательство сбоя сайта.',
-  unknown:'⚠️ Автоматическая проверка релиза Amvera не завершена или результат недоступен.'
- };
- return ['ХвостМаркет · AutoDevOps',labels[reportState(r)],'Коммит: '+env.GITHUB_SHA.slice(0,12),
-  'https://github.com/'+REPO+'/actions/runs/'+env.GITHUB_RUN_ID,
-  'Реальные платежи не проверялись.','С уважением, команда ХвостМаркет'].join('\n');
-}
-// Track only fixed diagnostic codes. Do not log addresses, credentials or bodies.
-function diagnosticTransport(fetchImpl=fetch){
- let code='not_started',sent=false;
- async function transport(url,options){
-  const u=new URL(url);
-  const post=options.method==='POST';
-  const step=post?'message':u.pathname==='/me'?'bot':'dialog';
-  if(post)sent=true;
-  try{
-   const response=await fetchImpl(url,options);
-   if(!response.ok){
-    const status=response.status;
-    code=step+'_http_'+([400,401,403,404,409,429].includes(status)?status:status>=500&&status<600?'5xx':'other');
-   }else if(code==='not_started'||code==='identity_response'||post)code=post?'message_response':'identity_response';
-   return response;
-  }catch(error){
-   code=step+(error?.name==='TimeoutError'||error?.name==='AbortError'?'_timeout':'_network');
-   throw error;
-  }
- }
- return {transport,reason:()=>{
-  if(code==='identity_response')return 'identity_or_response_unconfirmed';
-  if(code==='message_response')return 'message_receipt_unconfirmed';
-  return code;
- },sendAttempted:()=>sent};
-}
-async function notify(env,r,makeTransport=createPrivateTransport,diagnostic=null){
- if(!allowed(env))return 'skipped';
+async function notify(env,r,{fetchImpl=fetch,now=Date.now}={}){
+ if(!allowed(env))return {status:'skipped',reason:'untrusted_or_retry'};
+ let p,sig;
  try{
-  const reviewer=binding(env.RESERVE_CLUB_BINDING);
-  const transport=makeTransport({token:env.RESERVE_MAX_BOT_TOKEN,reviewer,...(diagnostic?{transport:diagnostic.transport}:{})});
-  // One attempt. No retries on ambiguous acceptance; no send on reruns.
-  return await transport.deliver({text:render(env,r)})===true?'confirmed':'unconfirmed';
- }catch{return 'unconfirmed';}
+  p={version:1,runId:env.GITHUB_RUN_ID,sha:env.GITHUB_SHA,state:reportState(r),issuedAt:now(),reviewer:binding(env.RESERVE_CLUB_BINDING)};
+  sig=sign(p,env.RESERVE_MAIN_MAX_WEBHOOK_SECRET);
+ }catch{return {status:'unconfirmed',reason:'configuration_unconfirmed'};}
+ try{
+  const res=await fetchImpl(ORIGIN+ROUTE,{method:'POST',redirect:'error',
+   headers:{'Content-Type':'application/json','X-HM-AutoDevOps-Signature':sig},
+   body:JSON.stringify(p),signal:AbortSignal.timeout(18000)});
+  if(res.status!==200){
+   const code=res.status;
+   return {status:'unconfirmed',reason:'relay_http_'+([401,403,404,409,429].includes(code)?code:code>=500&&code<600?'5xx':'other')};
+  }
+  const b=await res.json();
+  return b?.ok===true&&b.delivery==='confirmed'&&Object.keys(b).length===2?
+   {status:'confirmed',reason:'private_receipt_confirmed'}:{status:'unconfirmed',reason:'relay_receipt_unconfirmed'};
+ }catch(e){return {status:'unconfirmed',reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'relay_timeout':'relay_network'};}
 }
 async function main(){
  let r=null;
@@ -83,13 +57,12 @@ async function main(){
   const file=process.env.HM_RELEASE_REPORT;
   if(file&&fs.statSync(file).size<=4096)r=JSON.parse(fs.readFileSync(file,'utf8'));
  }catch{}
- const diagnostic=diagnosticTransport();
- const status=await notify(process.env,r,createPrivateTransport,diagnostic);
- console.log('AutoDevOps private MAX notice: '+status);
- if(status==='unconfirmed')console.log('AutoDevOps MAX diagnostic: '+JSON.stringify({reason:diagnostic.reason(),sendAttempted:diagnostic.sendAttempted()}));
+ const result=await notify(process.env,r);
+ console.log('AutoDevOps private MAX notice: '+result.status);
+ console.log('AutoDevOps MAX relay diagnostic: '+result.reason);
  if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-  '\nPrivate MAX notification: '+status+'. No retry on ambiguous delivery.\n');
- if(status==='unconfirmed')process.exitCode=1;
+  '\nPrivate MAX notification: '+result.status+' ('+result.reason+'). No retry on ambiguous delivery.\n');
+ if(result.status==='unconfirmed')process.exitCode=1;
 }
 if(require.main===module)main().catch(()=>{console.error('AutoDevOps private notification unavailable');process.exitCode=1;});
-module.exports={allowed,binding,reportState,render,notify,diagnosticTransport};
+module.exports={allowed,binding,reportState,notify};
