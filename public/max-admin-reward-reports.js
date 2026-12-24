@@ -160,5 +160,83 @@
     }));
     run(()=>load(''));
   }
-  window.HvostMaxRewardReports={open:open,openDeposits:openDeposits};
+  function openSettlements(config){
+    if(!config.isValid())return;
+    var root=config.root;
+    root.innerHTML='<button type="button" class="work-back" id="scBack">← В кабинет</button><div class="work-surface"><h2>Центр расчётов</h2><p class="work-note">Фиксация фактически выполненных выплат. Деньги из MAX не переводятся.</p><p id="scTotal"></p><button class="work-secondary" type="button" id="scDeposits">Депозиты и зачёт</button><button class="work-secondary" type="button" id="scReports">Текстовые справки</button><button class="work-secondary" type="button" id="scRefresh">Обновить</button><label class="work-label">Категория</label><select class="work-register-input" id="scFilter"><option value="">Все</option><option value="partner">Грумеры и рекомендатели</option><option value="owner">Владельцы</option><option value="manager">Менеджеры</option></select><input id="scSearch" class="work-register-input" placeholder="Поиск по имени или точке"><div id="scRows"></div><p id="scStatus" role="status" aria-live="polite"></p></div><div class="work-surface"><h3>Подтверждённые часы менеджера</h3><select class="work-register-input" id="scManager"></select><label class="work-label">Рабочий день (Красноярск)</label><input id="scDay" type="date" class="work-register-input"><label class="work-label">Часы / минуты</label><input id="scHours" type="number" min="0" max="24" step="1" value="0" class="work-register-input"><input id="scMinutes" type="number" min="0" max="59" step="1" value="0" class="work-register-input"><button type="button" id="scRecord" class="work-primary">Подтвердить отработанное время</button><p id="scRate" class="work-note"></p></div><div class="work-surface"><h3>История расчётов</h3><select class="work-register-input" id="scHistoryPerson"></select><button type="button" id="scHistory" class="work-secondary">Показать историю</button><div id="scHistoryRows"></div></div><div id="scQuote" class="work-surface" hidden></div>';
+    var get=id=>root.querySelector('#'+id),back=get('scBack'),status=get('scStatus'),rows=get('scRows'),filter=get('scFilter'),search=get('scSearch'),manager=get('scManager'),day=get('scDay'),historyPerson=get('scHistoryPerson'),quoteBox=get('scQuote');
+    var busy=false,data={},quote=null;
+    var valid=()=>back.isConnected&&config.isValid();
+    var money=n=>Number(n||0).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
+    var labels={partner:'Грумер / рекомендатель',owner:'Владелец',manager:'Менеджер',commission:'Комиссия',referral_bonus:'Рекомендации',manual_bonus:'Бонус компании',launch_bonus:'Прежний бонус запуска',hours:'Часы',all:'Все доступные начисления'};
+    var api=body=>config.identity.settlements(body,config.token);
+    function options(el,items,label,value){el.replaceChildren();items.forEach((r,i)=>{var o=document.createElement('option');o.textContent=label(r);o.value=value(r,i);el.append(o);});}
+    function button(parent,label,fn){var b=document.createElement('button');b.type='button';b.className='work-secondary';b.textContent=label;b.addEventListener('click',fn);parent.append(b);return b;}
+    function text(parent,value){var p=document.createElement('p');p.className='work-note';p.textContent=value;parent.append(p);}
+    function clear(){quote=null;quoteBox.hidden=true;quoteBox.replaceChildren();}
+    async function run(fn){
+      if(busy||!valid())return;busy=true;status.textContent='';
+      try{await fn();}catch(e){if(valid()){clear();status.textContent=e.message;}}
+      finally{busy=false;}
+    }
+    function render(){
+      rows.replaceChildren();
+      var q=search.value.trim().toLowerCase(),visible=(data.rows||[]).filter(r=>(!filter.value||r.role===filter.value)&&(!q||(r.name+' '+r.point).toLowerCase().includes(q)));
+      if(!visible.length)text(rows,'Нет начислений по выбранному фильтру.');
+      visible.forEach(r=>{
+        var card=document.createElement('div');card.className='work-surface';
+        var h=document.createElement('h3');h.textContent=r.name+' · '+money(r.total);card.append(h);
+        text(card,labels[r.role]+(r.point?' · '+r.point:''));
+        text(card,'Комиссия '+money(r.commission)+' · рекомендации '+money(r.referral)+' · бонусы '+money(r.manual+r.launch)+' · часы '+money(r.hours));
+        if(r.blocked)text(card,'Есть депозит: комиссия сначала закрывается зачётом. Бонусы можно закрывать отдельно.');
+        if(r.review)text(card,'Возвраты требуют сверки; комиссия временно исключена.');
+        var kinds=[['all',r.total-(r.blocked||r.review?r.commission:0)],['commission',r.blocked||r.review?0:r.commission],['referral_bonus',r.referral],['manual_bonus',r.manual],['launch_bonus',r.launch],['hours',r.hours]];
+        kinds.filter(x=>x[1]>0).forEach(([kind,amount])=>button(card,labels[kind]+' · '+money(amount),()=>run(async()=>{
+          clear();var p=await api({action:'preview',role:r.role,id:r.id,key:r.key,kind});if(!valid())return;
+          quote=p;quoteBox.hidden=false;
+          var title=document.createElement('h3');title.textContent=p.name+' · '+money(p.amount);quoteBox.append(title);
+          for(var s of p.sections){text(quoteBox,'Комиссия '+money(s.commission)+' · заказов '+s.orders+' · бонусы '+money(s.bonus));for(var b of s.bonuses)text(quoteBox,'Бонус '+money(b.amount)+' · '+(b.accrued_at||'без даты'));}
+          for(var w of p.hours)text(quoteBox,w.work_day+' · '+w.minutes+' мин · '+money(w.amount));
+          var select=document.createElement('select');select.className='work-register-input';
+          options(select,[['','Выберите фактический способ'],...Object.entries(data.methods||{})],x=>x[1],x=>x[0]);quoteBox.append(select);
+          button(quoteBox,'Зафиксировать выплату '+money(p.amount),()=>run(async()=>{
+            if(quote!==p||!select.value)throw Error('Выберите способ фактической выплаты.');
+            if(!window.confirm('Деньги уже переведены получателю? Зафиксировать '+money(p.amount)+' в реестрах?'))return;
+            var result=await api({action:'confirm',token:p.token,method:select.value,confirmed:true});
+            await load();if(valid())status.textContent=(result.already?'Уже зафиксировано: ':'Выплата зафиксирована: ')+money(result.amount);
+          }));
+          button(quoteBox,'Отмена',clear);quoteBox.scrollIntoView?.({block:'start'});
+        })));
+        rows.append(card);
+      });
+    }
+    async function load(){
+      clear();var d=await api({action:'list'});if(!valid())return;data=d;
+      get('scTotal').textContent='Начислено: '+money(d.total)+' · доступно к обычной выплате: '+money(d.cash_total);
+      var keep=manager.value;options(manager,d.managers||[],r=>r.full_name,r=>String(r.id));if(keep)manager.value=keep;
+      day.max=d.today;if(!day.value)day.value=d.today;day.min='2026-12-19';
+      get('scRate').textContent='Ставка '+money(d.rate)+'/час. Одна подтверждённая запись на менеджера за дату.';
+      options(historyPerson,d.accounts||[],r=>labels[r.role]+' · '+r.name,r=>r.role+':'+r.id);
+      render();
+    }
+    back.addEventListener('click',()=>{if(!busy)config.onBack();});
+    get('scDeposits').addEventListener('click',()=>{if(!busy)openDeposits({...config,onBack:()=>openSettlements(config)});});
+    get('scReports').addEventListener('click',()=>{if(!busy)open({...config,onBack:()=>openSettlements(config)});});
+    get('scRefresh').addEventListener('click',()=>run(load));
+    filter.addEventListener('change',()=>{if(!busy){clear();render();}});search.addEventListener('input',()=>{if(!busy){clear();render();}});
+    get('scRecord').addEventListener('click',()=>run(async()=>{
+      var h=Number(get('scHours').value),m=Number(get('scMinutes').value),minutes=h*60+m,id=Number(manager.value);
+      if(!Number.isInteger(h)||h<0||h>24||!Number.isInteger(m)||m<0||m>59||minutes<=0||minutes>1440||!id||!day.value)throw Error('Введите корректное время.');
+      if(!window.confirm('Подтвердить '+minutes+' минут работы за '+day.value+'?'))return;
+      var result=await api({action:'record_hours',id,day:day.value,minutes,confirmed:true});await load();if(valid())status.textContent=(result.inserted?'Начислено: ':'Уже начислено: ')+money(result.amount);
+    }));
+    get('scHistory').addEventListener('click',()=>run(async()=>{
+      var [role,id]=historyPerson.value.split(':');if(!role)return;
+      var result=await api({action:'history',role,id:Number(id)});if(!valid())return;
+      var target=get('scHistoryRows');target.replaceChildren();for(var r of result.rows)text(target,r.paid_at+' · '+(labels[r.type]||r.type)+' · '+money(r.amount)+' · '+(r.cancelled?'отменено':(data.methods[r.method]||r.method||'способ не указан')));
+      if(!result.rows.length)text(target,'История пуста.');
+    }));
+    run(load);
+  }
+  window.HvostMaxRewardReports={open:open,openDeposits:openDeposits,openSettlements:openSettlements};
 })();

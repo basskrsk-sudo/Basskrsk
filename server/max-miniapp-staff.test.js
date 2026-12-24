@@ -518,3 +518,32 @@ test('MAX deposit API requires a signed private admin session and current super 
  db.prepare("UPDATE admins SET active=0 WHERE id=?").run(adm);
  assert.equal((await call({action:'overview'})).status,401);
 });
+
+test('MAX settlements use original commission and bonus registries and one-time hourly payments',async()=>{
+ const phone='79135557981',user=825981,chat='885981',salon='max-settlement-test';
+ point(salon);const pid=partner('79135557982',{point:salon}),mid=manager('79135557983'),adm=admin(phone,chat),init_data=signedLaunch(user,chat);
+ db.prepare("UPDATE partners SET commission_rate=.2 WHERE id=?").run(pid);
+ db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate) VALUES('MAX-SETTLE-SALE','Client','79999999999','Salon',?,?,1000,1000,'sbp','paid',.2)").run(salon,pid);
+ const endpoint='/api/max/miniapp/settlements',token=signToken({role:'admin',id:adm,adminRole:'super',miniappAuthVersion:0});
+ const call=(body,auth=token)=>api(endpoint,{init_data,...body},auth);
+ assert.equal((await call({action:'list'})).status,403);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ assert.equal((await call({action:'list'},signToken({role:'partner',id:pid}))).status,401);
+ let list=await call({action:'list'});assert.equal(list.status,200,JSON.stringify(list.json));
+ let row=list.json.rows.find(r=>r.role==='partner'&&r.id===pid);assert.equal(row.commission,200);
+ let p=await call({action:'preview',role:'partner',id:pid,key:row.key,kind:'commission'});assert.equal(p.status,200,JSON.stringify(p.json));assert.equal(p.json.amount,200);
+ assert.equal((await call({action:'confirm',token:p.json.token,method:'sbp',confirmed:false})).status,400);
+ let paid=await call({action:'confirm',token:p.json.token,method:'sbp',confirmed:true});assert.equal(paid.status,200,JSON.stringify(paid.json));
+ assert.equal((await call({action:'confirm',token:p.json.token,method:'sbp',confirmed:true})).json.already,true);
+ assert.equal(db.prepare('SELECT SUM(amount) amount FROM partner_payouts WHERE partner_id=?').get(pid).amount,200);
+ const date=list.json.today;
+ const hour={action:'record_hours',id:mid,day:date,minutes:120,confirmed:true};
+ assert.equal((await call(hour)).json.amount,500);assert.equal((await call(hour)).json.inserted,false);
+ assert.equal((await call({...hour,minutes:60})).status,409);
+ p=await call({action:'preview',role:'manager',id:mid,kind:'hours'});assert.equal(p.status,200,JSON.stringify(p.json));assert.equal(p.json.amount,500);
+ paid=await call({action:'confirm',token:p.json.token,method:'cash',confirmed:true});assert.equal(paid.status,200,JSON.stringify(paid.json));
+ assert.equal((await call({action:'preview',role:'manager',id:mid,kind:'hours'})).status,409);
+ const history=await call({action:'history',role:'manager',id:mid});assert.equal(history.json.rows[0].amount,500);
+ db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
+ assert.equal((await call({action:'list'},signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
+});

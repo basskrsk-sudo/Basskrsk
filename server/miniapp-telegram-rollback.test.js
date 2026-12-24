@@ -234,13 +234,13 @@ const MAX_FOUNDER_WORK_CHANGES=[
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
   const currentHtml=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
-  assert.match(currentHtml,/src="\/miniapp-work\.js\?v=deposit-20261224"/);
+  assert.match(currentHtml,/src="\/miniapp-work\.js\?v=settlement-20261224"/);
   // Only the two MAX-only deposit asset versions are changed. Keep the
   // Telegram baseline and the rest of the MAX shell byte-for-byte protected.
   const depositBaseline=undoMaxFounderChanges(currentHtml,[
-    ['/max-miniapp-identity.js?v=4','/max-miniapp-identity.js?v=3'],
-    ['/max-admin-reward-reports.js?v=5','/max-admin-reward-reports.js?v=3'],
-    ['/miniapp-work.js?v=deposit-20261224','/miniapp-work.js?v=payout-mode-20261220'],
+    ['/max-miniapp-identity.js?v=5','/max-miniapp-identity.js?v=3'],
+    ['/max-admin-reward-reports.js?v=6','/max-admin-reward-reports.js?v=3'],
+    ['/miniapp-work.js?v=settlement-20261224','/miniapp-work.js?v=payout-mode-20261220'],
   ]);
   const html=undoPayoutMode(depositBaseline,PAYOUT_MODE_MAX_SHELL);
   assert.doesNotMatch(html,/telegram-20261127|telegram-20261203/);
@@ -254,7 +254,11 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
   // Only explicitly tested MAX optimizations may differ from the baseline.
-  const depositWork=undoMaxFounderChanges(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),[
+  const settlementWork=undoMaxFounderChanges(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),[
+    ["      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>'+(isMaxMiniApp&&currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-settlements\">Центр расчётов →</button><p class=\"work-note\">Все начисления, рекомендации и оплата часов менеджеров.</p><button class=\"work-primary\" type=\"button\" data-work-action=\"max-deposits\">Депозиты и зачёт →</button><p class=\"work-note\">Авансы, задолженность и история расчётов по точкам.</p>':''));","      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>'+(isMaxMiniApp&&currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-deposits\">Депозиты и зачёт →</button><p class=\"work-note\">Авансы, задолженность и история расчётов по точкам.</p>':''));"],
+    ["    if(action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')\n      return openLazyAdminPanel(button,'max-rewards','HvostMaxRewardReports',function(token){\n        var request=serial;\n        return window.HvostMaxRewardReports.openSettlements({root,identity,token,isValid:function(){return request===serial&&adminRegisterAuthorized()&&currentUser.role==='super'&&getToken('admin')===token&&workStillVisible();},\n          onBack:function(){return chooseRole('admin');}});\n      });\n    if(action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')","    if(action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')"],
+  ]);
+  const depositWork=undoMaxFounderChanges(settlementWork,[
     ["    if(adminRegisterAuthorized())html += surface('💸 Вознаграждения',\n      '<button class=\"work-primary\" type=\"button\" data-work-action=\"admin-manual-bonus\">Начислить бонус от компании</button>'+\n      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>'+(isMaxMiniApp&&currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-deposits\">Депозиты и зачёт →</button><p class=\"work-note\">Авансы, задолженность и история расчётов по точкам.</p>':''));\n    if(isMaxMiniApp&&adminRegisterAuthorized())html += surface('💸 Отчёты вознаграждений',\n      '<button class=\"work-primary\" type=\"button\" data-work-action=\"max-reward-reports\">📄 Получить текстовую сводку в MAX</button>'+\n      '<p class=\"work-note\">Только в ваш личный чат с ботом. Пересылку партнёру выполняете самостоятельно.</p>');","    if(adminRegisterAuthorized())html += surface('💸 Вознаграждения',\n      '<button class=\"work-primary\" type=\"button\" data-work-action=\"admin-manual-bonus\">Начислить бонус от компании</button>'+\n      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>');\n    if(isMaxMiniApp&&adminRegisterAuthorized())html += surface('💸 Отчёты вознаграждений',\n      '<button class=\"work-primary\" type=\"button\" data-work-action=\"max-reward-reports\">📄 Получить PDF в MAX</button>'+\n      '<p class=\"work-note\">Только в ваш личный чат с ботом. Пересылку партнёру выполняете самостоятельно.</p>');"],
     ["    if(action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')\n      return openLazyAdminPanel(button,'max-rewards','HvostMaxRewardReports',function(token){\n        var request=serial;\n        return window.HvostMaxRewardReports.openDeposits({root,identity,token,isValid:function(){return request===serial&&adminRegisterAuthorized()&&currentUser.role==='super'&&getToken('admin')===token&&workStillVisible();},\n          onBack:function(){return chooseRole('admin');}});\n      });\n    if(action==='max-reward-reports'&&isMaxMiniApp&&adminRegisterAuthorized())","    if(action==='max-reward-reports'&&isMaxMiniApp&&adminRegisterAuthorized())"],
   ]);

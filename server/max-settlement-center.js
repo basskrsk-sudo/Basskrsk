@@ -32,7 +32,8 @@ function list(db){
   row.hours=h.amount;row.minutes=h.minutes;row.total+=h.amount;
  }
  rows.sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name,'ru'));
- return {rows,managers,methods:PAYOUT_METHODS,rate:RATE,today:today(),total:sum(rows,'total'),cash_total:sum(rows,'total')-sum(rows.filter(r=>r.blocked),'commission')};
+ const accounts=[];for(const [role,table] of [['partner','partners'],['owner','salon_owners'],['manager','managers']])for(const a of db.prepare('SELECT id,full_name name FROM '+table+' ORDER BY full_name,id').all())accounts.push({...a,role});
+ return {rows,accounts,managers,methods:PAYOUT_METHODS,rate:RATE,today:today(),total:sum(rows,'total'),cash_total:sum(rows,'total')-sum(rows.filter(r=>r.blocked||r.review),'commission')};
 }
 function selection(body){if(!roles.includes(body.role)||!Number.isSafeInteger(body.id)||body.id<=0||!kinds.includes(body.kind))throw fail('Выберите получателя и вид расчёта',400);return {role:body.role,id:body.id,kind:body.kind,key:body.key||null};}
 function snapshot(db,sel){
