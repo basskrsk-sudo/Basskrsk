@@ -18,6 +18,7 @@ function openLedger(db){
     );
     CREATE INDEX IF NOT EXISTS partner_deposit_account_idx
       ON partner_deposit_entries(point_id,role,account_id);
+    CREATE INDEX IF NOT EXISTS partner_deposit_recipient_idx ON partner_deposit_entries(role,account_id,point_id);
   `);
   const pointId=p=>{if(typeof p!=='string'||! /^[^\s\x00-\x1f\x7f]{1,160}$/u.test(p))throw new Error('Invalid point ID');return p;};
   const id=n=>{if(!Number.isSafeInteger(n)||n<=0)throw new Error('Invalid ID');return n;};
@@ -58,7 +59,25 @@ function openLedger(db){
       db.exec('COMMIT');return true;
     }catch(error){db.exec('ROLLBACK');throw error;}
   }
-  return {enabled,setEnabled,balance,recordAdvance};
+  // A real repayment by the partner can close a residual advance. Never
+  // fabricate a repayment or treat this as a new outgoing bank transfer.
+  function recordRepayment({operationId,point,role,recipient,kopecks,actor}){
+    if(typeof operationId!=='string'||! /^repayment:[a-zA-Z0-9:_-]{1,80}$/.test(operationId))throw new Error('Invalid operation');
+    id(kopecks);id(actor);
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      const old=db.prepare('SELECT * FROM partner_deposit_entries WHERE operation_id=?').get(operationId);
+      if(old){
+        if(old.point_id!==point||old.role!==role||old.account_id!==recipient||old.amount_kopecks!==-kopecks)throw new Error('Operation conflict');
+        db.exec('COMMIT');return false;
+      }
+      account(point,role,recipient);
+      if(balance(point,role,recipient)<kopecks)throw new Error('Repayment exceeds advance balance');
+      db.prepare('INSERT INTO partner_deposit_entries(operation_id,point_id,role,account_id,amount_kopecks,actor_id) VALUES(?,?,?,?,?,?)').run(operationId,point,role,recipient,-kopecks,actor);
+      db.exec('COMMIT');return true;
+    }catch(error){db.exec('ROLLBACK');throw error;}
+  }
+  return {enabled,setEnabled,balance,recordAdvance,recordRepayment};
 }
 // Fail closed for existing payout writers while an advance remains outstanding.
 // Read only; do not create tables on the normal payout path.

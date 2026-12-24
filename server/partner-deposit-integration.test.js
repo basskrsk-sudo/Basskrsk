@@ -74,4 +74,16 @@ test('partial settlement closes only complete orders and old confirmation cannot
  assert.throws(()=>cancelPayout(db,body,admin.id,{depositReversal:true}));
  assert.throws(()=>partner.settlePartnerDeposit(partnerId,admin,point,q.token),/изменился/);
 });
+test('confirmed return of an unused advance works with mode off and unlocks normal payments',()=>{
+ const api=require('./max-deposit-api').execute;
+ const before=ledger.balance(point,'partner',partnerId);
+ ledger.setEnabled(point,false);
+ const body={action:'repayment',point,role:'partner',recipient:partnerId,kopecks:before,transfer_id:'refund-advance-1',confirmed:true};
+ assert.throws(()=>api(db,{...body,confirmed:false},admin.id),{statusCode:400});
+ assert.throws(()=>api(db,{...body,kopecks:before+1},admin.id),/exceeds/);
+ assert.equal(api(db,body,admin.id).inserted,true);
+ assert.equal(api(db,body,admin.id).inserted,false);
+ assert.equal(ledger.balance(point,'partner',partnerId),0);
+ assert.equal(partner.createPartnerPayout(partnerId,admin).amount,220);
+});
 test.after(()=>{db.close();fs.rmSync(process.env.DATA_DIR,{recursive:true,force:true});});

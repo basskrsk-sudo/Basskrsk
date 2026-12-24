@@ -17,7 +17,7 @@ function overview(db,body){
   const totals=readUnpaidSummaries(db,role,rows.map(r=>r.id));
   for(const row of rows)accounts.push({role,id:row.id,name:row.full_name,active:row.active,balance_kopecks:ledger.balance(point,role,row.id),pending_amount:totals.get(row.id).amount});
  }
- const history=db.prepare('SELECT operation_id,role,account_id,amount_kopecks,created_at FROM partner_deposit_entries WHERE point_id=? ORDER BY rowid DESC LIMIT 50').all(point);
+ const history=db.prepare('SELECT e.operation_id,e.role,e.account_id,e.amount_kopecks,e.created_at,EXISTS(SELECT 1 FROM partner_deposit_entries r WHERE r.operation_id='reverse:'||substr(e.operation_id,8)) AS reversed FROM partner_deposit_entries e WHERE e.point_id=? ORDER BY e.rowid DESC LIMIT 50').all(point);
  return {points,accounts,history,enabled:ledger.enabled(point)};
 }
 function execute(db,body,adminId){
@@ -35,6 +35,11 @@ function execute(db,body,adminId){
   const [role,recipient,point]=account(body);
   if(body.confirmed!==true||typeof body.transfer_id!=='string'||! /^[a-zA-Z0-9:_-]{1,80}$/.test(body.transfer_id)||!Number.isSafeInteger(body.kopecks)||body.kopecks<=0||body.kopecks>999999999)throw fail('Укажите подтверждённый перевод, сумму и его уникальный ID');
   return {ok:true,inserted:ledger.recordAdvance({operationId:'advance:'+body.transfer_id,point,role,recipient,kopecks:body.kopecks,actor:admin.id})};
+ }
+ if(body.action==='repayment'){
+  const [role,recipient,point]=account(body);
+  if(body.confirmed!==true||typeof body.transfer_id!=='string'||! /^[a-zA-Z0-9:_-]{1,80}$/.test(body.transfer_id)||!Number.isSafeInteger(body.kopecks)||body.kopecks<=0||body.kopecks>999999999)throw fail('Укажите подтверждённый возврат аванса, сумму и его уникальный ID');
+  return {ok:true,inserted:ledger.recordRepayment({operationId:'repayment:'+body.transfer_id,point,role,recipient,kopecks:body.kopecks,actor:admin.id})};
  }
  if(body.action==='preview'){const [role,id,point]=account(body);return preview(db,role,id,point);}
  if(body.action==='settle'){

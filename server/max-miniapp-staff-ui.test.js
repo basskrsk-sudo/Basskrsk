@@ -161,3 +161,16 @@ test('MAX founder cabinet loads lazily and uses only the independent MAX role se
   assert.equal(h.storage.hm_max_hm_business_founder_token,undefined);
   assert.equal(h.storage.hm_business_founder_token,'existing-telegram-token');
 });
+
+test('deposit panel is lazy, does not initiate transfers and requires an administrator session',async()=>{
+ const panel=fs.readFileSync(path.join(root,'public/max-admin-reward-reports.js'),'utf8');
+ for(const name of ['depPoint','depAccount','depCredit','depRepay','depPreview','depSettle','depHistory'])assert.ok(panel.includes(name),name);
+ assert.match(panel,/action:'settle'.*token:q.token/);
+ assert.match(panel,/action:'repayment'/);
+ assert.doesNotMatch(panel,/\/api\/create-payment/);
+ const h=harness();
+ await h.api.init({id:123},'signed-max-initData');
+ await h.api.requestContact();
+ await assert.rejects(()=>h.api.deposits({action:'overview'},'max-session-token'),/администратора/);
+ assert.equal(h.sent.some(x=>x.pathname.includes('/deposits')),false);
+});

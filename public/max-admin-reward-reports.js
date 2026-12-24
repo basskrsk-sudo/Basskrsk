@@ -79,8 +79,8 @@
   function openDeposits(config){
     if(!config.isValid())return;
     var root=config.root;
-    root.innerHTML='<button type="button" class="work-back" id="depBack">← Вознаграждения</button><div class="work-surface"><h2>Депозиты партнёров</h2><p class="work-note">Учёт уже перечисленных авансов. Банковские переводы не выполняются.</p><label class="work-label">Точка</label><select class="work-register-input" id="depPoint"></select><button class="work-secondary" type="button" id="depMode" disabled>Режим</button><label class="work-label">Получатель</label><select class="work-register-input" id="depAccount"></select><p id="depBalance"></p><label class="work-label">Сумма переведённого аванса, ₽</label><input id="depAmount" class="work-register-input" inputmode="decimal" placeholder="1000,00"><label class="work-label">Уникальный ID перевода</label><input id="depTransfer" class="work-register-input" maxlength="80"><button type="button" class="work-secondary" id="depCredit" disabled>Зафиксировать аванс</button><button type="button" class="work-primary" id="depPreview" disabled>Рассчитать зачёт</button><p id="depQuote"></p><button type="button" class="work-primary" id="depSettle" disabled>Подтвердить зачёт</button><h3>Последние операции</h3><div id="depHistory"></div><p id="depStatus" role="status" aria-live="polite"></p></div>';
-    var get=id=>root.querySelector('#'+id),back=get('depBack'),point=get('depPoint'),account=get('depAccount'),mode=get('depMode'),credit=get('depCredit'),preview=get('depPreview'),settle=get('depSettle'),status=get('depStatus'),quoteText=get('depQuote'),history=get('depHistory'),balance=get('depBalance');
+    root.innerHTML='<button type="button" class="work-back" id="depBack">← Вознаграждения</button><div class="work-surface"><h2>Депозиты партнёров</h2><p class="work-note">Учёт уже перечисленных авансов. Банковские переводы не выполняются.</p><label class="work-label">Точка</label><select class="work-register-input" id="depPoint"></select><button class="work-secondary" type="button" id="depMode" disabled>Режим</button><label class="work-label">Получатель</label><select class="work-register-input" id="depAccount"></select><p id="depBalance"></p><label class="work-label">Сумма переведённого аванса, ₽</label><input id="depAmount" class="work-register-input" inputmode="decimal" placeholder="1000,00"><label class="work-label">Уникальный ID перевода</label><input id="depTransfer" class="work-register-input" maxlength="80"><button type="button" class="work-secondary" id="depCredit" disabled>Зафиксировать аванс</button><button type="button" class="work-secondary" id="depRepay" disabled>Зафиксировать возврат аванса партнёром</button><button type="button" class="work-primary" id="depPreview" disabled>Рассчитать зачёт</button><p id="depQuote"></p><button type="button" class="work-primary" id="depSettle" disabled>Подтвердить зачёт</button><h3>Последние операции</h3><div id="depHistory"></div><p id="depStatus" role="status" aria-live="polite"></p></div>';
+    var get=id=>root.querySelector('#'+id),back=get('depBack'),point=get('depPoint'),account=get('depAccount'),mode=get('depMode'),credit=get('depCredit'),repay=get('depRepay'),preview=get('depPreview'),settle=get('depSettle'),status=get('depStatus'),quoteText=get('depQuote'),history=get('depHistory'),balance=get('depBalance');
     var busy=false,data={},quote=null;
     var valid=()=>back.isConnected&&config.isValid();
     var money=n=>Number(n||0).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
@@ -89,7 +89,7 @@
     function clearQuote(){quote=null;quoteText.textContent='';}
     function controls(){
       var a=selected();back.disabled=busy;point.disabled=busy;account.disabled=busy;
-      mode.disabled=busy||!point.value;credit.disabled=busy||!a||!data.enabled;
+      mode.disabled=busy||!point.value||data.selectedPoint!==point.value;credit.disabled=busy||!a||!data.enabled;repay.disabled=busy||!a||a.balance_kopecks<=0;
       preview.disabled=busy||!a;settle.disabled=busy||!quote?.token;
       balance.textContent=a?'Остаток: '+money(a.balance_kopecks/100)+' · начислено: '+money(a.pending_amount):'';
       mode.textContent=data.enabled?'Выключить депозитный режим':'Включить депозитный режим';
@@ -104,16 +104,16 @@
       finally{busy=false;if(valid())controls();}
     }
     async function load(p,keep){
-      clearQuote();
+      clearQuote();data={};account.replaceChildren();history.replaceChildren();controls();
       var d=await api({action:'overview',point:p||undefined});if(!valid())return;
-      data=d;
+      data={...d,selectedPoint:p||''};
       options(point,d.points||[],r=>r.name+(r.enabled?' · депозит':''),r=>r.id,'Выберите точку');point.value=p||'';
       options(account,d.accounts||[],r=>(r.role==='partner'?'Грумер':'Владелец')+' · '+r.name+' · '+money(r.balance_kopecks/100),(r,i)=>String(i),'Выберите получателя');
       if(keep){var i=(d.accounts||[]).findIndex(r=>r.role===keep.role&&r.id===keep.id);if(i>=0)account.value=String(i);}
       history.replaceChildren();
       (d.history||[]).forEach(r=>{
         var line=document.createElement('div');line.className='work-note';line.textContent=r.created_at+' · '+r.role+' #'+r.account_id+' · '+money(r.amount_kopecks/100)+' · '+r.operation_id;history.append(line);
-        if(r.operation_id.startsWith('offset:')&&!(d.history||[]).some(x=>x.operation_id==='reverse:'+r.operation_id.slice(7))){
+        if(r.operation_id.startsWith('offset:')&&!r.reversed){
           var b=document.createElement('button');b.type='button';b.className='work-secondary';b.textContent='Отменить зачёт';
           b.addEventListener('click',()=>run(async()=>{
             var reason=window.prompt('Причина отмены зачёта (не банковский возврат)');if(!reason||reason.trim().length<3)return;
@@ -139,6 +139,15 @@
       if(kopecks<=0||!window.confirm('Подтверждаете уже выполненный перевод '+money(kopecks/100)+'? Новый перевод не выполняется.'))return;
       var result=await api({action:'credit',point:p,role:a.role,recipient:a.id,kopecks,transfer_id:id,confirmed:true});
       await load(p,a);if(valid()){get('depAmount').value='';get('depTransfer').value='';status.textContent=result.inserted?'Аванс зарегистрирован.':'Перевод уже зарегистрирован.';}
+    }));
+    repay.addEventListener('click',()=>run(async()=>{
+      var a=selected(),p=point.value,raw=get('depAmount').value.trim().replace(',','.'),id=get('depTransfer').value.trim();
+      if(!a||!/^\d{1,7}(?:\.\d{1,2})?$/.test(raw)||!id)throw Error('Введите сумму и ID фактического возврата аванса.');
+      var kopecks=Math.round(Number(raw)*100);
+      if(kopecks<=0||kopecks>a.balance_kopecks)throw Error('Возврат превышает остаток аванса.');
+      if(!window.confirm('Партнёр уже вернул компании '+money(kopecks/100)+'? Это не зачёт продаж и не новый перевод.'))return;
+      var result=await api({action:'repayment',point:p,role:a.role,recipient:a.id,kopecks,transfer_id:id,confirmed:true});
+      await load(p,a);if(valid()){get('depAmount').value='';get('depTransfer').value='';status.textContent=result.inserted?'Возврат аванса зарегистрирован.':'Возврат уже зарегистрирован.';}
     }));
     preview.addEventListener('click',()=>run(async()=>{
       var a=selected();if(!a)return;

@@ -493,3 +493,28 @@ test('MAX founder is an independent, provisioned and revocable role; no salon or
   assert.equal(db.prepare('SELECT max_founder_user_id FROM business_founders WHERE id=?').get(id).max_founder_user_id,null);
   assert.ok(verifyToken(signToken({role:'founder',id,login:'max-founder-fixture'})),'existing non-MAX founder tokens keep their previous semantics');
 });
+
+test('MAX deposit API requires a signed private admin session and current super role',async()=>{
+ const phone='79135557991',user=825991,chat='885991',salon='max-deposit-auth';
+ point(salon);
+ const pid=partner('79135557992',{point:salon}),adm=admin(phone,chat),init_data=signedLaunch(user,chat);
+ const endpoint='/api/max/miniapp/deposits',token=signToken({role:'admin',id:adm,adminRole:'super',miniappAuthVersion:0});
+ const call=(body,auth=token)=>api(endpoint,{init_data,...body},auth);
+ assert.equal((await call({action:'overview'})).status,403);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ assert.equal((await call({action:'overview'},signToken({role:'partner',id:pid}))).status,401);
+ assert.equal((await call({action:'overview',init_data:signedLaunch(user,'885999')})).status,403);
+ assert.equal((await call({action:'overview',point:salon})).json.enabled,false);
+ const credit={action:'credit',point:salon,role:'partner',recipient:pid,kopecks:25000,transfer_id:'MAX-TEST-1',confirmed:true};
+ assert.equal((await call(credit)).status,409);
+ assert.equal((await call({action:'mode',point:salon,enabled:true})).status,200);
+ assert.equal((await call({...credit,confirmed:false})).status,400);
+ assert.equal((await call(credit)).json.inserted,true);
+ assert.equal((await call(credit)).json.inserted,false);
+ assert.equal((await call({action:'overview',point:salon})).json.accounts.find(a=>a.id===pid&&a.role==='partner').balance_kopecks,25000);
+ db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
+ const regular=signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0});
+ assert.equal((await call({action:'mode',point:salon,enabled:false},regular)).status,403);
+ db.prepare("UPDATE admins SET active=0 WHERE id=?").run(adm);
+ assert.equal((await call({action:'overview'})).status,401);
+});
