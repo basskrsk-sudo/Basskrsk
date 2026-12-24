@@ -9,3 +9,6 @@
 
 ## Phase 2 — automatic QR recovery evidence
 Existing reserve-auto-prepare read-only inspection on relevant main pushes now includes the automatic recovery verdict and a job summary. It correlates the exact serving runtime identity, fresh scheduled v6 observations, all public status origins, and a synthetic redirect without following it. It reports reserve and unconfirmed states separately; it never creates payments or changes aliases, timer, DNS or owner mode. No additional health probes or recurring jobs. Cloud publications still require their existing explicit approvals until a separate reviewed reversible release class is available.
+
+## Phase 3 — private MAX release result
+The existing Amvera verification workflow sends at most one concise result to the already bound private moderator dialog on the first attempt of a main push. Bot/dialog identity is verified by the existing transport. No group delivery, new secret, timer, payment call or retries on ambiguous delivery. Reruns do not resend. A delivery failure is separately reported and does not change the deployment verdict. Actual delivery requires a live run; fixture tests do not establish it.

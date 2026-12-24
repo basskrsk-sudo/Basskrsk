@@ -14,6 +14,8 @@ on:
       - 'scripts/reserve-event-journal.cjs'
       - 'scripts/release-fingerprint.cjs'
       - 'scripts/verify-amvera-release.cjs'
+      - 'scripts/autodevops-max-notice.cjs'
+      - 'scripts/reserve-club-max-ingress.cjs'
       - '.github/workflows/amvera-release-confirmation.yml'
   pull_request:
     branches: [main]
@@ -23,7 +25,10 @@ on:
       - 'server/site-health.js'
       - 'scripts/release-fingerprint.cjs'
       - 'scripts/verify-amvera-release.cjs'
+      - 'scripts/autodevops-max-notice.cjs'
+      - 'scripts/reserve-club-max-ingress.cjs'
       - 'scripts/verify-amvera-release.test.cjs'
+      - 'scripts/autodevops-max-notice.test.cjs'
       - '.github/workflows/amvera-release-confirmation.yml'
   workflow_dispatch:
 permissions:
@@ -40,7 +45,7 @@ jobs:
         with:
           node-version: '22'
       - run: |
-          node --test scripts/verify-amvera-release.test.cjs
+          node --test scripts/verify-amvera-release.test.cjs scripts/autodevops-max-notice.test.cjs
           node scripts/release-fingerprint.cjs
   verify:
     needs: validate
@@ -58,4 +63,14 @@ jobs:
         with:
           node-version: '22'
       - name: Confirm actual deployed application and checkout readiness
+        env:
+          HM_RELEASE_REPORT: ${{ runner.temp }}/hm-amvera-release.json
         run: node scripts/verify-amvera-release.cjs
+      - name: Send one private MAX deployment result
+        if: always() && !cancelled() && github.event_name == 'push' && github.run_attempt == 1
+        continue-on-error: true
+        env:
+          HM_RELEASE_REPORT: ${{ runner.temp }}/hm-amvera-release.json
+          RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
+          RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
+        run: node scripts/autodevops-max-notice.cjs
