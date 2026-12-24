@@ -315,7 +315,7 @@ function registerMaxMiniAppRoutes(router, { token = () => process.env.MAX_BOT_TO
         throw Object.assign(new Error('Доступ администратора изменён. Войдите заново.'),{statusCode:403,publicMessage:true});
     };
     try{authorize();}catch(error){sendJson(res,error.statusCode||403,{error:error.message});return null;}
-    return {userId:user.id,token:token(),authorize};
+    return {userId:user.id,adminId:claims.id,token:token(),authorize};
   }
   function reportError(res,error){
     // Do not expose private document data, upload URLs or access tokens.
@@ -325,6 +325,19 @@ function registerMaxMiniAppRoutes(router, { token = () => process.env.MAX_BOT_TO
     console.warn('[max-reward-report] export failed',error.name||'Error');
     return sendJson(res,502,{error:'Не удалось подтвердить отправку сводки в MAX. Проверьте личный чат с ботом перед повтором.'});
   }
+  // Read-only preview; no advance activation or payout mutation.
+  router.post('/api/max/miniapp/settlements/registry',(req,res,ctx)=>{
+    const access=reportAdmin(req,res,ctx);if(!access)return;
+    try{
+      const {role,search,page}=ctx.body||{};
+      sendJson(res,200,require('./advance-registry').registry(db,{actor:access.adminId,role,search,page}));
+    }catch(error){
+      if(error.message==='forbidden')return sendJson(res,403,{error:'Только для супер-администратора'});
+      if(error.message==='invalid_filter')return sendJson(res,400,{error:'Проверьте фильтры'});
+      console.warn('[max-settlements] registry failed',error.name||'Error');
+      return sendJson(res,500,{error:'Не удалось загрузить реестр'});
+    }
+  });
   router.post('/api/max/miniapp/reward-reports/options',(req,res,ctx)=>{
     const access=reportAdmin(req,res,ctx);if(!access)return;
     try{sendJson(res,200,rewardReports.options(ctx.body));}

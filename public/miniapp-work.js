@@ -1851,6 +1851,7 @@
       '<button class="work-primary" type="button" data-work-action="admin-manual-bonus">Начислить бонус от компании</button>'+
       '<p class="work-note">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>');
     if(isMaxMiniApp&&adminRegisterAuthorized())html += surface('💸 Отчёты вознаграждений',
+      (currentUser&&currentUser.role==='super'?'<button class="work-primary" type="button" data-work-action="max-settlements">💰 Расчёты с партнёрами</button>':'')+
       '<button class="work-primary" type="button" data-work-action="max-reward-reports">📄 Получить PDF в MAX</button>'+
       '<p class="work-note">Только в ваш личный чат с ботом. Пересылку партнёру выполняете самостоятельно.</p>');
     html += keyStockSurface('admin');
@@ -2047,6 +2048,11 @@
         return window.HvostManualBonuses.open({root,isValid:function(){return request===serial&&adminRegisterAuthorized()&&getToken('admin')===token&&workStillVisible();},
           request:function(url,body){return fetchJSON(url,token,body===undefined?undefined:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});},
           onBack:function(){return chooseRole('admin');}});
+      });
+    if(action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser?.role==='super')
+      return openLazyAdminPanel(button,'max-settlements','HvostMaxSettlements',function(token){
+        var request=serial;
+        return window.HvostMaxSettlements.open({root,identity,token,isValid:function(){return request===serial&&adminRegisterAuthorized()&&currentUser?.role==='super'&&getToken('admin')===token&&workStillVisible();},onBack:function(){return chooseRole('admin');}});
       });
     if(action==='max-reward-reports'&&isMaxMiniApp&&adminRegisterAuthorized())
       return openLazyAdminPanel(button,'max-rewards','HvostMaxRewardReports',function(token){
