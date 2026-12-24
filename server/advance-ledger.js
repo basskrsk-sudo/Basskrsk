@@ -14,7 +14,7 @@ function initialize(db){
  FOREIGN KEY(role,recipient_id) REFERENCES partner_advance_accounts(role,recipient_id));
  CREATE TABLE IF NOT EXISTS partner_advance_allocations (
  role TEXT NOT NULL, order_id INTEGER NOT NULL, recipient_id INTEGER NOT NULL,
- commission INTEGER NOT NULL CHECK(commission>=0), covered INTEGER NOT NULL CHECK(covered>=0),
+ commission INTEGER NOT NULL CHECK(commission>=0), covered INTEGER NOT NULL CHECK(covered>=0 AND covered<=commission),
  refunded INTEGER NOT NULL DEFAULT 0 CHECK(refunded>=0 AND refunded<=commission),
  PRIMARY KEY(role,order_id), FOREIGN KEY(role,recipient_id) REFERENCES partner_advance_accounts(role,recipient_id));
  CREATE INDEX IF NOT EXISTS partner_advance_events_account ON partner_advance_events(role,recipient_id,created_at);`);
@@ -54,10 +54,11 @@ function allocateInTransaction(db,{role,id,orderId,commission}){
  }
  const current=state(db,role,id);
  const result=allocate({enabled:current.enabled===1,balance:current.balance,commission});
- if(result.covered===0)return {covered:0,payable:commission};
+ // Freeze even zero coverage so a later top-up cannot retroactively cover this order.
+ db.prepare('INSERT OR IGNORE INTO partner_advance_accounts(role,recipient_id) VALUES(?,?)').run(role,id);
  db.prepare('INSERT INTO partner_advance_allocations(role,order_id,recipient_id,commission,covered) VALUES(?,?,?,?,?)').run(role,orderId,id,commission,result.covered);
- db.prepare('UPDATE partner_advance_accounts SET balance=? WHERE role=? AND recipient_id=?').run(result.balance,role,id);
- db.prepare("INSERT INTO partner_advance_events(operation_id,role,recipient_id,kind,amount,reference) VALUES(?,?,?,'allocate',?,?)").run('sale:'+role+':'+orderId,role,id,result.covered,String(orderId));
+ if(result.covered>0)db.prepare('UPDATE partner_advance_accounts SET balance=? WHERE role=? AND recipient_id=?').run(result.balance,role,id);
+ if(result.covered>0)db.prepare("INSERT INTO partner_advance_events(operation_id,role,recipient_id,kind,amount,reference) VALUES(?,?,?,'allocate',?,?)").run('sale:'+role+':'+orderId,role,id,result.covered,String(orderId));
  return {covered:result.covered,payable:result.payable};
 }
 module.exports={initialize,state,adminOperation,allocateInTransaction};

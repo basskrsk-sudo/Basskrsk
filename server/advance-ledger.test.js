@@ -24,5 +24,15 @@ test('opt-in, authorization, idempotency and separate roles',()=>{
  assert.equal(state(db,'partner',7).balance,2925);
  assert.equal(op('disable','disable-operation-01').balance,2925);
  assert.equal(state(db,'owner',7).balance,0);
+ db.exec('BEGIN IMMEDIATE');
+ const noAdvance={role:'owner',id:7,orderId:42,commission:75};
+ assert.deepEqual(allocateInTransaction(db,noAdvance),{covered:0,payable:75});
+ db.exec('COMMIT');
+ op('enable','owner-enable-00001',0,{role:'owner'});
+ op('fund','owner-funding-00001',500,{role:'owner'});
+ db.exec('BEGIN IMMEDIATE');
+ assert.deepEqual(allocateInTransaction(db,noAdvance),{covered:0,payable:75});
+ db.exec('COMMIT');
+ assert.equal(state(db,'owner',7).balance,500);
  db.close();
 });
