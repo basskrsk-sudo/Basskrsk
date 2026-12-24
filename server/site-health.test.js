@@ -154,9 +154,9 @@ test('only active admin can inspect process metrics and in-memory event history'
   assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.committed_events));
   assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.worker.bulk_idle_retirements));
   assert.ok(r.data.miniapp_diagnostic_writes.worker.live_workers<=1);
-  assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.qr_events.inserted_events));
-  assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.qr_events.failed_events));
-  assert.ok(Number.isInteger(r.data.miniapp_diagnostic_writes.sample_scans.inserted_events));
+  // Retired QR analytics must not leave diagnostic counters behind.
+  assert.equal(Object.hasOwn(r.data.miniapp_diagnostic_writes,'qr_events'),false);
+  assert.equal(Object.hasOwn(r.data.miniapp_diagnostic_writes,'sample_scans'),false);
   assert.ok(Array.isArray(r.data.slow_operations));
   assert.ok(Array.isArray(r.data.recent_slow_sync_operations));
   assert.ok(Array.isArray(r.data.recent_slow_sqlite_operations));
