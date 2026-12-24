@@ -6,6 +6,7 @@ const {openLedger}=require('./partner-deposit-ledger');
 const partner=require('./partner-payouts'),owner=require('./owner-payouts');
 const {cancelPayout}=require('./payout-cancellations');
 const {corrections}=require('./commission-refunds');
+const {preview}=require('./deposit-settlement-plan');
 const {parseActualPayoutMethod,parsePayoutMethod}=require('./payout-methods');
 const admin={id:Number(db.prepare('INSERT INTO admins(login,password_hash,role,active) VALUES(?,?,?,1)').run('dep-super','hash','super').lastInsertRowid)};
 const point='deposit-salon';
@@ -27,15 +28,17 @@ test('both payout writers atomically consume advances, prevent duplicate payment
  ]){
   ledger.recordAdvance({operationId:'advance:'+role,point,role,recipient:id,kopecks:amount*200,actor:admin.id});
   assert.throws(()=>pay(id,admin),{code:'DEPOSIT_SETTLEMENT_REQUIRED'});
-  assert.throws(()=>settle(id,admin,point,amount+1),/изменились/);
-  assert.throws(()=>settle(id,{id:999999},point,amount),/суперадминистратор/);
+  const quote=preview(db,role,id,point);
+  assert.equal(quote.amount,amount);
+  assert.throws(()=>settle(id,admin,point,'0'.repeat(64)),/изменился/);
+  assert.throws(()=>settle(id,{id:999999},point,quote.token),/суперадминистратор/);
   assert.equal(ledger.balance(point,role,id),amount*200);
   assert.equal(summary(id).amount,amount);
-  const p=settle(id,admin,point,amount);
+  const p=settle(id,admin,point,quote.token);
   assert.equal(p.payout_method,'deposit');
   assert.equal(ledger.balance(point,role,id),amount*100);
   assert.equal(summary(id).amount,0);
-  assert.throws(()=>settle(id,admin,point,amount),{code:'NOTHING_TO_PAY'});
+  assert.throws(()=>settle(id,admin,point,quote.token),/изменился/);
   const report=JSON.parse(db.prepare('SELECT snapshot_json FROM payout_reports WHERE id=?').get(p.report_id).snapshot_json);
   assert.equal(report.payout_method,'deposit');
   assert.throws(()=>cancelPayout(db,{role,payout_id:p.id,expected_amount:amount,reason:'Wrong settlement',confirm_not_transferred:true},admin.id),/зачёт депозита/i);
@@ -45,10 +48,23 @@ test('both payout writers atomically consume advances, prevent duplicate payment
  for(const [role,id,settle,amount,loss] of [['partner',partnerId,partner.settlePartnerDeposit,120,80],['owner',ownerId,owner.settleOwnerDeposit,30,20]]){
   assert.equal(corrections(db,role,id).due[0].amount,loss);
   const before=ledger.balance(point,role,id);
-  const payout=settle(id,admin,point,amount);
+  const quote=preview(db,role,id,point);assert.equal(quote.amount,amount);
+  const payout=settle(id,admin,point,quote.token);
   assert.equal(payout.amount,amount);
   assert.equal(ledger.balance(point,role,id),before-amount*100);
   assert.equal(corrections(db,role,id).due.length,0);
  }
+});
+test('partial settlement closes only complete orders and old confirmation cannot claim new orders',()=>{
+ const first=sale('DEP-PARTIAL-A',100),second=sale('DEP-PARTIAL-B',1000);
+ // Prior test leaves 80 ₽ on the groomer's deposit: covers first only.
+ const q=preview(db,'partner',partnerId,point);
+ assert.equal(q.amount,20);
+ assert.equal(q.remaining_due,200);
+ const payout=partner.settlePartnerDeposit(partnerId,admin,point,q.token);
+ assert.equal(payout.orders_count,1);
+ assert.equal(db.prepare('SELECT order_id FROM partner_payout_items WHERE payout_id=?').get(payout.id).order_id,first);
+ assert.equal(db.prepare('SELECT 1 FROM partner_payout_items WHERE order_id=?').get(second),undefined);
+ assert.throws(()=>partner.settlePartnerDeposit(partnerId,admin,point,q.token),/изменился/);
 });
 test.after(()=>{db.close();fs.rmSync(process.env.DATA_DIR,{recursive:true,force:true});});

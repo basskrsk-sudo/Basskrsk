@@ -112,11 +112,18 @@ function createOwnerPayout(ownerId, adminPayload, options = {}) {
 }
 
 // Only callable by trusted server code; no transfer is initiated.
-function settleOwnerDeposit(ownerId,adminPayload,point,expectedAmount){
-  if(!Number.isSafeInteger(expectedAmount)||expectedAmount<=0)throw new Error('Invalid expected amount');
-  const admin=db.prepare("SELECT id,login FROM admins WHERE id=? AND active=1 AND role='super'").get(adminPayload.id);
-  if(!admin)throw new Error('Требуется суперадминистратор');
-  return createOwnerPayout(ownerId,admin,{[DEPOSIT_SETTLEMENT]:{point,expectedAmount}});
+function settleOwnerDeposit(ownerId,adminPayload,point,token){
+  if(typeof token!=='string'||! /^[a-f0-9]{64}$/.test(token))throw new Error('Invalid settlement token');
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const admin=db.prepare("SELECT id,login FROM admins WHERE id=? AND active=1 AND role='super'").get(adminPayload.id);
+    if(!admin)throw new Error('Требуется суперадминистратор');
+    const plan=require('./deposit-settlement-plan').buildSettlementPlan(db,'owner',ownerId,point);
+    if(!plan.token||plan.token!==token)throw new Error('Расчёт изменился. Получите новый расчёт.');
+    const payout=createOwnerPayout(ownerId,admin,{inTransaction:true,[DEPOSIT_SETTLEMENT]:{point,expectedAmount:plan.amount},statementOrders:plan.orders,statementAdjustments:plan.adjustments});
+    db.exec('COMMIT');
+    return payout;
+  }catch(error){try{db.exec('ROLLBACK')}catch(_){}throw error;}
 }
 module.exports = {
   settleOwnerDeposit,

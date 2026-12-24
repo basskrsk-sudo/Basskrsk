@@ -4,22 +4,22 @@ const {openLedger}=require('./partner-deposit-ledger');
 async function handle(message,command,send,database=require('./db')){
  const identity=maxOwnerIdentity(message,database);
  if(!identity)return false;
- const settlement=String(command).match(/^\/deposit\s+([^\s]{1,160})\s+settle\s+(partner|owner)\s+([1-9]\d{0,8})(?:\s+([1-9]\d{0,8})\s+confirmed)?$/i);
+ const settlement=String(command).match(/^\/deposit\s+([^\s]{1,160})\s+settle\s+(partner|owner)\s+([1-9]\d{0,8})(?:\s+([a-f0-9]{64})\s+confirmed)?$/i);
  if(settlement){
-  const [,point,rawRole,rawId,rawAmount]=settlement;
+  const [,point,rawRole,rawId,confirmation]=settlement;
   const role=rawRole.toLowerCase(),id=Number(rawId);
   const reply=async t=>{if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,t);};
   try{
    const ledger=openLedger(database),balance=ledger.balance(point,role,id);
-   const {amount}=require('./payout-read-batches').readUnpaidSummary(database,role,id);
-   if(!rawAmount){
-    await reply('Зачёт депозита · '+point+' · '+role+' #'+id+'\nОстаток аванса: '+(balance/100).toFixed(2)+' ₽\nНачислено после возвратов: '+amount+' ₽'+(amount>0&&amount*100<=balance?'\nДля зачёта: /deposit '+point+' settle '+role+' '+id+' '+amount+' confirmed':'\nПолный зачёт пока невозможен.')+'\nНовый перевод денег не выполняется.');
+   const plan=require('./deposit-settlement-plan').preview(database,role,id,point);
+   if(!confirmation){
+    await reply('Зачёт депозита · '+point+' · '+role+' #'+id+'\nОстаток аванса: '+(balance/100).toFixed(2)+' ₽\nНачислено после возвратов: '+plan.pending_amount+' ₽\nК зачёту: '+plan.amount+' ₽ · заказов: '+plan.orders_count+'\nПосле зачёта останется к выплате: '+plan.remaining_due+' ₽'+(plan.token?'\nДля зачёта: /deposit '+point+' settle '+role+' '+id+' '+plan.token+' confirmed':'\nНет доступного зачёта по целым заказам.')+'\nНовый перевод денег не выполняется.');
    }else{
     if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return true;
     if(database!==require('./db'))throw new Error('Invalid settlement database');
     const api=require(role==='partner'?'./partner-payouts':'./owner-payouts');
     const settle=role==='partner'?api.settlePartnerDeposit:api.settleOwnerDeposit;
-    const payout=settle(id,{id:Number(identity.adminId)},point,Number(rawAmount));
+    const payout=settle(id,{id:Number(identity.adminId)},point,confirmation);
     await reply('Зачтено '+payout.amount+' ₽ · запись #'+payout.id+'. Остаток: '+(ledger.balance(point,role,id)/100).toFixed(2)+' ₽. Новый перевод не выполнялся.');
    }
   }catch{await reply('Не удалось подтвердить зачёт. Проверьте сумму, возвраты и историю перед повтором.');}

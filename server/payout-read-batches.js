@@ -13,7 +13,7 @@ function placeholders(ids){return ids.map(()=>'?').join(',');}
 const ORDER_QUERIES=Object.freeze({
   partner:(predicate,grouped,summaryOnly)=>`
     SELECT
-      ${grouped?'p.id AS recipient_id, ':''}${summaryOnly?'':'o.id, o.order_code, o.created_at, '}
+      ${grouped?'p.id AS recipient_id, ':''}${summaryOnly?'':'o.id, o.order_code, o.point_id, o.created_at, '}
       o.total, o.refund_status, o.refunded_amount,
       COALESCE(o.commission_rate, p.commission_rate, 0) AS commission_rate
     FROM orders o
@@ -26,7 +26,7 @@ const ORDER_QUERIES=Object.freeze({
   `,
   owner:(predicate,grouped,summaryOnly)=>`
     SELECT
-      ${grouped?'so.id AS recipient_id, ':''}${summaryOnly?'':'o.id, o.order_code, o.created_at, '}
+      ${grouped?'so.id AS recipient_id, ':''}${summaryOnly?'':'o.id, o.order_code, o.point_id, o.created_at, '}
       o.total, o.refund_status, o.refunded_amount,
       so.commission_rate
     FROM salon_owners so
