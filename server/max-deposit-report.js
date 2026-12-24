@@ -4,6 +4,20 @@ const {openLedger}=require('./partner-deposit-ledger');
 async function handle(message,command,send,database=require('./db')){
  const identity=maxOwnerIdentity(message,database);
  if(!identity)return false;
+ const history=String(command).match(/^\/deposit\s+([1-9]\d{0,8})\s+history(?:\s+([1-9]\d{0,5}))?$/i);
+ if(history){
+  try{
+   openLedger(database);
+   const page=Number(history[2]||1);
+   const rows=database.prepare('SELECT operation_id,role,account_id,amount_kopecks,actor_id,created_at FROM partner_deposit_entries WHERE point_id=? ORDER BY created_at DESC,operation_id DESC LIMIT 21 OFFSET ?').all(Number(history[1]),(page-1)*20);
+   const lines=['История депозитов · точка '+history[1]+' · стр. '+page];
+   for(const row of rows.slice(0,20))lines.push(row.created_at+' UTC · '+row.role+' #'+row.account_id+' · '+(row.amount_kopecks/100).toFixed(2)+' ₽ · '+row.operation_id);
+   if(!rows.length)lines.push('Нет операций.');
+   if(rows.length>20)lines.push('Далее: /deposit '+history[1]+' history '+(page+1));
+   if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,lines.join('\n'));
+  }catch{if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,'Не удалось получить историю.');}
+  return true;
+ }
  const mode=String(command).match(/^\/deposit\s+([1-9]\d{0,8})\s+(on|off)$/i);
  if(mode){
   if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return true;
@@ -18,7 +32,7 @@ async function handle(message,command,send,database=require('./db')){
  const reply=async text=>{
   if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,text);
  };
- if(!match[1]){await reply('Депозиты: /deposit ID_точки — статус и остатки. /deposit ID_точки on или off — включить или выключить режим.');return true;}
+ if(!match[1]){await reply('Депозиты: /deposit ID_точки — статус и остатки. /deposit ID_точки on или off — включить или выключить режим. /deposit ID_точки history — история операций.');return true;}
  try{
   const point=Number(match[1]);
   const row=database.prepare('SELECT id,name FROM points WHERE id=?').get(point);
