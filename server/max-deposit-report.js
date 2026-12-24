@@ -4,6 +4,27 @@ const {openLedger}=require('./partner-deposit-ledger');
 async function handle(message,command,send,database=require('./db')){
  const identity=maxOwnerIdentity(message,database);
  if(!identity)return false;
+ const settlement=String(command).match(/^\/deposit\s+([^\s]{1,160})\s+settle\s+(partner|owner)\s+([1-9]\d{0,8})(?:\s+([1-9]\d{0,8})\s+confirmed)?$/i);
+ if(settlement){
+  const [,point,rawRole,rawId,rawAmount]=settlement;
+  const role=rawRole.toLowerCase(),id=Number(rawId);
+  const reply=async t=>{if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,t);};
+  try{
+   const ledger=openLedger(database),balance=ledger.balance(point,role,id);
+   const {amount}=require('./payout-read-batches').readUnpaidSummary(database,role,id);
+   if(!rawAmount){
+    await reply('Зачёт депозита · '+point+' · '+role+' #'+id+'\nОстаток аванса: '+(balance/100).toFixed(2)+' ₽\nНачислено после возвратов: '+amount+' ₽'+(amount>0&&amount*100<=balance?'\nДля зачёта: /deposit '+point+' settle '+role+' '+id+' '+amount+' confirmed':'\nПолный зачёт пока невозможен.')+'\nНовый перевод денег не выполняется.');
+   }else{
+    if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return true;
+    if(database!==require('./db'))throw new Error('Invalid settlement database');
+    const api=require(role==='partner'?'./partner-payouts':'./owner-payouts');
+    const settle=role==='partner'?api.settlePartnerDeposit:api.settleOwnerDeposit;
+    const payout=settle(id,{id:Number(identity.adminId)},point,Number(rawAmount));
+    await reply('Зачтено '+payout.amount+' ₽ · запись #'+payout.id+'. Остаток: '+(ledger.balance(point,role,id)/100).toFixed(2)+' ₽. Новый перевод не выполнялся.');
+   }
+  }catch{await reply('Не удалось подтвердить зачёт. Проверьте сумму, возвраты и историю перед повтором.');}
+  return true;
+ }
  // Record an advance already transferred outside MAX; never initiate a bank transfer.
  const advance=String(command).match(/^\/deposit\s+([^\s]{1,160})\s+credit\s+(partner|owner)\s+([1-9]\d{0,8})\s+([1-9]\d{0,6})(?:[.,](\d{1,2}))?\s+([a-zA-Z0-9:_-]{1,80})\s+confirmed$/i);
  if(advance){
@@ -45,7 +66,7 @@ async function handle(message,command,send,database=require('./db')){
  const reply=async text=>{
   if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,text);
  };
- if(!match[1]){await reply('Депозиты: /deposit ID_точки — статус и остатки. /deposit ID_точки on или off — включить или выключить режим. /deposit ID_точки history — история операций. Для уже переведённого аванса: /deposit ID credit partner|owner ID_получателя сумма ID_перевода confirmed. Команда не переводит деньги.');return true;}
+ if(!match[1]){await reply('Депозиты: /deposit ID_точки — статус и остатки. /deposit ID_точки on или off — включить или выключить режим. /deposit ID_точки history — история операций. Для уже переведённого аванса: /deposit ID credit partner|owner ID_получателя сумма ID_перевода confirmed. Команда не переводит деньги. Для расчёта зачёта: /deposit ID settle partner|owner ID_получателя.');return true;}
  try{
   const point=match[1];
   const row=database.prepare('SELECT id,name FROM points WHERE id=?').get(point);
