@@ -13,8 +13,14 @@ function project(order,allocation){
 function projectOrders(db,role,recipientId,orders){
  if(!['partner','owner'].includes(role))return orders;
  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='partner_advance_allocations'").get())return orders;
- const rows=db.prepare('SELECT * FROM partner_advance_allocations WHERE role=? AND recipient_id=?').all(role,recipientId);
- const byId=new Map(rows.map(r=>[r.order_id,r]));
+ const ids=[...new Set(orders.map(o=>Number(o.id)))];
+ if(ids.some(id=>!Number.isSafeInteger(id)||id<=0))throw Error('invalid_order');
+ const byId=new Map();
+ for(let offset=0;offset<ids.length;offset+=128){
+  const batch=ids.slice(offset,offset+128);
+  const rows=db.prepare('SELECT * FROM partner_advance_allocations WHERE role=? AND recipient_id=? AND order_id IN ('+batch.map(()=>'?').join(',')+')').all(role,recipientId,...batch);
+  for(const row of rows)byId.set(row.order_id,row);
+ }
  return orders.map(o=>project(o,byId.get(Number(o.id))));
 }
 module.exports={project,projectOrders};
