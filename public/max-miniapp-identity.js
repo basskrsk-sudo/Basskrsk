@@ -164,6 +164,10 @@
     return post('/api/max/miniapp/reward-reports/'+path,body,token);
   }
   window.HvostMiniAppIdentity={
+    settlements:function(body,token){
+      if(!identity.verified||!identity.accounts.some(function(a){return a.role==='admin';})||!token)return Promise.reject(new Error('Подтвердите кабинет администратора MAX.'));
+      return post('/api/max/miniapp/settlements',body,token);
+    },
     deposits:function(body,token){
       if(!identity.verified||!identity.accounts.some(function(a){return a.role==='admin';})||!token)
         return Promise.reject(new Error('Подтвердите кабинет администратора MAX.'));

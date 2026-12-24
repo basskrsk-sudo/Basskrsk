@@ -173,4 +173,4 @@ function handlePayoutConfirmation(chatId,data){
     return {ok:false,message:error.publicMessage?error.message:'Не удалось зафиксировать выплату. Изменения отменены. Проверьте реестры и актуальную справку /payouts.'};
   }
 }
-module.exports={registerPayoutBrief,rememberDocument,handlePayoutConfirmation};
+module.exports={registerPayoutBrief,rememberDocument,handlePayoutConfirmation,snapshotPerson,applyStatement};

@@ -529,13 +529,16 @@ function registerManagerRoutes(router) {
     ).get(payload.id);
     const commissionUnpaid = Number(commission.amount || 0);
     const launchUnpaid = Number(bonuses.amount || 0);
+    const hourly=require('./manager-hour-summary').readManagerHours(db,payload.id);
     sendJson(res, 200, {
       ...period,
       commission_unpaid: commissionUnpaid,
       commission_unpaid_orders: commission.orders_count,
       launch_bonus_unpaid: launchUnpaid,
       paid_launch_bonus_count: paidBonuses.count,
-      total_unpaid: commissionUnpaid + launchUnpaid,
+      hourly_unpaid:hourly.pending,hourly_paid:hourly.paid,
+      hourly_unpaid_minutes:hourly.pending_minutes,hourly_paid_minutes:hourly.paid_minutes,
+      total_unpaid: commissionUnpaid + launchUnpaid + hourly.pending,
       compensation_mode: 'hourly',
       hourly_rate_rub: require('./manager-compensation-policy').MANAGER_HOURLY_RATE_RUB,
       hourly_from_utc: require('./manager-compensation-policy').MANAGER_HOURLY_FROM_UTC,

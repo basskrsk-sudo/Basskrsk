@@ -101,9 +101,9 @@ function buildPayoutSnapshot(database){
   ).all());
   const manager=sumUnpaid(database.prepare(
     'SELECT o.total,o.refund_status,o.refunded_amount,'+
-    'COALESCE((SELECT mp.commission_rate FROM manager_points mp '+
+    "CASE WHEN o.created_at >= '"+require('./manager-compensation-policy').MANAGER_HOURLY_FROM_UTC+"' THEN 0 ELSE COALESCE((SELECT mp.commission_rate FROM manager_points mp "+
     'WHERE mp.point_id=p.id AND mp.manager_id=p.manager_id '+
-    'ORDER BY mp.active DESC,mp.id DESC LIMIT 1),0.07) AS rate '+
+    'ORDER BY mp.active DESC,mp.id DESC LIMIT 1),0.07) END AS rate '+
     'FROM orders o JOIN points p ON p.id=o.point_id AND p.manager_id IS NOT NULL '+
     'LEFT JOIN manager_commission_payout_items mpi ON mpi.order_id=o.id '+
     "WHERE o.status='paid' AND mpi.id IS NULL"
@@ -115,19 +115,23 @@ function buildPayoutSnapshot(database){
       'SELECT COALESCE(SUM(amount),0) AS amount FROM '+table
     ).get().amount)||0;
   }
+  const hourly=require('./manager-hour-summary').readManagerHours(database);
+  manager.hourly_pending=hourly.pending;manager.hourly_paid=hourly.paid;
+  manager.hourly_pending_minutes=hourly.pending_minutes;manager.hourly_paid_minutes=hourly.paid_minutes;
   const manual=require('./manual-bonuses');
   for(const role of ['partner','owner']){
     const totals=manual.manualBonusTotals(database,role);
     roles[role].manual_bonus_pending=[...totals.values()].reduce((s,x)=>s+x.pending,0);
     roles[role].manual_bonus_paid=[...totals.values()].reduce((s,x)=>s+x.paid,0);
   }
-  return {roles,manual_bonus_pending:partner.manual_bonus_pending+owner.manual_bonus_pending,
+  return {roles,hourly_pending:hourly.pending,hourly_paid:hourly.paid,hourly_pending_minutes:hourly.pending_minutes,hourly_paid_minutes:hourly.paid_minutes,
+    manual_bonus_pending:partner.manual_bonus_pending+owner.manual_bonus_pending,
     manual_bonus_paid:partner.manual_bonus_paid+owner.manual_bonus_paid,
-    paid_total:partner.paid_total+owner.paid_total+manager.paid_total,
+    paid_total:partner.paid_total+owner.paid_total+manager.paid_total+hourly.paid,
     pending_total:partner.pending+owner.pending+manager.pending,
     review_total:partner.refund_review+owner.refund_review+manager.refund_review,
     next_scheduled_day_of_month:25,
-    disclaimer:'Предварительный ориентир начислений; возвраты вынесены на проверку, бонусы от компании показаны отдельно, реферальные бонусы и прочие корректировки не включены в суммы по заказам. Итоговые суммы сверяйте в карточках получателей и платёжных реестрах.'};
+    disclaimer:'Предварительный ориентир начислений; возвраты вынесены на проверку, бонусы от компании показаны отдельно, почасовые начисления показаны отдельно, реферальные бонусы и прочие корректировки не включены в суммы по заказам. Итоговые суммы сверяйте в карточках получателей и платёжных реестрах.'};
 }
 function queryExpenses(database,{period='month',page=1,investor='',now=new Date()}={}){
   const b=periodBounds(period,now);

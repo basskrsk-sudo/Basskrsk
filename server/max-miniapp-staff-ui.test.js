@@ -177,12 +177,22 @@ test('deposit panel is lazy, does not initiate transfers and requires an adminis
 
 test('superadmin opens deposits directly from MAX rewards without the reports panel',()=>{
  const panel=fs.readFileSync(path.join(root,'public/max-admin-reward-reports.js'),'utf8');
- assert.match(work,/isMaxMiniApp&&currentUser&&currentUser.role==='super'\?'<button[^>]+data-work-action="max-deposits"/);
+ assert.match(work,/isMaxMiniApp&&currentUser&&currentUser.role==='super'\?'<button[^>]+data-work-action="max-settlements"/);
  assert.match(work,/action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized\(\)&&currentUser.role==='super'/);
  assert.match(work,/HvostMaxRewardReports.openDeposits/);
  assert.match(panel,/openDeposits:openDeposits/);
  assert.match(panel,/if\(!busy\)config.onBack\(\)/);
  assert.match(work,/Получить текстовую сводку в MAX/);
  assert.doesNotMatch(work,/Получить PDF в MAX/);
- assert.match(html,/miniapp-work\.js\?v=deposit-20261224/);
+ assert.match(html,/miniapp-work\.js\?v=settlement-20261224/);
+});
+
+test('unified MAX settlements have explicit actual payment confirmation and isolated admin session',async()=>{
+ const panel=fs.readFileSync(path.join(root,'public/max-admin-reward-reports.js'),'utf8');
+ assert.match(work,/action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized\(\)&&currentUser.role==='super'/);
+ for(const name of ['scTotal','scFilter','scRecord','scHistory','scDeposits','scReports'])assert.ok(panel.includes(name));
+ assert.match(panel,/action:'confirm',token:p.token,method:select.value,confirmed:true/);
+ assert.match(panel,/action:'record_hours'/);
+ const h=harness();await h.api.init({id:123},'signed-max-initData');await h.api.requestContact();
+ await assert.rejects(()=>h.api.settlements({action:'list'},'max-session-token'),/администратора/);
 });

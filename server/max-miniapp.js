@@ -325,6 +325,11 @@ function registerMaxMiniAppRoutes(router, { token = () => process.env.MAX_BOT_TO
     console.warn('[max-reward-report] export failed',error.name||'Error');
     return sendJson(res,502,{error:'Не удалось подтвердить отправку сводки в MAX. Проверьте личный чат с ботом перед повтором.'});
   }
+  router.post('/api/max/miniapp/settlements',(req,res,ctx)=>{
+    const access=reportAdmin(req,res,ctx);if(!access)return;
+    try{access.authorize();sendJson(res,200,require('./max-settlement-center').execute(db,ctx.body,access.adminId));}
+    catch(error){const code=Number(error.statusCode);sendJson(res,code>=400&&code<500?code:409,{error:error.publicMessage?error.message:'Расчёт не подтверждён. Обновите список и проверьте историю.'});}
+  });
   router.post('/api/max/miniapp/deposits',(req,res,ctx)=>{
     const access=reportAdmin(req,res,ctx);if(!access)return;
     try{access.authorize();sendJson(res,200,require('./max-deposit-api').execute(db,ctx.body,access.adminId));}

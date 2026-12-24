@@ -175,3 +175,16 @@ test('finance endpoint requires active admin and never exposes public financial 
  assert.equal((code.match(/requireActiveAdmin\(req,res,ctx\)/g)||[]).length,3);
  assert.doesNotMatch(code,/POST.*finance|INSERT INTO|UPDATE expenses|DELETE FROM/);
 });
+
+test('hourly entries are reported separately without reviving retired manager commission',()=>{
+ const db=fixture();
+ try{
+  db.exec("CREATE TABLE manager_hour_entries(manager_id INTEGER,minutes INTEGER,amount INTEGER,payout_id INTEGER);INSERT INTO manager_hour_entries VALUES(2,120,500,NULL),(2,60,250,1);INSERT INTO orders VALUES(99,'a','paid','2026-12-24 01:00:00',1000,'none',0,1,.2)");
+  const s=buildPayoutSnapshot(db);
+  assert.equal(s.roles.manager.pending,18+25+35);
+  assert.equal(s.hourly_pending,500);assert.equal(s.hourly_paid,250);
+  assert.equal(s.paid_total,350);
+  assert.equal(s.roles.manager.hourly_pending_minutes,120);
+  assert.equal(require('./manager-hour-summary').readManagerHours(db,999).pending,0);
+ }finally{db.close();}
+});
