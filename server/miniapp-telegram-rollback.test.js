@@ -234,7 +234,7 @@ const MAX_FOUNDER_WORK_CHANGES=[
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
   const currentHtml=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
-  assert.match(currentHtml,/src="\/miniapp-work\.js\?v=payout-mode-20261220"/);
+  assert.match(currentHtml,/src="\/miniapp-work\.js\?v=settlements-20261224"/);
   const html=undoPayoutMode(currentHtml,PAYOUT_MODE_MAX_SHELL);
   assert.doesNotMatch(html,/telegram-20261127|telegram-20261203/);
   assert.match(html,/miniapp-work\.js\?v=max-founder-20261217/);
