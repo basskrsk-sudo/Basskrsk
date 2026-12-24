@@ -584,7 +584,7 @@ test('order button is local-only, survives navigation, and opens an exact saved 
 test('storefront, QR and miniapp expose the same saved-order control and updated assets',()=>{
  for(const file of ['index.html','p.html','miniapp.html']){
    assert.match(source(file),/data-hm-pending-orders[^>]*aria-haspopup="dialog"/,file);
-   assert.match(source(file),/android-payment\.js\?v=20261220-pending-orders/,file);
+   assert.match(source(file),/android-payment\.js\?v=20261224-delete-orders/,file);
  }
  assert.match(source('index.html'),/Продолжить неоплаченный заказ/);
 });
@@ -681,4 +681,16 @@ test('catalog retains a native continuation link before attempting navigation',(
  assert.equal(link.href,'/pay.html?order='+code);
  assert.deepEqual(navigations,[code]);
  assert.match(html,/<a id="hosted-payment-continue"[^>]+rel="noreferrer"/);
+});
+
+test('explicit list dismissal removes a saved order without changing strict payment-page guard',()=>{
+ const h=helper(),a=h.api,c=a.newCode('TG'),d=a.newCode('TMA');
+ a.remember(c,'catalog');a.remember(d,'miniapp');
+ assert.equal(a.discard(c,true),false);
+ assert.equal(a.discard(c,false,true),false);
+ assert.equal(a.discard(c,true,true),true);
+ assert.equal(a.wasDismissed(c),true);
+ assert.deepEqual(Array.from(a.orders(),v=>v.code),[d]);
+ assert.deepEqual(h.navigations,[]);
+ assert.match(source('android-payment.js'),/🗑 Удалить/);
 });
