@@ -917,6 +917,37 @@ def inspect_public_qr():
             "productRoute":public_probe(QR_HOST,PRODUCT)}
 
 
+def recovery_evidence(status,public,source):
+    """Report only independently corroborated routing state. No new probes,
+    health samples, state changes or inference from a successful cloud deploy.
+    """
+    s=status if isinstance(status,dict) else {}
+    p=public if isinstance(public,dict) else {}
+    target=s.get("target")
+    source_ok=bool(isinstance(source,str) and re.fullmatch(r"[a-f0-9]{40}",source) and s.get("sourceSha")==source)
+    fresh=(s.get("telemetryFresh") is True and s.get("cadenceMinutes")==3
+           and s.get("probeProfile")==WARM_PROFILE and s.get("sampleProfile")==WARM_PROFILE
+           and type(s.get("sampleAt")) is int)
+    def public_match(key,cors):
+        row=p.get(key)
+        return isinstance(row,dict) and row.get("http")==200 and row.get("result")=="confirmed" and row.get("target")==target and row.get("noStore") is True and row.get("cors")==cors
+    product=p.get("productRoute")
+    public_ok=(target in ("main","reserve") and public_match("direct","absent") and
+        public_match("legacyOrigin","match") and public_match("deployaOrigin","match") and
+        isinstance(product,dict) and product.get("tls") is True and product.get("http")==302 and product.get("redirect")==target and product.get("cors") is True)
+    healthy=s.get("healthy") if type(s.get("healthy")) is int and 0<=s["healthy"]<=6 else None
+    reserve_ready=s.get("reserveReady") is True and s.get("sampleReserveReady") is True
+    recovered=(source_ok and fresh and public_ok and s.get("mode")=="auto" and target=="main"
+        and healthy==6 and s.get("failures")==0 and s.get("mainHealthy") is True and s.get("sampleMain")=="healthy")
+    if recovered:state="automatic_main_confirmed"
+    elif source_ok and fresh and public_ok and s.get("mode")=="auto" and target=="reserve":
+        state="automatic_reserve_confirmed"
+    else:state="recovery_unconfirmed"
+    return {"state":state,"automaticRecoveryConfirmed":recovered,"sourceVerified":source_ok,
+        "publicRouteConfirmed":public_ok,"telemetryFresh":fresh,"reserveReady":reserve_ready,
+        "healthySamples":healthy,"realPurchaseVerified":False}
+
+
 def public_smoke(binding=None):
     for origin in (DEPLOYA_ORIGIN,"https://"+NEW_HOST,"https://evil.example"):
         body,h=status_http(origin)
@@ -1028,7 +1059,9 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
         # The private control plane can be healthy while the public gateway
         # returns an unconfirmed response. Inspect both in this same run.
         if route=="automatic":
-            save("public_route_inspected",publicQrInspection=inspect_public_qr())
+            public=inspect_public_qr()
+            save("public_route_inspected",publicQrInspection=public,
+                 recoveryEvidence=recovery_evidence(status,public,warm_source(v)))
             if warm_source(v):
                 from reserve_max_help_release import retirement_inspection
                 save("help_capacity_inspected",helpCapacity=retirement_inspection(request,get,settings,v))

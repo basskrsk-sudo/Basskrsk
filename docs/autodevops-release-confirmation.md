@@ -6,3 +6,6 @@
 - At most six liveness GETs and one existing combined readiness GET after an applicable main push. If fingerprint differs or is missing, report delivery unconfirmed, not an outage. No orders, provider payment calls or payouts.
 - Existing monitoring unchanged. No new cloud resources or cron. Runner usage is bounded per relevant push; included minutes depend on account billing.
 - Next: separately reviewed allowlisted cloud release operations, existing notification channels, and exact-version restore paths. Do not auto-revert arbitrary commits, schema migrations, owner mode or billing approvals.
+
+## Phase 2 — automatic QR recovery evidence
+Existing reserve-auto-prepare read-only inspection on relevant main pushes now includes the automatic recovery verdict and a job summary. It correlates the exact serving runtime identity, fresh scheduled v6 observations, all public status origins, and a synthetic redirect without following it. It reports reserve and unconfirmed states separately; it never creates payments or changes aliases, timer, DNS or owner mode. No additional health probes or recurring jobs. Cloud publications still require their existing explicit approvals until a separate reviewed reversible release class is available.

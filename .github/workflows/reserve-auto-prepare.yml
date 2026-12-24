@@ -22,6 +22,9 @@ on:
       - 'scripts/reserve_max_help_release.py'
       - 'scripts/reserve_health_hotfix.py'
       - 'scripts/reserve_v6_activation.py'
+      - 'scripts/reserve-auto-router.cjs'
+      - 'scripts/reserve-health-observer.cjs'
+      - 'scripts/reserve-failover-control.cjs'
   pull_request:
     paths:
       - '.github/workflows/reserve-auto-prepare.yml'
@@ -281,6 +284,29 @@ jobs:
           else:
               release(cloud,os.environ,tmp/"auto-prepare-report.json",bundle=tmp/"auto-v5.zip" if os.environ.get("AUTO_QR_ACTION") in ("activate-v5","activate-v6","verify-v6-timer","help-enable","notice-enable","health-hotfix-enable") else None,catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
           # auto-prepare-end
+          PY
+      - name: Summarize read-only QR recovery evidence
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"auto-prepare-report.json"
+          if not p.is_file():raise SystemExit(0)
+          report=json.loads(p.read_text())
+          evidence=report.get("recoveryEvidence")
+          if not isinstance(evidence,dict):raise SystemExit(0)
+          state=evidence.get("state")
+          labels={"automatic_main_confirmed":"Automatic return to main confirmed",
+                  "automatic_reserve_confirmed":"Automatic routing still serves reserve",
+                  "recovery_unconfirmed":"Recovery not confirmed"}
+          count=evidence.get("healthySamples")
+          if type(count) is not int or not 0<=count<=6:count="unknown"
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+              print("## QR routing — "+labels.get(state,"Recovery not confirmed"),file=out)
+              print("\nHealthy scheduled samples: "+str(count)+"/6.",file=out)
+              print("\nPublic route: "+("confirmed" if evidence.get("publicRouteConfirmed") is True else "unconfirmed")+".",file=out)
+              print("\nActual purchase not tested. No route changes from this check.",file=out)
           PY
       - uses: actions/upload-artifact@v4
         if: always()

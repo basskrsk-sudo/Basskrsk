@@ -141,6 +141,31 @@ class Tests(unittest.TestCase):
                     self.assertEqual("publicQrInspection" in result,route=="automatic")
                     self.assertEqual(json.loads((Path(tmp)/"report.json").read_text()),result)
 
+    def test_automatic_recovery_evidence_requires_fresh_runtime_and_matching_public_routes(self):
+        from reserve_auto_release import recovery_evidence,WARM_PROFILE
+        source="a"*40
+        status={"mode":"auto","target":"main","sourceSha":source,"cadenceMinutes":3,
+                "probeProfile":WARM_PROFILE,"sampleProfile":WARM_PROFILE,"sampleAt":1800000000000,
+                "telemetryFresh":True,"healthy":6,"failures":0,"mainHealthy":True,"sampleMain":"healthy",
+                "reserveReady":True,"sampleReserveReady":True}
+        def public(target):
+            row={"http":200,"result":"confirmed","target":target,"noStore":True,"cors":"match"}
+            return {"direct":{**row,"cors":"absent"},"legacyOrigin":row,"deployaOrigin":row,
+                    "productRoute":{"http":302,"redirect":target,"tls":True,"cors":True}}
+        result=recovery_evidence(status,public("main"),source)
+        self.assertTrue(result["automaticRecoveryConfirmed"])
+        self.assertEqual(result["state"],"automatic_main_confirmed")
+        self.assertFalse(result["realPurchaseVerified"])
+        for key,value in (("mode","force_main"),("healthy",5),("telemetryFresh",False),("sampleMain","down"),("failures",1),("sourceSha","b"*40),("cadenceMinutes",10)):
+            self.assertFalse(recovery_evidence({**status,key:value},public("main"),source)["automaticRecoveryConfirmed"])
+        for key in ("direct","legacyOrigin","deployaOrigin","productRoute"):
+            bad=public("main");bad[key]={}
+            self.assertFalse(recovery_evidence(status,bad,source)["automaticRecoveryConfirmed"])
+        self.assertFalse(recovery_evidence(status,public("reserve"),source)["automaticRecoveryConfirmed"])
+        s={**status,"target":"reserve","healthy":0,"failures":2,"mainHealthy":False,"sampleMain":"down"}
+        self.assertEqual(recovery_evidence(s,public("reserve"),source)["state"],"automatic_reserve_confirmed")
+        self.assertFalse(recovery_evidence(s,public("reserve"),source)["automaticRecoveryConfirmed"])
+
     def test_public_status_duplicate_origin_headers_fail_closed(self):
         from email.message import Message
         from unittest.mock import MagicMock
