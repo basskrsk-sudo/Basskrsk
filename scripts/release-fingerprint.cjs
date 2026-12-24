@@ -4,7 +4,8 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const INPUTS=Object.freeze(['Dockerfile','package.json','backlog.json','server','public',
  'cloud/club-max-delivery/protocol.cjs','scripts/restore-doc-aliases.js',
- 'scripts/reserve-event-journal.cjs','scripts/release-fingerprint.cjs']);
+ 'scripts/reserve-event-journal.cjs','scripts/release-fingerprint.cjs',
+ 'scripts/reserve-club-max-ingress.cjs']);
 const sha=raw=>crypto.createHash('sha256').update(raw).digest('hex');
 const valid=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 function excluded(rel){

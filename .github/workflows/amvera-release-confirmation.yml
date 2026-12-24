@@ -23,6 +23,9 @@ on:
       - 'Dockerfile'
       - '.dockerignore'
       - 'server/site-health.js'
+      - 'server/server.js'
+      - 'server/autodevops-max-relay.cjs'
+      - 'server/autodevops-max-relay.test.js'
       - 'scripts/release-fingerprint.cjs'
       - 'scripts/verify-amvera-release.cjs'
       - 'scripts/autodevops-max-notice.cjs'
@@ -45,7 +48,7 @@ jobs:
         with:
           node-version: '22'
       - run: |
-          node --test scripts/verify-amvera-release.test.cjs scripts/autodevops-max-notice.test.cjs
+          node --test scripts/verify-amvera-release.test.cjs scripts/autodevops-max-notice.test.cjs server/autodevops-max-relay.test.js
           node scripts/release-fingerprint.cjs
   verify:
     needs: validate
@@ -71,6 +74,6 @@ jobs:
         continue-on-error: true
         env:
           HM_RELEASE_REPORT: ${{ runner.temp }}/hm-amvera-release.json
-          RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
+          RESERVE_MAIN_MAX_WEBHOOK_SECRET: ${{ secrets.RESERVE_MAIN_MAX_WEBHOOK_SECRET || secrets.MAX_WEBHOOK_SECRET }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
         run: node scripts/autodevops-max-notice.cjs

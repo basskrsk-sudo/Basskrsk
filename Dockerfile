@@ -88,6 +88,7 @@ RUN node -e 'require("./server/reserve-order-import")'
 # Fingerprint actual application inputs, not a possibly newer GitHub HEAD.
 COPY Dockerfile ./Dockerfile
 COPY scripts/release-fingerprint.cjs ./scripts/release-fingerprint.cjs
+COPY scripts/reserve-club-max-ingress.cjs ./scripts/reserve-club-max-ingress.cjs
 RUN node ./scripts/release-fingerprint.cjs > runtime-release.json
 RUN node ./scripts/restore-doc-aliases.js
 

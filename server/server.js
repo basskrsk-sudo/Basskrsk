@@ -159,6 +159,7 @@ registerExpenseDocumentRoutes(router);
 registerAuditRoutes(router);
 registerPublicMessageRoutes(router);
 registerMaxWebhookRoutes(router);
+require('./autodevops-max-relay.cjs').registerAutoDevOpsRelay(router);
 registerMaxMiniAppRoutes(router);
 registerMaxAdminRoutes(router);
 registerAdminPointWorkspaceRoutes(router);
@@ -324,6 +325,8 @@ const server = http.createServer(async (req, res) => {
         authenticatedPayload = requireSuperAdmin(req, res, { params: match.params, query, body: {} });
         if (!authenticatedPayload) return;
         rawBody = await readBinaryBody(req, 100 * 1024 * 1024);
+      } else if (req.method === 'POST' && match.routePath === '/api/max/autodevops-notice') {
+        body = await require('./autodevops-max-relay.cjs').parseRequest(req);
       } else if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') {
         body = await parseJsonBody(req);
       }
