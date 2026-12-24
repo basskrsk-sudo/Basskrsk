@@ -239,7 +239,7 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   // Telegram baseline and the rest of the MAX shell byte-for-byte protected.
   const depositBaseline=undoMaxFounderChanges(currentHtml,[
     ['/max-miniapp-identity.js?v=5','/max-miniapp-identity.js?v=3'],
-    ['/max-admin-reward-reports.js?v=10','/max-admin-reward-reports.js?v=3'],
+    ['/max-admin-reward-reports.js?v=11','/max-admin-reward-reports.js?v=3'],
     ['/miniapp-work.js?v=settlement-20261224','/miniapp-work.js?v=payout-mode-20261220'],
   ]);
   const html=undoPayoutMode(depositBaseline,PAYOUT_MODE_MAX_SHELL);

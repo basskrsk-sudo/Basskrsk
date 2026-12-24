@@ -204,3 +204,12 @@ test('MAX deposit panel offers explicit shared person link and one multi-role se
  assert.match(panel,/action:'person_settle'/);
  assert.match(panel,/Грумер \+ владелец/);
 });
+
+test('deposit operations never use native WebView dialogs',()=>{
+ const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../public/max-admin-reward-reports.js'),'utf8');
+ const panel=source.slice(source.indexOf('function openDeposits'),source.indexOf('function openSettlements'));
+ assert.ok(panel.length>1000);
+ assert.doesNotMatch(panel,/window\.(confirm|prompt)\(/);
+ assert.match(panel,/await confirmInline\(/);
+ assert.match(panel,/await reasonInline\(/);
+});
