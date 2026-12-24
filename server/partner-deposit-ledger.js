@@ -70,4 +70,12 @@ function assertNoOutstandingAdvance(db,role,accountId){
     throw error;
   }
 }
-module.exports={openLedger,assertNoOutstandingAdvance};
+// Caller owns the same SQLite transaction as the payout and its items.
+function consumeAdvance(db,{point,role,recipient,kopecks,actor,payoutId}){
+  for(const n of [point,recipient,kopecks,actor,payoutId])if(!Number.isSafeInteger(n)||n<=0)throw new Error('Invalid settlement');
+  if(!['partner','owner'].includes(role))throw new Error('Invalid role');
+  const row=db.prepare('SELECT COALESCE(SUM(amount_kopecks),0) AS balance FROM partner_deposit_entries WHERE point_id=? AND role=? AND account_id=?').get(point,role,recipient);
+  if(row.balance<kopecks)throw new Error('Insufficient deposit for full settlement');
+  db.prepare('INSERT INTO partner_deposit_entries(operation_id,point_id,role,account_id,amount_kopecks,actor_id) VALUES(?,?,?,?,?,?)').run('offset:'+role+':'+payoutId,point,role,recipient,-kopecks,actor);
+}
+module.exports={openLedger,assertNoOutstandingAdvance,consumeAdvance};
