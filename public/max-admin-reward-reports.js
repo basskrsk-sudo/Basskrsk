@@ -8,7 +8,7 @@
     root.innerHTML='<button type="button" class="work-back" id="maxRewardBack">← В кабинет</button>'+
       '<div class="work-surface"><h2>💸 Расчёт вознаграждений</h2>'+
       '<p class="work-note">Текстовая сводка придёт только в ваш личный чат с ботом MAX. После проверки вы можете сами переслать его партнёру. Выплаты не фиксируются.</p>'+
-      '<button type="button" class="work-secondary" id="maxDepositOpen">Депозиты и зачёт</button><form id="maxRewardForm"><label class="work-label" for="maxRewardKind">Вид отчёта</label>'+
+      '<form id="maxRewardForm"><label class="work-label" for="maxRewardKind">Вид отчёта</label>'+
       '<select id="maxRewardKind" class="work-register-input"><option value="unpaid">Текущая справка к выплате</option><option value="period">Расчёт за выбранный период</option></select>'+
       '<label class="work-label" for="maxRewardRecipient">На кого сформировать отчёт</label>'+
       '<select required id="maxRewardRecipient" class="work-register-input"></select>'+
@@ -18,7 +18,6 @@
       '<label class="work-label" for="maxRewardEnd">Конец периода (UTC)</label><input type="date" id="maxRewardEnd" class="work-register-input"></div>'+
       '<button class="work-primary" id="maxRewardSend" type="submit" disabled>📄 Отправить сводку мне в MAX</button>'+
       '<p role="status" aria-live="polite" id="maxRewardStatus" class="work-note"></p></form></div>';
-    root.querySelector('#maxDepositOpen').addEventListener('click',function(){if(!sending)openDeposits(config);});
     var get=id=>root.querySelector('#'+id);
     var form=get('maxRewardForm'),kind=get('maxRewardKind'),recipient=get('maxRewardRecipient'),dates=get('maxRewardDates');
     var start=get('maxRewardStart'),end=get('maxRewardEnd'),send=get('maxRewardSend'),status=get('maxRewardStatus');
@@ -79,7 +78,7 @@
   function openDeposits(config){
     if(!config.isValid())return;
     var root=config.root;
-    root.innerHTML='<button type="button" class="work-back" id="depBack">← Вознаграждения</button><div class="work-surface"><h2>Депозиты партнёров</h2><p class="work-note">Учёт уже перечисленных авансов. Банковские переводы не выполняются.</p><label class="work-label">Точка</label><select class="work-register-input" id="depPoint"></select><button class="work-secondary" type="button" id="depMode" disabled>Режим</button><label class="work-label">Получатель</label><select class="work-register-input" id="depAccount"></select><p id="depBalance"></p><label class="work-label">Сумма переведённого аванса, ₽</label><input id="depAmount" class="work-register-input" inputmode="decimal" placeholder="1000,00"><label class="work-label">Уникальный ID перевода</label><input id="depTransfer" class="work-register-input" maxlength="80"><button type="button" class="work-secondary" id="depCredit" disabled>Зафиксировать аванс</button><button type="button" class="work-secondary" id="depRepay" disabled>Зафиксировать возврат аванса партнёром</button><button type="button" class="work-primary" id="depPreview" disabled>Рассчитать зачёт</button><p id="depQuote"></p><button type="button" class="work-primary" id="depSettle" disabled>Подтвердить зачёт</button><h3>Последние операции</h3><div id="depHistory"></div><p id="depStatus" role="status" aria-live="polite"></p></div>';
+    root.innerHTML='<button type="button" class="work-back" id="depBack">← В кабинет</button><div class="work-surface"><h2>Депозиты партнёров</h2><p class="work-note">Учёт уже перечисленных авансов. Банковские переводы не выполняются.</p><label class="work-label">Точка</label><select class="work-register-input" id="depPoint"></select><button class="work-secondary" type="button" id="depMode" disabled>Режим</button><label class="work-label">Получатель</label><select class="work-register-input" id="depAccount"></select><p id="depBalance"></p><label class="work-label">Сумма переведённого аванса, ₽</label><input id="depAmount" class="work-register-input" inputmode="decimal" placeholder="1000,00"><label class="work-label">Уникальный ID перевода</label><input id="depTransfer" class="work-register-input" maxlength="80"><button type="button" class="work-secondary" id="depCredit" disabled>Зафиксировать аванс</button><button type="button" class="work-secondary" id="depRepay" disabled>Зафиксировать возврат аванса партнёром</button><button type="button" class="work-primary" id="depPreview" disabled>Рассчитать зачёт</button><p id="depQuote"></p><button type="button" class="work-primary" id="depSettle" disabled>Подтвердить зачёт</button><h3>Последние операции</h3><div id="depHistory"></div><p id="depStatus" role="status" aria-live="polite"></p></div>';
     var get=id=>root.querySelector('#'+id),back=get('depBack'),point=get('depPoint'),account=get('depAccount'),mode=get('depMode'),credit=get('depCredit'),repay=get('depRepay'),preview=get('depPreview'),settle=get('depSettle'),status=get('depStatus'),quoteText=get('depQuote'),history=get('depHistory'),balance=get('depBalance');
     var busy=false,data={},quote=null;
     var valid=()=>back.isConnected&&config.isValid();
@@ -124,7 +123,7 @@
         }
       });
     }
-    back.addEventListener('click',()=>{if(!busy)open(config);});
+    back.addEventListener('click',()=>{if(!busy)config.onBack();});
     point.addEventListener('change',()=>run(()=>load(point.value)));
     account.addEventListener('change',()=>{clearQuote();controls();});
     mode.addEventListener('click',()=>run(async()=>{
@@ -161,5 +160,5 @@
     }));
     run(()=>load(''));
   }
-  window.HvostMaxRewardReports={open:open};
+  window.HvostMaxRewardReports={open:open,openDeposits:openDeposits};
 })();
