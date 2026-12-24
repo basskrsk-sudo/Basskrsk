@@ -530,7 +530,7 @@ async function boot() {
     CTX.defaultPartnerId = data.default_partner_id || null;
     CTX.defaultSource = data.default_source || null;
     rememberQrPoint(CTX.point);
-    try{window.HvostQrMpConsent?.render();}catch(_){}
+    try{window.HvostQrMpConsent?.render(data.qr_mp_pilot_available===true);}catch(_){} 
     recordQrEvent('open');
     trackGoalOnce('minimarket_selected', 'qr:' + CTX.point.id, {
       scenario: 'qr', selection_mode: 'qr_auto', point_id: CTX.point.id, point_name: CTX.point.name,

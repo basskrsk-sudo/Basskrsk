@@ -75,4 +75,49 @@ async function run(browserType,device){
   console.log(device+' / '+browserType.name()+': opaque analytics, no parent access, consent and withdrawal OK');
  }finally{await context.close();await browser.close();}
 }
-(async()=>{await run(chromium,'Pixel 7');await run(webkit,'iPhone 13');})().catch(e=>{console.error(e);process.exitCode=1;});
+// Production SDK stays off. The separate MP consent switch is tested in
+// real browser engines without any provider requests or payment actions.
+async function qrConsent(browserType,device){
+ const browser=await browserType.launch({headless:true});
+ const context=await browser.newContext({...devices[device],serviceWorkers:'block'});
+ let unexpected=[];
+ const qr='/p/test/item';
+ try{
+  await context.route('**/*',async route=>{
+   const u=new URL(route.request().url());
+   if(u.origin===origin&&u.pathname===qr)return route.fulfill({contentType:'text/html',body:
+    '<!doctype html><meta charset="utf-8"><div data-hm-qr-mp-consent hidden></div>'+
+    '<script>window.HvostAnalyticsSettings={mode:"off",firstCutoverUtc:"",mpQrShadow:true}</script>'+
+    '<script src="/qr-mp-consent.js"></script>'});
+   if(u.origin===origin&&u.pathname==='/qr-mp-consent.js')return route.fulfill({contentType:'application/javascript',body:src('qr-mp-consent.js')});
+   if(u.origin===origin&&u.pathname==='/favicon.ico')return route.fulfill({status:204,body:''});
+   unexpected.push(u.pathname);return route.abort();
+  });
+  const page=await context.newPage();page.setDefaultTimeout(10000);
+  await page.goto(origin+qr);
+  const box=page.locator('[data-hm-qr-mp-consent]');
+  await page.evaluate(()=>HvostQrMpConsent.render(false));
+  assert.equal(await box.isVisible(),false);
+  assert.equal(await page.evaluate(()=>HvostQrMpConsent.set(true)),false);
+  await page.evaluate(()=>HvostQrMpConsent.render(true));
+  assert.equal(await box.isVisible(),true);
+  assert.equal(await page.evaluate(()=>HvostQrMpConsent.allowed()),false);
+  await box.getByRole('button',{name:'Разрешить',exact:true}).click();
+  assert.equal(await page.evaluate(()=>HvostQrMpConsent.allowed()),true);
+  await page.reload();
+  await page.evaluate(()=>HvostQrMpConsent.render(false));
+  assert.equal(await page.evaluate(()=>HvostQrMpConsent.allowed()),false);
+  assert.equal(await box.isVisible(),true,'saved permission can be revoked while pilot is inactive');
+  await box.getByRole('button',{name:'Отключить',exact:true}).click();
+  assert.equal(await box.isVisible(),false);
+  await page.evaluate(()=>HvostQrMpConsent.render(true));
+  assert.equal(await page.evaluate(()=>HvostQrMpConsent.allowed()),false);
+  assert.deepEqual(unexpected,[]);
+  console.log(device+' / '+browserType.name()+': QR Measurement Protocol permission, disabled gate and withdrawal OK');
+ }finally{await context.close();await browser.close();}
+}
+(async()=>{
+ for(const [browser,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
+  await run(browser,device);await qrConsent(browser,device);
+ }
+})().catch(e=>{console.error(e);process.exitCode=1;});

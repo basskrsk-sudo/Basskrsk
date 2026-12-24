@@ -49,6 +49,9 @@ function createQrMpShadow({settings=settingsDefault,env=process.env,now=Date.now
  const start=now(),cfg=config(settings,env,start);
  let inFlight=false,attempted=0,ok=0,failed=0,skippedBusy=0,skippedPressure=0,skippedLimit=0,skippedInvalid=0;
  function active(){return !!cfg&&now()>=start&&now()<cfg.end;}
+ // Public UI capability only; temporary pressure/busy does not erase consent.
+ // This reads only existing process-local state, never starts a provider call.
+ function available(){return active()&&attempted<LIMIT;}
  async function offer(e){
   if(!active())return false;
   if(!validEvent(e)){skippedInvalid++;return false;}
@@ -65,10 +68,10 @@ function createQrMpShadow({settings=settingsDefault,env=process.env,now=Date.now
   }catch{failed++;return false;}
   finally{inFlight=false;}
  }
- function snapshot(){return {configured:!!cfg,active:active(),until:cfg?.end??null,limit:LIMIT,attempted,
+ function snapshot(){return {configured:!!cfg,active:active(),available:available(),until:cfg?.end??null,limit:LIMIT,attempted,
   accepted:ok,failed,in_flight:inFlight,skipped_busy:skippedBusy,skipped_pressure:skippedPressure,
   skipped_limit:skippedLimit,skipped_invalid:skippedInvalid};}
- return {offer,snapshot};
+ return {offer,snapshot,available};
 }
 const shadow=createQrMpShadow();
 module.exports={createQrMpShadow,shadow,ENDPOINT,PAGE};

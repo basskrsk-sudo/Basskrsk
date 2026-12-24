@@ -100,8 +100,11 @@ function renderQrLoad({baseline,mp}){
       const r=baseline.rows[type];
       return label+': '+r.requests+' запросов, '+r.inserted+' записано, '+r.duplicate+' дублей, '+r.invalid+' отклонено, '+r.failed+' ошибок, '+r.cutover+' пропущено по политике. Среднее / максимум: '+(r.avg_ms===null?'—':r.avg_ms+' / '+r.max_ms+' мс');
     }),
-    'Метрика QR: '+(mp.active?'ограниченный пилот':mp.configured?'срок пилота истёк':'выключена')+
+    'Метрика QR: '+(mp.active?(mp.available===false?'лимит пилота исчерпан':'ограниченный пилот'):mp.configured?'срок пилота истёк':'выключена')+
       '; попыток '+mp.attempted+'/'+mp.limit+', API принял '+mp.accepted+', не подтверждено '+mp.failed+'.',
+    ...(mp.until?['Окончание пилота: '+date(mp.until)+' (Красноярск).']:[]),
+    'Пропущено: занято '+(mp.skipped_busy||0)+', давление хранилища '+(mp.skipped_pressure||0)+
+      ', лимит '+(mp.skipped_limit||0)+', недопустимое событие '+(mp.skipped_invalid||0)+'.',
     'Время включает ожидание общего писателя SQLite; это не замер CPU или времени диска. Счётчики сбрасываются при перезапуске.',
     'Новых проверок диска, запросов к Метрике и записей в SQLite не выполняли.'
   ].join('\n');

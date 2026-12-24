@@ -9,6 +9,7 @@ on:
       - 'public/analytics-metrika*.js'
       - 'public/analytics-metrika-frame.html'
       - 'public/analytics-settings.js'
+      - 'public/qr-mp-consent.js'
       - 'public/p.html'
       - 'public/pay.html'
       - 'public/android-payment.js'
