@@ -243,3 +243,10 @@ test('warm-first retries transient reserve timeout once',async()=>{
  assert.equal(r.decision,'keep_main');assert.equal(r.first.reserve.state,'ok');assert.equal(r.first.reserve.initialCode,'timeout');assert.equal(f.calls.length,4);
  const bad=combinedFixture({firstReserve:timeout,independent:[{...healthy,reserve:timeout}]});const b=await observeWarmFirst({...bad});assert.equal(b.first.reserve.state,'unknown');assert.equal(bad.calls.length,4);
 });
+
+test('all primary readiness probes use the customer-facing domain, never the Amvera DNS alias',()=>{
+ const main=new URL('https://хвостмаркет.рф').origin;
+ for(const p of PROBES.slice(0,3))assert.equal(new URL(p[1]).origin,main);
+ assert.equal(COMBINED_ROUTE,main+'/api/qr-readiness');
+ assert.notEqual(new URL(PROBES[3][1]).origin,main);
+});

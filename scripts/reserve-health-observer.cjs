@@ -1,7 +1,8 @@
 'use strict';
 // Private, read-only observer. No DNS, IAM, payment or order writes.
 // Fixed origins prevent caller-controlled URLs and redirect loops after cutover.
-const MAIN='https://tajga-basskrsk.msk1.amvera.tech';
+// Monitor the actual customer-facing primary origin, not the provider DNS alias.
+const MAIN=new URL('https://хвостмаркет.рф').origin;
 const RESERVE=new URL('https://pay.хвостмаркет.рф').origin;
 const CHECKOUT_CODES=new Set(['invalid_price','pricing_mismatch','receipt_mismatch','db_read_error','timeout','payment_not_configured']);
 const PROBES=[
