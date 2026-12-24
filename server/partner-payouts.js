@@ -5,6 +5,8 @@ const db = require('./db');
 const {netOrder,isPayable,planCommission,verifyPlan,recordOffsets}=require('./commission-refunds');
 const { snapshotPayout } = require('./payout-reports');
 const {parseActualPayoutMethod}=require('./payout-methods');
+const {openLedger,assertNoOutstandingAdvance,consumeAdvance}=require('./partner-deposit-ledger');
+const DEPOSIT_SETTLEMENT=Symbol('internal deposit settlement');
 const {unpaidOrderQuery,readUnpaidSummary}=require('./payout-read-batches');
 
 function getUnpaidOrders(partnerId) {
@@ -44,10 +46,11 @@ function listAllPartnerPayouts(limit = 100) {
 function createPartnerPayout(partnerId, adminPayload, options = {}) {
   if(!options.inTransaction) db.exec('BEGIN IMMEDIATE');
   try {
-    require('./partner-deposit-ledger').assertNoOutstandingAdvance(db,'partner',partnerId);
+    const settlement=options[DEPOSIT_SETTLEMENT];
+    if(!settlement)assertNoOutstandingAdvance(db,'partner',partnerId);
     const partner = db.prepare(`
       SELECT
-        p.id, p.full_name, p.partner_code, p.inn, pt.name AS point_name,
+        p.id, p.point_id, p.full_name, p.partner_code, p.inn, pt.name AS point_name,
         pt.manager_id,
         m.full_name AS manager_name
       FROM partners p
@@ -71,6 +74,12 @@ function createPartnerPayout(partnerId, adminPayload, options = {}) {
       throw error;
     }
 
+    if(settlement){
+      if(partner.point_id!==settlement.point||amount!==settlement.expectedAmount||plan.review.length)
+        throw new Error('Сумма, точка или возвраты изменились. Обновите расчёт.');
+      if(!Number.isSafeInteger(amount*100)||openLedger(db).balance(settlement.point,'partner',partner.id)<amount*100)
+        throw new Error('Депозита недостаточно для полного зачёта.');
+    }
     const payoutInfo = db.prepare(`
       INSERT INTO partner_payouts
         (partner_id, partner_name, partner_code, manager_id, manager_name,
@@ -86,7 +95,7 @@ function createPartnerPayout(partnerId, adminPayload, options = {}) {
       orders.length,
       adminPayload.id || null,
       adminPayload.login || null,
-      parseActualPayoutMethod(options.payout_method)
+      settlement?'deposit':parseActualPayoutMethod(options.payout_method)
     );
     const payoutId = Number(payoutInfo.lastInsertRowid);
     const insertItem = db.prepare(`
@@ -98,6 +107,7 @@ function createPartnerPayout(partnerId, adminPayload, options = {}) {
       insertItem.run(payoutId, order.id, order.order_code, order.commission_amount);
     });
     recordOffsets(db,'partner',partner.id,payoutId,plan);
+    if(settlement)consumeAdvance(db,{point:settlement.point,role:'partner',recipient:partner.id,kopecks:amount*100,actor:Number(adminPayload.id),payoutId});
     const payout = db.prepare(payoutSelect('WHERE id = ?')).get(payoutId, 1);
     const report = snapshotPayout(db, 'partner', { ...partner, code: partner.partner_code }, orders, payout, adminPayload.id,plan.adjustments);
     if(!options.inTransaction) db.exec('COMMIT');
@@ -108,7 +118,15 @@ function createPartnerPayout(partnerId, adminPayload, options = {}) {
   }
 }
 
+// Only callable by trusted server code; no transfer is initiated.
+function settlePartnerDeposit(partnerId,adminPayload,point,expectedAmount){
+  if(!Number.isSafeInteger(expectedAmount)||expectedAmount<=0)throw new Error('Invalid expected amount');
+  const admin=db.prepare("SELECT id,login FROM admins WHERE id=? AND active=1 AND role='super'").get(adminPayload.id);
+  if(!admin)throw new Error('Требуется суперадминистратор');
+  return createPartnerPayout(partnerId,admin,{[DEPOSIT_SETTLEMENT]:{point,expectedAmount}});
+}
 module.exports = {
+  settlePartnerDeposit,
   createPartnerPayout,
   getUnpaidOrders,
   getUnpaidSummary,
