@@ -44,5 +44,5 @@ class ReleasePlanTests(unittest.TestCase):
     def test_accepted_manifest_has_exact_runtime_set(self):
         self.assertEqual(len(p.RUNTIME),13)
         for name,blob in p.RUNTIME.items():
-            self.assertRegex(name,r"^scripts/[a-z-]+\\.cjs$")
+            self.assertRegex(name,r"^scripts/[a-z-]+\.cjs$")
             self.assertRegex(blob,r"^[a-f0-9]{40}$")
