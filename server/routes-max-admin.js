@@ -11,7 +11,7 @@ const maxBot = require('./max-bot');
 const PER_PAGE = 60;
 const SOURCES = Object.freeze([
   { role:'admin', label:'Администратор', table:'admins',
-    name:'COALESCE(a.full_name,a.login)',login:'a.login',point:"''",active:'a.active',phone:'a.phone' },
+    name:'COALESCE(a.full_name,a.login)',login:'a.login',point:"''",active:'a.active',phone:'COALESCE(a.max_phone,a.phone)' },
   { role:'customer', label:'Покупатель', table:'customers',
     name:"TRIM(COALESCE(a.name,'') || ' ' || COALESCE(a.lname,''))", login:"''",
     point:"''", active:'1', phone:'a.phone' },
@@ -133,7 +133,7 @@ function readStatus(database=db, bot=maxBot) {
 function getAdmin(req,res,ctx,database=db,superOnly=false) {
   const claims=requireActiveAdmin(req,res,ctx);
   if(!claims)return null;
-  const account=database.prepare('SELECT id,role,phone,max_chat_id FROM admins WHERE id=? AND active=1')
+  const account=database.prepare('SELECT id,role,phone,max_phone,max_chat_id FROM admins WHERE id=? AND active=1')
     .get(claims.id);
   if(!account){sendJson(res,403,{error:'Администратор отключён'});return null;}
   if(superOnly&&account.role!=='super'){
@@ -143,6 +143,7 @@ function getAdmin(req,res,ctx,database=db,superOnly=false) {
 }
 function personalMaxChat(admin,database=db) {
   if(admin.max_chat_id)return admin.max_chat_id;
+  if(admin.max_phone)return null; // Explicit override needs its own confirmed MAX link.
   const phone=normalizePhone(admin.phone);
   if(!phone)return null;
   // Confirmed connections already saved by existing login/linking flows.
@@ -169,7 +170,8 @@ function disconnect(role,accountId,database=db) {
     const error=new Error('Подключение не найдено');
     error.statusCode=404;throw error;
   }
-  const reset=role==='manager'?'max_chat_id=NULL,max_manager_auth_version=max_manager_auth_version+1':'max_chat_id=NULL';
+  const reset=role==='manager'?'max_chat_id=NULL,max_manager_auth_version=max_manager_auth_version+1':
+    role==='admin'?'max_chat_id=NULL,max_admin_auth_version=max_admin_auth_version+1':'max_chat_id=NULL';
   const result=database.prepare('UPDATE '+meta.table+" SET "+reset+" WHERE id=? AND TRIM(COALESCE(max_chat_id,''))<>''").run(id);
   // Disable pending/verified MAX logins for this exact account where possible.
   const tokenRole=role==='assignee'?'task_assignee':role;
@@ -189,7 +191,7 @@ function registerMaxAdminRoutes(router,{database=db,bot=maxBot}={}) {
     if(!admin)return;
     sendJson(res,200,{
       ...readStatus(database,bot),
-      self_connection:{connected:!!admin.max_chat_id,phone_configured:!!normalizePhone(admin.phone)}
+      self_connection:{connected:!!admin.max_chat_id,phone_configured:!!normalizePhone(admin.max_phone??admin.phone)}
     });
   });
   router.get('/api/admin/max/connections',(req,res,ctx)=>{
@@ -253,7 +255,7 @@ function registerMaxAdminRoutes(router,{database=db,bot=maxBot}={}) {
     const admin=getAdmin(req,res,ctx,database);if(!admin)return;
     const chat=personalMaxChat(admin,database);
     if(!chat)return sendJson(res,409,{
-      error:'Личный MAX администратора не подключён. Привяжите его через раздел «Поручения», указав тот же номер, что и у администратора.'
+      error:'Личный MAX администратора не подключён. Подключите его и подтвердите номер, указанный для MAX в карточке администратора.'
     });
     const last=database.prepare(
       "SELECT created_at FROM max_bot_admin_log WHERE admin_id=? AND action='test_message' "+

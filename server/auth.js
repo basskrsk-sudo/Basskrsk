@@ -85,6 +85,8 @@ function signToken(payload) {
     ...payload,
     ...(payload.role === 'manager' && !Object.hasOwn(payload,'managerMaxAuthVersion')
       ? {managerMaxAuthVersion:null} : {}),
+    ...(payload.role === 'admin' && !Object.hasOwn(payload,'adminMaxAuthVersion')
+      ? {adminMaxAuthVersion:null} : {}),
     exp: Date.now() + TOKEN_TTL_MS,
   };
   const payloadB64 = base64url(JSON.stringify(body));
@@ -119,6 +121,20 @@ function verifyToken(token, database) {
       if(Number(manager.max_manager_auth_version)!==0||Number(manager.manager_auth_version)!==0)return null;
     }else if(!Number.isSafeInteger(payload.managerMaxAuthVersion)||
       payload.managerMaxAuthVersion!==Number(manager.max_manager_auth_version))return null;
+  }
+  if(payload.role==='admin'&&payload.adminMaxAuthVersion!==null&&
+      (Object.hasOwn(payload,'adminMaxAuthVersion')||Object.hasOwn(payload,'miniappAuthVersion'))){
+    // Existing unmarked privileged sessions cannot be attributed to MAX or
+    // Telegram. Revoke them only for the affected admin on a MAX change.
+    const row=(database||require('./db')).prepare(
+      'SELECT active,role,miniapp_auth_version,max_admin_auth_version FROM admins WHERE id=?'
+    ).get(payload.id);
+    if(!row||Number(row.active)!==1||row.role!==payload.adminRole||
+       Number(row.miniapp_auth_version)!==payload.miniappAuthVersion)return null;
+    if(payload.adminMaxAuthVersion===undefined){
+      if(Number(row.max_admin_auth_version)!==0)return null;
+    }else if(!Number.isSafeInteger(payload.adminMaxAuthVersion)||
+      payload.adminMaxAuthVersion!==Number(row.max_admin_auth_version))return null;
   }
   if(payload.role==='founder'&&(Object.hasOwn(payload,'founderMaxUserId')||
       Object.hasOwn(payload,'founderMaxAuthVersion'))){

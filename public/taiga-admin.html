@@ -2064,13 +2064,17 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
     <!-- Модалка изменения номера (только супер-админ). -->
     <div id="admin-phone-modal" role="dialog" aria-modal="true" aria-labelledby="admin-phone-title" style="display:none;position:fixed;inset:0;background:rgba(28,58,47,.5);align-items:center;justify-content:center;z-index:100;padding:1rem;">
       <div style="background:#fff;border-radius:12px;padding:1.5rem;width:100%;max-width:410px;">
-        <h3 id="admin-phone-title" style="margin-bottom:.7rem;">Номер телефона администратора</h3>
+        <h3 id="admin-phone-title" style="margin-bottom:.7rem;">Телефоны администратора</h3>
         <p id="admin-phone-person" style="font-size:.86rem;color:var(--muted);margin-bottom:.9rem;"></p>
         <div class="admin-field">
-          <label for="am-phone-input">Номер телефона</label>
+          <label for="am-phone-input">Основной номер / Telegram</label>
           <input type="tel" id="am-phone-input" autocomplete="tel" inputmode="tel" placeholder="+7 999 123-45-67">
         </div>
-        <p style="font-size:.79rem;line-height:1.5;color:var(--muted);margin-top:.5rem;">Для входа без пароля администратор подтверждает этот номер собственным контактом в Telegram. Если изменить или очистить номер, старая Telegram-привязка сбрасывается.</p>
+        <div class="admin-field">
+          <label for="am-max-phone-input">Отдельный номер для MAX (необязательно)</label>
+          <input type="tel" id="am-max-phone-input" autocomplete="off" inputmode="tel" placeholder="+7 999 123-45-67">
+        </div>
+        <p style="font-size:.79rem;line-height:1.5;color:var(--muted);margin-top:.5rem;">Если номер MAX не указан, используется основной. Изменение номера MAX сбрасывает только прежнюю MAX-привязку. Для входа подтвердите собственный контакт в MAX. Основной номер и Telegram остаются без изменений.</p>
         <div id="am-phone-error" role="alert" style="display:none;background:#FDECEA;color:#9B2335;font-size:.8rem;padding:.5rem .7rem;border-radius:6px;margin-top:.8rem;"></div>
         <div style="display:flex;gap:.6rem;margin-top:1rem;">
           <button type="button" class="row-btn" style="flex:1;" onclick="closeAdminPhoneModal()">Отмена</button>
@@ -2086,7 +2090,8 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         <div id="admin-create-error" style="display:none;background:#FDECEA;color:#9B2335;font-size:.8rem;padding:.5rem .7rem;border-radius:6px;margin-bottom:.8rem;"></div>
         <div class="admin-field"><label>ФИО</label><input type="text" id="am-create-name"></div>
         <div class="admin-field"><label>Логин</label><input type="text" id="am-create-login" autocomplete="off"></div>
-        <div class="admin-field"><label>Телефон для Telegram Mini App (необязательно)</label><input type="tel" id="am-create-phone" autocomplete="tel" inputmode="tel" placeholder="+7 999 123-45-67"></div>
+        <div class="admin-field"><label>Основной номер / Telegram (необязательно)</label><input type="tel" id="am-create-phone" autocomplete="tel" inputmode="tel" placeholder="+7 999 123-45-67"></div>
+        <div class="admin-field"><label>Отдельный номер для MAX (необязательно)</label><input type="tel" id="am-create-max-phone" autocomplete="off" inputmode="tel" placeholder="+7 999 123-45-67"></div>
         <div class="admin-field"><label>Пароль</label><div class="password-input-wrap"><input type="password" id="am-create-password" autocomplete="new-password"><button type="button" class="password-visibility-btn" onclick="togglePasswordVisibility('am-create-password',this)" aria-label="Показать пароль" title="Показать пароль">👁️</button></div></div>
         <div class="admin-field" style="display:flex;align-items:center;gap:.5rem;">
           <input type="checkbox" id="am-create-super" style="width:auto;">
@@ -7507,11 +7512,13 @@ async function renderAdmins() {
       '<td style="font-weight:500;">' + auditEscape(a.full_name || '—') + '</td>' +
       '<td style="font-family:monospace;">' + auditEscape(a.login) + '</td>' +
       '<td>' + auditEscape(phoneLabel) + '<br><small style="color:var(--muted);">' +
-        (a.telegram_connected ? 'Telegram подключён' : 'Telegram не подключён') + '</small></td>' +
+        (a.telegram_connected ? 'Telegram подключён' : 'Telegram не подключён') + '</small><br>' +
+        auditEscape(a.max_phone ? 'MAX: '+displayAdminPhone(a.max_phone) : 'MAX: основной номер') + '<br><small style="color:var(--muted);">' +
+        (a.max_connected ? 'MAX подключён' : 'MAX не подключён') + '</small></td>' +
       '<td>' + (a.role === 'super' ? '⭐ Супер-админ' : 'Админ') + '</td>' +
       '<td><span class="toggle-pill ' + (a.active ? 'stock-ok' : 'stock-low') + '">' + (a.active ? '🟢 Активен' : '⚪ Отключён') + '</span></td>' +
       '<td class="r">' +
-        '<button class="row-btn" onclick="openAdminPhoneModal(' + Number(a.id) + ')">📱 Телефон</button> ' +
+        '<button class="row-btn" onclick="openAdminPhoneModal(' + Number(a.id) + ')">📱 Телефоны</button> ' +
         '<button class="row-btn" onclick="toggleAdminActive(' + Number(a.id) + ')">' + (a.active ? 'Отключить' : 'Включить') + '</button> ' +
         '<button class="row-btn" onclick="resetAdminPassword(' + Number(a.id) + ')">Сбросить пароль</button>' +
       '</td></tr>';
@@ -7522,6 +7529,7 @@ function openAdminModal() {
   document.getElementById('am-create-name').value = '';
   document.getElementById('am-create-login').value = '';
   document.getElementById('am-create-phone').value = '';
+  document.getElementById('am-create-max-phone').value = '';
   document.getElementById('am-create-password').value = '';
   resetPasswordVisibility('am-create-password');
   document.getElementById('am-create-super').checked = false;
@@ -7534,6 +7542,7 @@ async function saveAdminForm() {
   const full_name = document.getElementById('am-create-name').value.trim();
   const login = document.getElementById('am-create-login').value.trim();
   const phone = document.getElementById('am-create-phone').value.trim();
+  const max_phone = document.getElementById('am-create-max-phone').value.trim();
   const password = document.getElementById('am-create-password').value;
   const role = document.getElementById('am-create-super').checked ? 'super' : 'admin';
   const errEl = document.getElementById('admin-create-error');
@@ -7543,7 +7552,7 @@ async function saveAdminForm() {
     return;
   }
   const res = await authFetch('/api/admins', {
-    method: 'POST', body: { login, password, full_name, role, phone },
+    method: 'POST', body: { login, password, full_name, role, phone, max_phone },
   });
   const data = await res.json();
   if (!res.ok) {
@@ -7562,6 +7571,7 @@ function openAdminPhoneModal(id) {
   document.getElementById('admin-phone-person').textContent =
     (admin.full_name || admin.login) + ' · ' + (admin.role === 'super' ? 'Супер-админ' : 'Администратор');
   document.getElementById('am-phone-input').value = admin.phone ? displayAdminPhone(admin.phone) : '';
+  document.getElementById('am-max-phone-input').value = admin.max_phone ? displayAdminPhone(admin.max_phone) : '';
   document.getElementById('am-phone-error').style.display = 'none';
   document.getElementById('admin-phone-modal').style.display = 'flex';
   document.getElementById('am-phone-input').focus();
@@ -7575,10 +7585,11 @@ async function saveAdminPhone() {
   const admin = adminsList.find(function(a) { return Number(a.id) === editingAdminPhoneId; });
   if (!admin) return;
   const phone = document.getElementById('am-phone-input').value.trim();
+  const max_phone = document.getElementById('am-max-phone-input').value.trim();
   const errEl = document.getElementById('am-phone-error');
   if (!phone && admin.phone && !confirm('Удалить номер администратора? Telegram-привязка будет сброшена.')) return;
   const res = await authFetch('/api/admins/' + admin.id, {
-    method: 'PUT', body: { phone },
+    method: 'PUT', body: { phone, max_phone },
   });
   const data = await res.json();
   if (!res.ok) {

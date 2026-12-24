@@ -42,7 +42,7 @@ function resolveMaxStockAccess(chatId) {
   const verifiedPhones = new Set(linkedAssignees.map(row => normalizePhone(row.phone)).filter(Boolean));
 
   const admin = db.prepare(
-    "SELECT id,phone FROM admins WHERE active=1 AND phone IS NOT NULL AND phone<>''"
+    "SELECT id,phone FROM admins WHERE active=1 AND max_phone IS NULL AND phone IS NOT NULL AND phone<>''"
   ).all().some(row => verifiedPhones.has(normalizePhone(row.phone)));
   if (admin) return { all: true, managerIds: [], pointIds: [] };
 

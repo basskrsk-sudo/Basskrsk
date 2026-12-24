@@ -50,15 +50,15 @@ function adminPhoneFromInput(value) {
   if (value === null || (typeof value === 'string' && !value.trim())) {
     return { valid: true, phone: null };
   }
-  if (typeof value !== 'string') return { valid: false };
+  if (typeof value !== 'string' || value.length > 40 || !/^[+0-9\s().-]+$/u.test(value)) return { valid: false };
   const phone = normalizeRussianPhone(value);
   return { valid: !!phone && /^79\d{9}$/.test(phone), phone };
 }
 function adminPhoneConflict(phone, excludeId = null) {
   if (!phone) return false;
   return !!db.prepare(
-    'SELECT id FROM admins WHERE phone = ? AND (? IS NULL OR id != ?) LIMIT 1'
-  ).get(phone, excludeId, excludeId);
+    'SELECT id FROM admins WHERE (phone = ? OR max_phone = ?) AND (? IS NULL OR id != ?) LIMIT 1'
+  ).get(phone, phone, excludeId, excludeId);
 }
 
 function validActiveAdminClaims(payload) {
@@ -137,6 +137,7 @@ function registerAuthRoutes(router) {
       ...(role === 'manager' ? {managerAuthVersion:Number(user.manager_auth_version)} : {}),
     });
     const { password_hash, telegram_chat_id, max_chat_id, ...safeUser } = user;
+    if(role==='admin')delete safeUser.max_admin_auth_version;
     if(role==='manager'||role==='owner')delete safeUser.phone_last10;
     if(role==='manager'){delete safeUser.max_manager_auth_version;delete safeUser.manager_auth_version;}
     if (role === 'founder') Object.assign(safeUser, safeFounder(user), { phone: undefined });
@@ -231,7 +232,8 @@ function registerAuthRoutes(router) {
     const { isConfigured } = require('./max-bot');
     if (!isConfigured()) return sendJson(res, 503, { error: 'MAX-бот пока не настроен на сервере' });
     const tableName = maxAccountTables[payload.role];
-    const account = db.prepare(`SELECT id, phone, max_chat_id FROM ${tableName} WHERE id = ? AND active = 1`).get(payload.id);
+    const phoneExpr=payload.role==='admin'?'COALESCE(max_phone,phone) AS phone':'phone';
+    const account = db.prepare(`SELECT id, ${phoneExpr}, max_chat_id FROM ${tableName} WHERE id = ? AND active = 1`).get(payload.id);
     if (!account) return sendJson(res, 404, { error: 'Аккаунт не найден или отключён' });
     if (!/^79\d{9}$/.test(normalizePhoneDigits(account.phone))) {
       return sendJson(res, 409, { error: 'Укажите мобильный телефон РФ в кабинете. Номер администратора задаёт супер-администратор.' });
@@ -266,7 +268,8 @@ function registerAuthRoutes(router) {
     }
     // Tokens issued for an old phone or a disabled account must not link MAX.
     const tableName = maxAccountTables[payload.role];
-    const account = db.prepare(`SELECT phone,max_chat_id FROM ${tableName} WHERE id = ? AND active = 1`).get(payload.id);
+    const phoneExpr=payload.role==='admin'?'COALESCE(max_phone,phone) AS phone':'phone';
+    const account = db.prepare(`SELECT ${phoneExpr},max_chat_id FROM ${tableName} WHERE id = ? AND active = 1`).get(payload.id);
     if (!account || normalizePhoneDigits(account.phone) !== normalizePhoneDigits(record.phone)) {
       return sendJson(res, 410, { error: 'Номер телефона изменён или доступ отключён. Подключите MAX повторно.' });
     }
@@ -808,7 +811,8 @@ function registerAuthRoutes(router) {
   router.get('/api/admins', (req, res, ctx) => {
     if (!requireSuperAdmin(req, res, ctx)) return;
     const rows = db.prepare(
-      'SELECT id, login, full_name, phone, role, active, created_at, ' +
+      'SELECT id, login, full_name, phone, max_phone, role, active, created_at, ' +
+      "CASE WHEN max_chat_id IS NOT NULL AND TRIM(max_chat_id) != '' THEN 1 ELSE 0 END AS max_connected, " +
       "CASE WHEN telegram_chat_id IS NOT NULL AND TRIM(telegram_chat_id) != '' THEN 1 ELSE 0 END AS telegram_connected " +
       'FROM admins ORDER BY id ASC'
     ).all();
@@ -819,7 +823,7 @@ function registerAuthRoutes(router) {
   router.post('/api/admins', async (req, res, ctx) => {
     const payload = requireSuperAdmin(req, res, ctx);
     if (!payload) return;
-    const { login, password, full_name, role, phone: phoneInput } = ctx.body || {};
+    const { login, password, full_name, role, phone: phoneInput, max_phone: maxPhoneInput } = ctx.body || {};
     if (!login || !password || password.length < 6) {
       return sendJson(res, 400, { error: 'Укажите login и password (не короче 6 символов)' });
     }
@@ -827,13 +831,15 @@ function registerAuthRoutes(router) {
     if (existing) return sendJson(res, 409, { error: 'Такой логин уже существует' });
     const parsedPhone = adminPhoneFromInput(phoneInput === undefined ? null : phoneInput);
     if (!parsedPhone.valid) return sendJson(res, 400, { error: 'Введите корректный мобильный номер РФ' });
-    if (adminPhoneConflict(parsedPhone.phone)) {
+    const parsedMaxPhone = adminPhoneFromInput(maxPhoneInput === undefined ? null : maxPhoneInput);
+    if (!parsedMaxPhone.valid) return sendJson(res, 400, { error: 'Введите корректный мобильный номер MAX' });
+    if (adminPhoneConflict(parsedPhone.phone) || adminPhoneConflict(parsedMaxPhone.phone)) {
       return sendJson(res, 409, { error: 'Этот номер уже назначен другому администратору' });
     }
     const finalRole = role === 'super' ? 'super' : 'admin';
     const info = db.prepare(
-      'INSERT INTO admins (login, password_hash, full_name, role, phone, active) VALUES (?, ?, ?, ?, ?, 1)'
-    ).run(login, hashPassword(password), full_name || null, finalRole, parsedPhone.phone);
+      'INSERT INTO admins (login, password_hash, full_name, role, phone, max_phone, active) VALUES (?, ?, ?, ?, ?, ?, 1)'
+    ).run(login, hashPassword(password), full_name || null, finalRole, parsedPhone.phone, parsedMaxPhone.phone);
 
     // Создание админа (особенно супер-админа) — чувствительное действие,
     // уведомление тут работает ещё и как сигнал безопасности: если аккаунт
@@ -858,11 +864,14 @@ function registerAuthRoutes(router) {
     if (!payload) return;
     const existing = db.prepare('SELECT * FROM admins WHERE id = ?').get(ctx.params.id);
     if (!existing) return sendJson(res, 404, { error: 'Админ не найден' });
-    const { active, full_name, role, phone: phoneInput } = ctx.body || {};
+    const { active, full_name, role, phone: phoneInput, max_phone: maxPhoneInput } = ctx.body || {};
     const phoneProvided = Object.prototype.hasOwnProperty.call(ctx.body || {}, 'phone');
     const parsedPhone = phoneProvided ? adminPhoneFromInput(phoneInput) : { valid: true, phone: existing.phone };
     if (!parsedPhone.valid) return sendJson(res, 400, { error: 'Введите корректный мобильный номер РФ' });
-    if (adminPhoneConflict(parsedPhone.phone, existing.id)) {
+    const maxPhoneProvided = Object.hasOwn(ctx.body || {}, 'max_phone');
+    const parsedMaxPhone = maxPhoneProvided ? adminPhoneFromInput(maxPhoneInput) : { valid: true, phone: existing.max_phone };
+    if (!parsedMaxPhone.valid) return sendJson(res, 400, { error: 'Введите корректный мобильный номер MAX' });
+    if (adminPhoneConflict(parsedPhone.phone, existing.id) || adminPhoneConflict(parsedMaxPhone.phone, existing.id)) {
       return sendJson(res, 409, { error: 'Этот номер уже назначен другому администратору' });
     }
 
@@ -883,15 +892,15 @@ function registerAuthRoutes(router) {
     // A phone reassignment must drop the old Telegram binding. Existing Mini
     // App tokens are revoked without disturbing password-based website login.
     db.prepare(
-      'UPDATE admins SET active = ?, full_name = ?, role = ?, phone = ?, ' +
-      'telegram_chat_id = ?, max_chat_id = ?, miniapp_auth_version = ? WHERE id = ?'
+      'UPDATE admins SET active = ?, full_name = ?, role = ?, phone = ?, max_phone = ?, ' +
+      'telegram_chat_id = ?, miniapp_auth_version = ? WHERE id = ?'
     ).run(
       nextActive,
       full_name !== undefined ? full_name : existing.full_name,
       nextRole,
       parsedPhone.phone,
+      parsedMaxPhone.phone,
       phoneChanged ? null : existing.telegram_chat_id,
-      (phoneChanged || Number(nextActive) !== 1) ? null : existing.max_chat_id,
       Number(existing.miniapp_auth_version || 0) + (accessChanged ? 1 : 0),
       ctx.params.id
     );
@@ -945,6 +954,10 @@ function requireActiveAdmin(req, res, ctx) {
 function requireSuperAdmin(req, res, ctx) {
   const payload = requireAuth(['admin'])(req, res, ctx);
   if (!payload) return null;
+  if (!validActiveAdminClaims(payload)) {
+    sendJson(res, 401, { error: 'Учётная запись администратора отключена или изменена' });
+    return null;
+  }
   if (payload.adminRole !== 'super') {
     sendJson(res, 403, { error: 'Эта функция доступна только супер-админу' });
     return null;
