@@ -33,7 +33,7 @@ test('settlement and payout transaction roll back together',()=>{
  const {consumeAdvance,assertNoOutstandingAdvance}=require('./partner-deposit-ledger');
  ledger.setEnabled('salon-one',true);
  ledger.recordAdvance({operationId:'a',point:'salon-one',role:'partner',recipient:1,kopecks:10000,actor:1});
- assert.throws(()=>assertNoOutstandingAdvance(db,'partner',1),/депозит/);
+ assert.throws(()=>assertNoOutstandingAdvance(db,'partner',1),{code:'DEPOSIT_SETTLEMENT_REQUIRED',statusCode:409,publicMessage:true});
  const offset={point:'salon-one',role:'partner',recipient:1,kopecks:6000,actor:1,payoutId:1};
  db.exec('BEGIN IMMEDIATE');
  consumeAdvance(db,offset);

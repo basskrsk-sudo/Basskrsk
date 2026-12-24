@@ -87,6 +87,8 @@ function assertNoOutstandingAdvance(db,role,accountId){
   if(row){
     const error=new Error('Есть незачтённый депозит. Обычная выплата заблокирована до сверки.');
     error.code='DEPOSIT_SETTLEMENT_REQUIRED';
+    error.statusCode=409;
+    error.publicMessage=true;
     throw error;
   }
 }

@@ -59,6 +59,11 @@ function registerPayoutBrief(chatId,person,generatedAt){
   const admin=activeAdmin(chatId);
   if(!admin)return null;
   const snapshot=snapshotPerson(person);
+  for(const s of snapshot.statements){
+    if(s.role==='manager'||!s.commission)continue;
+    try{require('./partner-deposit-ledger').assertNoOutstandingAdvance(db,s.role,s.account_id);}
+    catch(e){if(e.code==='DEPOSIT_SETTLEMENT_REQUIRED')return null;throw e;}
+  }
   ensure();
   const id=randomBytes(16).toString('hex');
   db.prepare('INSERT INTO payout_brief_confirmations(id,chat_id,admin_id,recipient_name,generated_at,amount,snapshot_json) VALUES(?,?,?,?,?,?,?)')
@@ -131,6 +136,11 @@ function handlePayoutConfirmation(chatId,data){
   if(action==='paid'){
     db.prepare("UPDATE payout_brief_confirmations SET state='confirming' WHERE id=? AND state='ready'").run(id);
     const snapshot=JSON.parse(row.snapshot_json);
+    for(const s of snapshot.statements){
+      if(s.role==='manager'||!s.commission)continue;
+      try{require('./partner-deposit-ledger').assertNoOutstandingAdvance(db,s.role,s.account_id);}
+      catch(e){if(e.code==='DEPOSIT_SETTLEMENT_REQUIRED')return {ok:false,message:e.message+' Откройте раздел депозитов MAX.'};throw e;}
+    }
     const labels={partner:'Грумер',owner:'Владелец салона',manager:'Менеджер'};
     const details=snapshot.statements.map(s=>labels[s.role]+': '+payoutMethodLabel(s.payout_method)+' · '+rub(s.commission+s.bonus));
     return {ok:true,message:'Подтвердите, что деньги фактически переведены.\n\nПолучатель: '+row.recipient_name+'\nСумма по справке: '+rub(row.amount)+'\n\nСпособы выплаты по справке:\n'+details.join('\n')+'\n\nПодтвердите указанные способы или выберите один фактический способ для всей суммы. Будут закрыты только начисления из этой справки. Бот не переводит деньги.',
