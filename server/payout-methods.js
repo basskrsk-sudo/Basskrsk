@@ -26,7 +26,7 @@ function payoutMethodCode(method) {
   return typeof method==='string'&&Object.hasOwn(PAYOUT_METHODS,method)?method:null;
 }
 function payoutMethodLabel(method) {
-  return PAYOUT_METHODS[payoutMethodCode(method)] || 'Не указан';
+  return method==='deposit'?'Зачёт авансового депозита':PAYOUT_METHODS[payoutMethodCode(method)] || 'Не указан';
 }
 // Store only explicitly confirmed actual channels, never infer legacy ones.
 function parseActualPayoutMethod(value) {
