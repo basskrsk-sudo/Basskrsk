@@ -59,4 +59,15 @@ function openLedger(db){
   }
   return {enabled,setEnabled,balance,recordAdvance};
 }
-module.exports={openLedger};
+// Fail closed for existing payout writers while an advance remains outstanding.
+// Read only; do not create tables on the normal payout path.
+function assertNoOutstandingAdvance(db,role,accountId){
+  if(!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='partner_deposit_entries'").get())return;
+  const row=db.prepare('SELECT point_id FROM partner_deposit_entries WHERE role=? AND account_id=? GROUP BY point_id HAVING SUM(amount_kopecks)>0 LIMIT 1').get(role,accountId);
+  if(row){
+    const error=new Error('Есть незачтённый депозит. Обычная выплата заблокирована до сверки.');
+    error.code='DEPOSIT_SETTLEMENT_REQUIRED';
+    throw error;
+  }
+}
+module.exports={openLedger,assertNoOutstandingAdvance};
