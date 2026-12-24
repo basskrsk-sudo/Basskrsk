@@ -6,7 +6,7 @@ function registry(db,{actor,role='all',search='',page=1}={}){
  if(!db.prepare("SELECT id FROM admins WHERE id=? AND active=1 AND role='super'").get(actor))throw Error('forbidden');
  if(!['all','partner','owner'].includes(role)||!Number.isSafeInteger(page)||page<1||page>100000||typeof search!=='string'||search.length>100)throw Error('invalid_filter');
  const exists=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='partner_advance_accounts'").get();
- const base="SELECT 'partner' AS role,p.id,p.full_name,p.partner_code AS code,COALESCE(pt.name,p.point_name,'') AS point FROM partners p LEFT JOIN points pt ON pt.id=p.point_id UNION ALL SELECT 'owner',o.id,o.full_name,o.owner_code,COALESCE(pt.name,'') FROM salon_owners o LEFT JOIN points pt ON pt.id=o.point_id";
+ const base="SELECT 'partner' AS role,p.id,p.full_name,p.partner_code AS code,COALESCE(pt.name,p.point_name,'') AS point FROM partners p LEFT JOIN points pt ON pt.id=p.point_id UNION ALL SELECT 'owner',o.id,o.full_name,'OWN-' || printf('%03d',o.id),COALESCE(pt.name,'') FROM salon_owners o LEFT JOIN points pt ON pt.id=o.point_id";
  const filter=" WHERE (?='all' OR r.role=?) AND (instr(r.full_name,?)>0 OR instr(r.point,?)>0 OR instr(COALESCE(r.code,''),?)>0)";
  const args=[role,role,search,search,search];
  const total=db.prepare('SELECT COUNT(*) AS n FROM ('+base+') r'+filter).get(...args).n;
