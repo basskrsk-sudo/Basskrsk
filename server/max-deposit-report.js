@@ -4,12 +4,21 @@ const {openLedger}=require('./partner-deposit-ledger');
 async function handle(message,command,send,database=require('./db')){
  const identity=maxOwnerIdentity(message,database);
  if(!identity)return false;
+ const mode=String(command).match(/^\/deposit\s+([1-9]\d{0,8})\s+(on|off)$/i);
+ if(mode){
+  if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return true;
+  try{
+   openLedger(database).setEnabled(Number(mode[1]),mode[2].toLowerCase()==='on');
+   await send(identity.chatId,'Депозитный режим точки '+mode[1]+': '+(mode[2].toLowerCase()==='on'?'включён':'выключен')+'. Остатки сохранены.');
+  }catch{await send(identity.chatId,'Не удалось изменить режим точки.');}
+  return true;
+ }
  const match=String(command).match(/^\/deposit(?:\s+([1-9]\d{0,8}))?$/i);
  if(!match)return false;
  const reply=async text=>{
   if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,text);
  };
- if(!match[1]){await reply('Депозиты: /deposit ID_точки — статус и остатки.');return true;}
+ if(!match[1]){await reply('Депозиты: /deposit ID_точки — статус и остатки. /deposit ID_точки on или off — включить или выключить режим.');return true;}
  try{
   const point=Number(match[1]);
   const row=database.prepare('SELECT id,name FROM points WHERE id=?').get(point);
