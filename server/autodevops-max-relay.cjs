@@ -2,7 +2,7 @@
 // A single-purpose signed notification relay. No user-supplied message, group,
 // payment, order, bot command or webhook subscription is accepted.
 const crypto=require('node:crypto'),fs=require('node:fs/promises'),path=require('node:path');
-const {sendJson}=require('./http-utils');
+const {sendJson,readBinaryBody}=require('./http-utils');
 const {createPrivateTransport}=require('../scripts/reserve-club-max-ingress.cjs');
 const ROUTE='/api/max/autodevops-notice',DOMAIN='hvostmarket-autodevops-notice-v1',TTL=300000;
 const STATES=Object.freeze({
@@ -17,10 +17,25 @@ const runId=v=>typeof v==='string'&&/^[1-9]\d{0,19}$/.test(v);
 const strong=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{32,256}$/.test(s);
 function valid(p,now){
  return exact(p,'issuedAt,reviewer,runId,sha,state,version')&&p.version===1&&runId(p.runId)&&
-  typeof p.sha==='string'&&/^[a-f0-9]{40}$/.test(p.sha)&&Object.hasOwn(STATES,p.state)&&
+  typeof p.sha==='string'&&/^[a-f0-9]{40}$/.test(p.sha)&&typeof p.state==='string'&&Object.hasOwn(STATES,p.state)&&
   Number.isSafeInteger(p.issuedAt)&&p.issuedAt>=now-TTL&&p.issuedAt<=now+30000&&
   exact(p.reviewer,'botId,chatId,userId')&&id(p.reviewer.chatId)&&id(p.reviewer.userId,true)&&
   id(p.reviewer.botId,true)&&p.reviewer.userId!==p.reviewer.botId;
+}
+// Check the signature format before reading; this endpoint never uses the
+// generic 22 MB JSON parser. Authenticity is verified after bounded parsing.
+async function parseRequest(req,read=readBinaryBody){
+ const sig=req.headers?.['x-hm-autodevops-signature'];
+ const type=req.headers?.['content-type'];
+ function fail(statusCode,message){
+  req.resume?.();
+  throw Object.assign(Error(message),{statusCode});
+ }
+ if(typeof sig!=='string'||!/^[a-f0-9]{64}$/.test(sig))fail(401,'unauthorized');
+ if(typeof type!=='string'||!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(type))fail(415,'unsupported_content_type');
+ const raw=await read(req,2048);
+ if(!Buffer.isBuffer(raw)||raw.length>2048)fail(413,'body_limit');
+ try{return JSON.parse(raw.toString('utf8'));}catch{fail(400,'invalid_json');}
 }
 function sign(p,secret){
  if(!strong(secret))throw Error('relay_secret_unavailable');
@@ -78,4 +93,4 @@ function makeRelay({env=process.env,clock=Date.now,
  };
 }
 function registerAutoDevOpsRelay(router,options){router.post(ROUTE,makeRelay(options));}
-module.exports={ROUTE,STATES,valid,sign,authorized,render,claimRun,makeRelay,registerAutoDevOpsRelay};
+module.exports={ROUTE,STATES,valid,sign,authorized,render,claimRun,makeRelay,registerAutoDevOpsRelay,parseRequest};

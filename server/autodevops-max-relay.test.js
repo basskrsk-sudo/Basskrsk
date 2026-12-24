@@ -50,3 +50,19 @@ test('persistent exclusive marker survives concurrent calls and rejects path tra
   await a.rejects(claimRun(dir,'../x'));
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
+
+test('relay has a strict 2 KiB body limit and rejects malformed signatures before reading',async()=>{
+ const {parseRequest}=require('./autodevops-max-relay.cjs');
+ const req={headers:{'x-hm-autodevops-signature':sign(p,secret),'content-type':'application/json'}};
+ a.deepEqual(await parseRequest(req,async(r,limit)=>{
+  a.equal(r,req);a.equal(limit,2048);return Buffer.from(JSON.stringify(p));
+ }),p);
+ for(const [headers,status] of [[{},401],[{...req.headers,'content-type':'text/plain'},415]]){
+  await a.rejects(parseRequest({headers},async()=>a.fail('body read forbidden')),e=>e.statusCode===status);
+ }
+ await a.rejects(parseRequest(req,async()=>Buffer.alloc(2049)),e=>e.statusCode===413);
+ await a.rejects(parseRequest(req,async()=>Buffer.from('{')),e=>e.statusCode===400);
+ const source=await fs.readFile(path.join(__dirname,'server.js'),'utf8');
+ a.ok(source.includes("match.routePath === '/api/max/autodevops-notice'"));
+ a.ok(source.includes("require('./autodevops-max-relay.cjs').parseRequest(req)"));
+});

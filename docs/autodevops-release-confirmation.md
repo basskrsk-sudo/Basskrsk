@@ -18,3 +18,5 @@ The inspected QR controller is compared to the exact 13 Git source blobs accepte
 
 ## Phase 5 — private MAX relay over Amvera
 Run 51646301784 confirmed the site but failed to connect to MAX before a message send. The existing first-attempt workflow now sends one domain-separated HMAC-signed fixed release result to Amvera. It never forwards arbitrary text or a group destination; the server additionally checks the current linked private moderator and the actual MAX bot/dialog identity. Existing strong webhook credentials are reused only as HMAC key material, not transmitted; weak or missing credentials fail closed. An exclusive per-run marker on existing persistent storage is claimed before any send, with bounded opportunistic cleanup; no retries on uncertainty, new cloud resources, background timer, payment operations or webhook subscription changes. Live delivery remains unverified until the first deployed run.
+
+The relay rejects missing/malformed signature headers before body parsing and uses a dedicated 2 KiB request limit instead of the general upload parser.
