@@ -118,6 +118,8 @@
     const byRole=data.roles||{};
     const summary='<div class="kpi-grid">'+
       kpi('К выплате по заказам',rub(data.pending_total),'Предварительная оценка')+
+      kpi('Часы менеджеров к выплате',rub(data.hourly_pending||0),'Подтверждённое рабочее время')+
+      kpi('Оплачено за часы',rub(data.hourly_paid||0),'По реестру почасовой оплаты')+
       kpi('Бонусы от компании',rub(data.manual_bonus_pending||0),'Ручные начисления к выплате')+
       kpi('Выплачено за всё время',rub(data.paid_total),'По основным реестрам')+
       kpi('Возвраты на проверке',rub(data.review_total),'Не переводить автоматически')+

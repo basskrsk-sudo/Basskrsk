@@ -163,7 +163,7 @@
   function openSettlements(config){
     if(!config.isValid())return;
     var root=config.root;
-    root.innerHTML='<button type="button" class="work-back" id="scBack">← В кабинет</button><div class="work-surface"><h2>Центр расчётов</h2><p class="work-note">Фиксация фактически выполненных выплат. Деньги из MAX не переводятся.</p><p id="scTotal"></p><button class="work-secondary" type="button" id="scDeposits">Депозиты и зачёт</button><button class="work-secondary" type="button" id="scReports">Текстовые справки</button><button class="work-secondary" type="button" id="scRefresh">Обновить</button><label class="work-label">Категория</label><select class="work-register-input" id="scFilter"><option value="">Все</option><option value="partner">Грумеры и рекомендатели</option><option value="owner">Владельцы</option><option value="manager">Менеджеры</option></select><input id="scSearch" class="work-register-input" placeholder="Поиск по имени или точке"><div id="scRows"></div><p id="scStatus" role="status" aria-live="polite"></p></div><div class="work-surface"><h3>Подтверждённые часы менеджера</h3><select class="work-register-input" id="scManager"></select><label class="work-label">Рабочий день (Красноярск)</label><input id="scDay" type="date" class="work-register-input"><label class="work-label">Часы / минуты</label><input id="scHours" type="number" min="0" max="24" step="1" value="0" class="work-register-input"><input id="scMinutes" type="number" min="0" max="59" step="1" value="0" class="work-register-input"><button type="button" id="scRecord" class="work-primary">Подтвердить отработанное время</button><p id="scRate" class="work-note"></p></div><div class="work-surface"><h3>История расчётов</h3><select class="work-register-input" id="scHistoryPerson"></select><button type="button" id="scHistory" class="work-secondary">Показать историю</button><div id="scHistoryRows"></div></div><div id="scQuote" class="work-surface" hidden></div>';
+    root.innerHTML='<button type="button" class="work-back" id="scBack">← В кабинет</button><div class="work-surface"><h2>Центр расчётов</h2><p class="work-note">Фиксация фактически выполненных выплат. Деньги из MAX не переводятся.</p><p id="scTotal"></p><button class="work-secondary" type="button" id="scDeposits">Депозиты и зачёт</button><button class="work-secondary" type="button" id="scReports">Текстовые справки</button><button class="work-secondary" type="button" id="scRefresh">Обновить</button><label class="work-label">Категория</label><select class="work-register-input" id="scFilter"><option value="">Все</option><option value="partner">Грумеры и рекомендатели</option><option value="owner">Владельцы</option><option value="manager">Менеджеры</option><option value="referral">Только рекомендации</option></select><input id="scSearch" class="work-register-input" placeholder="Поиск по имени или точке"><div id="scRows"></div><p id="scStatus" role="status" aria-live="polite"></p></div><div class="work-surface"><h3>Подтверждённые часы менеджера</h3><select class="work-register-input" id="scManager"></select><label class="work-label">Рабочий день (Красноярск)</label><input id="scDay" type="date" class="work-register-input"><label class="work-label">Часы / минуты</label><input id="scHours" type="number" min="0" max="24" step="1" value="0" class="work-register-input"><input id="scMinutes" type="number" min="0" max="59" step="1" value="0" class="work-register-input"><button type="button" id="scRecord" class="work-primary">Подтвердить отработанное время</button><p id="scRate" class="work-note"></p><button type="button" class="work-secondary" id="scHourEntries">Табель и исправление часов</button><div id="scHourRows"></div></div><div class="work-surface"><h3>История расчётов</h3><select class="work-register-input" id="scHistoryPerson"></select><button type="button" id="scHistory" class="work-secondary">Показать историю</button><div id="scHistoryRows"></div></div><div id="scQuote" class="work-surface" hidden></div>';
     var get=id=>root.querySelector('#'+id),back=get('scBack'),status=get('scStatus'),rows=get('scRows'),filter=get('scFilter'),search=get('scSearch'),manager=get('scManager'),day=get('scDay'),historyPerson=get('scHistoryPerson'),quoteBox=get('scQuote');
     var busy=false,data={},quote=null;
     var valid=()=>back.isConnected&&config.isValid();
@@ -181,7 +181,7 @@
     }
     function render(){
       rows.replaceChildren();
-      var q=search.value.trim().toLowerCase(),visible=(data.rows||[]).filter(r=>(!filter.value||r.role===filter.value)&&(!q||(r.name+' '+r.point).toLowerCase().includes(q)));
+      var q=search.value.trim().toLowerCase(),visible=(data.rows||[]).filter(r=>(!filter.value||(filter.value==='referral'?r.referral>0:r.role===filter.value))&&(!q||(r.name+' '+r.point).toLowerCase().includes(q)));
       if(!visible.length)text(rows,'Нет начислений по выбранному фильтру.');
       visible.forEach(r=>{
         var card=document.createElement('div');card.className='work-surface';
@@ -191,7 +191,7 @@
         if(r.blocked)text(card,'Есть депозит: комиссия сначала закрывается зачётом. Бонусы можно закрывать отдельно.');
         if(r.review)text(card,'Возвраты требуют сверки; комиссия временно исключена.');
         var kinds=[['all',r.total-(r.blocked||r.review?r.commission:0)],['commission',r.blocked||r.review?0:r.commission],['referral_bonus',r.referral],['manual_bonus',r.manual],['launch_bonus',r.launch],['hours',r.hours]];
-        kinds.filter(x=>x[1]>0).forEach(([kind,amount])=>button(card,labels[kind]+' · '+money(amount),()=>run(async()=>{
+        kinds.filter(x=>x[1]>0&&(filter.value!=='referral'||x[0]==='referral_bonus')).forEach(([kind,amount])=>button(card,labels[kind]+' · '+money(amount),()=>run(async()=>{
           clear();var p=await api({action:'preview',role:r.role,id:r.id,key:r.key,kind});if(!valid())return;
           quote=p;quoteBox.hidden=false;
           var title=document.createElement('h3');title.textContent=p.name+' · '+money(p.amount);quoteBox.append(title);
@@ -230,6 +230,24 @@
       if(!window.confirm('Подтвердить '+minutes+' минут работы за '+day.value+'?'))return;
       var result=await api({action:'record_hours',id,day:day.value,minutes,confirmed:true});await load();if(valid())status.textContent=(result.inserted?'Начислено: ':'Уже начислено: ')+money(result.amount);
     }));
+    async function loadHourEntries(){
+      var id=Number(manager.value),target=get('scHourRows');target.replaceChildren();if(!id)return;
+      var result=await api({action:'hour_entries',id});if(!valid())return;
+      for(var row of result.rows){
+        var line=document.createElement('div');target.append(line);
+        text(line,row.work_day+' · '+row.minutes+' мин · '+money(row.amount)+(row.payout_id?' · выплачено':' · ожидает выплаты'));
+        if(!row.payout_id)button(line,'Исправить часы',()=>run(async()=>{
+          var raw=window.prompt('Укажите верное количество минут',String(row.minutes));if(raw===null)return;
+          if(!/^\d{1,4}$/.test(raw)||Number(raw)<1||Number(raw)>1440)throw Error('Введите от 1 до 1440 минут.');
+          var reason=window.prompt('Причина исправления');if(!reason||reason.trim().length<3)return;
+          await api({action:'correct_hours',entry_id:row.id,expected_minutes:row.minutes,minutes:Number(raw),reason:reason.trim(),confirmed:true});
+          await load();await loadHourEntries();if(valid())status.textContent='Часы исправлены.';
+        }));
+      }
+      if(!result.rows.length)text(target,'Нет записей.');
+    }
+    get('scHourEntries').addEventListener('click',()=>run(loadHourEntries));
+    manager.addEventListener('change',()=>get('scHourRows').replaceChildren());
     get('scHistory').addEventListener('click',()=>run(async()=>{
       var [role,id]=historyPerson.value.split(':');if(!role)return;
       var result=await api({action:'history',role,id:Number(id)});if(!valid())return;

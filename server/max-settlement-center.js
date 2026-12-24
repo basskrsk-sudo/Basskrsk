@@ -8,6 +8,7 @@ const roles=['partner','owner','manager'],kinds=['all','commission','referral_bo
 function init(db){
  db.exec("CREATE TABLE IF NOT EXISTS max_settlement_quotes(id TEXT PRIMARY KEY,admin_id INTEGER NOT NULL,snapshot TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,used_at TEXT,result TEXT);"+
  "CREATE TABLE IF NOT EXISTS manager_hour_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,manager_id INTEGER NOT NULL,work_day TEXT NOT NULL,minutes INTEGER NOT NULL CHECK(minutes BETWEEN 1 AND 1440),rate INTEGER NOT NULL,amount INTEGER NOT NULL CHECK(amount>0),actor_id INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,payout_id INTEGER,UNIQUE(manager_id,work_day));"+
+ "CREATE TABLE IF NOT EXISTS manager_hour_corrections(id INTEGER PRIMARY KEY AUTOINCREMENT,entry_id INTEGER NOT NULL,old_minutes INTEGER NOT NULL,new_minutes INTEGER NOT NULL,old_amount INTEGER NOT NULL,new_amount INTEGER NOT NULL,reason TEXT NOT NULL,actor_id INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"+
  "CREATE TABLE IF NOT EXISTS manager_hour_payouts(id INTEGER PRIMARY KEY AUTOINCREMENT,manager_id INTEGER NOT NULL,amount INTEGER NOT NULL,minutes INTEGER NOT NULL,payout_method TEXT NOT NULL,admin_id INTEGER NOT NULL,paid_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"+
  "CREATE INDEX IF NOT EXISTS manager_hour_pending_idx ON manager_hour_entries(manager_id,payout_id,work_day);");
 }
@@ -71,6 +72,21 @@ function execute(db,body,adminId){
   db.prepare('INSERT INTO manager_hour_entries(manager_id,work_day,minutes,rate,amount,actor_id) VALUES(?,?,?,?,?,?)').run(id,day,minutes,RATE,amount,adminId);
   return {ok:true,inserted:true,amount};
  }
+ if(body.action==='correct_hours'){
+  const {entry_id,minutes,expected_minutes,reason}=body;
+  if(body.confirmed!==true||!Number.isSafeInteger(entry_id)||entry_id<=0||!Number.isSafeInteger(minutes)||minutes<1||minutes>1440||!Number.isSafeInteger(expected_minutes)||typeof reason!=='string'||reason.trim().length<3||reason.length>300)throw fail('Укажите корректные часы и причину изменения',400);
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const row=db.prepare('SELECT * FROM manager_hour_entries WHERE id=?').get(entry_id);
+   if(!row||row.payout_id!==null||row.minutes!==expected_minutes)throw fail('Запись уже оплачена или изменена. Обновите список.');
+   const amount=Math.round(minutes*row.rate/60);
+   if(row.minutes!==minutes){
+    db.prepare('INSERT INTO manager_hour_corrections(entry_id,old_minutes,new_minutes,old_amount,new_amount,reason,actor_id) VALUES(?,?,?,?,?,?,?)').run(entry_id,row.minutes,minutes,row.amount,amount,reason.trim(),adminId);
+    db.prepare('UPDATE manager_hour_entries SET minutes=?,amount=? WHERE id=? AND payout_id IS NULL').run(minutes,amount,entry_id);
+   }
+   db.exec('COMMIT');return {ok:true,amount};
+  }catch(e){db.exec('ROLLBACK');throw e;}
+ }
  if(body.action==='preview'){
   const s=snapshot(db,selection(body)),token=randomBytes(16).toString('hex');
   db.prepare("DELETE FROM max_settlement_quotes WHERE used_at IS NULL AND created_at<datetime('now','-1 day')").run();
@@ -85,7 +101,7 @@ function execute(db,body,adminId){
    const a=admin(db,adminId);
    const row=db.prepare('SELECT * FROM max_settlement_quotes WHERE id=? AND admin_id=?').get(body.token,adminId);
    if(!row)throw fail('Расчёт не найден');
-   if(row.used_at){db.exec('COMMIT');return {ok:true,already:true,...JSON.parse(row.result)};}
+   if(row.used_at){const result=JSON.parse(row.result);if(result.method&&result.method!==method)throw fail('Выплата уже зафиксирована другим способом');db.exec('COMMIT');return {ok:true,already:true,...result};}
    if(!db.prepare("SELECT 1 FROM max_settlement_quotes WHERE id=? AND created_at>=datetime('now','-30 minutes')").get(body.token))throw fail('Расчёт устарел');
    const old=JSON.parse(row.snapshot),s=snapshot(db,old.sel);
    if(JSON.stringify(s)!==row.snapshot)throw fail('Состав начислений изменился. Получите новый расчёт.');
@@ -98,7 +114,7 @@ function execute(db,body,adminId){
     results.push({role:'manager',type:'hours',amount,payout_id:id});
    }
    if(sum(results)!==s.amount)throw fail('Сумма выплаты изменилась');
-   const result={amount:s.amount,results};
+   const result={amount:s.amount,method,results};
    db.prepare('UPDATE max_settlement_quotes SET used_at=CURRENT_TIMESTAMP,result=? WHERE id=?').run(JSON.stringify(result),body.token);
    db.exec('COMMIT');return {ok:true,...result};
   }catch(e){try{db.exec('ROLLBACK')}catch(_){}throw e;}

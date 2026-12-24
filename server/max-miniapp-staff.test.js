@@ -556,9 +556,17 @@ test('MAX settlements use original commission and bonus registries and one-time 
  const hour={action:'record_hours',id:mid,day:date,minutes:120,confirmed:true};
  assert.equal((await call(hour)).json.amount,500);assert.equal((await call(hour)).json.inserted,false);
  assert.equal((await call({...hour,minutes:60})).status,409);
+ const entry=(await call({action:'hour_entries',id:mid})).json.rows[0];
+ const correction={action:'correct_hours',entry_id:entry.id,expected_minutes:120,minutes:60,reason:'Test correction',confirmed:true};
+ assert.equal((await call(correction)).json.amount,250);
+ assert.equal((await call(correction)).status,409);
+ assert.equal((await call({...correction,expected_minutes:60,minutes:120})).json.amount,500);
+ assert.equal(require('./manager-hour-summary').readManagerHours(db,mid).pending,500);
  p=await call({action:'preview',role:'manager',id:mid,kind:'hours'});assert.equal(p.status,200,JSON.stringify(p.json));assert.equal(p.json.amount,500);
  paid=await call({action:'confirm',token:p.json.token,method:'cash',confirmed:true});assert.equal(paid.status,200,JSON.stringify(paid.json));
  assert.equal((await call({action:'preview',role:'manager',id:mid,kind:'hours'})).status,409);
+ assert.equal((await call(correction)).status,409);
+ assert.equal(require('./manager-hour-summary').readManagerHours(db,mid).paid,500);
  const history=await call({action:'history',role:'manager',id:mid});assert.equal(history.json.rows[0].amount,500);
  db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
  assert.equal((await call({action:'list'},signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
