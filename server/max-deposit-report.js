@@ -4,6 +4,19 @@ const {openLedger}=require('./partner-deposit-ledger');
 async function handle(message,command,send,database=require('./db')){
  const identity=maxOwnerIdentity(message,database);
  if(!identity)return false;
+ // Record an advance already transferred outside MAX; never initiate a bank transfer.
+ const advance=String(command).match(/^\/deposit\s+([1-9]\d{0,8})\s+credit\s+(partner|owner)\s+([1-9]\d{0,8})\s+([1-9]\d{0,6})(?:[.,](\d{1,2}))?\s+([a-zA-Z0-9:_-]{1,80})\s+confirmed$/i);
+ if(advance){
+  if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return true;
+  try{
+   const point=Number(advance[1]),role=advance[2].toLowerCase(),recipient=Number(advance[3]);
+   const kopecks=Number(advance[4])*100+Number((advance[5]||'').padEnd(2,'0'));
+   const ledger=openLedger(database);
+   const inserted=ledger.recordAdvance({operationId:'advance:'+advance[6],point,role,recipient,kopecks,actor:Number(identity.adminId)});
+   await send(identity.chatId,(inserted?'Аванс зарегистрирован.':'Операция уже зарегистрирована.')+' Остаток: '+(ledger.balance(point,role,recipient)/100).toFixed(2)+' ₽. Перевод денег не выполнялся.');
+  }catch{await send(identity.chatId,'Аванс не зарегистрирован или ответ не доставлен. Проверьте историю перед повтором; используйте тот же идентификатор перевода.');}
+  return true;
+ }
  const history=String(command).match(/^\/deposit\s+([1-9]\d{0,8})\s+history(?:\s+([1-9]\d{0,5}))?$/i);
  if(history){
   try{
@@ -32,7 +45,7 @@ async function handle(message,command,send,database=require('./db')){
  const reply=async text=>{
   if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,text);
  };
- if(!match[1]){await reply('Депозиты: /deposit ID_точки — статус и остатки. /deposit ID_точки on или off — включить или выключить режим. /deposit ID_точки history — история операций.');return true;}
+ if(!match[1]){await reply('Депозиты: /deposit ID_точки — статус и остатки. /deposit ID_точки on или off — включить или выключить режим. /deposit ID_точки history — история операций. Для уже переведённого аванса: /deposit ID credit partner|owner ID_получателя сумма ID_перевода confirmed. Команда не переводит деньги.');return true;}
  try{
   const point=Number(match[1]);
   const row=database.prepare('SELECT id,name FROM points WHERE id=?').get(point);
