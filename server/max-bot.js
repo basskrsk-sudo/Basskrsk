@@ -308,7 +308,7 @@ function buildMaxHelp(chatId) {
   const lines = [
     '🐾 ХвостМаркет · команды MAX',
     '',
-    ...MAX_BOT_COMMANDS.map(command => '/' + command.name + ' — ' + command.description),
+    ...MAX_BOT_COMMANDS.filter(command => hasOwnerTools || !['payouts','debts'].includes(command.name)).map(command => '/' + command.name + ' — ' + command.description),
     '',
     '/stock 2 — Следующая страница точек',
     '/stock код_точки — Остатки по товарам и фасовкам',
