@@ -25,6 +25,17 @@ on:
       - 'scripts/reserve-auto-router.cjs'
       - 'scripts/reserve-health-observer.cjs'
       - 'scripts/reserve-failover-control.cjs'
+      - 'scripts/build-emergency-payment.cjs'
+      - 'scripts/reserve-cloud-entry.cjs'
+      - 'scripts/reserve-flow.cjs'
+      - 'scripts/reserve-event-journal.cjs'
+      - 'scripts/reserve-ydb-store.cjs'
+      - 'scripts/reserve-notification-outbox.cjs'
+      - 'scripts/reserve-failover-max.cjs'
+      - 'scripts/reserve-qr-redirect.cjs'
+      - 'scripts/reserve-club-max-ingress.cjs'
+      - 'scripts/reserve-manual-router.cjs'
+      - 'scripts/reserve_release_plan.py'
   pull_request:
     paths:
       - '.github/workflows/reserve-auto-prepare.yml'
@@ -39,6 +50,8 @@ on:
       - 'scripts/test_reserve_auto_release.py'
       - 'scripts/test_reserve_max_help_release.py'
       - 'scripts/test_reserve_health_hotfix.py'
+      - 'scripts/reserve_release_plan.py'
+      - 'scripts/test_reserve_release_plan.py'
       - 'scripts/reserve-auto-router*.cjs'
       - 'scripts/reserve-failover-control*.cjs'
       - 'scripts/reserve-failover-max*.cjs'
@@ -75,6 +88,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_max_help_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_health_hotfix.py'
+          python3 -m unittest discover -s scripts -p 'test_reserve_release_plan.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_budget.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_combined_diagnostic.py'
           node --test scripts/reserve-combined-diagnostic.test.cjs scripts/reserve-v6-cycle.test.cjs
@@ -307,6 +321,13 @@ jobs:
               print("\nHealthy scheduled samples: "+str(count)+"/6.",file=out)
               print("\nPublic route: "+("confirmed" if evidence.get("publicRouteConfirmed") is True else "unconfirmed")+".",file=out)
               print("\nActual purchase not tested. No route changes from this check.",file=out)
+              plan=report.get("releasePlan")
+              if isinstance(plan,dict):
+                  state=plan.get("state")
+                  known=("baseline_unverified","source_unavailable","no_runtime_change","manual_review_runtime_change","rollback_capacity_blocked","latest_version_review_required","observer_change_review_required")
+                  print("\n## Cloud release plan — "+(state if state in known else "unconfirmed"),file=out)
+                  print("\nRollback without moving an existing tag: "+("available" if plan.get("rollbackWithoutReplacement") is True else "not confirmed")+".",file=out)
+                  print("\nRead-only plan. No cloud publication.",file=out)
           PY
       - uses: actions/upload-artifact@v4
         if: always()

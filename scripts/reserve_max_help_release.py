@@ -121,7 +121,9 @@ def retirement_inspection(request,get,settings,old):
     try:
         rows=versions(get,r.FID)
         cap=tag_capacity(rows,r.FID,ROLLBACK_TAG)
-        result={"tagCount":cap["total"],"conservativeLimit":cap["limitAssumed"],
+        from reserve_release_plan import capacity
+        result={**capacity(rows,old["id"],cap["limitAssumed"]),
+                "tagCount":cap["total"],"conservativeLimit":cap["limitAssumed"],
                 "rollbackTagAvailable":any(v==old["id"] for v in pins(rows).values()) or cap["freeForCandidate"],
                 "failedTrialEligible":False}
         if not result["rollbackTagAvailable"] and ROLLBACK_TAG not in pins(rows) and owner(rows,FAILED_TAG):

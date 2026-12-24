@@ -1064,7 +1064,10 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
                  recoveryEvidence=recovery_evidence(status,public,warm_source(v)))
             if warm_source(v):
                 from reserve_max_help_release import retirement_inspection
-                save("help_capacity_inspected",helpCapacity=retirement_inspection(request,get,settings,v))
+                capacity=retirement_inspection(request,get,settings,v)
+                from reserve_release_plan import classify
+                save("help_capacity_inspected",helpCapacity=capacity,
+                     releasePlan=classify(settings.get("GITHUB_WORKSPACE"),v["id"],warm_source(v),capacity))
         save("inspection_complete",manualHealthDiagnostic=diagnostic,**dns_report(get))
         return report
     # The existing private version is checked against the exact approved
