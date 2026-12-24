@@ -1,5 +1,6 @@
 'use strict';
 // Isolated ledger. Explicit initialization only; not called by production yet.
+const {allocate}=require('./advance-allocation');
 function initialize(db){
  db.exec(`CREATE TABLE IF NOT EXISTS partner_advance_accounts (
  role TEXT NOT NULL CHECK(role IN ('partner','owner')), recipient_id INTEGER NOT NULL,
@@ -11,6 +12,11 @@ function initialize(db){
  amount INTEGER NOT NULL CHECK(amount>=0), actor_id INTEGER, reference TEXT NOT NULL,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  FOREIGN KEY(role,recipient_id) REFERENCES partner_advance_accounts(role,recipient_id));
+ CREATE TABLE IF NOT EXISTS partner_advance_allocations (
+ role TEXT NOT NULL, order_id INTEGER NOT NULL, recipient_id INTEGER NOT NULL,
+ commission INTEGER NOT NULL CHECK(commission>=0), covered INTEGER NOT NULL CHECK(covered>=0),
+ refunded INTEGER NOT NULL DEFAULT 0 CHECK(refunded>=0 AND refunded<=commission),
+ PRIMARY KEY(role,order_id), FOREIGN KEY(role,recipient_id) REFERENCES partner_advance_accounts(role,recipient_id));
  CREATE INDEX IF NOT EXISTS partner_advance_events_account ON partner_advance_events(role,recipient_id,created_at);`);
 }
 function key(role,id){if(!['partner','owner'].includes(role)||!Number.isSafeInteger(id)||id<=0)throw Error('invalid_recipient');}
@@ -36,4 +42,22 @@ function adminOperation(db,{role,id,actor,operation,kind,amount=0,reference}){
   const result=state(db,role,id);db.exec('COMMIT');return result;
  }catch(e){try{db.exec('ROLLBACK');}catch(_){}throw e;}
 }
-module.exports={initialize,state,adminOperation};
+// Caller owns the transaction and must verify paid status, historical rate,
+// activation cutoff, recipient and existing payout claims before calling.
+function allocateInTransaction(db,{role,id,orderId,commission}){
+ key(role,id);
+ if(!Number.isSafeInteger(orderId)||orderId<=0)throw Error('invalid_order');
+ const prior=db.prepare('SELECT * FROM partner_advance_allocations WHERE role=? AND order_id=?').get(role,orderId);
+ if(prior){
+  if(prior.recipient_id!==id||prior.commission!==commission)throw Error('allocation_conflict');
+  return {covered:prior.covered,payable:prior.commission-prior.covered};
+ }
+ const current=state(db,role,id);
+ const result=allocate({enabled:current.enabled===1,balance:current.balance,commission});
+ if(result.covered===0)return {covered:0,payable:commission};
+ db.prepare('INSERT INTO partner_advance_allocations(role,order_id,recipient_id,commission,covered) VALUES(?,?,?,?,?)').run(role,orderId,id,commission,result.covered);
+ db.prepare('UPDATE partner_advance_accounts SET balance=? WHERE role=? AND recipient_id=?').run(result.balance,role,id);
+ db.prepare("INSERT INTO partner_advance_events(operation_id,role,recipient_id,kind,amount,reference) VALUES(?,?,?,'allocate',?,?)").run('sale:'+role+':'+orderId,role,id,result.covered,String(orderId));
+ return {covered:result.covered,payable:result.payable};
+}
+module.exports={initialize,state,adminOperation,allocateInTransaction};

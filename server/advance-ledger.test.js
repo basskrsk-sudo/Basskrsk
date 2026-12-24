@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
-const {initialize,state,adminOperation}=require('./advance-ledger');
+const {initialize,state,adminOperation,allocateInTransaction}=require('./advance-ledger');
 test('opt-in, authorization, idempotency and separate roles',()=>{
  const db=new DatabaseSync(':memory:');
  db.exec("CREATE TABLE admins(id INTEGER,active INTEGER,role TEXT); INSERT INTO admins VALUES(1,1,'super'),(2,1,'admin'); CREATE TABLE partners(id INTEGER); INSERT INTO partners VALUES(7); CREATE TABLE salon_owners(id INTEGER); INSERT INTO salon_owners VALUES(7);");
@@ -15,7 +15,14 @@ test('opt-in, authorization, idempotency and separate roles',()=>{
  op('fund','fund-operation-0001',3000);
  assert.equal(op('fund','fund-operation-0001',3000).balance,3000);
  assert.throws(()=>op('fund','fund-operation-0001',4000),/operation_conflict/);
- assert.equal(op('disable','disable-operation-01').balance,3000);
+ db.exec('BEGIN IMMEDIATE');
+ const sale={role:'partner',id:7,orderId:42,commission:75};
+ assert.deepEqual(allocateInTransaction(db,sale),{covered:75,payable:0});
+ assert.deepEqual(allocateInTransaction(db,sale),{covered:75,payable:0});
+ assert.throws(()=>allocateInTransaction(db,{...sale,commission:76}),/allocation_conflict/);
+ db.exec('COMMIT');
+ assert.equal(state(db,'partner',7).balance,2925);
+ assert.equal(op('disable','disable-operation-01').balance,2925);
  assert.equal(state(db,'owner',7).balance,0);
  db.close();
 });
