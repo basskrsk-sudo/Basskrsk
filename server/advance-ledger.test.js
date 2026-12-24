@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
-const {initialize,state,adminOperation,allocateInTransaction}=require('./advance-ledger');
+const {initialize,state,adminOperation,allocateInTransaction,refundInTransaction}=require('./advance-ledger');
 test('opt-in, authorization, idempotency and separate roles',()=>{
  const db=new DatabaseSync(':memory:');
  db.exec("CREATE TABLE admins(id INTEGER,active INTEGER,role TEXT); INSERT INTO admins VALUES(1,1,'super'),(2,1,'admin'); CREATE TABLE partners(id INTEGER); INSERT INTO partners VALUES(7); CREATE TABLE salon_owners(id INTEGER); INSERT INTO salon_owners VALUES(7);");
@@ -34,5 +34,14 @@ test('opt-in, authorization, idempotency and separate roles',()=>{
  assert.deepEqual(allocateInTransaction(db,noAdvance),{covered:0,payable:75});
  db.exec('COMMIT');
  assert.equal(state(db,'owner',7).balance,500);
+ db.exec('BEGIN IMMEDIATE');
+ const refund={role:'partner',orderId:42,refundedCommission:25};
+ assert.deepEqual(refundInTransaction(db,refund),{restoreAdvance:25,cashCorrection:0,cumulativeCashCorrection:0});
+ assert.equal(refundInTransaction(db,refund).restoreAdvance,0);
+ assert.throws(()=>refundInTransaction(db,{...refund,refundedCommission:24}),/refund_regression/);
+ assert.equal(refundInTransaction(db,{...refund,refundedCommission:75}).restoreAdvance,50);
+ db.exec('COMMIT');
+ assert.equal(state(db,'partner',7).balance,3000);
+ assert.equal(state(db,'partner',7).enabled,0);
  db.close();
 });

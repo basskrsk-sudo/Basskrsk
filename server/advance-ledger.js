@@ -1,6 +1,6 @@
 'use strict';
 // Isolated ledger. Explicit initialization only; not called by production yet.
-const {allocate}=require('./advance-allocation');
+const {allocate,reverse}=require('./advance-allocation');
 function initialize(db){
  db.exec(`CREATE TABLE IF NOT EXISTS partner_advance_accounts (
  role TEXT NOT NULL CHECK(role IN ('partner','owner')), recipient_id INTEGER NOT NULL,
@@ -8,7 +8,7 @@ function initialize(db){
  PRIMARY KEY(role,recipient_id));
  CREATE TABLE IF NOT EXISTS partner_advance_events (
  operation_id TEXT PRIMARY KEY, role TEXT NOT NULL, recipient_id INTEGER NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('enable','disable','fund','allocate')),
+ kind TEXT NOT NULL CHECK(kind IN ('enable','disable','fund','allocate','restore')),
  amount INTEGER NOT NULL CHECK(amount>=0), actor_id INTEGER, reference TEXT NOT NULL,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  FOREIGN KEY(role,recipient_id) REFERENCES partner_advance_accounts(role,recipient_id));
@@ -61,4 +61,27 @@ function allocateInTransaction(db,{role,id,orderId,commission}){
  if(result.covered>0)db.prepare("INSERT INTO partner_advance_events(operation_id,role,recipient_id,kind,amount,reference) VALUES(?,?,?,'allocate',?,?)").run('sale:'+role+':'+orderId,role,id,result.covered,String(orderId));
  return {covered:result.covered,payable:result.payable};
 }
-module.exports={initialize,state,adminOperation,allocateInTransaction};
+// Cumulative refund commission, calculated using the frozen original rate
+// by the caller. Cash correction is returned, never recorded as a transfer.
+function refundInTransaction(db,{role,orderId,refundedCommission}){
+ if(!['partner','owner'].includes(role)||!Number.isSafeInteger(orderId)||orderId<=0)throw Error('invalid_order');
+ const row=db.prepare('SELECT * FROM partner_advance_allocations WHERE role=? AND order_id=?').get(role,orderId);
+ if(!row)throw Error('allocation_missing');
+ const args={covered:row.covered,payable:row.commission-row.covered};
+ const before=reverse({...args,refundedCommission:row.refunded});
+ const after=reverse({...args,refundedCommission});
+ if(refundedCommission<row.refunded)throw Error('refund_regression');
+ const restore=after.restoreAdvance-before.restoreAdvance;
+ const cashCorrection=after.cashCorrection-before.cashCorrection;
+ if(refundedCommission!==row.refunded){
+  const current=state(db,role,row.recipient_id);
+  if(!Number.isSafeInteger(current.balance+restore))throw Error('balance_overflow');
+  db.prepare('UPDATE partner_advance_allocations SET refunded=? WHERE role=? AND order_id=?').run(refundedCommission,role,orderId);
+  if(restore){
+   db.prepare('UPDATE partner_advance_accounts SET balance=? WHERE role=? AND recipient_id=?').run(current.balance+restore,role,row.recipient_id);
+   db.prepare("INSERT INTO partner_advance_events(operation_id,role,recipient_id,kind,amount,reference) VALUES(?,?,?,'restore',?,?)").run('refund:'+role+':'+orderId+':'+refundedCommission,role,row.recipient_id,restore,String(orderId));
+  }
+ }
+ return {restoreAdvance:restore,cashCorrection,cumulativeCashCorrection:after.cashCorrection};
+}
+module.exports={initialize,state,adminOperation,allocateInTransaction,refundInTransaction};
