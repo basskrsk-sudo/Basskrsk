@@ -54,6 +54,7 @@ async function verify(expected,{read=get,wait=sleep,delays=DELAYS}={}){
 async function main(){
  const result=await verify(fingerprint(path.resolve(__dirname,'..')));
  console.log(JSON.stringify(result));
+ if(process.env.HM_RELEASE_REPORT)fs.writeFileSync(process.env.HM_RELEASE_REPORT,JSON.stringify(result),{mode:0o600});
  if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
   '## Amvera release confirmation\n\n'+
   (result.ready?'Deployed application fingerprint and checkout readiness confirmed.':
