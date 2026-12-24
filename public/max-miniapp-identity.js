@@ -164,6 +164,10 @@
     return post('/api/max/miniapp/reward-reports/'+path,body,token);
   }
   window.HvostMiniAppIdentity={
+    settlementRegistry:function(body,token){
+      if(!identity.verified||!token)return Promise.reject(new Error('Подтвердите кабинет MAX.'));
+      return post('/api/max/miniapp/settlements/registry',body,token);
+    },
     rewardReportOptions:function(body,token){return rewardReport('options',body,token);},
     sendRewardReport:function(body,token){return rewardReport('send',body,token);},
     init:init,refresh:refresh,requestContact:requestContact,session:session,
