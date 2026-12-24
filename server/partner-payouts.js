@@ -44,6 +44,7 @@ function listAllPartnerPayouts(limit = 100) {
 function createPartnerPayout(partnerId, adminPayload, options = {}) {
   if(!options.inTransaction) db.exec('BEGIN IMMEDIATE');
   try {
+    require('./partner-deposit-ledger').assertNoOutstandingAdvance(db,'partner',partnerId);
     const partner = db.prepare(`
       SELECT
         p.id, p.full_name, p.partner_code, p.inn, pt.name AS point_name,
