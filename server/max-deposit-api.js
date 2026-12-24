@@ -1,0 +1,56 @@
+'use strict';
+const {openLedger}=require('./partner-deposit-ledger');
+const {preview}=require('./deposit-settlement-plan');
+const {readUnpaidSummaries}=require('./payout-read-batches');
+const fail=message=>Object.assign(new Error(message),{statusCode:400,publicMessage:true});
+function pointId(value){if(typeof value!=='string'||!value.length||value.length>160)throw fail('Выберите точку');return value;}
+function account(body){if(!['partner','owner'].includes(body.role)||!Number.isSafeInteger(body.recipient)||body.recipient<=0)throw fail('Выберите получателя');return [body.role,body.recipient,pointId(body.point)];}
+function overview(db,body){
+ const ledger=openLedger(db);
+ const points=db.prepare('SELECT p.id,p.name,p.active,COALESCE(d.enabled,0) enabled FROM points p LEFT JOIN partner_deposit_points d ON d.point_id=p.id WHERE p.active=1 OR d.enabled=1 OR EXISTS(SELECT 1 FROM partner_deposit_entries e WHERE e.point_id=p.id) ORDER BY p.name,p.id').all();
+ if(!body.point)return {points};
+ const point=pointId(body.point);
+ if(!points.some(p=>p.id===point))throw fail('Точка не найдена');
+ const accounts=[];
+ for(const [role,table] of [['partner','partners'],['owner','salon_owners']]){
+  const rows=db.prepare('SELECT id,full_name,active FROM '+table+' WHERE point_id=? ORDER BY full_name,id').all(point);
+  const totals=readUnpaidSummaries(db,role,rows.map(r=>r.id));
+  for(const row of rows)accounts.push({role,id:row.id,name:row.full_name,active:row.active,balance_kopecks:ledger.balance(point,role,row.id),pending_amount:totals.get(row.id).amount});
+ }
+ const history=db.prepare('SELECT operation_id,role,account_id,amount_kopecks,created_at FROM partner_deposit_entries WHERE point_id=? ORDER BY rowid DESC LIMIT 50').all(point);
+ return {points,accounts,history,enabled:ledger.enabled(point)};
+}
+function execute(db,body,adminId){
+ body=body||{};
+ const admin=db.prepare("SELECT id,login FROM admins WHERE id=? AND active=1 AND role='super'").get(adminId);
+ if(!admin)throw Object.assign(new Error('Требуется суперадминистратор'),{statusCode:403,publicMessage:true});
+ if(body.action==='overview')return overview(db,body);
+ const ledger=openLedger(db);
+ if(body.action==='mode'){
+  if(typeof body.enabled!=='boolean')throw fail('Укажите режим');
+  ledger.setEnabled(pointId(body.point),body.enabled);
+  return {ok:true};
+ }
+ if(body.action==='credit'){
+  const [role,recipient,point]=account(body);
+  if(body.confirmed!==true||typeof body.transfer_id!=='string'||! /^[a-zA-Z0-9:_-]{1,80}$/.test(body.transfer_id)||!Number.isSafeInteger(body.kopecks)||body.kopecks<=0||body.kopecks>999999999)throw fail('Укажите подтверждённый перевод, сумму и его уникальный ID');
+  return {ok:true,inserted:ledger.recordAdvance({operationId:'advance:'+body.transfer_id,point,role,recipient,kopecks:body.kopecks,actor:admin.id})};
+ }
+ if(body.action==='preview'){const [role,id,point]=account(body);return preview(db,role,id,point);}
+ if(body.action==='settle'){
+  const [role,id,point]=account(body);
+  if(body.confirmed!==true||typeof body.token!=='string'||! /^[a-f0-9]{64}$/.test(body.token))throw fail('Сначала получите расчёт и подтвердите зачёт');
+  if(db!==require('./db'))throw fail('Недоступная база расчётов');
+  const payout=role==='partner'?require('./partner-payouts').settlePartnerDeposit(id,admin,point,body.token):require('./owner-payouts').settleOwnerDeposit(id,admin,point,body.token);
+  return {ok:true,payout_id:payout.id,amount:payout.amount};
+ }
+ if(body.action==='reverse'){
+  const [role,id,point]=account(body);
+  if(body.confirmed!==true||!Number.isSafeInteger(body.payout_id)||body.payout_id<=0||!Number.isSafeInteger(body.expected_amount)||body.expected_amount<=0)throw fail('Подтвердите отмену зачёта');
+  const entry=db.prepare('SELECT point_id,account_id FROM partner_deposit_entries WHERE operation_id=?').get('offset:'+role+':'+body.payout_id);
+  if(!entry||entry.point_id!==point||entry.account_id!==id)throw fail('Зачёт не относится к выбранному получателю');
+  return require('./payout-cancellations').cancelPayout(db,{role,payout_id:body.payout_id,expected_amount:body.expected_amount,reason:body.reason,confirm_not_transferred:true},admin.id,{depositReversal:true});
+ }
+ throw fail('Неизвестная операция');
+}
+module.exports={execute};

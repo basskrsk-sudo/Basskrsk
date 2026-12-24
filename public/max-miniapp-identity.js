@@ -164,6 +164,11 @@
     return post('/api/max/miniapp/reward-reports/'+path,body,token);
   }
   window.HvostMiniAppIdentity={
+    deposits:function(body,token){
+      if(!identity.verified||!identity.accounts.some(function(a){return a.role==='admin';})||!token)
+        return Promise.reject(new Error('Подтвердите кабинет администратора MAX.'));
+      return post('/api/max/miniapp/deposits',body,token);
+    },
     rewardReportOptions:function(body,token){return rewardReport('options',body,token);},
     sendRewardReport:function(body,token){return rewardReport('send',body,token);},
     init:init,refresh:refresh,requestContact:requestContact,session:session,

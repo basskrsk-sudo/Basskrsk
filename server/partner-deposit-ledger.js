@@ -80,4 +80,14 @@ function consumeAdvance(db,{point,role,recipient,kopecks,actor,payoutId}){
   if(row.balance<kopecks)throw new Error('Insufficient deposit for full settlement');
   db.prepare('INSERT INTO partner_deposit_entries(operation_id,point_id,role,account_id,amount_kopecks,actor_id) VALUES(?,?,?,?,?,?)').run('offset:'+role+':'+payoutId,point,role,recipient,-kopecks,actor);
 }
-module.exports={openLedger,assertNoOutstandingAdvance,consumeAdvance};
+// Called only inside the cancellation transaction. Preserve original debit.
+function reverseAdvance(db,{role,payoutId,recipient,kopecks,actor}){
+ if(!['partner','owner'].includes(role)||[payoutId,recipient,kopecks,actor].some(n=>!Number.isSafeInteger(n)||n<=0))throw new Error('Invalid reversal');
+ const original=db.prepare('SELECT * FROM partner_deposit_entries WHERE operation_id=?').get('offset:'+role+':'+payoutId);
+ if(!original||original.account_id!==recipient||original.role!==role||original.amount_kopecks!==-kopecks)throw new Error('Deposit reversal mismatch');
+ const ledger=openLedger(db),balance=ledger.balance(original.point_id,role,recipient);
+ if(!Number.isSafeInteger(balance+kopecks))throw new Error('Balance overflow');
+ db.prepare('INSERT INTO partner_deposit_entries(operation_id,point_id,role,account_id,amount_kopecks,actor_id) VALUES(?,?,?,?,?,?)').run('reverse:'+role+':'+payoutId,original.point_id,role,recipient,kopecks,actor);
+ return original;
+}
+module.exports={openLedger,assertNoOutstandingAdvance,consumeAdvance,reverseAdvance};

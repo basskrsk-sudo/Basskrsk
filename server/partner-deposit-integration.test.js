@@ -66,5 +66,12 @@ test('partial settlement closes only complete orders and old confirmation cannot
  assert.equal(db.prepare('SELECT order_id FROM partner_payout_items WHERE payout_id=?').get(payout.id).order_id,first);
  assert.equal(db.prepare('SELECT 1 FROM partner_payout_items WHERE order_id=?').get(second),undefined);
  assert.throws(()=>partner.settlePartnerDeposit(partnerId,admin,point,q.token),/изменился/);
+ const before=ledger.balance(point,'partner',partnerId);
+ const body={role:'partner',payout_id:payout.id,expected_amount:payout.amount,reason:'Test reversal',confirm_not_transferred:true};
+ cancelPayout(db,body,admin.id,{depositReversal:true});
+ assert.equal(ledger.balance(point,'partner',partnerId),before+payout.amount*100);
+ assert.equal(db.prepare('SELECT 1 FROM partner_payout_items WHERE order_id=?').get(first),undefined);
+ assert.throws(()=>cancelPayout(db,body,admin.id,{depositReversal:true}));
+ assert.throws(()=>partner.settlePartnerDeposit(partnerId,admin,point,q.token),/изменился/);
 });
 test.after(()=>{db.close();fs.rmSync(process.env.DATA_DIR,{recursive:true,force:true});});
