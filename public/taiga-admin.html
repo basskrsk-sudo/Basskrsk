@@ -1804,30 +1804,10 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
     <!-- ══ КАРТА ПАРТНЁРСКОЙ СЕТИ / ПРОЗВОН ══ -->
     <div id="sec-network-map" style="display:none;"><div class="card"><div id="admin-network-map"></div></div></div>
 
-    <!-- ══ АНАЛИТИКА QR ══ -->
-    <div id="sec-qr-analytics" style="display:none;">
-      <div class="card">
-        <div class="card-title">Воронка QR-покупок <a href="/qr-weekly-telegram.html" style="margin-left:1rem;color:#2D5A3F;text-decoration:underline;font-size:.82rem;">📨 Еженедельный отчёт по точкам в Telegram</a></div>
-        <div style="display:flex;flex-wrap:wrap;gap:.7rem;margin-bottom:1rem;">
-          <select class="pm-select" id="qr-analytics-days" onchange="loadQrAnalytics()"><option value="7">7 дней</option><option value="30" selected>30 дней</option><option value="90">90 дней</option></select>
-          <select class="pm-select" id="qr-analytics-point" onchange="loadQrAnalytics()"><option value="">Все точки</option></select>
-          <button class="row-btn" onclick="loadQrAnalytics()">↻ Обновить</button>
-        </div>
-        <div id="qr-analytics-summary" style="margin-bottom:1rem;color:var(--muted);">Загрузка…</div>
-        <div style="overflow-x:auto;">
-          <table class="tbl">
-            <thead><tr><th>Минимаркет</th><th class="r">Открытия QR</th><th class="r">Визиты*</th><th class="r">Начали оплату</th><th class="r">Оплаченные заказы</th><th class="r">Конверсия*</th><th class="r">Выручка</th></tr></thead>
-            <tbody id="qr-analytics-rows"><tr><td colspan="7">Загрузка…</td></tr></tbody>
-          </table>
-        </div>
-        <p style="font-size:.75rem;color:var(--muted);margin-top:1rem;">* Визиты — уникальные сессии открывших товарный QR, а не все посетители салона. Конверсия = оплаченные заказы / сессии; возвраты исключены. Данные начинают собираться после обновления сайта, прошлые открытия QR восстановить нельзя.</p>
-      </div>
-    </div>
-
     <!-- ══ QR-КОДЫ ══ -->
     <div id="sec-qr" style="display:none;">
       <div class="card no-print">
-        <div class="card-title">Создайте QR-коды товаров для выбранной точки. <a href="/sample-qr.html?role=admin" style="margin-left:1rem;color:#2D5A3F;text-decoration:underline;">🎁 QR пробников · статистика и печать</a></div>
+        <div class="card-title">Создайте QR-коды товаров для выбранной точки. <a href="/sample-qr.html?role=admin" style="margin-left:1rem;color:#2D5A3F;text-decoration:underline;">🎁 QR пробников · печать</a></div>
         <div class="qr-controls-row">
           <div class="qr-ctrl-group">
             <label>Город</label>
@@ -2993,7 +2973,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 <script src="max-connect.js?v=2"></script>
 <link rel="stylesheet" href="/key-treat-stock.css?v=20261215-full">
 <script src="/key-treat-stock.js?v=20261215-full"></script>
-<script src="admin-navigation.js?v=20261221-report-retirement"></script>
+<script src="admin-navigation.js?v=20261224-qr-retired"></script>
 <script src="admin-point.js?v=3"></script>
 <script src="/admin-point-equipment.js?v=20261119"></script>
 <!-- Загружается только после открытия архива отчётов. -->
@@ -3670,28 +3650,6 @@ function drawBarChart(canvasId, labels, values, color) {
 }
 
 // Navigation and contextual menus are in admin-navigation.js.
-async function loadQrAnalytics(){
-  const period=document.getElementById('qr-analytics-days').value;
-  const select=document.getElementById('qr-analytics-point');
-  const summary=document.getElementById('qr-analytics-summary');
-  const body=document.getElementById('qr-analytics-rows');
-  try{
-    const res=await authFetch('/api/admin/qr-analytics?days='+encodeURIComponent(period)+'&point='+encodeURIComponent(select.value));
-    const data=await res.json();
-    if(!res.ok)throw new Error(data.error||'Ошибка загрузки');
-    const points=data.points||[],total=data.totals||{};
-    const complete=data.visit_coverage?.complete!==false;
-    const count=value=>complete?String(value||0):'—';
-    summary.textContent='Открытия: '+count(total.opens)+' · Уникальные QR-сессии: '+count(total.visits)+' · Начали оплату: '+count(total.checkouts)+' · Оплачено: '+(total.paid_orders||0)+' · Выручка: '+(total.revenue||0).toLocaleString('ru-RU')+' ₽'+(!complete?' · Локальные визиты неполны после перехода на Метрику; конверсия недоступна.':'');
-    body.innerHTML=points.length?points.map(p=>'<tr><td>'+escapeOrderCell(p.point_name||p.point_id)+'</td><td class="r">'+count(p.opens)+'</td><td class="r">'+count(p.visits)+'</td><td class="r">'+count(p.checkouts)+'</td><td class="r">'+p.paid_orders+'</td><td class="r">'+(complete&&p.visits?(100*p.paid_orders/p.visits).toFixed(1)+'%':'—')+'</td><td class="r">'+p.revenue.toLocaleString('ru-RU')+' ₽</td></tr>').join(''):'<tr><td colspan="7" style="text-align:center;padding:1.5rem;">Пока нет событий QR за выбранный период</td></tr>';
-    if(select.options.length===1){
-      const pointRes=await authFetch('/api/points');
-      const pointData=await pointRes.json();
-      (pointData.points||[]).forEach(p=>{const option=document.createElement('option');option.value=p.id;option.textContent=p.name;select.appendChild(option);});
-    }
-  }catch(e){summary.textContent='Не удалось загрузить аналитику: '+e.message;body.innerHTML='';}
-}
-
 // showSection is defined in admin-navigation.js.
 // Point workspace is loaded from admin-point.js
 // ── ДАШБОРД ────────────────────────────────────────────────────────

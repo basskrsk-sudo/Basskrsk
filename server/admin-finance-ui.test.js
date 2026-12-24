@@ -46,7 +46,7 @@ test('new Finance is default nav; expense, payout and unit-economics pages remai
   assert.match(menu,/showSection\('finance'\)/);
   assert.doesNotMatch(menu,/Финансы и аналитика/);
   for(const section of ['finance','report-center','economics','business-expenses',
-    'payout-reports','week-comparison','qr-analytics']){
+    'payout-reports','week-comparison']){
     assert.match(admin,new RegExp('id="sec-'+section+'"'));
   }
   assert.match(nav,/adminFinanceModulePromise/);

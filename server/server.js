@@ -35,7 +35,6 @@ const { registerBusinessFounderRoutes } = require('./routes-business-founders');
 const { registerProductRoutes } = require('./routes-products');
 const { registerGiftRoutes } = require('./routes-gifts');
 const { registerQrAnalyticsRoutes } = require('./routes-qr-analytics');
-const { registerQrWeeklyTelegramRoutes } = require('./qr-weekly-telegram');
 const { registerSampleQrRoutes } = require('./routes-sample-qr');
 const { registerReviewRoutes } = require('./routes-reviews');
 const { registerPartnerRoutes } = require('./routes-partners');
@@ -133,7 +132,6 @@ registerBusinessFounderRoutes(router);
 registerProductRoutes(router);
 registerGiftRoutes(router);
 registerQrAnalyticsRoutes(router);
-registerQrWeeklyTelegramRoutes(router);
 registerSampleQrRoutes(router);
 registerReviewRoutes(router);
 registerPartnerRoutes(router);
@@ -210,12 +208,6 @@ function serveStatic(req, res, pathname) {
   }
   if (pathname === '/' || pathname === '') filePath = path.join(PUBLIC_DIR, 'index.html');
 
-  // Extra restrictions apply ONLY to the optional empty analytics frame.
-  if(filePath===path.join(PUBLIC_DIR,'analytics-metrika-frame.html')){
-    res.setHeader('Content-Security-Policy',"sandbox allow-scripts; frame-ancestors https://xn--80adktilqfjfx.xn--p1ai");
-    res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('X-Content-Type-Options','nosniff');
-  }
   fs.stat(filePath, async (err, stat) => {
     if (err || !stat.isFile()) {
       const notFoundPath = path.join(PUBLIC_DIR, '404.html');
@@ -447,7 +439,7 @@ server.listen(PORT, () => {
 
   // Win-back promotional messages are now sent only by an explicit admin action.
   // Keep the protected /api/admin/winback/run endpoint without background scans.
-  // QR analytics remain on demand; scheduled and on-demand PDF report generators are retired.
+  // QR analytics and scheduled/on-demand PDF report generators are retired.
   console.log('Автоматическое формирование отчётов отключено; запросы — через Telegram.');
   require('./unpaid-order-alerts').scheduleUnpaidOrderAlerts();
   captureStartupMemory('background_started');

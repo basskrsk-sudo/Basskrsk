@@ -17,7 +17,7 @@ const titles={
   products:'Каталог товаров',reviews:'Отзывы',news:'Новости',
   winback:'Возврат клиентов',partners:'Грумеры и рекомендатели',managers:'Менеджеры',
   points:'Точки продаж · реестр', 'point-sales':'Продажи по точкам',owners:'Владельцы салонов',qr:'QR-коды',referrals:'Рекомендатели и бонусы',
-  'qr-analytics':'Аналитика QR',leads:'Привлечение салонов', 'network-map':'Карта сети',
+  leads:'Привлечение салонов', 'network-map':'Карта сети',
   warehouse:'Центральный склад',restock:'Перемещения',
   audit:'Журнал действий',admins:'Администраторы',
   'telegram-connections':'Telegram · подключения',
@@ -34,7 +34,6 @@ const sectionGroups={
   campaigns:'promotion',news:'promotion',reviews:'promotion',winback:'promotion',
   finance:'finance','report-center':'finance',economics:'finance','business-expenses':'finance',
   'payout-reports':'finance','week-comparison':'finance',
-  'qr-analytics':'finance',
   tasks:'team',launch:'team',
   'system-health':'system',notifications:'system','telegram-connections':'system',
   max:'system',audit:'system',admins:'system',backup:'system',guides:'system'
@@ -108,7 +107,7 @@ async function renderAdminReferralControl(){
   }
 }
 const reportDetailSections=new Set([
-  'payout-reports','week-comparison','qr-analytics'
+  'payout-reports','week-comparison'
 ]);
 
 function renderContextTabs(sectionId){
@@ -161,7 +160,7 @@ window.addEventListener('resize', function() {
 const archivedFinanceScripts={};
 function loadDeferredFinanceScript(section){
   const config=section==='report-center'
-    ?{src:'/admin-report-center.js?v=20261221-retired-gd',ready:function(){return typeof loadReportCenter==='function';}}
+    ?{src:'/admin-report-center.js?v=20261224-qr-retired',ready:function(){return typeof loadReportCenter==='function';}}
     :section==='week-comparison'
       ?{src:'/week-over-week.js?v=2',ready:function(){return typeof renderWeekComparison==='function';}}
       :null;
@@ -330,7 +329,6 @@ async function showSection(id) {
   if (id === 'referrals')    await renderAdminReferralControl();
   if (id === 'owners')      await renderOwners();
   if (id === 'qr')          await qrInitSection();
-  if (id === 'qr-analytics') await loadQrAnalytics();
   if (id === 'leads')       await renderLeads();
   if (id === 'network-map' && window.HvostPartnerNetworkMap) {
     window.HvostPartnerNetworkMap.mount(document.getElementById('admin-network-map'), {

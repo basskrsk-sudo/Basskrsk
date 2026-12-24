@@ -36,7 +36,7 @@ test('ordinary bot menus and unapproved report requests keep report builders out
     await poller.processUpdate({message:{chat:{type:'private',id:account},from:{id:account},text:'/start'}});
     assert.match(approvals.menu(String(account)).message,/Выберите раздел/);
     assert.match(approvals.groupMenu(String(account),'management').message,/Нет доступа/);
-    for(const type of ['ownerpdf','taskpdf']){
+    for(const type of ['ownerpdf','taskpdf','qrweek']){
       assert.equal(approvals.canRequest(String(account),type),false);
       assert.equal((await approvals.requestReport(String(account),type,{},async()=>assert.fail('retired request must not send'))).ok,false);
       const old=Number(db.prepare("INSERT INTO report_approval_requests(chat_id,report_type,params_json) VALUES(?,?,?)").run(String(account),type,'{}').lastInsertRowid);
@@ -63,7 +63,7 @@ test('no PDF/CSV is generated until matching authenticated Telegram approval',as
 test('reject/expired/disabled accounts cannot start report generation',async()=>{
   assert.equal((await approvals.requestReport('73333','salesweek',{},send)).ok,false);
   assert.equal((await approvals.requestReport('70001','qrweek',{},send)).ok,false);
-  const superQr=await approvals.requestReport('70002','qrweek',{},send);
+  const superQr=await approvals.requestReport('70002','salesweek',{},send);
   assert.equal(superQr.ok,true);
   assert.equal(approvals.decideReport('70002','no',superQr.id).cancelled,true);
   assert.equal(approvals.decideReport('70002','yes',superQr.id).ok,false);
@@ -83,8 +83,8 @@ test('unapproved work is cancelable, with per-chat isolation',async()=>{
   assert.equal(approvals.decideReport('70002','yes',one.id).ok,false);
 });
 
-test('consolidated Telegram report menu has six groups and no retired PDF reports',()=>{
-  assert.equal(approvals.REPORT_GROUPS.length,6);
+test('consolidated Telegram report menu has five groups and no retired PDF reports',()=>{
+  assert.equal(approvals.REPORT_GROUPS.length,5);
   const covered=approvals.REPORT_GROUPS.flatMap(g=>g.types);
   assert.equal(new Set(covered).size,covered.length,'report types cannot appear in multiple groups');
   assert.deepEqual(covered.toSorted(),Object.keys(approvals.REPORTS)
@@ -109,16 +109,16 @@ test('consolidated Telegram report menu has six groups and no retired PDF report
   assert.match(task.message,/Нет доступа/,'task PDF is retired; task workspace stays available');
 });
 
-test('admin report center exposes seven primary sections, keeping approved report types',()=>{
+test('admin report center exposes six primary sections, keeping approved report types',()=>{
   const code=fs.readFileSync(path.join(__dirname,'..','public','admin-report-center.js'),'utf8');
   const choices=[...code.matchAll(/\{name:'([^']+)',detail:/g)].map(x=>x[1]);
   assert.deepEqual(choices,[
-    'Продажи','Финансы','Сеть','Остатки','QR и маркетинг',
+    'Продажи','Финансы','Сеть','Остатки',
     'Выплаты','Клуб партнёров',
   ]);
   assert.match(code,/function renderReportCenterGroups\(/);
   assert.match(code,/const members=visibleReportCatalog\(\)\.filter/);
-  for(const type of ['salesweek','nogroomer','business','payouts','debts','qrweek','businesspoints']){
+  for(const type of ['salesweek','nogroomer','business','payouts','debts','businesspoints']){
     assert.match(code,new RegExp("type:'"+type+"'"),'legacy report '+type+' missing');
   }
   const bot=fs.readFileSync(path.join(__dirname,'telegram-login-poller.js'),'utf8');

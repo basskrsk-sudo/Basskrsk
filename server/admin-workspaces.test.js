@@ -88,7 +88,7 @@ test('point workspace returns real staff only for active point and authenticated
 test('report center validates only supported filters, never runs report without approval',()=>{
   assert.equal(SUPPORTED.has('gdweek'),false);
   assert.equal(SUPPORTED.has('business'),true);
-  assert.equal(SUPPORTED.has('qrweek'),true);
+  assert.equal(SUPPORTED.has('qrweek'),false);
   assert.equal(SUPPORTED.has('arbitrary-backup'),false);
   assert.deepEqual(reportParams('business',{year:2026,start:'2025-11-01'}),{year:2026});
   assert.deepEqual(reportParams('stock',{citySelector:'krsk',point:'other'}),{citySelector:'krsk'});
@@ -113,7 +113,7 @@ test('generated reports require an authorized, Telegram-linked admin',async()=>{
     assert.equal(noAccess.status,401);
     const forbidden=await invoke('post','/api/admin/report-center/request',
       {token:normalToken,body:{type:'qrweek'}});
-    assert.equal(forbidden.status,403);
+    assert.equal(forbidden.status,400);
     const unknown=await invoke('post','/api/admin/report-center/request',
       {token:normalToken,body:{type:'dangerous-command'}});
     assert.equal(unknown.status,400);
@@ -131,8 +131,8 @@ test('generated reports require an authorized, Telegram-linked admin',async()=>{
     });
     const qr=await invoke('post','/api/admin/report-center/request',
       {token:superToken,body:{type:'qrweek'}});
-    assert.equal(qr.status,202);
-    assert.equal(requests.length,2);
+    assert.equal(qr.status,400);
+    assert.equal(requests.length,1);
   }finally{approvals.requestReport=orig;}
 });
 
