@@ -38,3 +38,33 @@ test('no false success or retry on unavailable relay',async()=>{
  a.equal(n,1);
  a.equal((await notify(env,ready,{fetchImpl:async()=>new Response('{"ok":false}',{status:409})})).reason,'relay_http_409');
 });
+
+test('unverified relay acknowledgements never count as delivered and are not retried',async()=>{
+ const samples=[
+  {body:'{"ok":false,"delivery":"confirmed"}',status:200,reason:'relay_receipt_unconfirmed'},
+  {body:'{"ok":true,"delivery":"duplicate_unconfirmed"}',status:200,reason:'relay_receipt_unconfirmed'},
+  {body:'{"ok":true,"delivery":"confirmed","extra":true}',status:200,reason:'relay_receipt_unconfirmed'},
+  {body:'{"ok":true,"delivery":"confirmed"}',status:503,reason:'relay_http_5xx'},
+  {body:'{"ok":true,"delivery":"confirmed"}',status:429,reason:'relay_http_429'},
+  {body:'not-json',status:200,reason:'relay_network'}
+ ];
+ for(const s of samples){
+  let requests=0;
+  const result=await notify(env,ready,{fetchImpl:async()=>{
+   requests++;return new Response(s.body,{status:s.status});
+  }});
+  a.deepEqual(result,{status:'unconfirmed',reason:s.reason});
+  a.equal(requests,1);
+ }
+});
+test('unverified payment/readiness evidence cannot produce a positive notice',async()=>{
+ for(const r of [{...ready,reason:'unknown'},{...ready,paymentsCreated:1},
+  {...ready,actualPaymentVerified:true},{...ready,liveRequests:7},{...ready,readinessRequests:0}]){
+  a.equal(reportState(r),'unknown');
+  const result=await notify(env,r,{fetchImpl:async(url,opt)=>{
+   const p=JSON.parse(opt.body);a.equal(p.state,'unknown');
+   return new Response('{"ok":true,"delivery":"confirmed"}',{status:200});
+  }});
+  a.equal(result.status,'confirmed');
+ }
+});
