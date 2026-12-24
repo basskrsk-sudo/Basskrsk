@@ -24,3 +24,27 @@ test('deposit is opt-in, scoped to point and role, and idempotent',()=>{
  assert.throws(()=>ledger.recordAdvance({...advance,operationId:'advance-2'}),/disabled/);
  }finally{db.close();}
 });
+
+test('settlement and payout transaction roll back together',()=>{
+ const db=new DatabaseSync(':memory:');
+ try{
+ db.exec('CREATE TABLE points(id INTEGER PRIMARY KEY); CREATE TABLE partners(id INTEGER PRIMARY KEY,point_id INTEGER); INSERT INTO points VALUES(1); INSERT INTO partners VALUES(1,1)');
+ const ledger=openLedger(db);
+ const {consumeAdvance,assertNoOutstandingAdvance}=require('./partner-deposit-ledger');
+ ledger.setEnabled(1,true);
+ ledger.recordAdvance({operationId:'a',point:1,role:'partner',recipient:1,kopecks:10000,actor:1});
+ assert.throws(()=>assertNoOutstandingAdvance(db,'partner',1),/депозит/);
+ const offset={point:1,role:'partner',recipient:1,kopecks:6000,actor:1,payoutId:1};
+ db.exec('BEGIN IMMEDIATE');
+ consumeAdvance(db,offset);
+ assert.equal(ledger.balance(1,'partner',1),4000);
+ assert.throws(()=>consumeAdvance(db,{...offset,payoutId:2}),/Insufficient/);
+ db.exec('ROLLBACK');
+ assert.equal(ledger.balance(1,'partner',1),10000);
+ db.exec('BEGIN IMMEDIATE');
+ consumeAdvance(db,{...offset,kopecks:10000});
+ db.exec('COMMIT');
+ assert.equal(ledger.balance(1,'partner',1),0);
+ assert.doesNotThrow(()=>assertNoOutstandingAdvance(db,'partner',1));
+ }finally{db.close();}
+});
