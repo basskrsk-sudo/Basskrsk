@@ -211,7 +211,7 @@ test('MAX-only number is managed by a live super admin and cannot collide with a
  assert.equal(row.max_connected,0);assert.equal(Object.hasOwn(row,'max_chat_id'),false);
  const disabled=testUser('super');
  db.prepare('UPDATE admins SET active=0 WHERE id=?').run(disabled.id);
- assert.equal((await update(one.id,{max_phone:null},disabled.token)).status,401);
+ assert.equal((await update(one.id,{max_phone:null},disabled.token)).status,403);
  const created=await invoke('post','/api/admins',{token:superAdmin.token,
   body:{login:'max-override-created',password:'strong-password',max_phone:'79135558454'}});
  assert.equal(created.status,201);

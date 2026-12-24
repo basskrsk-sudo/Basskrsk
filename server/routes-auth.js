@@ -954,11 +954,7 @@ function requireActiveAdmin(req, res, ctx) {
 function requireSuperAdmin(req, res, ctx) {
   const payload = requireAuth(['admin'])(req, res, ctx);
   if (!payload) return null;
-  if (!validActiveAdminClaims(payload)) {
-    sendJson(res, 401, { error: 'Учётная запись администратора отключена или изменена' });
-    return null;
-  }
-  if (payload.adminRole !== 'super') {
+  if (payload.adminRole !== 'super' || !validActiveAdminClaims(payload)) {
     sendJson(res, 403, { error: 'Эта функция доступна только супер-админу' });
     return null;
   }
