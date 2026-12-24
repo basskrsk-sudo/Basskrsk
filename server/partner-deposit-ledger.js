@@ -4,12 +4,12 @@
 function openLedger(db){
   db.exec(`
     CREATE TABLE IF NOT EXISTS partner_deposit_points (
-      point_id INTEGER PRIMARY KEY,
+      point_id TEXT PRIMARY KEY,
       enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
     );
     CREATE TABLE IF NOT EXISTS partner_deposit_entries (
       operation_id TEXT PRIMARY KEY,
-      point_id INTEGER NOT NULL,
+      point_id TEXT NOT NULL,
       role TEXT NOT NULL CHECK(role IN ('partner','owner')),
       account_id INTEGER NOT NULL,
       amount_kopecks INTEGER NOT NULL CHECK(amount_kopecks <> 0),
@@ -19,17 +19,18 @@ function openLedger(db){
     CREATE INDEX IF NOT EXISTS partner_deposit_account_idx
       ON partner_deposit_entries(point_id,role,account_id);
   `);
+  const pointId=p=>{if(typeof p!=='string'||! /^[^\s\x00-\x1f\x7f]{1,160}$/u.test(p))throw new Error('Invalid point ID');return p;};
   const id=n=>{if(!Number.isSafeInteger(n)||n<=0)throw new Error('Invalid ID');return n;};
   function enabled(point){
-    return db.prepare('SELECT enabled FROM partner_deposit_points WHERE point_id=?').get(id(point))?.enabled===1;
+    return db.prepare('SELECT enabled FROM partner_deposit_points WHERE point_id=?').get(pointId(point))?.enabled===1;
   }
   function setEnabled(point,value){
     if(typeof value!=='boolean')throw new Error('Invalid mode');
-    if(!db.prepare('SELECT id FROM points WHERE id=?').get(id(point)))throw new Error('Unknown point');
+    if(!db.prepare('SELECT id FROM points WHERE id=?').get(pointId(point)))throw new Error('Unknown point');
     db.prepare('INSERT INTO partner_deposit_points(point_id,enabled) VALUES(?,?) ON CONFLICT(point_id) DO UPDATE SET enabled=excluded.enabled').run(point,Number(value));
   }
   function account(point,role,recipient){
-    id(point);id(recipient);
+    pointId(point);id(recipient);
     const table=role==='partner'?'partners':role==='owner'?'salon_owners':null;
     if(!table)throw new Error('Invalid role');
     if(!db.prepare('SELECT id FROM '+table+' WHERE id=? AND point_id=?').get(recipient,point))throw new Error('Account not in point');
@@ -72,7 +73,8 @@ function assertNoOutstandingAdvance(db,role,accountId){
 }
 // Caller owns the same SQLite transaction as the payout and its items.
 function consumeAdvance(db,{point,role,recipient,kopecks,actor,payoutId}){
-  for(const n of [point,recipient,kopecks,actor,payoutId])if(!Number.isSafeInteger(n)||n<=0)throw new Error('Invalid settlement');
+  if(typeof point!=='string'||!point.length)throw new Error('Invalid point ID');
+  for(const n of [recipient,kopecks,actor,payoutId])if(!Number.isSafeInteger(n)||n<=0)throw new Error('Invalid settlement');
   if(!['partner','owner'].includes(role))throw new Error('Invalid role');
   const row=db.prepare('SELECT COALESCE(SUM(amount_kopecks),0) AS balance FROM partner_deposit_entries WHERE point_id=? AND role=? AND account_id=?').get(point,role,recipient);
   if(row.balance<kopecks)throw new Error('Insufficient deposit for full settlement');
