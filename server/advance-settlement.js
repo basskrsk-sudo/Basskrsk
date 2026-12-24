@@ -1,7 +1,7 @@
 'use strict';
 // Staged transaction adapter. No production caller until all payout writers
 // and refund reconciliation are advance-aware.
-const {allocateInTransaction}=require('./advance-ledger');
+const {allocateInTransaction,refundInTransaction}=require('./advance-ledger');
 const {netOrder}=require('./commission-refunds');
 function settlePaidOrderInTransaction(db,orderId,{reserve=false}={}){
  if(!Number.isSafeInteger(orderId)||orderId<=0)throw Error('invalid_order');
@@ -22,8 +22,20 @@ function settlePaidOrderInTransaction(db,orderId,{reserve=false}={}){
   const rate=Number(role==='partner'?(order.commission_rate??recipient.commission_rate??0):recipient.commission_rate??0);
   if(!Number.isFinite(rate)||rate<0||rate>1)throw Error('invalid_rate');
   const commission=netOrder({...order,commission_rate:rate}).commission_amount;
+  const frozen=db.prepare('SELECT rate FROM partner_advance_rates WHERE role=? AND order_id=?').get(role,orderId);
+  if(frozen&&frozen.rate!==rate)throw Error('rate_conflict');
   result.push({role,id:recipient.id,...allocateInTransaction(db,{role,id:recipient.id,orderId,commission})});
+  db.prepare('INSERT OR IGNORE INTO partner_advance_rates(role,order_id,rate) VALUES(?,?,?)').run(role,orderId,rate);
  }
  return {review:false,allocations:result};
 }
-module.exports={settlePaidOrderInTransaction};
+function reconcileRefundInTransaction(db,orderId){
+ const order=db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+ if(!order)throw Error('invalid_order');
+ return db.prepare('SELECT a.*,r.rate FROM partner_advance_allocations a LEFT JOIN partner_advance_rates r ON r.role=a.role AND r.order_id=a.order_id WHERE a.order_id=?').all(orderId).map(row=>{
+  if(row.rate==null)throw Error('missing_frozen_rate');
+  const net=netOrder({...order,commission_rate:row.rate}).commission_amount;
+  return {role:row.role,id:row.recipient_id,...refundInTransaction(db,{role:row.role,orderId,refundedCommission:row.commission-net})};
+ });
+}
+module.exports={settlePaidOrderInTransaction,reconcileRefundInTransaction};

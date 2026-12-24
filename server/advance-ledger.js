@@ -17,6 +17,7 @@ function initialize(db){
  commission INTEGER NOT NULL CHECK(commission>=0), covered INTEGER NOT NULL CHECK(covered>=0 AND covered<=commission),
  refunded INTEGER NOT NULL DEFAULT 0 CHECK(refunded>=0 AND refunded<=commission),
  PRIMARY KEY(role,order_id), FOREIGN KEY(role,recipient_id) REFERENCES partner_advance_accounts(role,recipient_id));
+ CREATE TABLE IF NOT EXISTS partner_advance_rates (role TEXT NOT NULL, order_id INTEGER NOT NULL, rate REAL NOT NULL CHECK(rate>=0 AND rate<=1), PRIMARY KEY(role,order_id));
  CREATE INDEX IF NOT EXISTS partner_advance_events_account ON partner_advance_events(role,recipient_id,created_at);`);
 }
 function key(role,id){if(!['partner','owner'].includes(role)||!Number.isSafeInteger(id)||id<=0)throw Error('invalid_recipient');}
