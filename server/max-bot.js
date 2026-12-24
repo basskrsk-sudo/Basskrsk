@@ -596,6 +596,10 @@ async function processUpdate(update) {
     if(require('./report-access').maxOwnerIdentity(update.message,db))await sendMaxMessage(chatId,'Оперативные PDF-сводки удалены. Используйте кабинет собственника.');
     return;
   }
+  if(/^\/deposit(?:\s|$)/i.test(cleaned)){
+    await require('./max-deposit-report').handle(update.message,cleaned,sendMaxMessage,db);
+    return;
+  }
   if(/^\/(?:payouts|debts)(?:\s|$)/i.test(cleaned)){
     await require('./max-payout-report').handle(update.message,cleaned,sendMaxMessage);
     return;
