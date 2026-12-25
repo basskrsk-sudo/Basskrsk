@@ -48,3 +48,44 @@ test('settlement and payout transaction roll back together',()=>{
  assert.doesNotThrow(()=>assertNoOutstandingAdvance(db,'partner',1));
  }finally{db.close();}
 });
+
+test('audit correction is source capped, shared, atomic and idempotent',()=>{
+ const db=new DatabaseSync(':memory:');
+ try{
+ db.exec("CREATE TABLE points(id TEXT PRIMARY KEY,name TEXT,addr TEXT,active INTEGER,is_hub INTEGER); CREATE TABLE partners(id INTEGER PRIMARY KEY,point_id TEXT,point_name TEXT); CREATE TABLE salon_owners(id INTEGER PRIMARY KEY,point_id TEXT); CREATE TABLE admins(id INTEGER PRIMARY KEY,login TEXT,active INTEGER,role TEXT); INSERT INTO points VALUES('a','Old','Addr',1,0),('b','Other','Addr',1,0); INSERT INTO partners VALUES(1,'a','Old'),(2,'b','Other'); INSERT INTO salon_owners VALUES(1,'a'); INSERT INTO admins VALUES(1,'super',1,'super'),(2,'ordinary',1,'admin')");
+ const ledger=openLedger(db),voids=require('./deposit-advance-voids'),names=require('./max-point-names');
+ ledger.setEnabled('a',true);ledger.linkPerson('a',1,1,1);
+ ledger.recordAdvance({operationId:'advance:one',point:'a',role:'partner',recipient:1,kopecks:300000,actor:1});
+ const b={point:'a',role:'owner',recipient:1,source_id:'advance:one',kopecks:100000,reason:'Wrong amount'};
+ const q=voids.execute(db,ledger,{action:'void_preview',...b},1);
+ assert.equal(q.remaining_kopecks,200000);
+ const req={action:'void_commit',...b,token:q.token,confirmed:true};
+ assert.throws(()=>voids.execute(db,ledger,{...req,confirmed:false},1));
+ assert.equal(voids.execute(db,ledger,req,1).already,false);
+ assert.equal(voids.execute(db,ledger,req,1).already,true);
+ assert.throws(()=>voids.execute(db,ledger,{...req,reason:'Changed'},1));
+ assert.equal(ledger.balance('a','partner',1),200000);
+ assert.equal(ledger.balance('a','owner',1),200000);
+ assert.equal(voids.advances(db,'a')[0].remaining_kopecks,200000);
+ assert.throws(()=>voids.execute(db,ledger,{action:'void_preview',...b,kopecks:200001},1));
+ const q2=voids.execute(db,ledger,{action:'void_preview',...b,kopecks:200000},1);
+ ledger.recordRepayment({operationId:'repayment:other',point:'a',role:'owner',recipient:1,kopecks:10000,actor:1});
+ assert.throws(()=>voids.execute(db,ledger,{...req,kopecks:200000,token:q2.token},1));
+ assert.equal(ledger.balance('a','owner',1),190000);
+ const a={action:'rename_point',point:'a',expected_name:'Old',name:' New  name ',confirmed:true};
+ assert.throws(()=>names.execute(db,a,2),{statusCode:403});
+ assert.throws(()=>names.execute(db,{...a,expected_name:'Stale'},1),{statusCode:409});
+ assert.equal(names.execute(db,a,1).name,'New name');
+ assert.equal(names.execute(db,a,1).changed,false);
+ assert.equal(db.prepare("SELECT name FROM points WHERE id='a'").get().name,'New name');
+ assert.equal(db.prepare("SELECT point_name FROM partners WHERE id=1").get().point_name,'New name');
+ assert.equal(db.prepare("SELECT point_name FROM partners WHERE id=2").get().point_name,'Other');
+ assert.equal(db.prepare('SELECT count(*) n FROM point_name_changes').get().n,1);
+ assert.equal(ledger.balance('a','owner',1),190000);
+ const q3=voids.execute(db,ledger,{action:'void_preview',...b,kopecks:190000},1);
+ voids.execute(db,ledger,{...req,kopecks:190000,token:q3.token},1);
+ assert.equal(ledger.balance('a','owner',1),0);
+ assert.equal(db.prepare("SELECT amount_kopecks FROM partner_deposit_entries WHERE operation_id='advance:one'").get().amount_kopecks,300000);
+ assert.equal(db.prepare('SELECT count(*) n FROM partner_deposit_voids').get().n,2);
+ }finally{db.close();}
+});
