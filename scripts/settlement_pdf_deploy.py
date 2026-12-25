@@ -71,15 +71,23 @@ def same_function(f, fid=None):
             (fid is None or f["id"] == fid) and f.get("folderId") == FOLDER and
             f.get("name") == NAME and f.get("description") == DESCRIPTION and f.get("labels") == LABELS)
 
-def verify_invoker_and_scope(get):
+def read_invoker(get):
+    # The previously owner-confirmed ID is pinned, but inability to read
+    # its current metadata must never be treated as proof of identity.
     try:
         account = get(ACCOUNTS + "/" + SA)
     except CloudHTTPError as e:
+        if e.status == 403:
+            print("Dedicated invoker metadata not readable (403); stage the private renderer without granting unverified access.", flush=True)
+            return False
         if e.status == 404:
             raise TrialError("Previous dedicated PDF invoker not found; configure a dedicated invoker before creating a function") from None
         raise
     require(account.get("id") == SA and account.get("folderId") == FOLDER and account.get("name") == SA_NAME,
             "Previous dedicated PDF invoker identity not confirmed")
+    return True
+
+def verify_scope(get):
     folder = get(RM + "/folders/" + FOLDER)
     require(folder.get("id") == FOLDER and valid_id(folder.get("cloudId")), "Folder identity not confirmed")
     cloud = get(RM + "/clouds/" + folder["cloudId"])
@@ -166,12 +174,26 @@ def ensure_version(get, call, fid, bundle, digest):
     require(actual["id"] == v["id"], "Version identity changed")
     return actual
 
-def ensure_binding(get, call, fid):
+def ensure_binding(get, call, fid, identity_read):
     rows = verify_function(get, fid)
-    if not rows:
+    if rows == [BINDING]:
+        return True
+    if not identity_read:
+        # No grant for a subject that the deploy identity cannot verify.
+        # The owner may assign this single role in the console.
+        return False
+    try:
         wait(get, call(direct(fid) + ":updateAccessBindings", {"accessBindingDeltas": [
             {"action": "ADD", "accessBinding": BINDING}]}, label="Grant only dedicated PDF functionInvoker"))
+    except CloudHTTPError as e:
+        if e.status != 403:
+            raise
+        # The old rollout encountered this same missing grant privilege.
+        # Do not expand the deployment identity's permissions or retry.
+        print("Direct invoker grant forbidden (403); check current ACL and request only the function-level assignment.", flush=True)
+        return verify_function(get, fid) == [BINDING]
     verify_function(get, fid, bound=True)
+    return True
 
 def checked_fixture(payload):
     require(isinstance(payload, dict) and payload.get("action") == TAG and
@@ -208,24 +230,31 @@ def provision(call, bundle, payload):
     digest = digest_bundle(bundle)
     checked_fixture(payload)
     get = lambda url: call(url, label=label(url))
-    cloud = verify_invoker_and_scope(get)
+    identity_read = read_invoker(get)
+    cloud = verify_scope(get)
     fid = ensure_function(get, call, cloud)
     # No existing business resource is modified, even if an earlier run failed.
-    verify_invoker_and_scope(get)
+    verify_scope(get)
     verify_function(get, fid)
     v = ensure_version(get, call, fid, bundle, digest)
-    verify_invoker_and_scope(get)
-    ensure_binding(get, call, fid)
+    verify_scope(get)
+    # Test the renderer with synthetic data even if the private runtime
+    # invoker cannot yet be bound. The deploying identity already has
+    # its own authorized access; the function is never made public.
     response = call("https://functions.yandexcloud.net/" + fid + "?" +
         u.urlencode({"tag": TAG, "integration": "raw"}), payload, label="Synthetic acceptance only")
     pdf = check_pdf(response, payload)
-    verify_invoker_and_scope(get)
-    verify_function(get, fid, bound=True)
+    verify_scope(get)
     actual = get(version_url(fid))
     verify_version(actual, fid, "Settlement PDF on demand v1; SHA256 " + digest)
     require(actual["id"] == v["id"], "Version changed after acceptance")
+    bound = ensure_binding(get, call, fid, identity_read)
+    verify_scope(get)
+    require((verify_function(get, fid) == [BINDING]) == bound, "Direct access changed during acceptance")
     return {"functionId": fid, "invokerAccountId": SA, "versionId": v["id"], "tag": TAG,
             "bundleDigest": digest, "privateVerified": True, "syntheticPdfVerified": True,
+            "invokerIdentityRead": identity_read, "directBindingVerified": bound,
+            "manualBindingRequired": not bound, "connectionReady": bound,
             "billingVerified": False, "runtimeKeyVerified": False}, pdf
 
 def main():
@@ -240,8 +269,23 @@ def main():
     connection, pdf = provision(lambda url, data=None, **kw: request(url, iam, data, **kw), bundle, payload)
     (root / "settlement-cloud-fixture.pdf").write_bytes(pdf)
     (root / "settlement-pdf-connection.json").write_text(json.dumps(connection, sort_keys=True))
-    print("VERIFIED_SETTLEMENT_PDF_CONNECTION=" + json.dumps(connection, sort_keys=True), flush=True)
-    print("Private dedicated function verified. No actual partner data was used.", flush=True)
+    print("SETTLEMENT_PDF_DEPLOYMENT=" + json.dumps(connection, sort_keys=True), flush=True)
+    if connection["connectionReady"]:
+        print("VERIFIED_SETTLEMENT_PDF_CONNECTION=" + json.dumps(connection, sort_keys=True), flush=True)
+        print("Private dedicated function and exact direct invoker binding verified. Runtime key not yet tested.", flush=True)
+    else:
+        print("ACTION_REQUIRED: On the new function only, assign functions.functionInvoker to " + SA +
+              ". Keep public access disabled. Do not assign folder or cloud roles. Then verify this same deployment.", flush=True)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write("## Settlement PDF deployment\n\n")
+            summary.write("Private function ID: `" + connection["functionId"] + "`\n\n")
+            summary.write("Synthetic PDF: verified. No actual partner data used.\n\n")
+            if connection["connectionReady"]:
+                summary.write("Exact direct invoker binding verified; runtime key has not yet been tested.\n")
+            else:
+                summary.write("**Action required:** In Yandex Cloud, assign `functions.functionInvoker` to `" + SA +
+                              "` on this function only. Keep public access disabled. Then verify the same deployment.\n")
 
 if __name__ == "__main__":
     try:
