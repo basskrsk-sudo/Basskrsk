@@ -32,6 +32,8 @@ class Cloud:
         self.writes = []
         self.calls = []
         self.account_missing = False
+        self.account_forbidden = False
+        self.grant_forbidden = False
         self.quota_full = False
         self.fail_invoke = False
         self.scaling = []
@@ -41,6 +43,7 @@ class Cloud:
         done = lambda r: {"done": True, "response": r}
         if url == d.ACCOUNTS + "/" + d.SA:
             if self.account_missing: raise CloudHTTPError(label, 404)
+            if self.account_forbidden: raise CloudHTTPError(label, 403)
             return {"id": d.SA, "folderId": d.FOLDER, "name": d.SA_NAME}
         if url == d.RM + "/folders/" + d.FOLDER: return {"id": d.FOLDER, "cloudId": CLOUD}
         if url == d.RM + "/clouds/" + CLOUD: return {"id": CLOUD, "organizationId": ORGID}
@@ -67,10 +70,11 @@ class Cloud:
         if url == d.direct(FID) + ":updateAccessBindings":
             assert not self.bindings and data == {"accessBindingDeltas": [{"action": "ADD", "accessBinding": d.BINDING}]}
             self.writes.append("binding")
+            if self.grant_forbidden: raise CloudHTTPError(label, 403)
             self.bindings = [d.BINDING]
             return done({})
         if url.startswith("https://functions.yandexcloud.net/" + FID + "?"):
-            assert data == PAYLOAD and self.bindings == [d.BINDING]
+            assert data == PAYLOAD and self.bindings in ([], [d.BINDING])
             self.writes.append("synthetic")
             if self.fail_invoke: raise CloudHTTPError(label, 503)
             return {"statusCode": 200, "body": json.dumps({"ok": True, "requestId": "fixture",
@@ -87,7 +91,9 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(connection["functionId"], FID)
         self.assertTrue(connection["privateVerified"])
         self.assertFalse(connection["runtimeKeyVerified"])
-        self.assertEqual(c.writes, ["function", "version", "binding", "synthetic"])
+        self.assertTrue(connection["connectionReady"])
+        self.assertTrue(connection["directBindingVerified"])
+        self.assertEqual(c.writes, ["function", "version", "synthetic", "binding"])
         c.writes.clear()
         self.assertEqual(d.provision(c, bundle(), PAYLOAD)[0], connection)
         self.assertEqual(c.writes, ["synthetic"])
@@ -98,7 +104,45 @@ class DeploymentTests(unittest.TestCase):
         c.fail_invoke = False
         c.writes.clear()
         d.provision(c, bundle(), PAYLOAD)
+        self.assertEqual(c.writes, ["synthetic", "binding"])
+    def test_metadata_403_stages_private_pdf_without_unverified_grant(self):
+        c = Cloud()
+        c.account_forbidden = True
+        connection, pdf = d.provision(c, bundle(), PAYLOAD)
+        self.assertEqual(pdf, PDF)
+        self.assertFalse(connection["invokerIdentityRead"])
+        self.assertTrue(connection["syntheticPdfVerified"])
+        self.assertTrue(connection["privateVerified"])
+        self.assertTrue(connection["manualBindingRequired"])
+        self.assertFalse(connection["connectionReady"])
+        self.assertEqual(c.writes, ["function", "version", "synthetic"])
+        self.assertEqual(c.bindings, [])
+        # Simulate the owner's exact function-level assignment. A subsequent
+        # run verifies it without needing read/grant privileges on the account.
+        c.bindings = [d.BINDING]
+        c.writes.clear()
+        verified, _ = d.provision(c, bundle(), PAYLOAD)
+        self.assertTrue(verified["directBindingVerified"])
+        self.assertTrue(verified["connectionReady"])
+        self.assertFalse(verified["manualBindingRequired"])
+        self.assertFalse(verified["runtimeKeyVerified"])
         self.assertEqual(c.writes, ["synthetic"])
+    def test_grant_403_stages_private_pdf_and_requires_single_manual_binding(self):
+        c = Cloud()
+        c.grant_forbidden = True
+        connection, pdf = d.provision(c, bundle(), PAYLOAD)
+        self.assertEqual(pdf, PDF)
+        self.assertTrue(connection["invokerIdentityRead"])
+        self.assertFalse(connection["directBindingVerified"])
+        self.assertTrue(connection["manualBindingRequired"])
+        self.assertEqual(c.writes, ["function", "version", "synthetic", "binding"])
+        self.assertEqual(c.bindings, [])
+    def test_metadata_403_never_waives_ancestor_or_function_privacy(self):
+        c = Cloud()
+        c.account_forbidden = True
+        c.ancestor = [d.BINDING]
+        with self.assertRaises(TrialError): d.provision(c, bundle(), PAYLOAD)
+        self.assertEqual(c.writes, [])
     def test_missing_invoker_public_scope_or_full_quota_never_create(self):
         for kind in ("missing", "public", "full", "broad"):
             c = Cloud()
