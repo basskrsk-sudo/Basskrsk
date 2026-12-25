@@ -191,7 +191,12 @@ test('unified MAX settlements have explicit actual payment confirmation and isol
  const panel=fs.readFileSync(path.join(root,'public/max-admin-reward-reports.js'),'utf8');
  assert.match(work,/action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized\(\)&&currentUser.role==='super'/);
  for(const name of ['scTotal','scFilter','scRecord','scHistory','scDeposits','scReports'])assert.ok(panel.includes(name));
- assert.match(panel,/action:'confirm',token:p.token,method:select.value,confirmed:true/);
+ assert.match(panel,/action:'confirm',token:p.token,method:q.method,confirmed:true/);
+ const center=panel.slice(panel.indexOf('function openSettlements'));
+ assert.doesNotMatch(center,/window\.(confirm|prompt)\(/);
+ assert.match(center,/action:'monthly_report',role:r.role,id:r.id/);
+ assert.match(center,/Подтверждаю: деньги уже переданы/);
+ assert.match(center,/Проверить \/ повторить фиксацию/);
  assert.match(panel,/action:'record_hours'/);
  const h=harness();await h.api.init({id:123},'signed-max-initData');await h.api.requestContact();
  await assert.rejects(()=>h.api.settlements({action:'list'},'max-session-token'),/администратора/);
@@ -212,4 +217,93 @@ test('deposit operations never use native WebView dialogs',()=>{
  assert.doesNotMatch(panel,/window\.(confirm|prompt)\(/);
  assert.match(panel,/await confirmInline\(/);
  assert.match(panel,/await reasonInline\(/);
+});
+
+
+// Drive the real settlement panel with a minimal DOM and an isolated API.
+// No browser dialogs, provider calls, or production payout operations.
+function settlementHarness(){
+ class Element{
+  constructor(tag,id=''){this.tag=tag;this.id=id;this.children=[];this.parent=null;this.dataset={};this.style={};this.events={};this.disabled=false;this.checked=false;this.value='';this._text='';}
+  get isConnected(){return this.tag==='root'||!!this.parent?.isConnected;}
+  get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
+  set textContent(v){this.replaceChildren();this._text=String(v);}
+  set innerHTML(v){
+   this.replaceChildren();this._text='';
+   // The initial static shell uses literal IDs. All cards and action
+   // panels are built by createElement, just as on the real device.
+   for(const m of v.matchAll(/<([a-z]+)\b[^>]*\bid="([^"]+)"[^>]*>/g)){
+    const el=new Element(m[1],m[2]);
+    if(el.id==='scState')el.value='due';
+    this.append(el);
+   }
+  }
+  append(...items){for(const x of items){x.parent=this;this.children.push(x);if(this.tag==='select'&&this.children.length===1)this.value=x.value;}}
+  replaceChildren(...items){for(const x of this.children)x.parent=null;this.children=[];this._text='';if(this.tag==='select')this.value='';this.append(...items);}
+  remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null;}}
+  setAttribute(k,v){this[k]=v;}
+  addEventListener(name,fn){(this.events[name]??=[]).push(fn);}
+  async fire(name){if(name==='click'&&this.disabled)return;for(const fn of this.events[name]||[])await fn({target:this});}
+  contains(el){return this===el||this.children.some(x=>x.contains(el));}
+  querySelectorAll(s){
+   const parts=s.split(',');
+   const matches=el=>parts.some(p=>p.startsWith('#')?el.id===p.slice(1):p==='[data-sc-release]'?Object.hasOwn(el.dataset,'scRelease'):el.tag===p);
+   const visit=el=>el.children.flatMap(x=>[...(matches(x)?[x]:[]),...visit(x)]);
+   return visit(this);
+  }
+  querySelector(s){return this.querySelectorAll(s)[0]||null;}
+  scrollIntoView(){}
+ }
+ const root=new Element('root'),calls=[],window={};
+ const rows=[
+  {id:11,role:'partner',name:'Первый',point:'Салон А',key:'first',method:'sbp',total:300,commission:300,referral:0,manual:0,launch:0,hours:0,review:0,blocked:false},
+  {id:22,role:'owner',name:'Второй',point:'Салон Б',key:'second',method:'cash',total:200,commission:200,referral:0,manual:0,launch:0,hours:0,review:0,blocked:false},
+ ];
+ const accounts=[...rows,{id:33,role:'manager',name:'Без долга',point:'',active:1}];
+ let failures=1;
+ const identity={settlements:async body=>{
+  calls.push({...body});
+  if(body.action==='list')return {rows,accounts,managers:[],methods:{sbp:'СБП',cash:'Наличные'},today:'2026-12-25',rate:250,total:500,cash_total:500};
+  if(body.action==='preview')return {token:'same-quote',name:'Первый',amount:300,sections:[],hours:[]};
+  if(body.action==='confirm'){
+   if(failures-->0)throw Error('Ответ потерян');
+   rows.shift();return {ok:true,already:true,amount:300};
+  }
+  if(body.action==='monthly_report')return {recipient:{name:accounts.find(x=>x.id===body.id).name,role_label:'Роль'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{},accruals:[],operations:[],notes:[]};
+  throw Error('Unexpected request: '+body.action);
+ }};
+ const context={window,document:{createElement:tag=>new Element(tag)},setTimeout,clearTimeout,console};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../public/max-admin-reward-reports.js'),'utf8'),context);
+ window.HvostMaxRewardReports.openSettlements({root,identity,token:'admin-token',isValid:()=>true,onBack(){}});
+ return {root,calls,flush:()=>new Promise(resolve=>setImmediate(resolve)),findButton:(el,part)=>el.querySelectorAll('button').find(x=>x.textContent.includes(part))};
+}
+test('MAX recipient cards keep the selected account and retry the same confirmed payment token',async()=>{
+ const h=settlementHarness();await h.flush();
+ const cards=h.root.querySelector('#scRows').querySelectorAll('article');
+ assert.equal(cards.length,2);
+ await h.findButton(cards[0],'Рассчитать выплату').fire('click');
+ assert.deepEqual(h.calls.at(-1),{action:'preview',role:'partner',id:11,key:'first',kind:'all'});
+ const quote=cards[0].querySelector('#scQuote');
+ assert.ok(quote);
+ const confirm=h.findButton(quote,'Зафиксировать выплату');
+ assert.equal(confirm.disabled,true);
+ const ack=quote.querySelector('input');ack.checked=true;await ack.fire('change');
+ assert.equal(confirm.disabled,false);
+ await confirm.fire('click');
+ assert.equal(h.calls.at(-1).action,'confirm');assert.equal(h.calls.at(-1).token,'same-quote');
+ assert.match(quote.textContent,/Ответ не подтверждён/);
+ assert.equal(h.findButton(cards[1],'Рассчитать выплату').disabled,true);
+ assert.equal(confirm.disabled,false);
+ await confirm.fire('click');
+ const confirms=h.calls.filter(x=>x.action==='confirm');
+ assert.equal(confirms.length,2);assert.deepEqual(confirms[0],confirms[1]);
+ assert.match(h.root.querySelector('#scStatus').textContent,/Выплата уже зафиксирована/);
+ const second=h.root.querySelector('#scRows').querySelectorAll('article')[0];
+ assert.match(second.textContent,/Второй/);
+ await h.findButton(second,'Отчёт за прошедший месяц').fire('click');
+ assert.deepEqual(h.calls.at(-1),{action:'monthly_report',role:'owner',id:22,period:'cycle'});
+ const state=h.root.querySelector('#scState');state.value='all';await state.fire('change');
+ const zero=h.root.querySelector('#scRows').querySelectorAll('article').find(x=>x.textContent.includes('Без долга'));
+ assert.ok(zero);await h.findButton(zero,'Отчёт за прошедший месяц').fire('click');
+ assert.deepEqual(h.calls.at(-1),{action:'monthly_report',role:'manager',id:33,period:'cycle'});
 });
