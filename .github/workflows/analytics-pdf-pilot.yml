@@ -17,8 +17,15 @@ on:
       - 'server/product-catalog.test.js'
       - 'server/new-product-broadcast.js'
       - 'server/server.js'
+      - 'cloud/settlement-pdf/**'
+      - 'server/*settlement-pdf*.cjs'
+      - 'scripts/settlement_pdf_deploy.py'
   workflow_dispatch:
     inputs:
+      settlement_pdf_deploy:
+        description: 'Deploy private on-demand settlement PDF tag; synthetic acceptance only'
+        type: boolean
+        default: false
       audit_only:
         description: 'Read-only public-media inventory; verify existing copies and count candidates, no IAM or uploads'
         type: boolean
@@ -33,7 +40,7 @@ permissions:
 
 jobs:
   media-verify:
-    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (inputs.media_pilot != inputs.audit_only) && github.run_attempt == 1)
+    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && !inputs.settlement_pdf_deploy && (inputs.media_pilot != inputs.audit_only) && github.run_attempt == 1)
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -51,7 +58,7 @@ jobs:
           node --test server/public-media-redirect.test.cjs server/persistent-disk-inventory.test.cjs server/product-catalog.test.js
 
   public-media-audit:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && !inputs.settlement_pdf_deploy && github.run_attempt == 1
     needs: media-verify
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -77,7 +84,7 @@ jobs:
           if-no-files-found: error
 
   public-media-pilot:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.audit_only && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.audit_only && !inputs.settlement_pdf_deploy && github.run_attempt == 1
     needs: media-verify
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -115,3 +122,79 @@ jobs:
             ${{ runner.temp }}/public-media-copy-summary.json
           retention-days: 7
           if-no-files-found: error
+
+  settlement-pdf-verify:
+    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && inputs.settlement_pdf_deploy && !inputs.audit_only && !inputs.media_pilot && github.run_attempt == 1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate isolated cloud PDF and package only the pinned renderer
+        run: |
+          node --test server/max-settlement-pdf.test.cjs
+          python3 -m py_compile scripts/settlement_pdf_deploy.py
+          sudo apt-get -o Acquire::Retries=1 update -qq
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core poppler-utils zip
+          work="$RUNNER_TEMP/settlement-pdf-build"
+          mkdir -p "$work/fonts"
+          cp cloud/settlement-pdf/index.js cloud/settlement-pdf/package.json cloud/settlement-pdf/fixture.cjs "$work/"
+          cp server/settlement-pdf-contract.cjs "$work/contract.cjs"
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf "$work/fonts/"
+          cp /usr/share/doc/fonts-dejavu-core/copyright "$work/fonts/LICENSE"
+          cd "$work"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          node fixture.cjs "$RUNNER_TEMP/settlement-fixture.pdf" "$RUNNER_TEMP/settlement-fixture.json"
+          pdftotext -layout "$RUNNER_TEMP/settlement-fixture.pdf" "$RUNNER_TEMP/settlement-fixture.txt"
+          grep -q 'Тестовый получатель' "$RUNNER_TEMP/settlement-fixture.txt"
+          grep -q 'Остаток депозита' "$RUNNER_TEMP/settlement-fixture.txt"
+          grep -q 'ТЕСТ-64' "$RUNNER_TEMP/settlement-fixture.txt"
+          pdfinfo "$RUNNER_TEMP/settlement-fixture.pdf" | grep -Eq '^Pages:[[:space:]]+[2-9][0-9]*$'
+          zip -q -r "$RUNNER_TEMP/settlement-pdf.zip" index.js contract.cjs package.json package-lock.json fonts
+          test "$(stat -c %s "$RUNNER_TEMP/settlement-pdf.zip")" -lt 3500000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: settlement-pdf-candidate
+          path: |
+            ${{ runner.temp }}/settlement-pdf.zip
+            ${{ runner.temp }}/settlement-fixture.json
+          retention-days: 1
+          if-no-files-found: error
+
+  settlement-pdf-deploy:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.settlement_pdf_deploy && !inputs.audit_only && !inputs.media_pilot && github.run_attempt == 1
+    needs: settlement-pdf-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: hm-analytics-pdf-cloud-operation
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: settlement-pdf-candidate
+          path: ${{ runner.temp }}/settlement-pdf-input
+      - name: Deploy exact private Yandex version and verify synthetic PDF
+        env:
+          HM_SETTLEMENT_PDF_DEPLOY_CONFIRMED: ${{ inputs.settlement_pdf_deploy }}
+          HM_PUBLIC_MEDIA_CONFIRMED: ${{ inputs.media_pilot }}
+          HM_PUBLIC_MEDIA_AUDIT_CONFIRMED: ${{ inputs.audit_only }}
+        run: python3 scripts/settlement_pdf_deploy.py
+      - name: Check synthetic cloud PDF text
+        run: |
+          sudo apt-get -o Acquire::Retries=1 update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          pdftotext -layout "$RUNNER_TEMP/settlement-cloud-fixture.pdf" "$RUNNER_TEMP/settlement-cloud-fixture.txt"
+          grep -q 'Тестовый получатель' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
+          grep -q 'Остаток депозита' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
