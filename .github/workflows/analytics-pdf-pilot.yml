@@ -21,10 +21,13 @@ on:
       - 'server/*settlement-pdf*.cjs'
       - 'scripts/settlement_pdf_deploy.py'
       - 'scripts/test_settlement_pdf_deploy.py'
+      - 'scripts/settlement_pdf_v2_deploy.py'
+      - 'scripts/test_settlement_pdf_v2_deploy.py'
+      - 'server/max-settlement-monthly.js'
   workflow_dispatch:
     inputs:
       settlement_pdf_deploy:
-        description: 'Create or resume one private settlement PDF function; synthetic acceptance only'
+        description: 'Publish or verify compact PDF v2 on the existing private function; preserve v1'
         type: boolean
         default: false
       audit_only:
@@ -139,6 +142,7 @@ jobs:
         run: |
           node --test server/max-settlement-pdf.test.cjs
           python3 -m unittest discover -s scripts -p 'test_settlement_pdf_deploy.py'
+          python3 -m unittest discover -s scripts -p 'test_settlement_pdf_v2_deploy.py'
           sudo apt-get -o Acquire::Retries=1 update -qq
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core poppler-utils zip
           work="$RUNNER_TEMP/settlement-pdf-build"
@@ -154,7 +158,9 @@ jobs:
           pdftotext -layout "$RUNNER_TEMP/settlement-fixture.pdf" "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q 'Тестовый получатель' "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q 'Остаток депозита' "$RUNNER_TEMP/settlement-fixture.txt"
-          grep -q 'ТЕСТ-64' "$RUNNER_TEMP/settlement-fixture.txt"
+          grep -q '№65 в отчёте' "$RUNNER_TEMP/settlement-fixture.txt"
+          grep -q '24.12.2026, 18:07' "$RUNNER_TEMP/settlement-fixture.txt"
+          ! grep -Eq 'Оплата часов:|Денежные выплаты:|Незакрытые начисления:|TG-|\[скрыто\]' "$RUNNER_TEMP/settlement-fixture.txt"
           pdfinfo "$RUNNER_TEMP/settlement-fixture.pdf" | grep -Eq '^Pages:[[:space:]]+[2-9][0-9]*$'
           zip -q -r "$RUNNER_TEMP/settlement-pdf.zip" index.js contract.cjs package.json package-lock.json fonts
           test "$(stat -c %s "$RUNNER_TEMP/settlement-pdf.zip")" -lt 3500000
@@ -186,12 +192,12 @@ jobs:
         with:
           name: settlement-pdf-candidate
           path: ${{ runner.temp }}/settlement-pdf-input
-      - name: Create or resume dedicated private Yandex PDF function and verify synthetic PDF
+      - name: Publish compact PDF v2 on the exact existing private function and verify synthetic PDF
         env:
           HM_SETTLEMENT_PDF_DEPLOY_CONFIRMED: ${{ inputs.settlement_pdf_deploy }}
           HM_PUBLIC_MEDIA_CONFIRMED: ${{ inputs.media_pilot }}
           HM_PUBLIC_MEDIA_AUDIT_CONFIRMED: ${{ inputs.audit_only }}
-        run: python3 scripts/settlement_pdf_deploy.py
+        run: python3 scripts/settlement_pdf_v2_deploy.py
       - name: Check synthetic cloud PDF text
         run: |
           sudo apt-get -o Acquire::Retries=1 update -qq
@@ -199,6 +205,9 @@ jobs:
           pdftotext -layout "$RUNNER_TEMP/settlement-cloud-fixture.pdf" "$RUNNER_TEMP/settlement-cloud-fixture.txt"
           grep -q 'Тестовый получатель' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
           grep -q 'Остаток депозита' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
+          grep -q '№65 в отчёте' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
+          grep -q '24.12.2026, 18:07' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
+          ! grep -Eq 'Оплата часов:|Денежные выплаты:|Незакрытые начисления:|TG-|\[скрыто\]' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: settlement-pdf-deployment-status

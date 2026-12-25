@@ -17,6 +17,15 @@ function moment(v){
  return Date.parse(/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?$/.test(s)?s.replace(' ','T')+'Z':s);
 }
 function localDay(ms){return new Date(ms+OFFSET).toISOString().slice(0,10);}
+// Legacy snapshots may contain only a calendar date: never invent midnight.
+// UTC SQLite timestamps and timestamps with explicit offsets use the same
+// Krasnoyarsk conversion as the established report period.
+function orderClock(v){
+ const s=String(v||'').trim();
+ if(!/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?$/i.test(s))return '';
+ const ms=moment(/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d$/.test(s)?s+':00':s);
+ return Number.isFinite(ms)?new Date(ms+OFFSET).toISOString().slice(11,16):'';
+}
 function period(mode='cycle',now=new Date()){
  if(!['cycle','calendar'].includes(mode))throw Object.assign(Error('Выберите расчётный или календарный месяц'),{statusCode:400,publicMessage:true});
  let start,end;
@@ -39,14 +48,17 @@ function build(db,role,id,mode='cycle',now=new Date()){
  const date=v=>Number.isFinite(moment(v))?localDay(moment(v)):'Дата не сохранена';
  const accruals=[],operations=[],notes=[];
  const line=(target,kind,day,label,amount,status='',detail='')=>target.push({kind,date:day,label:clean(label),amount:Number(amount||0),status:clean(status),detail:clean(detail)});
- const add=(kind,day,label,amount,status,detail)=>line(accruals,kind,day,label,amount,status,detail);
+ const add=(kind,day,label,amount,status,detail,orderTime='')=>{
+  line(accruals,kind,day,label,amount,status,detail);
+  if(orderTime)accruals.at(-1).order_time=orderTime;
+ };
  const op=(kind,day,label,amount,status,detail)=>line(operations,kind,day,label,amount,status,detail);
  // Pending commission uses the exact same query and calculation as payout
  // previews, including the manager hourly cutoff and net refunded revenue.
  const unpaid=db.prepare(unpaidOrderQuery(role)).all(id).map(netOrder);
  for(const o of unpaid)if(within(o.created_at)&&isPayable(o)&&o.commission_amount>0)
   add('commission',date(o.created_at),'Заказ '+o.order_code,o.commission_amount,'Не закрыто',
-    'База '+o.total+' ₽ · ставка '+(Number(o.commission_rate)*100).toLocaleString('ru-RU')+'%');
+    'База '+o.total+' ₽ · ставка '+(Number(o.commission_rate)*100).toLocaleString('ru-RU')+'%',orderClock(o.created_at));
  // Paid commission belongs to the saved payout recipient, not a mutable
  // point assignment. Never calculate an already paid amount using a new rate.
  const paidItems=db.prepare('SELECT i.order_code,i.commission_amount,i.payout_id,o.created_at,p.payout_method,r.snapshot_json FROM '+c.items+' i JOIN '+c.payouts+' p ON p.id=i.payout_id LEFT JOIN orders o ON o.id=i.order_id LEFT JOIN payout_reports r ON r.role=? AND r.payout_id=p.id WHERE p.'+c.id+'=? AND (o.created_at IS NULL OR (o.created_at>=? AND o.created_at<?)) ORDER BY i.id').all(role,id,p.from,p.until);
@@ -56,7 +68,11 @@ function build(db,role,id,mode='cycle',now=new Date()){
   const historic=saved.get(x.payout_id).get(x.order_code);
   const when=historic?.date||x.created_at;
   if(!Number.isFinite(moment(when))){undatedSales++;continue;}
-  if(within(when))add('commission',date(when),'Заказ '+x.order_code,x.commission_amount,x.payout_method==='deposit'?'Зачтено авансом':'Закрыто выплатой','Реестр #'+x.payout_id+(historic?.rate!=null?' · ставка '+Number(historic.rate)*100+'%':''));
+  if(within(when)){
+   const day=date(when);
+   const time=orderClock(when)||(date(x.created_at)===day?orderClock(x.created_at):'');
+   add('commission',day,'Заказ '+x.order_code,x.commission_amount,x.payout_method==='deposit'?'Зачтено авансом':'Закрыто выплатой','Реестр #'+x.payout_id+(historic?.rate!=null?' · ставка '+Number(historic.rate)*100+'%':''),time);
+  }
  }
  if(undatedSales)notes.push('Исторические строки без сохранённой даты заказа: '+undatedSales+'. Их нельзя отнести к месяцу.');
  const bonuses=getBonuses(db,role,id);
@@ -134,4 +150,4 @@ function build(db,role,id,mode='cycle',now=new Date()){
   totals:{accrued:sum(accruals,active),commission:sum(accruals,x=>active(x)&&x.kind==='commission'),bonuses:sum(accruals,x=>active(x)&&['referral_bonus','manual_bonus','launch_bonus'].includes(x.kind)),hours:sum(accruals,x=>active(x)&&x.kind==='hours'),held:sum(accruals,x=>x.status==='Требует сверки'),cash_paid:sum(cash),deposit_settled:sum(operations,x=>x.kind==='deposit_payout'),advances:sum(operations,x=>x.kind==='deposit_advance'),voided_advances:-sum(operations,x=>x.kind==='deposit_void'),refund_offsets:-sum(operations,x=>x.kind==='refund_offset')},
   notes:['Даты — Красноярск (UTC+7). Продажи — по дате заказа, начисления и операции — по сохранённой дате; часы — по рабочему дню.','Срез актуальных реестров, не исторический остаток на конец месяца. Выплаты могут закрывать начисления других периодов; суммы начислений и выплат нельзя просто вычитать.','Фиксация выплаты не является банковским подтверждением. Возвраты, отмены и депозитные движения не суммируются повторно.',...notes]};
 }
-module.exports={period,build};
+module.exports={period,build,orderClock};

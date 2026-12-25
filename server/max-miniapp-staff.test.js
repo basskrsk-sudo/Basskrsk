@@ -856,6 +856,16 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  assert.equal(projected.totals.find(x=>x.label==='Денежные выплаты').amount,200);
  assert.equal(projected.current.find(x=>x.label==='Остаток депозита').amount,3000);
  assert.equal(projected.sections.length,3);
+ const sales=projected.accruals.filter(x=>x.label.startsWith('Покупка'));
+ assert.equal(sales.length,2);
+ assert.equal(sales[0].label,sales[1].label);
+ assert.equal(sales[0].date,p.start.slice(8,10)+'.'+p.start.slice(5,7)+'.'+p.start.slice(0,4)+', 00:00');
+ assert.equal(sales[1].date,sales[0].date);
+ const {orderClock}=require('./max-settlement-monthly');
+ assert.equal(orderClock('2026-12-24 07:32:00'),'14:32');
+ assert.equal(orderClock('2026-12-24T17:05:00Z'),'00:05');
+ assert.equal(orderClock('2026-12-24'),'');
+ assert.doesNotMatch(JSON.stringify(projected),/PERSON-FINANCE-ORDER|\[скрыто\]/);
  assert.equal(projected.operations.filter(x=>x.label.includes('Аванс')).length,report.json.operations.filter(x=>x.label.includes('Аванс')).length);
  assert.doesNotMatch(JSON.stringify(projected),/79999999999|customer_phone|account_id|test bonus/);
  assert.deepEqual(count(),before);

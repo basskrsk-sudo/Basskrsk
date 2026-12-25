@@ -7,8 +7,9 @@ const assert=(ok)=>{if(!ok)throw Error('invalid_report');};
 const text=(v,max=280)=>typeof v==='string'&&v.length<=max&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(v);
 function scrub(v,max=280){
  return String(v??'').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ')
-  .replace(/[\w.+-]+@[\w.-]+\.[A-Za-zА-Яа-я]{2,}/g,'[скрыто]')
-  .replace(/(?:\+?\d[\s().-]*){10,}/g,'[скрыто] ').replace(/\s+/g,' ').trim().slice(0,max);
+  .replace(/[\w.+-]+@[\w.-]+\.[A-Za-zА-Яа-я]{2,}/g,' ')
+  .replace(/(?:\+?\d[\s().-]*){10,}/g,' ').replace(/\[скрыто\]/gi,' ')
+  .replace(/#(?=\d)/g,'№').replace(/\s+/g,' ').trim().slice(0,max);
 }
 const amount=v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1e12&&Math.abs(v*100-Math.round(v*100))<0.01;
 const date=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
@@ -16,14 +17,43 @@ const totalLabels={accrued:'Начислено',commission:'Комиссия',bo
 const currentLabels={pending:'Незакрытые начисления',cash:'К отдельной выплате',blocked:'Недоступно к денежной выплате',deposit_balance_kopecks:'Остаток депозита',deposit_advanced_kopecks:'Внесено авансов за всё время',deposit_settled_kopecks:'Зачтено за всё время',deposit_repaid_kopecks:'Возвращено за всё время',deposit_voided_kopecks:'Аннулировано за всё время'};
 const structuredDetails=new Set(['commission','hours','payment','deposit_payout','return','refund_offset']);
 function money(n){return Number(n??0);}
+const purchaseKinds={
+ commission:['Заказ ','Покупка'],return:['Возврат товара ','Возврат товара'],
+ refund_offset:['Удержание за возврат ','Удержание за возврат'],
+ outstanding_offset:['Незачтённый возврат ','Незачтённый возврат'],
+ refund_review:['Сверка возврата ','Сверка возврата']
+};
+function purchaseLabel(r,numbers){
+ const kind=purchaseKinds[r.kind];
+ if(!kind)return scrub(r.label,180);
+ const raw=String(r.label||'');
+ const code=raw.startsWith(kind[0])?raw.slice(kind[0].length).trim():'';
+ // Public storefront codes remain recognizable; arbitrary Telegram/UUID/
+ // numeric identifiers never leave the server. Number within this report
+ // is explicitly labelled and shared by all roles for the same purchase.
+ if(/^(?:ХМ|HM|XM)-\d{1,8}$/iu.test(code))
+  return kind[1]+' '+code.toUpperCase();
+ if(!code)return kind[1];
+ if(!numbers.has(code))numbers.set(code,numbers.size+1);
+ return kind[1]+' · №'+numbers.get(code)+' в отчёте';
+}
+function displayDate(r){
+ const day=String(r.date||'');
+ if(!date(day))return scrub(day,32);
+ const shown=day.slice(8,10)+'.'+day.slice(5,7)+'.'+day.slice(0,4);
+ return r.kind==='commission'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(r.order_time||'')
+  ?shown+', '+r.order_time:shown;
+}
 function project(d,now=new Date()){
- const row=r=>({date:scrub(r.date,32),label:scrub(r.label,180),amount:money(r.amount),status:scrub(r.status,180),role:scrub(r.role_label,100),point:scrub(r.point,120),detail:structuredDetails.has(r.kind)?scrub(r.detail,220):''});
- const result={recipient:scrub(d.recipient.name,160),roles:scrub(d.recipient.role_label,180),period:{start:d.period.start,end:d.period.end},generated:now.toISOString(),
+ const numbers=new Map();
+ const sorted=(d.accruals||[]).slice().sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.order_time||'99:99').localeCompare(String(b.order_time||'99:99')));
+ const row=r=>({date:displayDate(r),label:purchaseLabel(r,numbers),amount:money(r.amount),status:scrub(r.status,180),role:scrub(r.role_label,100),point:scrub(r.point,120),detail:structuredDetails.has(r.kind)?scrub(r.detail,220):''});
+ const result={recipient:scrub(d.recipient.name,160)||'Получатель',roles:scrub(d.recipient.role_label,180)||'Получатель',period:{start:d.period.start,end:d.period.end},generated:now.toISOString(),
   totals:Object.entries(totalLabels).map(([k,label])=>({label,amount:money(d.totals[k])})),
   current:Object.entries(currentLabels).map(([k,label])=>({label,amount:money(d.current?.[k])/(k.endsWith('_kopecks')?100:1)})),
   sections:(d.sections||[]).map(s=>({label:scrub(s.role_label+(s.point?' · '+s.point:''),240),amount:money(s.totals.accrued)})),
-  accruals:(d.accruals||[]).map(row),operations:(d.operations||[]).map(row),
-  notes:[...(d.notes||[]).map(n=>scrub(n,500)),'Свободные комментарии и контактные данные не передаются в облачный PDF. Полная детализация доступна в центре расчётов.']};
+  accruals:sorted.map(row),operations:(d.operations||[]).map(row),
+  notes:[...(d.notes||[]).map(n=>scrub(n,500)),'Время покупки указано по Красноярску, если сохранено. Номера покупок в отчёте — порядковые, не номера заказов в системе.','Свободные комментарии и контактные данные не передаются в облачный PDF. Полная детализация доступна в центре расчётов.']};
  return validate(result);
 }
 function validate(r){
