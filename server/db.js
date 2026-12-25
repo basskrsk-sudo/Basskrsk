@@ -968,6 +968,17 @@ if (!db.prepare("SELECT value FROM site_settings WHERE key = 'manager_flat_7pct_
 }
 ensureColumn('restock_requests', 'point_id', 'TEXT REFERENCES points(id)');
 ensureColumn('restock_requests', 'initiated_by', "TEXT NOT NULL DEFAULT 'manager'");
+// Direct receipts use the existing placement history. Legacy rows remain
+// warehouse movements; migration never adjusts either inventory.
+ensureColumn('stock_movements','source_type',"TEXT NOT NULL DEFAULT 'warehouse' CHECK(source_type IN ('warehouse','direct_receipt'))");
+ensureColumn('stock_movements','receipt_key','TEXT');
+ensureColumn('stock_movements','receipt_hash','TEXT');
+db.exec(`
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_receipt_key
+    ON stock_movements(manager_id,receipt_key) WHERE receipt_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_stock_movements_manager_recent
+    ON stock_movements(manager_id,id DESC);
+`);
 
 ensureColumn('restock_requests', 'fulfilled_by', 'INTEGER REFERENCES warehouse_keepers(id)');
 

@@ -1452,3 +1452,26 @@ test('MAX admin renders compact live metrics without downloading the point direc
   assert.deepEqual(h.calls.map(c=>c.url),['/api/admin/me','/api/admin/miniapp-summary']);
   assert.ok(h.calls.every(c=>c.opts.headers.Authorization==='Bearer admin-summary-token'));
 });
+
+
+test('direct point receipt panel is on-demand and uses the manager token in MAX and Telegram',async()=>{
+ for(const platform of ['max','telegram']){
+  const opened=[];
+  const h=createHarness({
+   '/api/managers/me':{manager:{id:5,active:1,full_name:'Manager',current_points:[{point_id:'salon',point_name:'Salon'}]}},
+   '/api/managers/me/orders?days=30&limit=200':{orders:[]},
+   '/api/managers/me/compensation?days=30':{}
+  },{[platform==='max'?'hm_max_taiga_manager_token':'taiga_manager_token']:'manager-token'},null,{
+   HvostMiniAppPlatform:platform,HvostPointReceipts:{open(opts){opened.push(opts);}}
+  });
+  await h.window.HvostMiniAppWork.chooseRole('manager');
+  assert.match(h.root.innerHTML,/data-work-action="manager-receipt-open"/);
+  assert.equal(opened.length,0);
+  assert.equal(h.calls.some(c=>c.url.includes('point-receipts')),false);
+  await h.click('manager-receipt-open');
+  assert.equal(opened.length,1);assert.equal(opened[0].token,'manager-token');
+  assert.match(h.root.innerHTML,/workPointReceiptPanel/);
+  await h.click('all');
+  assert.equal(opened[0].isValid(),false);
+ }
+});

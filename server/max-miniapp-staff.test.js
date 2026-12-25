@@ -618,3 +618,43 @@ test('admin with only an explicit MAX number can open MAX but not Telegram',asyn
  const result=await api('/api/max/miniapp/session',{init_data,role:'admin'});
  assert.equal(result.status,200);assert.equal(verifyToken(result.json.token).id,id);
 });
+
+
+test('direct receipt route exposes only assigned retail points and posts one audited increase without warehouse inventory',async()=>{
+ require('./routes-point-receipts').registerPointReceiptRoutes(router);
+ const id=manager('79135558601'),other=manager('79135558602'),adm=admin('79135558603');
+ point('direct-receipt-test');point('direct-receipt-other');point('direct-receipt-closed');
+ db.prepare("UPDATE points SET manager_id=? WHERE id='direct-receipt-test'").run(id);
+ db.prepare("UPDATE points SET manager_id=? WHERE id='direct-receipt-other'").run(other);
+ db.prepare("UPDATE points SET manager_id=?,active=0 WHERE id='direct-receipt-closed'").run(id);
+ const product=Number(db.prepare("INSERT INTO products(slug,name,category,icon,desc,comp) VALUES('direct-receipt-test','Direct product','treats','x','test','[]')").run().lastInsertRowid);
+ const variant=Number(db.prepare("INSERT INTO product_variants(product_id,weight,price) VALUES(?,'50 g',250)").run(product).lastInsertRowid);
+ db.prepare("INSERT INTO stock(variant_id,point_id,qty) VALUES(?,'direct-receipt-test',4)").run(variant);
+ const token=signToken({role:'manager',id}),adminToken=signToken({role:'admin',id:adm,adminRole:'super'});
+ const call=async(method,body={},auth=token)=>{
+  const route=router.match(method,'/api/point-receipts');assert.ok(route);
+  const res={status:0,json:null,headers:{},setHeader(k,v){this.headers[k]=v;},writeHead(s){this.status=s;},end(raw){this.json=JSON.parse(raw);}};
+  await route.handler({headers:auth?{authorization:'Bearer '+auth}:{}},res,{body,query:{},params:{}});
+  return res;
+ };
+ const before=await call('GET');
+ assert.equal(before.status,200);assert.equal(before.headers['Cache-Control'],'private, no-store');
+ assert.equal(before.json.manager_id,id);
+ assert.deepEqual(before.json.points.map(p=>p.id),['direct-receipt-test']);
+ assert.ok(before.json.products.some(p=>p.variants.some(v=>v.id===variant)));
+ assert.equal((await call('GET',{},adminToken)).status,401);
+ assert.equal((await call('GET',{},'')).status,401);
+ const body={point_id:'direct-receipt-test',items:[{variant_id:variant,qty:3}],comment:'New goods',receipt_key:'b'.repeat(32),confirmed:true};
+ assert.equal((await call('POST',{...body,point_id:'direct-receipt-other',manager_id:other})).status,403);
+ assert.equal((await call('POST',body,adminToken)).status,401);
+ const added=await call('POST',body);
+ assert.equal(added.status,201);assert.equal(added.json.source_type,'direct_receipt');
+ const retried=await call('POST',body);
+ assert.equal(retried.status,200);assert.equal(retried.json.movement_id,added.json.movement_id);
+ assert.equal(retried.json.replayed,true);
+ assert.equal(db.prepare("SELECT qty FROM stock WHERE variant_id=? AND point_id='direct-receipt-test'").get(variant).qty,7);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM warehouse_stock WHERE variant_id=?').get(variant).n,0);
+ const history=await call('GET');
+ assert.equal(history.json.history[0].id,added.json.movement_id);
+ assert.equal(history.json.history[0].quantity,3);
+});

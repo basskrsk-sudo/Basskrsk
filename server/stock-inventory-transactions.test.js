@@ -213,6 +213,106 @@ test('both POST registrations share the immediate audited handler and manager UI
   for(const source of [warehouse,alternate])
     assert.ok(source.includes("router.post('/api/stock-movements',submitStockMovement)"));
   assert.ok(alternate.includes('createStockMovement(db,'));
-  assert.ok(manager.includes('Товар перемещён на точку. Остатки обновлены.'));
+  assert.ok(manager.includes('HvostPointReceipts.open'));
   assert.ok(!manager.includes('ждите проверки администратором'));
+});
+
+
+function directFixture(){
+ const db=fixture();
+ db.exec(`ALTER TABLE stock_movements ADD COLUMN source_type TEXT NOT NULL DEFAULT 'warehouse';
+ ALTER TABLE stock_movements ADD COLUMN receipt_key TEXT;
+ ALTER TABLE stock_movements ADD COLUMN receipt_hash TEXT;
+ CREATE UNIQUE INDEX receipt_keys ON stock_movements(manager_id,receipt_key) WHERE receipt_key IS NOT NULL;
+ ALTER TABLE managers ADD COLUMN archived_at TEXT;
+ ALTER TABLE points ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+ ALTER TABLE points ADD COLUMN is_hub INTEGER NOT NULL DEFAULT 0;
+ ALTER TABLE products ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+ ALTER TABLE products ADD COLUMN archived_at TEXT;
+ ALTER TABLE product_variants ADD COLUMN active INTEGER NOT NULL DEFAULT 1;`);
+ return db;
+}
+const {createPointReceipt}=require('./stock-inventory-transactions');
+function directBody(overrides={}){
+ return {managerId:9,pointId:'salon',items:[{variant_id:1,qty:10},{variant_id:2,qty:8}],
+  comment:'Physical delivery',receiptKey:'a'.repeat(32),confirmed:true,...overrides};
+}
+test('direct receipt adds only shelf stock, even with insufficient or missing warehouse stock, and records the source',()=>{
+ const db=directFixture();
+ try{
+  db.exec("DELETE FROM warehouse_stock WHERE city_id='krsk' AND variant_id=2");
+  const result=createPointReceipt(db,directBody());
+  assert.equal(result.ok,true);assert.equal(result.source_type,'direct_receipt');
+  assert.equal(result.quantity,18);assert.equal(point(db,1),14);assert.equal(point(db,2),8);
+  assert.equal(wh(db,1),12);assert.equal(wh(db,2),null);assert.equal(wh(db,1,'spb'),50);
+  const old=db.prepare('SELECT * FROM stock_movements WHERE id=1').get();
+  assert.equal(old.source_type,'warehouse');assert.equal(old.status,'pending');
+  const receipt=db.prepare('SELECT * FROM stock_movements WHERE id=?').get(result.movement_id);
+  assert.equal(receipt.status,'approved');assert.equal(receipt.source_type,'direct_receipt');
+  assert.equal(receipt.reviewed_by,'mgr');assert.equal(receipt.comment,'Physical delivery');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM manager_action_log').get().n,1);
+  assert.equal(approveStockMovement(db,result.movement_id,'admin').code,'ALREADY_PROCESSED');
+  const retry=createPointReceipt(db,directBody({items:[{variant_id:2,qty:8},{variant_id:1,qty:5},{variant_id:1,qty:5}]}));
+  assert.equal(retry.replayed,true);assert.equal(retry.movement_id,result.movement_id);
+  assert.equal(createPointReceipt(db,directBody({comment:'changed'})).code,'RECEIPT_CONFLICT');
+  assert.equal(point(db,1),14);assert.equal(point(db,2),8);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM manager_action_log').get().n,1);
+ }finally{db.close();}
+});
+test('direct receipt checks live manager assignment, active retail point, catalog and exact quantities',()=>{
+ const db=directFixture();
+ try{
+  const send=overrides=>createPointReceipt(db,directBody(overrides));
+  assert.equal(send({confirmed:false}).code,'INVALID_RECEIPT');
+  assert.equal(send({receiptKey:'bad'}).code,'INVALID_RECEIPT');
+  assert.equal(send({pointId:'other'}).code,'POINT_UNAVAILABLE');
+  assert.equal(send({managerId:10}).code,'MANAGER_UNAVAILABLE');
+  for(const qty of [-1,0,1.5,'1',100001])assert.equal(send({items:[{variant_id:1,qty}]}).code,'INVALID_QUANTITY');
+  assert.equal(send({items:[{variant_id:1,qty:60000},{variant_id:1,qty:60000}]}).code,'INVALID_QUANTITY');
+  db.exec("UPDATE points SET active=0 WHERE id='salon'");
+  assert.equal(send({}).code,'POINT_UNAVAILABLE');
+  db.exec("UPDATE points SET active=1,is_hub=1 WHERE id='salon'");
+  assert.equal(send({}).code,'POINT_UNAVAILABLE');
+  db.exec("UPDATE points SET is_hub=0 WHERE id='salon'; UPDATE product_variants SET active=0 WHERE id=2");
+  assert.equal(send({}).code,'VARIANT_UNAVAILABLE');
+  db.exec("UPDATE product_variants SET active=1; UPDATE products SET archived_at='2026-01-01'");
+  assert.equal(send({}).code,'VARIANT_UNAVAILABLE');
+  db.exec("UPDATE products SET archived_at=NULL; UPDATE managers SET archived_at='2026-01-01'");
+  assert.equal(send({}).code,'MANAGER_UNAVAILABLE');
+  assert.equal(point(db,1),4);assert.equal(point(db,2),null);assert.equal(wh(db,1),12);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM stock_movements').get().n,1);
+ }finally{db.close();}
+});
+test('a late receipt error rolls back all item, balance, history and audit changes',()=>{
+ const db=directFixture();
+ try{
+  db.exec("CREATE TRIGGER reject_receipt_audit BEFORE INSERT ON manager_action_log BEGIN SELECT RAISE(ABORT,'audit failed'); END;");
+  assert.throws(()=>createPointReceipt(db,directBody()),/audit failed/);
+  assert.equal(point(db,1),4);assert.equal(point(db,2),null);assert.equal(wh(db,1),12);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM stock_movements').get().n,1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM stock_movement_items').get().n,0);
+  db.exec("DROP TRIGGER reject_receipt_audit; INSERT INTO stock VALUES(2,'salon',999999999)");
+  assert.equal(createPointReceipt(db,directBody()).code,'STOCK_LIMIT');
+  assert.equal(point(db,1),4);assert.equal(point(db,2),999999999);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM stock_movements').get().n,1);
+ }finally{db.close();}
+});
+test('direct receipt client retains the same key and payload across a lost response',async()=>{
+ const client=require('../public/point-receipts.js');
+ const m=new Map(),storage={getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v),removeItem:k=>m.delete(k)};
+ const k=client.storageKey(9);
+ const body={...client.normalizeInput('salon',[{variant_id:1,qty:3}],' actual ',true),receipt_key:'c'.repeat(32)};
+ client.savePending(storage,k,body);
+ const calls=[];
+ await assert.rejects(client.request('test',body,async(url,opt)=>{calls.push(JSON.parse(opt.body));throw Error('connection lost');}));
+ const recovered=client.readPending(storage,k);
+ assert.deepEqual(recovered,body);
+ const result=await client.request('test',recovered,async(url,opt)=>{
+  assert.equal(url,'/api/point-receipts');assert.equal(opt.method,'POST');assert.equal(opt.redirect,'error');
+  calls.push(JSON.parse(opt.body));return {ok:true,json:async()=>({ok:true,movement_id:1,status:'approved',source_type:'direct_receipt',replayed:true})};
+ });
+ assert.equal(result.replayed,true);assert.deepEqual(calls[0],calls[1]);assert.equal(calls.length,2);
+ assert.throws(()=>client.normalizeInput('salon',[{variant_id:1,qty:1.5}],'',true));
+ assert.throws(()=>client.normalizeInput('salon',[{variant_id:1,qty:1}],'',false));
+ assert.throws(()=>client.savePending({setItem(){},getItem(){return null;}},k,body));
 });
