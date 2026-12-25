@@ -180,7 +180,49 @@ const PHONE_DISCOUNT_HUNKS={
     ]
   ]
 };
+const PHONE_QUOTE_FIX_HUNKS=[
+  [
+    "document.addEventListener('input',function(e){if(e.target.id==='buyerName')state.name=e.target.value;if(e.target.id==='buyerPhone'||e.target.id==='promoInput'){if(e.target.id==='buyerPhone')state.phone=e.target.value;else state.promo=e.target.value;miniPromoSequence++;state.promoValid=false;state.promoInfo=null;state.promoKey='';updateMiniDiscount();}});",
+    "document.addEventListener('input',function(e){if(e.target.id==='buyerName')state.name=e.target.value;if(e.target.id==='buyerPhone'){state.phone=e.target.value;state.promoValid=false;state.promoKey=''}if(e.target.id==='promoInput'){state.promo=e.target.value;state.promoValid=false;state.promoKey=''}});"
+  ],
+  [
+    "state.promoKey='';updateMiniDiscount();el('promoMessage').textContent=e.message;",
+    "state.promoKey='';renderCheckout();el('promoMessage').textContent=e.message;"
+  ],
+  [
+    "    updateMiniDiscount();",
+    "    if(previous||result.valid||previousPersonal)renderCheckout();"
+  ],
+  [
+    "    state.promoValid",
+    "    var previous=!!state.promoValid,previousPersonal=!!state.promoInfo?.personal;\n    state.promoValid"
+  ],
+  [
+    "function miniPromoTotalMarkup(){\n  if(!state.promoValid)return '';\n  var percent=Number(state.promoInfo?.discount_percent||window.HvostFirstPurchasePromo.percent(undefined,state.promo));\n  return '<div class=\"total-row\"><span>'+(state.promoInfo?.personal?'Для своих':'Промокод')+' −'+esc(percent)+'%</span><strong>−'+money(Math.round(subtotal()*percent/100))+'</strong></div>';\n}\nfunction updateMiniDiscount(){\n  var msg=el('promoMessage'),row=el('promoTotalRow'),total=el('checkoutAmount'),btn=el('payButton'),note=el('promoPolicyNote');\n  if(!msg||!row||!total||!btn||!note)return;\n  var display=window.HvostFirstPurchasePromo;\n  msg.textContent=state.promoValid?(state.promoInfo?.personal?'✓ Скидка «Для своих» применена автоматически −15%':'✓ Промокод применён: скидка '+state.promoInfo.discount_percent+'%'):'';\n  row.innerHTML=miniPromoTotalMarkup();total.textContent=money(checkoutTotal());\n  note.textContent=state.promoValid?display.notice(state.promoInfo?.personal?'SVOI15':state.promo):display.checkoutNotice();\n  if(!btn.disabled)btn.textContent='Оплатить '+money(checkoutTotal())+' →';\n}\nvar miniPromoSequence=0;",
+    "var miniPromoSequence=0;"
+  ],
+  [
+    "<b id=\"checkoutAmount\">'+money(checkoutTotal())+'</b></div><div id=\"checkoutError\"",
+    "<b>'+money(checkoutTotal())+'</b></div><div id=\"checkoutError\""
+  ],
+  [
+    "<div id=\"promoTotalRow\">'+miniPromoTotalMarkup()+'</div>'",
+    "'+(state.promoValid?'<div class=\"total-row\"><span>'+(state.promoInfo?.personal?'Для своих':'Промокод')+' −'+esc(state.promoInfo&&state.promoInfo.discount_percent||window.HvostFirstPurchasePromo.percent(undefined,state.promo))+'%</span><strong>−'+money(Math.round(subtotal()*Number(state.promoInfo&&state.promoInfo.discount_percent||window.HvostFirstPurchasePromo.percent(undefined,state.promo))/100))+'</strong></div>':'')"
+  ],
+  [
+    "<p id=\"promoPolicyNote\" class=\"hint\" style=\"color:#775000\">'+esc(state.promoValid?",
+    "<p class=\"hint\" style=\"color:#775000\">'+esc(state.promoValid?"
+  ],
+  [
+    "  if(view==='checkout'){renderCheckout();if(state.view==='checkout'&&cleanPhone(state.phone))void applyPromo(false);}",
+    "  if(view==='checkout')renderCheckout();"
+  ]
+];
 function undoPhoneDiscount(source,file){
+  if(file==='public/miniapp.html')for(const [after,before] of PHONE_QUOTE_FIX_HUNKS){
+    assert.equal(source.split(after).length,2,'Exactly one reviewed quote UI fix');
+    source=source.replace(after,()=>before);
+  }
   for(const [after,before] of PHONE_DISCOUNT_HUNKS[file]){
     assert.equal(source.split(after).length,2,'Exactly one reviewed phone discount hunk: '+file);
     source=source.replace(after,()=>before);

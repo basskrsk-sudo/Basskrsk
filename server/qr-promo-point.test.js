@@ -8,7 +8,7 @@ function harness(code,result){
   const fields={qrPromo:{value:code},phone:{value:'9001234567'},qrPromoMsg:{textContent:'',style:{}}};
   let request;
   const context={CTX:{pointId:'dog-style'},document:{getElementById:id=>fields[id]},
-    normPhone:value=>'+7'+value,encodeURIComponent,QR_PROMO_VALID:false,QR_PROMO_PERCENT:0,QR_PROMO_CODE:'',
+    normPhone:value=>'+7'+value,encodeURIComponent,QR_PROMO_SEQUENCE:0,QR_PROMO_VALID:false,QR_PROMO_PERCENT:0,QR_PROMO_CODE:'',
     updateQrPayButton(){},invalidateQrPromo(){},fetchQrPrecheck:async(url,options)=>{
       request={url,options};return {ok:true,json:async()=>result};
     }};

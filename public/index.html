@@ -3028,6 +3028,7 @@ let referralCodeValid = false;
 let referralReferrerName = '';
 let firstPurchasePromoValid = false;
 let firstPurchasePromoPersonal = false;
+let discountQuoteSequence = 0;
 let firstPurchasePromoPercent = 0;
 let firstPurchasePromoPartnerName = '';
 let lastCheckedFirstPurchasePromoKey = '';
@@ -3048,6 +3049,7 @@ function updateFirstPurchasePromoNotice(code) {
 }
 
 function onFirstPurchasePromoContextChange() {
+  discountQuoteSequence++;
   firstPurchasePromoValid = false;
   firstPurchasePromoPersonal = false;
   firstPurchasePromoPercent = 0;
@@ -3068,20 +3070,24 @@ async function validateFirstPurchasePromo(showEmptyError = false) {
   const phone = phoneInput.value.trim();
   updateFirstPurchasePromoNotice(code);
   const digits = phone.replace(/\D/g, '');
+  const sequence=++discountQuoteSequence,epoch=checkoutFormEpoch;
   if (digits.length < 10) {
     firstPurchasePromoValid = false;
     firstPurchasePromoPersonal = false;
+    firstPurchasePromoPercent = 0;
     if ((code || showEmptyError) && msg) { msg.textContent = 'Сначала укажите номер телефона'; msg.style.color = '#9B2335'; }
     return !code && !showEmptyError;
   }
   const pickupPointId = document.getElementById('oPickupSelect')?.value || '';
   const key = code + ':' + digits.slice(-10) + ':' + pickupPointId + ':' +
     (firstPurchasePromoOffer()?.percent(undefined, code) || 20);
+  const current=()=>sequence===discountQuoteSequence&&epoch===checkoutFormEpoch&&
+    document.getElementById('oFirstPurchasePromo')===codeInput&&document.getElementById('oPhone')===phoneInput&&
+    codeInput.value.trim().toUpperCase()===code&&phoneInput.value.replace(/\D/g,'')===digits&&
+    (document.getElementById('oPickupSelect')?.value||'')===pickupPointId;
   try {
     const data = await readCheckoutJson('/api/personal-promo/validate',{requestOptions:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone,point_id:pickupPointId})}});
-    if (codeInput.value.trim().toUpperCase() !== code ||
-        phoneInput.value.replace(/\D/g, '').slice(-10) !== digits.slice(-10) ||
-        (document.getElementById('oPickupSelect')?.value || '') !== pickupPointId) return false;
+    if(!current())return false;
     lastCheckedFirstPurchasePromoKey = key;
     firstPurchasePromoValid = !!data.valid;
     firstPurchasePromoPersonal = !!data.personal && !!data.valid;
@@ -3098,9 +3104,12 @@ async function validateFirstPurchasePromo(showEmptyError = false) {
     renderBonesBlock();
     return !!data.valid || (!code && !showEmptyError);
   } catch (e) {
+    if(!current())return false;
     firstPurchasePromoValid = false;
     firstPurchasePromoPersonal = false;
-    if (msg) { msg.textContent = 'Не удалось проверить промокод. Попробуйте ещё раз.'; msg.style.color = '#9B2335'; }
+    firstPurchasePromoPercent = 0;
+    renderBonesBlock();
+    if (msg) { msg.textContent = 'Не удалось проверить скидку. Попробуйте ещё раз.'; msg.style.color = '#9B2335'; }
     return false;
   }
 }
@@ -5632,6 +5641,7 @@ async function openModal() {
   referralBonesAwarded = 0;
   referralReferrerName = '';
   firstPurchasePromoValid = false;
+  firstPurchasePromoPersonal = false;
   firstPurchasePromoPercent = 0;
   firstPurchasePromoPartnerName = '';
   lastCheckedFirstPurchasePromoKey = '';
@@ -5960,7 +5970,7 @@ function checkoutInputKey() {
 function catalogPaymentContextKey() {
   return JSON.stringify([checkoutInputKey(), getCurrentCity(),
     ...['oName','oLname','oPickup','oComment','oReferralCode'].map(id => document.getElementById(id)?.value || ''),
-    firstPurchasePromoValid, firstPurchasePromoPercent, referralCodeValid,
+    firstPurchasePromoValid, firstPurchasePromoPersonal, firstPurchasePromoPercent, referralCodeValid,
     isCurrentOrderSelfOrder, useBones, bonesToUse]);
 }
 function catalogConfirmationCurrent(confirmation) {
@@ -6046,7 +6056,7 @@ async function goToPaymentImpl(run) {
   };
   const promoInput = document.getElementById('oFirstPurchasePromo');
   if (promoInput && !(await validateFirstPurchasePromo())) {
-    if (checkoutStepRun === run) setCheckoutStepError('Не удалось применить промокод. Проверьте его или очистите поле.');
+    if (checkoutStepRun === run) setCheckoutStepError('Не удалось проверить скидку. Проверьте номер и промокод, если он указан, затем повторите.');
     return;
   }
   if (!stillCurrent()) { changed(); return; }
@@ -6513,6 +6523,10 @@ async function launchYooKassaPaymentImpl() {
         }
         return;
       }
+      if(data?.code==='PERSONAL_PROMO_CHANGED'){
+        backToStep1();payBtn.disabled=false;payBtn.innerHTML=originalBtnHtml;
+        await validateFirstPurchasePromo();setCheckoutStepError('Условия скидки изменились. Проверьте новый итог.');return;
+      }
       if (data && data.code === 'ORDER_TOTAL_CHANGED' && data.pricing && Array.isArray(data.pricing.items)) {
         const currentByVariant = new Map(cart.map((item) => [item.variantId, item]));
         cart = data.pricing.items.map((item) => {
@@ -6906,6 +6920,7 @@ function onPaymentSuccess(orderId, name, lname, phone, pickup, subtotal, comment
   referralBonesAwarded = 0;
   referralReferrerName = '';
   firstPurchasePromoValid = false;
+  firstPurchasePromoPersonal = false;
   firstPurchasePromoPercent = 0;
   firstPurchasePromoPartnerName = '';
   lastCheckedFirstPurchasePromoKey = '';
