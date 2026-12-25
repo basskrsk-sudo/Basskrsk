@@ -35,3 +35,26 @@ test('workflow retains critical, stress, full manual and nightly runs, and bound
     'server/checkout-storage-stress.test.js','server/retired-owner-pdf.test.js','timeout 90s','timeout 120s'])
     assert.ok(y.includes(s),s);
 });
+
+test('isolated presentation scopes keep critical and stress checks; finance and shared assets stay full',()=>{
+  const map='public/miniapp-network-map.css',leads='public/miniapp-leads.css';
+  assert.equal(choose([map,leads]).scope,'presentation-ui');
+  for(const path of ['public/max-admin-reward-reports.js','public/miniapp-work.css','public/max-miniapp.css','public/miniapp-home-screen.css','public/max-miniapp.html','server/max-settlement-center.js','server/partner-deposit-ledger.js','scripts/ci-scope.test.cjs']){
+    assert.equal(choose([path]).full,true,path);
+    assert.equal(choose([map,path]).full,true,path);
+  }
+  assert.equal(choose([map,'scripts/site-uptime-monitor.js']).full,true);
+  assert.equal(choose([map],{exists:()=>false}).full,true);
+  assert.equal(classify({event:'schedule',files:[map]}).full,true);
+});
+test('parallel UI suite is required by the merge gate and does not install image dependencies',()=>{
+  const y=fs.readFileSync('.github/workflows/miniapp-checks.yml','utf8');
+  const ui=y.slice(y.indexOf('  ui-regressions:\n'),y.indexOf('  merge-ready:\n'));
+  assert.ok(ui.length>100);
+  assert.ok(ui.includes("needs.plan.outputs.full == 'true' || needs.plan.outputs.scope == 'presentation-ui'"));
+  for(const path of ['server/miniapp-leads-ui.test.js','server/miniapp-network-map-ui.test.js','server/partner-network-map-ui.test.js','server/miniapp-telegram-rollback.test.js','server/miniapp-module-loader.test.js','server/miniapp-work-ui.test.js'])assert.ok(ui.includes(path),path);
+  assert.doesNotMatch(ui,/apt-get|imagemagick/);
+  assert.match(y,/needs: \[plan, critical, checkout-stress, full-core, full-integrations, ui-regressions\]/);
+  const critical=y.slice(y.indexOf('  critical:\n'),y.indexOf('  full-core:\n'));
+  assert.doesNotMatch(critical,/\n    if:/);
+});
