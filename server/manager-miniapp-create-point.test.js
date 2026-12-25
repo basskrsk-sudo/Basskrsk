@@ -222,7 +222,7 @@ test('web superadmin point rename shares the MAX audit, validates access and pre
  assert.equal((await call(superUser,{...req,expected_name:'Stale'})).status,409);
  assert.equal((await call(superUser,req,'not-present')).status,404);
  const saved=await call();assert.equal(saved.status,200,JSON.stringify(saved.body));assert.equal(saved.body.name,'Новое название');
- assert.deepEqual(db.prepare('SELECT * FROM points WHERE id=?').get(p),{...before,name:'Новое название'});
+ assert.deepEqual({...db.prepare('SELECT * FROM points WHERE id=?').get(p)},{...before,name:'Новое название'});
  assert.equal(db.prepare('SELECT point_name FROM partners WHERE id=?').get(partnerId).point_name,'Новое название');
  assert.deepEqual(db.prepare("SELECT * FROM orders WHERE order_code='WEB-RENAME-SALE'").get(),order);
  assert.equal(db.prepare('SELECT qty FROM stock WHERE variant_id=? AND point_id=?').get(variant,p).qty,3);
