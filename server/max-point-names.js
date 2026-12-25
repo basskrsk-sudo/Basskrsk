@@ -6,7 +6,7 @@ function execute(db,body,adminId){
  const admin=db.prepare("SELECT id,login FROM admins WHERE id=? AND active=1 AND role='super'").get(adminId);
  if(!admin)throw fail('Требуется суперадминистратор',403);
  if(body.action==='point_names')return {points:db.prepare('SELECT id,name,addr,active FROM points WHERE COALESCE(is_hub,0)=0 ORDER BY name,id').all()};
- if(body.action!=='rename_point'||body.confirmed!==true||typeof body.point!=='string'||!body.point||body.point.length>160||typeof body.expected_name!=='string'||typeof body.name!=='string'||/[\x00-\x1f\x7f]/.test(body.name))throw fail('Укажите новое название и подтвердите изменение.',400);
+ if(body.action!=='rename_point'||body.confirmed!==true||typeof body.point!=='string'||!body.point||body.point.length>160||typeof body.expected_name!=='string'||typeof body.name!=='string'||/[<>\x00-\x1f\x7f]/.test(body.name))throw fail('Укажите новое название и подтвердите изменение.',400);
  const name=body.name.trim().replace(/\s+/g,' ');
  if(!name||name.length>120)throw fail('Название должно содержать 1–120 символов.',400);
  db.exec("CREATE TABLE IF NOT EXISTS point_name_changes(id INTEGER PRIMARY KEY AUTOINCREMENT,point_id TEXT NOT NULL,old_name TEXT NOT NULL,new_name TEXT NOT NULL,admin_id INTEGER NOT NULL,admin_login TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);");

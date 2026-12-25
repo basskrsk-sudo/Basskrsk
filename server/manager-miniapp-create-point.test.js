@@ -201,3 +201,37 @@ test('first groomer registration no longer triggers a point welcome',()=>{
  const src=fs.readFileSync(path.join(__dirname,'routes-partners.js'),'utf8');
  assert.doesNotMatch(src,/welcomeNewPoint/);
 });
+
+test('web superadmin point rename shares the MAX audit, validates access and preserves point identity',async()=>{
+ const p='web-rename-point',name='Старое название';
+ db.prepare('INSERT INTO points(id,name,addr,icon,manager_id) VALUES(?,?,?,?,?)').run(p,name,'Адрес','X',managerId);
+ const partnerId=Number(db.prepare("INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_id,point_name) VALUES(?,?,?,?,?,?,?)").run('WEB-RENAME-P','web-rename-p','hash','Partner','79130000197',p,name).lastInsertRowid);
+ db.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(?,?,?)').run(variant,p,3);
+ db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status) VALUES('WEB-RENAME-SALE','Client','79130000198',?,?,?,90,90,'sbp','paid')").run(name,p,partnerId);
+ const before=db.prepare('SELECT * FROM points WHERE id=?').get(p),order=db.prepare("SELECT * FROM orders WHERE order_code='WEB-RENAME-SALE'").get();
+ const reg=Number(db.prepare("INSERT INTO admins(login,password_hash,role,active) VALUES('web-rename-regular','hash','admin',1)").lastInsertRowid);
+ const superUser={role:'admin',id:moderator,adminRole:'super'},normal={role:'admin',id:reg,adminRole:'admin'};
+ const req={expected_name:name,name:'  Новое   название ',confirmed:true};
+ const call=(who=superUser,body=req,id=p)=>invoke('PUT','/api/points/:id/name',who,body,{id});
+ assert.equal((await call(null)).status,401);
+ assert.equal((await call(actor)).status,401);
+ assert.equal((await call(normal)).status,403);
+ assert.equal((await call({...normal,adminRole:'super'})).status,403);
+ assert.equal((await call(superUser,{...req,confirmed:false})).status,400);
+ assert.equal((await call(superUser,{...req,name:'<img src=x>'})).status,400);
+ assert.equal((await call(superUser,{...req,expected_name:'Stale'})).status,409);
+ assert.equal((await call(superUser,req,'not-present')).status,404);
+ const saved=await call();assert.equal(saved.status,200,JSON.stringify(saved.body));assert.equal(saved.body.name,'Новое название');
+ assert.deepEqual(db.prepare('SELECT * FROM points WHERE id=?').get(p),{...before,name:'Новое название'});
+ assert.equal(db.prepare('SELECT point_name FROM partners WHERE id=?').get(partnerId).point_name,'Новое название');
+ assert.deepEqual(db.prepare("SELECT * FROM orders WHERE order_code='WEB-RENAME-SALE'").get(),order);
+ assert.equal(db.prepare('SELECT qty FROM stock WHERE variant_id=? AND point_id=?').get(variant,p).qty,3);
+ assert.equal((await call()).body.changed,false);
+ const audit=db.prepare('SELECT point_id,old_name,new_name,admin_id FROM point_name_changes WHERE point_id=?').all(p);
+ assert.deepEqual(audit.map(x=>({...x})),[{point_id:p,old_name:name,new_name:'Новое название',admin_id:moderator}]);
+ db.prepare('UPDATE points SET active=0 WHERE id=?').run(p);
+ const disabled=await call(superUser,{...req,expected_name:'Новое название',name:'Неактивная точка'});
+ assert.equal(disabled.status,200);
+ db.prepare('UPDATE admins SET active=0 WHERE id=?').run(reg);
+ assert.equal((await call({...normal,adminRole:'super'})).status,403);
+});

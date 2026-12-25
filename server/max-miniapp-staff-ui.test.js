@@ -188,7 +188,7 @@ test('superadmin opens deposits directly from MAX rewards without the reports pa
  assert.match(panel,/if\(!busy\)config.onBack\(\)/);
  assert.match(work,/Получить текстовую сводку в MAX/);
  assert.doesNotMatch(work,/Получить PDF в MAX/);
- assert.match(html,/miniapp-work\.js\?v=personal-discounts-20261225/);
+ assert.match(html,/miniapp-work\.js\?v=manager-sale-qr-20261225/);
 });
 
 test('unified MAX settlements have explicit actual payment confirmation and isolated admin session',async()=>{

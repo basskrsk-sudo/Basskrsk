@@ -510,6 +510,23 @@ function registerProductRoutes(router) {
     });
   });
 
+  // Both web admin and MAX use the same audited name-only transaction.
+  router.put('/api/points/:id/name', (req,res,ctx)=>{
+    const actor=requireSuperAdmin(req,res,ctx);
+    if(!actor)return;
+    try{
+      const data=require('./max-point-names').execute(db,{
+        action:'rename_point',point:ctx.params.id,
+        expected_name:ctx.body?.expected_name,name:ctx.body?.name,confirmed:ctx.body?.confirmed
+      },actor.id);
+      return sendJson(res,200,data);
+    }catch(error){
+      if(error.publicMessage&&[400,403,404,409].includes(error.statusCode))return sendJson(res,error.statusCode,{error:error.message});
+      console.error('[points] rename failed',error.name||'Error');
+      return sendJson(res,500,{error:'Не удалось подтвердить сохранение названия. Обновите список точек перед повтором.'});
+    }
+  });
+
   // PUT /api/points/:id/created-at — только супер-админ может восстановить
   // дату для исторической точки, если её нельзя извлечь из журнала создания.
   // Это НЕ дата деплоя и НЕ дата первой продажи. Время не выдумываем:
