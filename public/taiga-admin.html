@@ -2975,12 +2975,26 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
   </div>
 </div>
 
+<div id="point-name-modal" style="display:none;position:fixed;inset:0;background:rgba(28,58,47,.55);align-items:center;justify-content:center;z-index:120;padding:1rem;">
+  <form role="dialog" aria-modal="true" aria-labelledby="point-name-title" onsubmit="event.preventDefault();savePointName()" style="background:white;border-radius:12px;padding:1.5rem;max-width:450px;width:100%;">
+    <h3 id="point-name-title">Изменить название точки</h3>
+    <p id="point-name-old" style="color:var(--muted);font-size:.83rem;margin:.5rem 0;"></p>
+    <p style="font-size:.8rem;color:var(--muted);margin-bottom:1rem;">ID, адрес, QR-коды, товары, продажи и история выплат сохраняются.</p>
+    <div class="admin-field"><label for="point-name-input">Новое название</label><input id="point-name-input" type="text" maxlength="120" required></div>
+    <label style="display:flex;align-items:center;gap:.5rem;font-size:.85rem;margin:.8rem 0;"><input id="point-name-confirm" type="checkbox" required> Подтверждаю изменение названия</label>
+    <p id="point-name-error" role="alert" style="display:none;color:#9B2335;background:#FDECEA;padding:.7rem;border-radius:6px;font-size:.8rem;"></p>
+    <div style="display:flex;gap:.6rem;margin-top:1rem;">
+      <button id="point-name-cancel" type="button" class="row-btn" style="flex:1" onclick="closePointNameModal()">Отмена</button>
+      <button id="point-name-save" type="submit" class="row-btn" style="flex:1;background:var(--forest);color:#fff">Сохранить</button>
+    </div>
+  </form>
+</div>
 <script src="salon-photo-gallery.js?v=70"></script>
 <script src="max-connect.js?v=2"></script>
 <link rel="stylesheet" href="/key-treat-stock.css?v=20261215-full">
 <script src="/key-treat-stock.js?v=20261215-full"></script>
 <script src="admin-navigation.js?v=20261224-qr-retired"></script>
-<script src="admin-point.js?v=3"></script>
+<script src="admin-point.js?v=4"></script>
 <script src="/admin-point-equipment.js?v=20261119"></script>
 <!-- Загружается только после открытия архива отчётов. -->
 <!-- Сравнение недель загружается только при открытии экрана. -->
@@ -7046,6 +7060,7 @@ function getNetworkActions(role,id) {
       {label:'Оснащение точки',run:()=>HvostPointEquipmentUI.open(p.id,p.name)},
       {label:'Страница точки',run:()=>openSalonPageModal(p.id,p.name)},
     ];
+    if(currentAdminRole==='super')actions.splice(1,0,{label:'Изменить название',run:()=>openPointNameModal(p)});
     if(!p.created_at&&currentAdminRole==='super')actions.push({label:'Уточнить дату создания',run:()=>openPointCreationDateModal(p.id)});
     actions.push({label:p.active?'Отключить точку':'Включить точку',run:()=>togglePointActive(p.id)},
       {label:'Удалить точку',danger:true,run:()=>deletePoint(p.id)});
@@ -7097,6 +7112,7 @@ function openCurrentPointActions(trigger,event) {
   const p=POINTS_INFO[currentPointIdx];
   if(!p)return;
   showNetworkActionMenu([
+    ...(currentAdminRole==='super'?[{label:'Изменить название',run:()=>openPointNameModal(p)}]:[]),
     {label:'Страница точки',run:()=>openCurrentPointPageSettings()},
     {label:'QR товаров',run:()=>openCurrentPointQr()},
     {label:'Оснащение точки',run:()=>HvostPointEquipmentUI.open(p.id,p.name)},
@@ -8125,6 +8141,7 @@ async function authFetch(url, options) {
     // Токен истёк/невалиден — возвращаем на экран входа
     closeAccountProfileEditor();
     closeOrderPaymentDiagnostics();
+    closePointNameModal(true);
     adminToken = null;
     localStorage.removeItem('taiga_admin_token');
     localStorage.removeItem('taiga_admin_role');
@@ -8139,6 +8156,7 @@ async function authFetch(url, options) {
 function doAdminLogout() {
   closeAccountProfileEditor();
   closeOrderPaymentDiagnostics();
+  closePointNameModal(true);
   adminToken = null;
   localStorage.removeItem('taiga_admin_token');
   localStorage.removeItem('taiga_admin_role');

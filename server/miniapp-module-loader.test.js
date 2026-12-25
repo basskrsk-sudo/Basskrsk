@@ -57,8 +57,11 @@ test('MAX retains lazy role modules; Telegram restores eager November 27 modules
     const prefix=file==='partner-network-map.js'?'/telegram-20261127/':'/';
     assert.ok(tg.includes('src="'+prefix+file),file);
   }
-  assert.ok(max.includes('src="/miniapp-module-loader.js"'));
-  assert.ok(max.indexOf('src="/miniapp-module-loader.js"')<max.indexOf('src="/miniapp-work.js'));
+  const loaderTag='src="/miniapp-module-loader.js?v=manager-sale-qr-1"';
+  assert.ok(max.includes(loaderTag));
+  assert.ok(max.indexOf(loaderTag)<max.indexOf('src="/miniapp-work.js'));
+  assert.match(max,/data-hm-lazy="manager-sale-qr" data-src="\/manager-sale-qr\.js\?v=1"/);
+  assert.doesNotMatch(tg,/manager-sale-qr/);
   assert.match(max,/data-hm-lazy="key-stock"/);
   assert.match(max,/data-hm-lazy="max-rewards"/);
   assert.match(max,/<script defer src="\/max-miniapp-identity\.js/);
@@ -98,3 +101,13 @@ test('MAX retains lazy key stock styles; Telegram rollback omits the new stock s
   }
 });
 
+
+test('manager sale QR is lazy and loads only its approved version',async()=>{
+  const h=harness({'manager-sale-qr':'/manager-sale-qr.js?v=1'});
+  assert.equal(h.scripts.length,0);
+  const a=h.loader.load('manager-sale-qr'),b=h.loader.load('manager-sale-qr');
+  assert.equal(a,b);assert.equal(h.scripts.length,1);
+  assert.equal(h.scripts[0].src,'/manager-sale-qr.js?v=1');
+  h.window.HvostManagerSaleQr={open(){}};
+  h.scripts[0].onload();assert.equal(await a,h.window.HvostManagerSaleQr);
+});

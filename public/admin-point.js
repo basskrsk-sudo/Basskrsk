@@ -1,6 +1,64 @@
 'use strict';
 let currentPointIdx = 0;
 
+let pointNameEdit = null;
+let pointNameSaving = false;
+function closePointNameModal(force=false) {
+  if(pointNameSaving&&!force)return;
+  pointNameEdit=null;pointNameSaving=false;
+  document.getElementById('point-name-modal').style.display='none';
+}
+function openPointNameModal(p) {
+  if(currentAdminRole!=='super'||!adminToken||!p||!p.id||Number(p.is_hub||0)!==0||pointNameSaving)return;
+  pointNameEdit={id:String(p.id),name:p.name,token:adminToken};
+  document.getElementById('point-name-old').textContent='Текущее название: '+p.name;
+  const input=document.getElementById('point-name-input');
+  input.value=p.name;input.disabled=false;
+  const confirm=document.getElementById('point-name-confirm');
+  confirm.checked=false;confirm.disabled=false;
+  document.getElementById('point-name-error').style.display='none';
+  document.getElementById('point-name-save').disabled=false;
+  document.getElementById('point-name-cancel').disabled=false;
+  document.getElementById('point-name-modal').style.display='flex';
+  input.focus();input.select();
+}
+async function savePointName() {
+  const edit=pointNameEdit;
+  if(!edit||pointNameSaving||currentAdminRole!=='super'||edit.token!==adminToken)return;
+  const input=document.getElementById('point-name-input'),ack=document.getElementById('point-name-confirm'),
+    save=document.getElementById('point-name-save'),cancel=document.getElementById('point-name-cancel'),
+    error=document.getElementById('point-name-error');
+  const name=input.value.trim().replace(/\s+/g,' ');
+  error.style.display='none';
+  if(!name||name.length>120||/[<>\x00-\x1f\x7f]/.test(input.value)||!ack.checked){
+    error.textContent='Укажите название (1–120 символов) и подтвердите изменение.';
+    error.style.display='block';return;
+  }
+  pointNameSaving=true;input.disabled=ack.disabled=save.disabled=cancel.disabled=true;
+  const valid=()=>pointNameEdit===edit&&edit.token===adminToken&&currentAdminRole==='super';
+  try {
+    const response=await authFetch('/api/points/'+encodeURIComponent(edit.id)+'/name',{
+      method:'PUT',body:{name,expected_name:edit.name,confirmed:true}
+    });
+    const data=await response.json();
+    if(!valid())return;
+    if(!response.ok||data.ok!==true||String(data.id)!==edit.id)throw Error(data.error||'Не удалось подтвердить сохранение. Обновите список точек.');
+    for(const p of [...POINTS_INFO,...adminAllPoints])if(String(p.id)===edit.id)p.name=data.name;
+    pointWorkspaceCache=null;
+    if(String(POINTS_INFO[currentPointIdx]?.id)===edit.id&&document.getElementById('sec-point').style.display!=='none'){
+      for(const id of ['section-title','point-breadcrumb','point-header-name'])document.getElementById(id).textContent=data.name;
+    }
+    closePointNameModal(true);
+    if(document.getElementById('points-mgmt-tbody')?.offsetParent!==null){
+      try{await renderPointsManagement();}catch(e){if(adminToken===edit.token)alert('Название сохранено. Обновите список точек.');}
+    }
+  } catch(e) {
+    if(valid()){error.textContent=e.message||'Не удалось подтвердить сохранение. Обновите список точек перед повтором.';error.style.display='block';}
+  } finally {
+    if(valid()){pointNameSaving=false;input.disabled=ack.disabled=save.disabled=cancel.disabled=false;}
+  }
+}
+
 function openCurrentPointPageSettings() {
   const point = POINTS_INFO[currentPointIdx];
   if (point) openSalonPageModal(point.id, point.name);

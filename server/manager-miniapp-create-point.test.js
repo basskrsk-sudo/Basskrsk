@@ -235,3 +235,38 @@ test('web superadmin point rename shares the MAX audit, validates access and pre
  db.prepare('UPDATE admins SET active=0 WHERE id=?').run(reg);
  assert.equal((await call({...normal,adminRole:'super'})).status,403);
 });
+
+test('web point name editor is available from both point action menus only to superadmin',async()=>{
+ const vm=require('node:vm');
+ const html=fs.readFileSync(path.join(__dirname,'../public/taiga-admin.html'),'utf8');
+ const script=fs.readFileSync(path.join(__dirname,'../public/admin-point.js'),'utf8');
+ const start=html.indexOf('function getNetworkActions('),end=html.indexOf('function showNetworkActionMenu(',start);
+ assert.ok(start>=0&&end>start);
+ const point={id:'p1',name:'Old',active:1};
+ let actions=[],opened=[];
+ const context={adminAllPoints:[point,{id:'hub',is_hub:1}],POINTS_INFO:[point],currentPointIdx:0,currentAdminRole:'admin',openPointNameModal:p=>opened.push(p.id),showNetworkActionMenu:a=>actions=a};
+ vm.createContext(context);vm.runInContext(html.slice(start,end),context);
+ assert.equal(context.getNetworkActions('point','p1').some(a=>a.label==='Изменить название'),false);
+ context.openCurrentPointActions();assert.equal(actions.some(a=>a.label==='Изменить название'),false);
+ context.currentAdminRole='super';
+ context.getNetworkActions('point','p1').find(a=>a.label==='Изменить название').run();
+ context.openCurrentPointActions();actions.find(a=>a.label==='Изменить название').run();
+ assert.deepEqual(opened,['p1','p1']);
+ assert.equal(context.getNetworkActions('point','hub').some(a=>a.label==='Изменить название'),false);
+ assert.match(html,/id="point-name-modal"/);assert.match(html,/admin-point\.js\?v=4/);
+ const nodes=new Map();
+ const get=id=>{if(!nodes.has(id))nodes.set(id,{style:{},value:'',checked:false,disabled:false,focus(){},select(){}});return nodes.get(id);};
+ get('sec-point').style.display='block';get('points-mgmt-tbody').offsetParent=null;
+ const calls=[];
+ const editor={currentAdminRole:'admin',adminToken:'token',POINTS_INFO:[{id:'p1',name:'Old'}],adminAllPoints:[{id:'p1',name:'Old'}],document:{getElementById:get},authFetch:async(url,options)=>{calls.push({url,options});return {ok:true,json:async()=>({ok:true,id:'p1',name:'New'})};}};
+ vm.createContext(editor);vm.runInContext(script,editor);
+ editor.openPointNameModal(point);assert.notEqual(get('point-name-modal').style.display,'flex');
+ editor.currentAdminRole='super';editor.openPointNameModal(point);
+ assert.equal(get('point-name-modal').style.display,'flex');
+ get('point-name-input').value='New';await editor.savePointName();assert.equal(calls.length,0);
+ get('point-name-confirm').checked=true;await editor.savePointName();
+ assert.equal(calls.length,1);assert.equal(calls[0].url,'/api/points/p1/name');
+ assert.equal(JSON.stringify(calls[0].options.body),JSON.stringify({name:'New',expected_name:'Old',confirmed:true}));
+ assert.equal(editor.POINTS_INFO[0].name,'New');assert.equal(editor.adminAllPoints[0].name,'New');
+ assert.equal(get('point-header-name').textContent,'New');assert.equal(get('point-name-modal').style.display,'none');
+});
