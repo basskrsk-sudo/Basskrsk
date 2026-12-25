@@ -7,13 +7,15 @@ const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const pathOK=v=>typeof v==='string'&&/^\.github\/workflows\/[a-zA-Z0-9_.-]+\.ya?ml$/.test(v);
 function need(ok,reason){if(!ok)throw Error(reason);}
 function coreReady(needs){
- const required=['plan','critical','checkout-stress','full-core','full-integrations'];
+ const required=['plan','critical','checkout-stress','full-core','full-integrations','ui-regressions'];
  need(needs&&required.every(n=>Object.hasOwn(needs,n)),'core_evidence_missing');
  need(['plan','critical','checkout-stress'].every(n=>needs[n].result==='success'),'core_failed');
  const full=needs.plan.outputs?.full,scope=needs.plan.outputs?.scope;
- need((full==='true'&&scope==='full')||(full==='false'&&['reserve-import','reserve-cloud','uptime-monitor'].includes(scope)),'scope_unconfirmed');
+ need((full==='true'&&scope==='full')||(full==='false'&&['reserve-import','reserve-cloud','uptime-monitor','presentation-ui'].includes(scope)),'scope_unconfirmed');
  const expected=full==='true'?'success':'skipped';
  need(['full-core','full-integrations'].every(n=>needs[n].result===expected),'full_suite_unconfirmed');
+ const uiExpected=full==='true'||scope==='presentation-ui'?'success':'skipped';
+ need(needs['ui-regressions'].result===uiExpected,'ui_suite_unconfirmed');
 }
 function glob(pattern){
  // Current repository uses positive literal paths, * and ** only.

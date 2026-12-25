@@ -28,13 +28,18 @@ test('base and proposed workflow filters are both considered; missing/large diff
 });
 test('only explicit scoped skips are accepted; failed core or missing suite fails',()=>{
  const n={plan:{result:'success',outputs:{full:'true',scope:'full'}},critical:{result:'success'},
- 'checkout-stress':{result:'success'},'full-core':{result:'success'},'full-integrations':{result:'success'}};
+ 'checkout-stress':{result:'success'},'full-core':{result:'success'},'full-integrations':{result:'success'},'ui-regressions':{result:'success'}};
  a.doesNotThrow(()=>coreReady(n));
  a.throws(()=>coreReady({...n,'full-integrations':{result:'skipped'}}));
  a.throws(()=>coreReady({...n,critical:{result:'failure'}}));
  a.doesNotThrow(()=>coreReady({...n,plan:{result:'success',outputs:{full:'false',scope:'reserve-cloud'}},
- 'full-core':{result:'skipped'},'full-integrations':{result:'skipped'}}));
+ 'full-core':{result:'skipped'},'full-integrations':{result:'skipped'},'ui-regressions':{result:'skipped'}}));
  a.throws(()=>coreReady({...n,plan:{result:'success',outputs:{full:'false',scope:'unknown'}}}));
+ const ui={...n,plan:{result:'success',outputs:{full:'false',scope:'presentation-ui'}},'full-core':{result:'skipped'},'full-integrations':{result:'skipped'}};
+ a.doesNotThrow(()=>coreReady(ui));
+ a.throws(()=>coreReady({...ui,'ui-regressions':{result:'skipped'}}));
+ a.throws(()=>coreReady({...n,'ui-regressions':{result:'failure'}}));
+ const missing={...n};delete missing['ui-regressions'];a.throws(()=>coreReady(missing));
 });
 test('requires exact head, base and PR; latest failures and extra runs cannot be ignored',()=>{
  a.deepEqual(runVerdict([run(EXTRA)],[EXTRA],ctx),{pending:[],failed:[],checked:1});

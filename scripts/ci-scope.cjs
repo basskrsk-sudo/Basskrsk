@@ -9,7 +9,10 @@ const groups={
     'scripts/reserve-flow.cjs','scripts/reserve-flow.test.cjs','scripts/reserve-health-observer.cjs',
     'scripts/reserve-health-observer.test.cjs','scripts/reserve-qr-redirect.cjs','scripts/reserve-qr-redirect.test.cjs',
     'scripts/reserve-ydb-probe.cjs','scripts/reserve-ydb-store.cjs','scripts/reserve-ydb-store.test.cjs']),
-  'uptime-monitor':new Set(['scripts/site-uptime-monitor.js','scripts/site-uptime-monitor.test.js'])
+  'uptime-monitor':new Set(['scripts/site-uptime-monitor.js','scripts/site-uptime-monitor.test.js']),
+  // Only these isolated map/call-list styles are eligible. Shared CSS, HTML,
+  // scripts, finance, auth and mixed changes always require full CI.
+  'presentation-ui':new Set(['public/miniapp-network-map.css','public/miniapp-leads.css'])
 };
 const full=reason=>({scope:'full',full:true,reason});
 const html='public/taiga-admin.html';
