@@ -155,8 +155,13 @@ test('directory route never exposes costs or inactive variants, even with an adm
 test('QR generators and manager restock use the lightweight directory but storefront keeps live inventory',()=>{
   const read=file=>fs.readFileSync(path.join(__dirname,'..','public',file),'utf8');
   assert.match(read('admin-qr.js'),/fetch\('\/api\/products\/directory'\)/);
-  assert.equal((read('taiga-manager.html').match(/fetch\('\/api\/products\/directory'\)/g)||[]).length,2);
-  assert.match(read('taiga-manager.html'),/authFetch\('\/api\/warehouse\/stock\?city=/);
+  assert.match(read('taiga-manager.html'),/fetch\('\/api\/products\/directory'\)/);
+  assert.match(read('taiga-manager.html'),/HvostPointReceipts\.open/);
+  const receipts=fs.readFileSync(path.join(__dirname,'routes-point-receipts.js'),'utf8');
+  assert.match(receipts,/products:buildProductDirectory\(db\)/);
+  assert.doesNotMatch(receipts,/warehouse_stock|\/api\/warehouse\/stock/);
+  assert.match(read('point-receipts.js'),/\/api\/point-receipts/);
+  assert.doesNotMatch(read('point-receipts.js'),/\/api\/warehouse\/stock/);
   assert.match(read('index.html'),/\/api\/products/);
 });
 
