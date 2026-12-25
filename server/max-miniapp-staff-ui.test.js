@@ -222,7 +222,7 @@ test('deposit operations never use native WebView dialogs',()=>{
 
 // Drive the real settlement panel with a minimal DOM and an isolated API.
 // No browser dialogs, provider calls, or production payout operations.
-function settlementHarness(){
+function settlementHarness(withDeposit=false){
  class Element{
   constructor(tag,id=''){this.tag=tag;this.id=id;this.children=[];this.parent=null;this.dataset={};this.style={};this.events={};this.disabled=false;this.checked=false;this.value='';this._text='';}
   get isConnected(){return this.tag==='root'||!!this.parent?.isConnected;}
@@ -260,10 +260,11 @@ function settlementHarness(){
   {id:22,role:'owner',name:'Второй',point:'Салон Б',key:'second',method:'cash',ordinary_payment:{method:'cash',label:'Наличные',phone:null},total:200,commission:200,referral:0,manual:0,launch:0,hours:0,review:0,blocked:false},
  ];
  const accounts=[...rows,{id:33,role:'manager',name:'Без долга',point:'',active:1}];
+ if(withDeposit)accounts.push({id:44,role:'partner',name:'Депозит без долга',point:'Салон В',active:1,deposits:[{key:'shared-1',point_id:'salon-v',point_name:'Салон В',shared:true,enabled:true,auto:true,balance_kopecks:275000,advanced_kopecks:300000,offset_kopecks:25000,repaid_kopecks:0,can_open:true}]});
  let failures=1;
  const identity={settlements:async body=>{
   calls.push({...body});
-  if(body.action==='list')return {rows,accounts,managers:[],methods:{sbp:'СБП',cash:'Наличные'},today:'2026-12-25',rate:250,total:500,cash_total:500};
+  if(body.action==='list')return {rows,accounts,managers:[],methods:{sbp:'СБП',cash:'Наличные'},today:'2026-12-25',rate:250,total:500,cash_total:500,deposits:{balance_kopecks:withDeposit?275000:0,people:withDeposit?1:0}};
   if(body.action==='preview')return {token:'same-quote',name:'Первый',amount:300,sections:[],hours:[],ordinary_payment:{method:'cash',label:'Наличные',phone:null}};
   if(body.action==='confirm'){
    if(failures-->0)throw Error('Ответ потерян');
@@ -314,4 +315,21 @@ test('MAX recipient cards keep the selected account and retry the same confirmed
  const zero=h.root.querySelector('#scRows').querySelectorAll('article').find(x=>x.textContent.includes('Без долга'));
  assert.ok(zero);assert.match(zero.textContent,/Не указан/);await h.findButton(zero,'Отчёт за прошедший месяц').fire('click');
  assert.deepEqual(h.calls.at(-1),{action:'monthly_report',role:'manager',id:33,period:'cycle'});
+});
+
+
+test('MAX shows a shared deposit in the default view even when there is no payable balance',async()=>{
+ const h=settlementHarness(true);await h.flush();
+ const getCards=()=>h.root.querySelector('#scRows').querySelectorAll('article');
+ assert.equal(getCards().length,3);
+ const deposit=getCards().find(x=>x.textContent.includes('Депозит без долга'));
+ assert.match(deposit.textContent,/Общий депозит · грумер \+ владелец/);
+ assert.match(deposit.textContent,/Остаток: 2[\s\u00a0]750 ₽/);
+ assert.match(deposit.textContent,/Внесено 3[\s\u00a0]000 ₽/);
+ assert.match(deposit.textContent,/Автозачёт включён/);
+ assert.ok(h.findButton(deposit,'Открыть депозит / зачёт'));
+ assert.equal(h.findButton(deposit,'Рассчитать выплату'),undefined);
+ const state=h.root.querySelector('#scState');state.value='deposit';await state.fire('change');
+ assert.equal(getCards().length,1);assert.match(getCards()[0].textContent,/Депозит без долга/);
+ assert.match(h.root.querySelector('#scTotal').textContent,/Остаток авансов по сети2[\s\u00a0]750 ₽/);
 });

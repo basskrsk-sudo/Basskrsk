@@ -51,12 +51,13 @@ function list(db){
  }
  rows.sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name,'ru'));
  const accounts=[];for(const [role,table] of [['partner','partners'],['owner','salon_owners'],['manager','managers']]){
-  const projection=role==='manager'?"r.id,r.full_name name,r.active,'' point,NULL partner_type,r.phone,NULL payout_method":
-   "r.id,r.full_name name,r.active,"+(role==='partner'?"COALESCE(p.name,r.point_name,'') point,r.partner_type":"COALESCE(p.name,'') point,NULL partner_type")+",r.phone,r.payout_method";
+  const projection=role==='manager'?"r.id,r.full_name name,r.active,'' point,NULL point_id,NULL partner_type,r.phone,NULL payout_method":
+   "r.id,r.full_name name,r.active,r.point_id,"+(role==='partner'?"COALESCE(p.name,r.point_name,'') point,r.partner_type":"COALESCE(p.name,'') point,NULL partner_type")+",r.phone,r.payout_method";
   for(const {phone,payout_method,...a} of db.prepare('SELECT '+projection+' FROM '+table+' r '+(role==='manager'?'':'LEFT JOIN points p ON p.id=r.point_id')+' ORDER BY r.full_name,r.id').all())
    accounts.push({...a,role,ordinary_payment:ordinaryPayment({phone,payout_method})});
  }
- return {rows,accounts,managers,methods:PAYOUT_METHODS,rate:RATE,today:today(),total:sum(rows,'total'),cash_total:sum(rows,'total')-sum(rows.filter(r=>r.blocked||r.review),'commission')};
+ const deposits=require('./settlement-deposit-summary').readSettlementDeposits(db,accounts);
+ return {rows,accounts,managers,deposits,methods:PAYOUT_METHODS,rate:RATE,today:today(),total:sum(rows,'total'),cash_total:sum(rows,'total')-sum(rows.filter(r=>r.blocked||r.review),'commission')};
 }
 function selection(body){if(!roles.includes(body.role)||!Number.isSafeInteger(body.id)||body.id<=0||!kinds.includes(body.kind))throw fail('Выберите получателя и вид расчёта',400);return {role:body.role,id:body.id,kind:body.kind,key:body.key||null};}
 function snapshot(db,sel){
