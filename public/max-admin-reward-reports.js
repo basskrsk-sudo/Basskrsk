@@ -210,7 +210,15 @@
     var valid=()=>back.isConnected&&config.isValid();
     var money=n=>Number(n||0).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
     var labels={partner:'Грумер / рекомендатель',owner:'Владелец',manager:'Менеджер',commission:'Комиссия',referral_bonus:'Рекомендации',manual_bonus:'Бонус компании',launch_bonus:'Прежний бонус запуска',hours:'Часы',all:'Все доступные начисления'};
-    var api=body=>config.identity.settlements(body,config.token);
+    async function api(body){
+      var timer;
+      try{
+        return await Promise.race([
+          config.identity.settlements(body,config.token),
+          new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Сервер не ответил. Проверьте связь и повторите запрос.')),25000);})
+        ]);
+      }finally{clearTimeout(timer);}
+    }
     function options(el,items,label,value,empty){el.replaceChildren();if(empty){var o=document.createElement('option');o.textContent=empty;o.value='';el.append(o);}items.forEach((r,i)=>{var o=document.createElement('option');o.textContent=label(r);o.value=value(r,i);el.append(o);});}
     function node(tag,parent,value,cls){var el=document.createElement(tag);if(cls)el.className=cls;if(value!==undefined)el.textContent=value;if(parent)parent.append(el);return el;}
     function button(parent,label,fn,primary=false){var b=node('button',parent,label,primary?'work-primary':'work-secondary');b.type='button';b.addEventListener('click',fn);return b;}
@@ -257,7 +265,7 @@
     function checkbox(box,label){var wrap=node('label',box);wrap.style.display='flex';wrap.style.alignItems='flex-start';wrap.style.gap='9px';wrap.style.margin='12px 0';var el=node('input',wrap);el.type='checkbox';node('span',wrap,label);return el;}
     function metric(parent,label,amount,count=false){var box=node('div',parent);box.style.cssText='padding:10px;border:1px solid #d5e0d6;border-radius:10px;overflow-wrap:anywhere';text(box,label);node('strong',box,count?String(amount):money(amount));}
     async function showQuote(r,kind,card){
-      if(locked())return;
+      if(busy||locked()||!valid())return;
       var box=section(card);box.id='scQuote';node('h3',box,'Проверка выплаты · '+r.name);var local=panelStatus(box);
       box.scrollIntoView?.({block:'center'});
       await run(async()=>{
@@ -317,7 +325,7 @@
       lines.push('',...(d.notes||[]),'','С уважением, команда ХвостМаркет');return lines.join('\n');
     }
     async function showReport(r,card){
-      if(locked())return;
+      if(busy||locked()||!valid())return;
       var box=section(card);node('h3',box,'Отчёт · '+r.name);
       var select=node('select',box,undefined,'work-register-input');select.setAttribute('aria-label','Период отчёта');
       options(select,[['cycle','Последний закрытый период 25–24'],['calendar','Предыдущий календарный месяц']],x=>x[1],x=>x[0]);
@@ -357,8 +365,8 @@
         (stateFilter.value==='all'||stateFilter.value==='cash'&&available(r)>0||stateFilter.value==='review'&&(r.blocked||r.review)||stateFilter.value==='due'&&(r.total>0||r.review||r.blocked)));
       get('scCount').textContent='Получателей: '+visible.length;
       if(!visible.length)text(rows,'Нет получателей по выбранным условиям. Для отчётов выберите «Все получатели».');
-      for(var r of visible){
-        var card=node('article',rows,undefined,'work-surface');card.style.cssText='padding:14px;margin:12px 0;border:1px solid #d5e0d6;border-radius:12px';
+      for(const r of visible){
+        const card=node('article',rows,undefined,'work-surface');card.style.cssText='padding:14px;margin:12px 0;border:1px solid #d5e0d6;border-radius:12px';
         node('h3',card,r.name);text(card,roleLabel(r)+(r.point?' · '+r.point:'')+(r.active===0?' · Неактивен':''));
         var cash=available(r),headline=node('div',card);headline.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0';
         node('span',headline,cash>0?'К выплате':r.review?'Требует сверки':r.blocked?'Депозит':'Нет суммы к выплате');node('strong',headline,money(cash)).style.fontSize='1.35rem';

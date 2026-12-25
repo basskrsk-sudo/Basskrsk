@@ -64,11 +64,11 @@ function build(db,role,id,mode='cycle',now=new Date()){
  for(const [state,items] of [['Не закрыто',bonuses.pending],['Закрыто выплатой',bonuses.paid],['Требует сверки',bonuses.held||[]]]){
   for(const b of items){
    if(b.bonus_type==='manual_bonus')continue;
-   if(!b.accrued_at){if(state!=='Закрыто выплатой')undatedBonuses++;continue;}
+   if(!Number.isFinite(moment(b.accrued_at))){undatedBonuses++;continue;}
    if(within(b.accrued_at))add(role==='manager'?'launch_bonus':'referral_bonus',date(b.accrued_at),role==='manager'?'Бонус запуска':'Рекомендация',b.amount,state,[b.point_name,b.reason].filter(Boolean).join(' · '));
   }
  }
- if(undatedBonuses)notes.push('Бонусы без даты начисления: '+undatedBonuses+'. В сумму месяца не включены.');
+ if(undatedBonuses)notes.push('Бонусы без сохранённой даты начисления: '+undatedBonuses+'. В сумму месяца не включены; датированные выплаты этих бонусов показаны в операциях.');
  if(role!=='manager'){
   const manual=db.prepare('SELECT a.id,a.amount,a.reason,a.point_name,a.accrued_at,a.voided_at,a.void_reason,p.id payout_id FROM manual_bonus_accruals a LEFT JOIN manual_bonus_payouts p ON p.manual_bonus_id=a.id WHERE a.role=? AND a.recipient_id=? AND ((a.accrued_at>=? AND a.accrued_at<?) OR (a.voided_at>=? AND a.voided_at<?))').all(role,id,p.from,p.until,p.from,p.until);
   for(const b of manual){
