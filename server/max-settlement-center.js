@@ -88,6 +88,7 @@ function view(s){return {name:s.name,amount:s.amount,sections:(s.statement?.stat
 function execute(db,body,adminId){
  body=body||{};admin(db,adminId);init(db);
  if(db!==require('./db'))throw fail('Недоступная база расчётов');
+ if(['point_names','rename_point'].includes(body.action))return require('./max-point-names').execute(db,body,adminId);
  if(body.action==='list')return list(db);
  if(body.action==='person_report'){
   const {role,id}=selection({...body,kind:'all'});

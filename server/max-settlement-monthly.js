@@ -119,9 +119,11 @@ function build(db,role,id,mode='cycle',now=new Date()){
  for(const x of debt.due)op('outstanding_offset','На дату отчёта','Незачтённый возврат '+x.order_code,-x.amount,'Ожидает удержания','Вне итогов операций месяца');
  for(const x of debt.review)op('refund_review','На дату отчёта','Сверка возврата '+x.order_code,Math.max(0,x.paid_commission-x.recovered),'Требует ручной сверки','Историческая ставка не подтверждена');
  if(role!=='manager'&&db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='partner_deposit_entries'").get()){
-  for(const x of db.prepare('SELECT e.*,p.name point_name FROM partner_deposit_entries e LEFT JOIN points p ON p.id=e.point_id WHERE e.role=? AND e.account_id=? AND e.created_at>=? AND e.created_at<? ORDER BY e.created_at,e.operation_id').all(role,id,p.from,p.until)){
-   const k=x.operation_id.split(':')[0],l={advance:'Внесение аванса',repayment:'Возврат аванса партнёром',offset:'Зачёт из аванса',reverse:'Отмена зачёта'}[k]||'Операция депозита';
-   op('deposit_'+k,date(x.created_at),l,x.amount_kopecks/100,'Движение авансового остатка',x.point_name||x.point_id);
+  const voidTable=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='partner_deposit_voids'").get();
+  const voidJoin=voidTable?' LEFT JOIN partner_deposit_voids v ON v.operation_id=e.operation_id':'';
+  for(const x of db.prepare('SELECT e.*,p.name point_name'+(voidTable?',v.reason,v.source_id':'')+' FROM partner_deposit_entries e LEFT JOIN points p ON p.id=e.point_id'+voidJoin+' WHERE e.role=? AND e.account_id=? AND e.created_at>=? AND e.created_at<? ORDER BY e.created_at,e.operation_id').all(role,id,p.from,p.until)){
+   const k=x.operation_id.split(':')[0],l={advance:'Внесение аванса',repayment:'Возврат аванса партнёром',offset:'Зачёт из аванса',reverse:'Отмена зачёта',void:'Аннулирование ошибочного аванса'}[k]||'Операция депозита';
+   op('deposit_'+k,date(x.created_at),l,x.amount_kopecks/100,k==='void'?'Исправление учёта, не возврат денег':'Движение авансового остатка',[x.point_name||x.point_id,x.reason,x.source_id].filter(Boolean).join(' · '));
   }
   notes.push('Депозитные движения показаны по данной роли. При общем депозите второй роли операции не дублируются.');
  }
@@ -129,7 +131,7 @@ function build(db,role,id,mode='cycle',now=new Date()){
  operations.sort((a,b)=>a.date.localeCompare(b.date)||a.kind.localeCompare(b.kind));
  const active=x=>!['Аннулировано','Требует сверки'].includes(x.status);
  return {recipient:{role,id,name:account.full_name,role_label:labels[role]},period:{mode:p.mode,start:p.start,end:p.end},accruals,operations,
-  totals:{accrued:sum(accruals,active),commission:sum(accruals,x=>active(x)&&x.kind==='commission'),bonuses:sum(accruals,x=>active(x)&&['referral_bonus','manual_bonus','launch_bonus'].includes(x.kind)),hours:sum(accruals,x=>active(x)&&x.kind==='hours'),held:sum(accruals,x=>x.status==='Требует сверки'),cash_paid:sum(cash),deposit_settled:sum(operations,x=>x.kind==='deposit_payout'),advances:sum(operations,x=>x.kind==='deposit_advance'),refund_offsets:-sum(operations,x=>x.kind==='refund_offset')},
+  totals:{accrued:sum(accruals,active),commission:sum(accruals,x=>active(x)&&x.kind==='commission'),bonuses:sum(accruals,x=>active(x)&&['referral_bonus','manual_bonus','launch_bonus'].includes(x.kind)),hours:sum(accruals,x=>active(x)&&x.kind==='hours'),held:sum(accruals,x=>x.status==='Требует сверки'),cash_paid:sum(cash),deposit_settled:sum(operations,x=>x.kind==='deposit_payout'),advances:sum(operations,x=>x.kind==='deposit_advance'),voided_advances:-sum(operations,x=>x.kind==='deposit_void'),refund_offsets:-sum(operations,x=>x.kind==='refund_offset')},
   notes:['Даты — Красноярск (UTC+7). Продажи — по дате заказа, начисления и операции — по сохранённой дате; часы — по рабочему дню.','Срез актуальных реестров, не исторический остаток на конец месяца. Выплаты могут закрывать начисления других периодов; суммы начислений и выплат нельзя просто вычитать.','Фиксация выплаты не является банковским подтверждением. Возвраты, отмены и депозитные движения не суммируются повторно.',...notes]};
 }
 module.exports={period,build};
