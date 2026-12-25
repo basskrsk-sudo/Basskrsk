@@ -582,6 +582,29 @@ function registerManagerRoutes(router) {
     });
   });
 
+  // Read only: one active point at a time, no new payment or QR scheme.
+  router.get('/api/managers/me/sale-qr', (req,res,ctx)=>{
+    res.setHeader('Cache-Control','private, no-store');
+    const actor=requireAuth(['manager'])(req,res,ctx);
+    if(!actor)return;
+    const points=db.prepare('SELECT id,name,addr FROM points WHERE manager_id=? AND active=1 AND COALESCE(is_hub,0)=0 ORDER BY name,id').all(actor.id);
+    const requested=ctx.query?.point_id;
+    if(requested===undefined||requested==='')return sendJson(res,200,{points});
+    if(typeof requested!=='string'||requested.length>160)return sendJson(res,400,{error:'Выберите точку'});
+    const point=points.find(p=>p.id===requested);
+    if(!point)return sendJson(res,404,{error:'Точка не найдена или больше не закреплена за вами'});
+    const rows=db.prepare("SELECT p.slug,p.name,p.icon,v.id AS variant_id,v.weight,v.price,s.qty "+
+      "FROM stock s JOIN product_variants v ON v.id=s.variant_id JOIN products p ON p.id=v.product_id "+
+      "WHERE s.point_id=? AND s.qty>0 AND p.active=1 AND p.archived_at IS NULL AND v.active=1 AND v.price>0 "+
+      "AND p.slug<>'strizhka-so-vkusom-gift-lung-30g' ORDER BY p.name,p.slug,v.sort_order,v.id").all(point.id);
+    const products=new Map();
+    for(const row of rows){
+      if(!products.has(row.slug))products.set(row.slug,{slug:row.slug,name:row.name,icon:row.icon,variants:[]});
+      products.get(row.slug).variants.push({id:row.variant_id,weight:row.weight,price:row.price,qty:row.qty});
+    }
+    return sendJson(res,200,{points,point,products:[...products.values()]});
+  });
+
   // GET /api/managers/me/stock — остатки по ВСЕМ точкам менеджера сразу,
   // сгруппированные по точке. Товары с нулевым остатком тоже показываем —
   // это как раз то, что менеджеру нужно увидеть в первую очередь (что
