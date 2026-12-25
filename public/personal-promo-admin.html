@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow"><title>ХвостМаркет — Для своих</title>
+<style>body{font:16px system-ui,sans-serif;background:#f5f4ef;color:#26382d;margin:0}main{max-width:680px;margin:auto;padding:20px}a{color:#14563c}section{background:white;border:1px solid #dfe5dc;border-radius:12px;padding:18px;margin:16px 0}label{display:block;font-weight:600;margin:12px 0 6px}input,button{box-sizing:border-box;font:inherit;border:1px solid #c9d4c9;border-radius:8px;padding:12px}input{width:100%}button{background:#14563c;color:white;cursor:pointer;margin:8px 6px 0 0}button.secondary{color:#26382d;background:#fff}button:disabled{opacity:.5}#code{overflow-wrap:anywhere;user-select:all;font-size:1.15rem;font-weight:700}li{padding:9px 0;border-bottom:1px solid #eee;overflow-wrap:anywhere}p{line-height:1.5}.muted{color:#526558;font-size:.9rem}</style></head>
+<body><main><a href="/taiga-admin.html">← Админка</a><h1>🐾 Для своих −15%</h1><p>Бессрочная персональная скидка на товары по привязанному номеру. Комиссия грумеру не начисляется; ставка владельца точки сохраняется.</p>
+<p id="status" role="status" aria-live="polite">Проверяем права доступа…</p>
+<section id="controls" hidden><label for="phone">Мобильный телефон</label><input id="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="+7 999 123-45-67" maxlength="30"><button id="issue" type="button">Выдать / заменить код</button><button id="revoke" type="button" class="secondary">Отключить</button><div id="secret" hidden><p>Новый персональный код. Скопируйте сейчас: после закрытия страницы он не отображается. Предыдущий код отключён.</p><p id="code"></p><button id="copy" type="button" class="secondary">Скопировать код</button></div></section>
+<section id="registry" hidden><h2>Привязанные номера</h2><p class="muted">Последние 1000 записей. Нажмите на номер для изменения. Секретные коды не хранятся в открытом виде.</p><button id="refresh" type="button" class="secondary">Обновить</button><ul id="rows"></ul></section></main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+let busy=false,allowed=false;
+function clearSecret(){el('code').textContent='';el('secret').hidden=true;}
+function setBusy(value){busy=value;for(const id of ['issue','revoke','refresh'])el(id).disabled=value;}
+async function api(method,body){
+  const token=localStorage.getItem('taiga_admin_token');
+  if(!token)throw new Error('Войдите в админку как супер-администратор.');
+  const response=await fetch('/api/admin/personal-promos',{method,cache:'no-store',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+  const data=await response.json();
+  if(!response.ok){if(response.status===401||response.status===403){allowed=false;el('controls').hidden=true;el('registry').hidden=true;el('rows').replaceChildren();clearSecret();}throw new Error(data.error||'Ошибка запроса');}
+  return data;
+}
+async function load(){
+  const data=await api('GET');allowed=true;el('controls').hidden=false;el('registry').hidden=false;
+  el('rows').replaceChildren();
+  for(const row of data.promos||[]){const li=document.createElement('li'),b=document.createElement('button');b.type='button';b.className='secondary';b.textContent='+'+row.phone;b.onclick=()=>{clearSecret();el('phone').value='+'+row.phone;};li.append(b,document.createTextNode(row.active?' Активен':' Отключён'));el('rows').append(li);}
+  el('status').textContent='Список обновлён.';
+}
+async function change(action){
+  if(!allowed||busy)return;
+  const phone=el('phone').value.trim();if(!phone){el('status').textContent='Введите телефон.';return;}
+  if(!confirm(action==='issue'?'Выдать новый код? Старый код этого номера перестанет действовать.':'Отключить персональную скидку для этого номера?'))return;
+  clearSecret();setBusy(true);
+  try{const data=await api('PUT',{phone,action});if(action==='issue'){el('code').textContent=data.code;el('secret').hidden=false;}await load();el('status').textContent=action==='issue'?'Код выдан.':'Скидка отключена.';}catch(e){el('status').textContent=e.message;}finally{setBusy(false);}
+}
+el('issue').onclick=()=>change('issue');el('revoke').onclick=()=>change('revoke');
+el('refresh').onclick=async()=>{if(busy)return;setBusy(true);try{await load();}catch(e){el('status').textContent=e.message;}finally{setBusy(false);}};
+el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('code').textContent);el('status').textContent='Код скопирован.';}catch(e){el('status').textContent='Выделите код и скопируйте вручную.';}};
+window.addEventListener('pagehide',clearSecret);
+load().catch(e=>{el('status').textContent=e.message;});
+</script></body></html>

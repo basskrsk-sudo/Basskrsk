@@ -860,3 +860,43 @@ test('explicit self-selection uses the same YooKassa flow and survives confirmed
   assert.deepEqual(quantities(p),[18,20]);
   assert.deepEqual(providerErrors,[]);assert.equal(unexpectedNetwork,0);
 });
+
+test('personal 15% checkout: repeat paid phone, no groomer reward, owner reward, verified retry',async()=>{
+  const promo=require('./personal-promo');
+  const phone='+79997009911';
+  const p=await point('stress-personal-promo');
+  const issued=await fixtureWrite(()=>{
+    db.prepare("INSERT INTO salon_owners(login,password_hash,full_name,phone,point_id,commission_rate,active) VALUES(?,?,?,?,?,?,1)")
+      .run('stress-personal-owner','test','Владелец','79997009912',p.id,0.2);
+    return promo.issuePersonalPromo(db,phone,1);
+  });
+  const first={...orderBody(p,phone),promoCode:issued.code};
+  const forged={...orderBody(p,phone),promoCode:promo.MARKER};
+  assert.equal((await post(forged)).status,409);
+  assert.equal(order(forged),undefined);
+  const wrongPhone={...orderBody(p,'+79997009913'),promoCode:issued.code};
+  assert.equal((await post(wrongPhone)).status,409);
+  assert.equal((await post(first)).status,201);
+  assert.equal(order(first).commission_rate,0);
+  assert.equal(order(first).promo_code,promo.MARKER);
+  assert.equal(order(first).discount,120);
+  assert.equal(promoCount(first),0);
+  await settlePaid(first);
+  assert.equal(require('./partner-club-sale-reward').salePartnerReward(db,order(first)),136);
+  const repeat={...orderBody(p,phone),promoCode:issued.code};
+  assert.equal((await post(repeat)).status,201);
+  assert.equal(order(repeat).commission_rate,0);
+  providerStatus(repeat.orderId,'canceled');
+  gatewayPayment(repeat.orderId).payment.cancellation_details={party:'yoo_money',reason:'expired_on_confirmation'};
+  await hook(repeat);
+  const failed=await untilResponse(()=>poll(repeat),r=>r.status===200&&r.body.status==='failed');
+  assert.ok(failed.body.retry_order_code);
+  const retry=await request('POST','/api/redirect-payment/'+repeat.orderId+'/retry');
+  assert.ok([200,201,202].includes(retry.status),JSON.stringify(retry.body));
+  const next={...repeat,orderId:failed.body.retry_order_code};
+  await untilResponse(()=>poll(next),r=>r.status===200&&!!r.body.confirmation_url);
+  assert.equal(order(next).commission_rate,0);assert.equal(order(next).promo_code,promo.MARKER);
+  await settlePaid(next);
+  await fixtureWrite(()=>promo.revokePersonalPromo(db,phone,1));
+  assert.equal((await post({...orderBody(p,phone),promoCode:issued.code})).status,409);
+});

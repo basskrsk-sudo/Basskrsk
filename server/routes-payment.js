@@ -40,6 +40,8 @@ const {
   validateFirstPurchasePromo,
   claimFirstPurchasePromo,
 } = require('./first-purchase-promo');
+const personalPromo = require('./personal-promo');
+const {registerPersonalPromoRoutes}=require('./routes-personal-promo');
 const {
   RESERVATION_TTL_MINUTES,
   newReservationExpiry,
@@ -213,7 +215,8 @@ function createReservedOrder(orderData, pricedItems, inventorySource, bonesCusto
     for (const item of pricedItems) {
       insertItem.run(orderRowId, item.variantId, item.name, item.weight, item.price, item.qty);
     }
-    claimFirstPurchasePromo(orderData.promoValidation, orderRowId);
+    if(orderData.promoValidation?.personal)personalPromo.assertPersonalPromoActive(db,orderData.promoValidation);
+    else claimFirstPurchasePromo(orderData.promoValidation, orderRowId);
     reserveForOrder(orderRowId, inventorySource, pricedItems, bonesCustomerId, orderData.bonesUsed, orderData.physicalStockConfirmation);
     return {id:orderRowId,display_number:displayNumber,created_at:info.created_at,
       reservation_expires_at:info.reservation_expires_at};
@@ -462,6 +465,7 @@ function getHostedPaymentSeed(code){
   return hostedDirectPayment.get(hostedOrder(code));
 }
 function registerPaymentRoutes(router) {
+  registerPersonalPromoRoutes(router);
   startReservationCleanup();
   // Only the two browser status endpoints share an in-flight provider read.
   // Webhooks, recovery, cancellation and creation keep independent checks.
@@ -631,7 +635,11 @@ function registerPaymentRoutes(router) {
     let promoValidation = null;
     let promoDiscount = 0;
     if (String(promoCode || '').trim()) {
-      promoValidation = validateFirstPurchasePromo(promoCode, customerPhone, pointId);
+      promoValidation = personalPromo.isPersonalPromoCode(promoCode)
+        ? (ctx.personalPromoRetry === true && promoCode === personalPromo.MARKER
+            ? personalPromo.validatePersonalPromoRetry(db,customerPhone)
+            : personalPromo.validatePersonalPromo(db,promoCode,customerPhone))
+        : validateFirstPurchasePromo(promoCode, customerPhone, pointId);
       if (!promoValidation.valid) {
         return sendJson(res, 409, {
           error: promoValidation.error,
@@ -680,9 +688,10 @@ function registerPaymentRoutes(router) {
     // Телефон имеет приоритет над выбором в форме: самозаказ автоматически
     // привязывается к самому грумеру. Валидный промокод первой покупки
     // сохраняет скидку, но обнуляет только комиссию грумера.
-    const { rate: orderCommissionRate, isSelfOrder } = resolveOrderCommission(
+    const { rate: normalCommissionRate, isSelfOrder } = resolveOrderCommission(
       pointId, authoritativePartnerId, customerPhone, advisorSelection, !!promoValidation?.valid
     );
+    const orderCommissionRate = promoValidation?.personal ? 0 : normalCommissionRate;
     if (isSelfOrder) {
       console.log(`[create-payment] Заказ ${orderId}: самозаказ грумера — вознаграждение ${Math.round(orderCommissionRate * 100)}%, косточки отключены`);
     }
@@ -1043,7 +1052,7 @@ function registerPaymentRoutes(router) {
       return sendJson(res,409,{code:'RETRY_NOT_CONFIRMED',error:'Статус прежнего заказа изменился. Проверьте оплату.'});
     const body=retryCheckoutBody(latest,db.prepare('SELECT * FROM order_items WHERE order_id=? ORDER BY id').all(order.id));
     if(!body)return sendJson(res,409,{code:'RETRY_CHECKOUT_REQUIRED',error:'Вернитесь к покупке, чтобы уточнить её состав.'});
-    return createPaymentHandler(req,res,{...ctx,body});
+    return createPaymentHandler(req,res,{...ctx,body,personalPromoRetry:latest.promo_code===personalPromo.MARKER});
   });
 
   // POST /api/yookassa-webhook — ЮKassa уведомляет о смене статуса платежа

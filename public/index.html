@@ -2505,7 +2505,7 @@
       <div class="form-group"><label>Телефон *</label><input type="tel" id="oPhone" placeholder="+7 (900) 000-00-00" oninput="formatPhone(this); scheduleCheckoutTelegramOffer(); onFirstPurchasePromoContextChange();" onblur="liveValidatePhone(this); checkLoyaltyByPhone(); checkSelfOrderWarning(); showCheckoutTelegramOffer(); validateFirstPurchasePromo();" autocomplete="new-password"></div>
       <div id="loyalty-msg" style="font-size:.82rem;margin:-.6rem 0 1rem;min-height:1.1em;color:#2D7D46;"></div>
       <div class="form-group">
-        <label id="first-purchase-promo-label">Промокод грумера или салона на первую покупку</label>
+        <label id="first-purchase-promo-label">Промокод (если есть)</label>
         <div style="display:flex;gap:.5rem;">
           <input type="text" id="oFirstPurchasePromo" placeholder="Введите промокод" oninput="this.value=this.value.toUpperCase(); onFirstPurchasePromoContextChange();" style="flex:1;min-width:0;">
           <button type="button" onclick="validateFirstPurchasePromo(true)" style="border:0;border-radius:8px;background:var(--deep);color:#fff;padding:0 .9rem;font-weight:600;cursor:pointer;">Применить</button>
@@ -2731,7 +2731,7 @@
 <!-- TOAST -->
 <div class="toast" id="toast"></div>
 
-<script src="/first-purchase-promo-display.js?v=20261124-4"></script>
+<script src="/first-purchase-promo-display.js?v=20261225-svoi15"></script>
 <script src="/android-payment.js?v=20261224-delete-orders"></script>
 <script src="/payment-countdown.js?v=1"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
@@ -2974,12 +2974,12 @@ function createCheckoutReadSlot(ttlMs) {
     }
   };
 }
-async function readCheckoutJson(url, { allowErrorResponse = false, controller = new AbortController() } = {}) {
+async function readCheckoutJson(url, { allowErrorResponse = false, controller = new AbortController(), requestOptions = {} } = {}) {
   // Bound read-only previews even if the response body stalls. No automatic
   // retry, and never apply this timeout to creation of an actual payment.
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
+    const res = await fetch(url, { ...requestOptions, cache: 'no-store', signal: controller.signal });
     if (!res.ok && !allowErrorResponse) throw new Error('Checkout preview unavailable');
     return await res.json();
   } finally { clearTimeout(timer); }
@@ -3040,7 +3040,7 @@ function updateFirstPurchasePromoNotice(code) {
   const label = document.getElementById('first-purchase-promo-label');
   const note = document.getElementById('first-purchase-promo-policy-notice');
   const enteredCode = code || document.getElementById('oFirstPurchasePromo')?.value || '';
-  if (label) label.textContent = 'Промокод грумера или салона' + (enteredCode || p.changed() ? ' −' + p.percent(undefined, enteredCode) + '%' : '') + ' на первую покупку';
+  if (label) label.textContent = p.isPersonalCode?.(enteredCode) ? 'Персональный промокод −15%' : 'Промокод (если есть)';
   const input=document.getElementById('oFirstPurchasePromo');
   if (input) input.placeholder='Введите промокод';
   if (note) note.textContent = p.checkoutNotice();
@@ -3079,9 +3079,11 @@ async function validateFirstPurchasePromo(showEmptyError = false) {
   const pickupPointId = document.getElementById('oPickupSelect')?.value || '';
   const key = code + ':' + digits.slice(-10) + ':' + pickupPointId + ':' +
     (firstPurchasePromoOffer()?.percent(undefined, code) || 20);
-  if (firstPurchasePromoValid && key === lastCheckedFirstPurchasePromoKey) return true;
+  if (firstPurchasePromoValid && key === lastCheckedFirstPurchasePromoKey && !firstPurchasePromoOffer()?.isPersonalCode?.(code)) return true;
   try {
-    const data = await readCheckoutJson('/api/first-purchase-promo/validate?code=' + encodeURIComponent(code) + '&phone=' + encodeURIComponent(phone) + '&point_id=' + encodeURIComponent(pickupPointId), { allowErrorResponse: true });
+    const data = firstPurchasePromoOffer()?.isPersonalCode?.(code)
+      ? await readCheckoutJson('/api/personal-promo/validate',{allowErrorResponse:true,requestOptions:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone})}})
+      : await readCheckoutJson('/api/first-purchase-promo/validate?code=' + encodeURIComponent(code) + '&phone=' + encodeURIComponent(phone) + '&point_id=' + encodeURIComponent(pickupPointId), { allowErrorResponse: true });
     if (codeInput.value.trim().toUpperCase() !== code ||
         phoneInput.value.replace(/\D/g, '').slice(-10) !== digits.slice(-10) ||
         (document.getElementById('oPickupSelect')?.value || '') !== pickupPointId) return false;
@@ -6101,7 +6103,7 @@ async function goToPaymentImpl(run) {
     </div>` : ''}
     ${promoDiscount > 0 ? `
     <div style="display:flex;justify-content:space-between;color:#2D7D46;">
-      <span>🏷️ Промокод на первую покупку −${firstPurchasePromoPercent}%</span><span>−${promoDiscount} ₽</span>
+      <span>🏷️ Промокод −${firstPurchasePromoPercent}%</span><span>−${promoDiscount} ₽</span>
     </div>
     <div style="font-size:.8rem;color:#775000;margin-top:8px;padding:8px;background:#FFF8E6;border-radius:8px;">
       ℹ️ ${escapeHtml(firstPurchasePromoOffer()?.notice(document.getElementById('oFirstPurchasePromo')?.value) || '')}

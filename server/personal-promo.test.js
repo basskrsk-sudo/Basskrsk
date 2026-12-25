@@ -1,0 +1,62 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const test=require('node:test');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hvost-personal-promo-'));
+process.env.DATA_DIR=dir;
+const db=require('./db');
+const promo=require('./personal-promo');
+const {validateFirstPurchasePromo}=require('./first-purchase-promo');
+const {registerPersonalPromoRoutes}=require('./routes-personal-promo');
+const {Router}=require('./http-utils');
+const {signToken}=require('./auth');
+test('personal credential is reusable, phone-bound, non-public, and revocable',()=>{
+  const number='+7 (999) 700-11-22',first=promo.issuePersonalPromo(db,number,1);
+  assert.match(first.code,/^SVOI15-[A-F0-9]{24}$/);
+  assert.equal(promo.validatePersonalPromo(db,first.code,'89997001122').discountPercent,15);
+  assert.equal(promo.validatePersonalPromo(db,first.code,'9997001123').valid,false);
+  assert.equal(promo.validatePersonalPromo(db,'SVOI15',number).valid,false);
+  const validated=promo.validatePersonalPromo(db,first.code,number);
+  db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,subtotal,total,payment_method,status,promo_code,commission_rate) VALUES(?,?,?,?,?,?,?,?,?,?)")
+    .run('PERSONAL-TEST','Тест',number,'Тест',1000,850,'sbp','paid',promo.MARKER,0);
+  assert.equal(promo.validatePersonalPromo(db,first.code,number).valid,true);
+  db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)').run('personal-promo-point','Тестовая точка','Тест','🐾');
+  assert.equal(validateFirstPurchasePromo('HV15',number,'personal-promo-point').valid,false);
+  assert.equal(validateFirstPurchasePromo('HV15','+79997001129','personal-promo-point').valid,true);
+  assert.equal(db.prepare('SELECT count(*) n FROM first_purchase_promo_claims').get().n,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM first_purchase_point_promo_claims').get().n,0);
+  assert.notEqual(db.prepare('SELECT secret_hash FROM personal_promos WHERE phone=?').get(first.phone).secret_hash,first.code);
+  assert.equal(Object.hasOwn(promo.listPersonalPromos(db)[0],'secret_hash'),false);
+  assert.equal(promo.validatePersonalPromoRetry(db,number).valid,true);
+  const next=promo.issuePersonalPromo(db,number,1);
+  assert.notEqual(first.code,next.code);
+  assert.equal(promo.validatePersonalPromo(db,first.code,number).valid,false);
+  assert.throws(()=>promo.assertPersonalPromoActive(db,validated),{code:'PERSONAL_PROMO_INVALID'});
+  assert.equal(promo.validatePersonalPromo(db,next.code,number).valid,true);
+  promo.revokePersonalPromo(db,number,1);
+  assert.equal(promo.validatePersonalPromo(db,next.code,number).valid,false);
+  assert.equal(promo.validatePersonalPromoRetry(db,number).valid,false);
+  assert.equal(db.prepare('SELECT count(*) n FROM personal_promo_events WHERE phone=?').get(first.phone).n,3);
+  assert.equal(promo.phoneKey('1239997001122'),'');
+});
+test('management API requires an active super-admin; public validation never returns the secret',()=>{
+  const router=new Router();registerPersonalPromoRoutes(router);
+  const superId=Number(db.prepare("INSERT INTO admins(login,password_hash,role,active) VALUES('personal-super','test','super',1)").run().lastInsertRowid);
+  const adminId=Number(db.prepare("INSERT INTO admins(login,password_hash,role,active) VALUES('personal-admin','test','admin',1)").run().lastInsertRowid);
+  function invoke(method,url,body,token){
+    let result;const res={setHeader(){},writeHead(status){this.status=status;},end(raw){result={status:this.status,body:JSON.parse(raw)};}};
+    const route=router.match(method,url);route.handler({headers:token?{authorization:'Bearer '+token}:{}},res,{body,query:{},params:route.params});return result;
+  }
+  const ordinary=signToken({role:'admin',adminRole:'admin',id:adminId,login:'personal-admin'});
+  const superToken=signToken({role:'admin',adminRole:'super',id:superId,login:'personal-super'});
+  const url='/api/admin/personal-promos',phone='79997001124';
+  assert.equal(invoke('PUT',url,{action:'issue',phone},ordinary).status,403);
+  const issued=invoke('PUT',url,{action:'issue',phone},superToken);
+  assert.equal(issued.status,200);
+  const checked=invoke('POST','/api/personal-promo/validate',{code:issued.body.code,phone});
+  assert.equal(checked.body.valid,true);assert.equal(checked.body.promo_code,promo.MARKER);
+  assert.equal(JSON.stringify(checked.body).includes(issued.body.code),false);
+  assert.equal(JSON.stringify(invoke('GET',url,null,superToken).body).includes('secret_hash'),false);
+  db.prepare('UPDATE admins SET active=0 WHERE id=?').run(superId);
+  assert.equal(invoke('PUT',url,{action:'revoke',phone},superToken).status,403);
+});

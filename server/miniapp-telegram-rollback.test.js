@@ -121,7 +121,27 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
   assert.match(currentHtml,/src="\/point-receipts\.js\?v=1"/);
   assert.match(currentHtml,/src="\/telegram-20261127\/miniapp-work\.js\?v=point-receipts-20261225"/);
-  const html=undoPayoutMode(undoReceiptChanges(currentHtml,RECEIPT_TG_SHELL),PAYOUT_MODE_TG_SHELL);
+  // Reverse exactly the reviewed personal-promo checkout hunks, preserving the historical shell hash.
+  const personalPromoHunks=[
+  [
+    "/first-purchase-promo-display.js?v=20261225-svoi15",
+    "/first-purchase-promo-display.js?v=20261124-4"
+  ],
+  [
+    "var result=window.HvostFirstPurchasePromo.isPersonalCode?.(state.promo)?await api('/api/personal-promo/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:state.promo,phone:phone})}):await api('/api/first-purchase-promo/validate?code='+encodeURIComponent(state.promo)+'&phone='+encodeURIComponent(phone)+'&point_id='+encodeURIComponent(state.pointId));",
+    "var result=await api('/api/first-purchase-promo/validate?code='+encodeURIComponent(state.promo)+'&phone='+encodeURIComponent(phone)+'&point_id='+encodeURIComponent(state.pointId));"
+  ],
+  [
+    "if(!state.promoValid||state.promoKey!==promoKey()||window.HvostFirstPurchasePromo.isPersonalCode?.(state.promo)){var ok=await applyPromo();",
+    "if(!state.promoValid||state.promoKey!==promoKey()){var ok=await applyPromo();"
+  ]
+];
+  let promoBaseline=currentHtml;
+  for(const [after,before] of personalPromoHunks){
+    assert.equal(promoBaseline.split(after).length,2,'Exactly one reviewed personal promo hunk');
+    promoBaseline=promoBaseline.replace(after,()=>before);
+  }
+  const html=undoPayoutMode(undoReceiptChanges(promoBaseline,RECEIPT_TG_SHELL),PAYOUT_MODE_TG_SHELL);
   assert.match(html,/src="\/telegram-20261127\/miniapp-work\.js\?v=manual-bonus-20261205-stock-20261215"/);
   assert.match(html,/src="\/telegram-20261127\/partner-network-map\.js\?v=10"/);
   assert.match(html,/src="\/telegram-20261127\/miniapp-network-map\.js\?v=1"/);
