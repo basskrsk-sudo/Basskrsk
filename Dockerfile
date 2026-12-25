@@ -34,25 +34,27 @@ RUN set -eu; \
 
 ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
-# Fast Deploy: the published archive was installed successfully with network
-# disabled in GitHub Actions, then downloaded anonymously and SHA-256 checked.
-# Both the GitHub runner and Amvera used the same upstream image layers.
-# No APK index or remote package lookups in this stage. No --allow-untrusted.
-# The ADD checksum is enforced by BuildKit before extraction.
-# Rollback: set HM_RUNTIME_BASE=runtime-dependencies; that stage retains the
-# original online installation and codec/CA smoke checks.
+# Fast Deploy: use the same verified Alpine-signed archive from the build
+# context, not GitHub Releases. Bind mounts keep the archive and temporary
+# installer out of every exported image layer. Verify the pinned SHA-256
+# before extraction, and install with networking disabled.
+# Rollback: set HM_RUNTIME_BASE=runtime-dependencies for the online path.
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runtime-offline
-ADD --checksum=sha256:cb35e6960405fc90fa90f24e83b8995837116fed561a7a732f4d950c107f5fbd https://github.com/basskrsk-sudo/Basskrsk/releases/download/runtime-apks-0d20fbb1a8a99dc1bfd2c1bcf581c5d40fbf670d/hm-runtime-apks.tar.gz /tmp/hm-runtime-apks.tar.gz
-COPY scripts/install-runtime-apk-bundle.sh /tmp/hm-install-runtime-apks.sh
-RUN --network=none set -eu; \
+RUN --network=none \
+    --mount=type=bind,source=vendor/runtime/hm-runtime-apks.tar.gz,target=/tmp/hm-runtime-apks.tar.gz,ro \
+    --mount=type=bind,source=scripts/install-runtime-apk-bundle.sh,target=/tmp/hm-install-runtime-apks.sh,ro \
+    set -eu; \
+    printf '%s  %s\n' 'cb35e6960405fc90fa90f24e83b8995837116fed561a7a732f4d950c107f5fbd' /tmp/hm-runtime-apks.tar.gz | sha256sum -c -; \
     mkdir /tmp/hm-runtime-apks; \
     tar -xzf /tmp/hm-runtime-apks.tar.gz -C /tmp/hm-runtime-apks; \
     sh /tmp/hm-install-runtime-apks.sh /tmp/hm-runtime-apks; \
-    rm -rf /tmp/hm-runtime-apks /tmp/hm-runtime-apks.tar.gz /tmp/hm-install-runtime-apks.sh
+    rm -rf /tmp/hm-runtime-apks
 
 ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
-FROM $HM_RUNTIME_BASE AS application
+# Preserve the existing allowlisted inputs and all build checks. The
+# intermediate application layers are not exported to Amvera's registry.
+FROM $HM_RUNTIME_BASE AS application-build
 
 WORKDIR /app
 
@@ -93,6 +95,12 @@ RUN set -eu; \
         | node -e "let s='';process.stdin.on('data',x=>s+=x).on('end',()=>{try{process.stdout.write(JSON.parse(s).sha||'unknown')}catch{process.stdout.write('unknown')}})" || echo unknown)"; \
     fi; \
     GIT_COMMIT="$COMMIT" node -e "const fs=require('fs'),crypto=require('crypto'),pkg=require('./package.json');const now=new Date(),stamp=now.toISOString().replace(/[-:]/g,'').slice(0,15).replace('T','.');const id=crypto.randomUUID();fs.writeFileSync('build-info.json',JSON.stringify({version:pkg.version+'+'+stamp,build_id:id,git_commit:process.env.GIT_COMMIT||'unknown',built_at:now.toISOString()}))"
+
+# Export only the assembled application directory over the dependency stage.
+# Preserve symlinks, generated release fingerprint, build-info and /data isolation.
+FROM $HM_RUNTIME_BASE AS application
+COPY --from=application-build /app/ /app/
+WORKDIR /app
 
 EXPOSE 80
 ENV PORT=80
