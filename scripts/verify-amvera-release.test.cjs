@@ -26,6 +26,7 @@ test('old healthy build never triggers readiness check',async()=>{
  const paths=[];const s=await verify(expected,{wait:async()=>{},read:async route=>{paths.push(route);return live(old);}});
  a.equal(s.ready,false);a.equal(s.deployed,false);a.equal(s.liveRequests,DELAYS.length);
  a.deepEqual(paths,Array(DELAYS.length).fill('/api/live'));a.equal(s.readinessRequests,0);
+ a.equal(s.healthyPreviousRevisionRequests,DELAYS.length);a.equal(s.unconfirmedLiveRequests,0);
 });
 test('one combined readiness request after expected revision answers',async()=>{
  let i=0;const paths=[];const s=await verify(expected,{wait:async()=>{},read:async route=>{
@@ -49,4 +50,20 @@ test('fixed no-redirect GET; cacheable response never counts',async()=>{
  await a.rejects(get('/api/orders',fake));
  const bad=await get('/api/live',async()=>new Response('{"status":"ok"}',{headers:{'content-type':'application/json','x-hm-release-fingerprint':expected}}));
  a.equal(bad.ok,false);
+});
+
+test('cold image build gets a bounded 15 minute window without repeated readiness queries',async()=>{
+ a.equal(DELAYS.reduce((n,x)=>n+x,0),900);
+ a.equal(DELAYS.length,16);
+ let elapsed=0,probes=0;
+ const result=await verify(expected,{wait:async ms=>{elapsed+=ms;},read:async route=>{
+  if(route==='/api/qr-readiness')return ready(expected);
+  return live(++probes===DELAYS.length?expected:old);
+ }});
+ a.equal(elapsed,900000);a.equal(result.liveRequests,16);a.equal(result.readinessRequests,1);a.equal(result.ready,true);
+ a.equal(result.healthyPreviousRevisionRequests,15);
+});
+test('transport failures are not reported as healthy previous revision responses',async()=>{
+ const s=await verify(expected,{delays:[0,0],wait:async()=>{},read:async()=>({ok:false,code:'transport_unconfirmed'})});
+ a.equal(s.ready,false);a.equal(s.deployed,false);a.equal(s.unconfirmedLiveRequests,2);a.equal(s.healthyPreviousRevisionRequests,0);a.equal(s.readinessRequests,0);
 });

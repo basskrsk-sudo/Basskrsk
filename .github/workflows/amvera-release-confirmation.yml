@@ -13,6 +13,7 @@ on:
       - 'scripts/restore-doc-aliases.js'
       - 'scripts/reserve-event-journal.cjs'
       - 'scripts/release-fingerprint.cjs'
+      - 'scripts/install-runtime-apk-bundle.sh'
       - 'scripts/verify-amvera-release.cjs'
       - 'scripts/autodevops-max-notice.cjs'
       - 'scripts/reserve-club-max-ingress.cjs'
@@ -27,6 +28,7 @@ on:
       - 'server/autodevops-max-relay.cjs'
       - 'server/autodevops-max-relay.test.js'
       - 'scripts/release-fingerprint.cjs'
+      - 'scripts/install-runtime-apk-bundle.sh'
       - 'scripts/verify-amvera-release.cjs'
       - 'scripts/autodevops-max-notice.cjs'
       - 'scripts/reserve-club-max-ingress.cjs'
@@ -57,7 +59,8 @@ jobs:
       group: amvera-release-confirmation
       cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    # 900s between polls + up to 16x10s HTTP probes, setup and notification.
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:

@@ -3,7 +3,10 @@
 const fs=require('node:fs'),path=require('node:path');
 const {fingerprint,valid}=require('./release-fingerprint.cjs');
 const ORIGIN=new URL('https://хвостмаркет.рф').origin;
-const DELAYS=Object.freeze([10,30,45,60,90,90]);
+// A cold Amvera image rebuild can take longer than the old 325-second
+// window. Poll liveness cheaply, roughly once a minute, for 15 minutes.
+// Keep the combined storage/checkout readiness read limited to one call.
+const DELAYS=Object.freeze([15,...Array(14).fill(60),45]);
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function get(route,fetchImpl=fetch){
  if(!['/api/live','/api/qr-readiness'].includes(route))throw Error('Unexpected release check route');
@@ -35,11 +38,15 @@ function healthy(data){
 async function verify(expected,{read=get,wait=sleep,delays=DELAYS}={}){
  if(!valid(expected))throw Error('Invalid expected fingerprint');
  const result={expectedFingerprint:expected,liveRequests:0,readinessRequests:0,
-  deployed:false,ready:false,paymentsCreated:0,actualPaymentVerified:false};
+  deployed:false,ready:false,paymentsCreated:0,actualPaymentVerified:false,
+  healthyPreviousRevisionRequests:0,unconfirmedLiveRequests:0};
  for(const delay of delays){
   await wait(delay*1000);result.liveRequests++;
   const live=await read('/api/live');
   if(!live.ok||live.data?.status!=='ok'||live.fingerprint!==expected){
+   if(live.ok&&live.data?.status==='ok'&&valid(live.fingerprint)&&live.fingerprint!==expected)
+    result.healthyPreviousRevisionRequests++;
+   else result.unconfirmedLiveRequests++;
    result.reason=!live.ok?live.code:live.fingerprint!==expected?'revision_unconfirmed':'liveness_unconfirmed';
    continue;
   }
@@ -60,7 +67,7 @@ async function main(){
   (result.ready?'Deployed application fingerprint and checkout readiness confirmed.':
    result.deployed?'Application fingerprint confirmed; checkout/storage readiness not confirmed.':
    'Expected application fingerprint not confirmed. This is not proof of an outage.')+
-  '\n\nLive requests: '+result.liveRequests+'; combined readiness requests: '+result.readinessRequests+
+  '\n\nLive requests: '+result.liveRequests+'; healthy non-target revision responses: '+result.healthyPreviousRevisionRequests+'; unconfirmed liveness responses: '+result.unconfirmedLiveRequests+'; combined readiness requests: '+result.readinessRequests+
   '. No orders or payments created. Actual payment provider transaction not verified.\n');
  if(!result.ready)process.exitCode=1;
 }
