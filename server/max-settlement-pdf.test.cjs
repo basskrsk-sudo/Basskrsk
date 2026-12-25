@@ -1,7 +1,8 @@
 'use strict';
 const test=require('node:test'),a=require('node:assert/strict'),crypto=require('node:crypto');
 const {project,validate}=require('./settlement-pdf-contract.cjs');
-const {renderSettlementPdf,SA,FUNCTION_ID,TAG}=require('./settlement-pdf-cloud.cjs');
+const {renderSettlementPdf,SA,TAG}=require('./settlement-pdf-cloud.cjs');
+const TEST_FUNCTION_ID='d4e'+'a'.repeat(17);
 const {createSettlementPdfService}=require('./max-settlement-pdf.cjs');
 const {sendPdfToPrivateMax}=require('./settlement-pdf-delivery.cjs');
 const now=new Date('2026-12-25T05:00:00Z');
@@ -15,14 +16,16 @@ test('projection preserves combined period amounts and current deposit, omits pr
 });
 test('cloud renderer has no fallback, authenticates to fixed private tagged function and validates returned PDF',async()=>{
  const d=project(fixture,now);
- await a.rejects(()=>renderSettlementPdf(d,{env:{},fetchImpl:()=>a.fail('no call')}),/ключ/);
+ await a.rejects(()=>renderSettlementPdf(d,{env:{},fetchImpl:()=>a.fail('no call')}),/Подключение закрытой PDF-функции/);
+ for(const functionId of ['d4efheiubajqjon8ie24','https://evil.example/','a'.repeat(19)])await a.rejects(()=>renderSettlementPdf(d,{env:{HM_SETTLEMENT_PDF_FUNCTION_ID:functionId},fetchImpl:()=>a.fail('no call')}),/Подключение закрытой PDF-функции/);
+ await a.rejects(()=>renderSettlementPdf(d,{env:{HM_SETTLEMENT_PDF_FUNCTION_ID:TEST_FUNCTION_ID},fetchImpl:()=>a.fail('no call')}),/ключ/);
  const key=crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs8'});
- const env={HM_OWNER_PDF_SA_KEY_B64:Buffer.from(JSON.stringify({id:'a'.repeat(20),service_account_id:SA,private_key:key})).toString('base64')};
+ const env={HM_SETTLEMENT_PDF_FUNCTION_ID:TEST_FUNCTION_ID,HM_OWNER_PDF_SA_KEY_B64:Buffer.from(JSON.stringify({id:'a'.repeat(20),service_account_id:SA,private_key:key})).toString('base64')};
  const calls=[];let corrupt=false;
  const fetchImpl=async(url,opt)=>{
   calls.push(url);const body=JSON.parse(opt.body);a.equal(opt.redirect,'error');
   if(calls.length%2===1){a.ok(url.includes('/iam/v1/tokens'));a.match(body.jwt,/^[^.]+\.[^.]+\.[^.]+$/);return json({iamToken:'t'.repeat(32),expiresAt:'2026-12-25T07:00:00Z'});}
-  a.ok(url.includes(FUNCTION_ID+'?tag='+TAG));a.equal(opt.headers.Authorization,'Bearer '+'t'.repeat(32));a.deepEqual(body.report,d);
+  a.ok(url.includes(TEST_FUNCTION_ID+'?tag='+TAG));a.equal(opt.headers.Authorization,'Bearer '+'t'.repeat(32));a.deepEqual(body.report,d);
   return json({statusCode:200,body:JSON.stringify({ok:true,requestId:body.requestId,start:d.period.start,end:d.period.end,pages:1,bytes:pdf.length,sha256:corrupt?'0'.repeat(64):crypto.createHash('sha256').update(pdf).digest('hex'),pdfBase64:pdf.toString('base64')})});
  };
  a.deepEqual(await renderSettlementPdf(d,{env,now:()=>now.getTime(),fetchImpl}),pdf);
