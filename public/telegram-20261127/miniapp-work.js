@@ -1357,6 +1357,9 @@
       stat('Начислено за 30 дней', compensation ? rub(compensation.period_residual) : '—',
         'За период, включая уже оплаченные начисления') + '</div>';
     html += keyStockSurface('manager');
+    html += surface('📦 Пополнение моих точек',
+      '<button class="work-primary" type="button" data-work-action="manager-receipt-open">➕ Оприходовать товар</button>'+
+      '<p class="work-note">Новый товар сразу зачисляется на выбранную точку. Без центрального склада и согласования.</p>');
     html += surface('📍 Новые минимаркеты',
       '<button type="button" class="work-primary" data-work-action="manager-point-new">➕ Добавить минимаркет</button>' +
       '<p class="work-note">Точка автоматически закрепится за вами, появится на карте и будет доступна для регистрации сотрудников.</p>');
@@ -1818,8 +1821,8 @@
       '<button class="work-primary" type="button" data-work-action="admin-product-create">' +
       '➕ Создать новый товар</button>' +
       '<p class="work-note">Карточка для единого каталога: фото, название, категория, фасовка и цена. ' +
-      'Приход на центральный склад оформляется отдельно.</p>');
-    html += surface('📦 Центральный склад',
+      'Менеджеры оприходуют новые товары непосредственно на своих точках.</p>');
+    html += surface('📦 Центральный склад — старые остатки',
       '<button class="work-primary" type="button" data-work-action="admin-wh-open">' +
       '📦 Добавить или удалить товар</button>' +
       '<p class="work-note">Приход, списание и удаление складской позиции с записью в журнал. Остатки в салонах не изменяются.</p>');
@@ -2038,6 +2041,16 @@
     if (action === 'network-map-back' && (activeRole === 'manager' || activeRole === 'admin')) return chooseRole(activeRole);
     if (action === 'manager-leads-open' && activeRole === 'manager') return openManagerLeads();
     if (action === 'manager-leads-back' && activeRole === 'manager') return chooseRole('manager');
+    if (action === 'manager-receipt-open' && activeRole === 'manager' && phoneRoleAvailable('manager')) {
+      var receiptToken=getToken('manager'),receiptSerial=++serial;
+      if(!receiptToken||!window.HvostPointReceipts)return;
+      root.innerHTML='<div id="workPointReceiptPanel"></div>';
+      var receiptRoot=document.getElementById('workPointReceiptPanel');
+      if(!receiptRoot)return;
+      return window.HvostPointReceipts.open({root:receiptRoot,token:receiptToken,
+        isValid:function(){return serial===receiptSerial&&activeRole==='manager'&&phoneRoleAvailable('manager')&&getToken('manager')===receiptToken&&document.getElementById('workPointReceiptPanel')===receiptRoot;},
+        onBack:function(){return chooseRole('manager');}});
+    }
     if (action === 'manager-point-new' && activeRole === 'manager') return openManagerNewPoint();
     if (action === 'manager-point-retry' && activeRole === 'manager' && managerNewPointMode === 'form')
       return openManagerNewPoint();

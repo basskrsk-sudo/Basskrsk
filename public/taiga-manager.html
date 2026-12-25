@@ -499,36 +499,10 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
     <div class="page-sec" id="sec-restock">
       <div class="card" style="margin-bottom:1rem;">
         <div class="card-title">Заявки покупателей на довоз</div>
-        <p style="font-size:.82rem;color:var(--muted);margin-bottom:.8rem;">Покупатель ждёт довоза в удобный минимаркет. После фактического размещения товара и проведения перемещения можно закрыть заявку.</p>
+        <p style="font-size:.82rem;color:var(--muted);margin-bottom:.8rem;">Покупатель ждёт довоза в удобный минимаркет. После фактического размещения товара и проведения прихода можно закрыть заявку.</p>
         <div id="manager-customer-restock"></div>
       </div>
-      <div class="card">
-        <div class="card-title">Отчёт о размещении товара</div>
-        <p style="font-size:.85rem;color:var(--muted);margin-bottom:1rem;line-height:1.5;">
-          Сначала физически привезите и разместите товар на точке. После отправки товар сразу спишется со склада города и зачислится на выбранную точку. Подтверждение администратора не требуется.
-        </p>
-        <div class="field" style="margin-bottom:1rem;">
-          <label style="font-size:.85rem;font-weight:600;display:block;margin-bottom:.4rem;">На какую точку разместили</label>
-          <select id="movement-point-select" onchange="onMovementPointChange()" style="width:100%;padding:.6rem .8rem;border-radius:8px;border:1px solid var(--border);font-size:.9rem;"></select>
-        </div>
-        <div id="restock-form-items" style="display:flex;flex-direction:column;gap:.6rem;margin-bottom:1rem;"></div>
-        <div class="field" style="margin-bottom:1rem;">
-          <label style="font-size:.85rem;font-weight:600;display:block;margin-bottom:.4rem;">Комментарий (необязательно)</label>
-          <input type="text" id="movement-comment" placeholder="Например: привёз утром вместе с новой партией" style="width:100%;padding:.6rem .8rem;border-radius:8px;border:1px solid var(--border);font-size:.9rem;">
-        </div>
-        <button class="btn-primary" id="submit-stock-movement" onclick="submitStockMovement()">Переместить товар</button>
-        <div id="restock-form-msg" style="margin-top:.6rem;font-size:.85rem;"></div>
-      </div>
-
-      <div class="card" style="margin-top:1rem;">
-        <div class="card-title">Мои отчёты</div>
-        <table class="tbl">
-          <thead>
-            <tr><th>Дата</th><th>Точка</th><th>Состав</th><th>Статус</th></tr>
-          </thead>
-          <tbody id="my-restock-tbody"></tbody>
-        </table>
-      </div>
+      <div id="manager-point-receipts"></div>
     </div>
 
     <!-- ══ EARNINGS ══ -->
@@ -904,6 +878,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 <link rel="stylesheet" href="/key-treat-stock.css?v=20261215-full">
 <script src="/key-treat-stock.js?v=20261215-full"></script>
 <script src="/first-purchase-promo-display.js?v=20261124-4"></script>
+<script src="/point-receipts.js?v=1"></script>
 <script>
 // ── DATA ─────────────────────────────────────────────────────────────
 let MY_POINTS = [];
@@ -2090,41 +2065,7 @@ async function updateManagerCustomerRestock(id,status) {
   await renderManagerCustomerRestock();
 }
 
-// ── ПОПОЛНЕНИЕ (склад → заявка → развоз по точкам) ────────────────────
-let restockProducts = [];
-let myStockMovements = [];
-
-// Перерисовывает список товаров в форме отчёта с реальной доступностью на
-// складе — города выбранной точки (не города менеджера, если они вдруг
-// разошлись). Вызывается и при первой отрисовке раздела, и при смене точки.
-async function onMovementPointChange() {
-  const pointSel = document.getElementById('movement-point-select');
-  const selectedPointId = pointSel.value;
-  const point = MY_POINTS.find(function(p) { return p.pointId === selectedPointId; });
-  const cityId = point ? point.cityId : null;
-
-  let availabilityMap = {};
-  if (cityId) {
-    try {
-      const res = await authFetch('/api/warehouse/stock?city=' + encodeURIComponent(cityId));
-      if (res.ok) {
-        const data = await res.json();
-        (data.stock || []).forEach(function(row) { availabilityMap[row.variant_id] = row.qty; });
-      }
-    } catch (e) { /* остаток просто не покажем — сервер всё равно проверит при перемещении */ }
-  }
-
-  document.getElementById('restock-form-items').innerHTML = restockProducts.map(function(rp) {
-    const available = availabilityMap[rp.variantId] ?? 0;
-    const noStock = available === 0;
-    return '<div style="display:flex;align-items:center;gap:.6rem;' + (noStock ? 'opacity:.5;' : '') + '">' +
-      '<span style="flex:1;font-size:.85rem;">' + rp.name + ' (' + rp.weight + ')' +
-        '<span style="font-size:.72rem;color:' + (noStock ? '#9B2335' : 'var(--muted)') + ';margin-left:.4rem;">на складе: ' + available + '</span></span>' +
-      '<input type="number" min="0" max="' + available + '" value="0" data-variant-id="' + rp.variantId + '" class="restock-qty-input" style="width:70px;text-align:right;">' +
-      '</div>';
-  }).join('');
-}
-
+// Прямое оприходование открывается по запросу менеджера.
 // ── ОСТАТКИ НА ТОЧКАХ ────────────────────────────────────────────────
 // Показывает реальный остаток по каждому товару на каждой из точек
 // менеджера — что закончилось, что скоро закончится, куда везти пополнение.
@@ -2271,100 +2212,10 @@ function renderManagerPartnerPayoutHistory(payouts) {
 }
 
 async function renderRestock() {
-  const prodRes = await fetch('/api/products/directory');
-  if(!prodRes.ok){
-    const items=document.getElementById('restock-form-items');
-    restockProducts=[];
-    if(items)items.textContent='Не удалось загрузить товары. Откройте раздел повторно.';
-    return;
-  }
-  const prodData = await prodRes.json();
-  restockProducts = [];
-  (prodData.products || []).forEach(function(p) {
-    p.variants.forEach(function(v) {
-      restockProducts.push({ variantId: v.id, name: p.name, weight: v.weight });
-    });
-  });
-
-  const pointSel = document.getElementById('movement-point-select');
-  const pointsWithStock = MY_POINTS.filter(function(p) { return p.pointId; });
-  pointSel.innerHTML = pointsWithStock.length
-    ? pointsWithStock.map(function(p) { return '<option value="' + p.pointId + '">' + p.name + '</option>'; }).join('')
-    : '<option value="">Нет своих точек со складским учётом</option>';
-
-  // Список товаров рисуется отдельно, с реальной доступностью на складе
-  // именно того города, где физически находится ВЫБРАННАЯ точка (город
-  // может отличаться от города самого менеджера — см. onMovementPointChange).
-  await onMovementPointChange();
-
-  const res = await authFetch('/api/stock-movements');
-  const data = await res.json();
-  myStockMovements = data.movements || [];
-
-  const statusMap = {
-    pending: ['⏳ Старая заявка на проверке', 'stock-low'],
-    approved: ['✓ Перемещено', 'stock-ok'],
-    rejected: ['✕ Отклонено', 'stock-out'],
-  };
-
-  document.getElementById('my-restock-tbody').innerHTML = myStockMovements.length ? myStockMovements.map(function(m) {
-    const st = statusMap[m.status] || [m.status, 'stock-low'];
-    const itemsText = m.items.map(function(i) { return i.product_name + ' (' + i.weight + ') — ' + i.qty + ' шт.'; }).join('<br>');
-    const rejectNote = m.status === 'rejected' && m.reject_reason
-      ? '<div style="font-size:.72rem;color:#9B2335;margin-top:.3rem;">Причина: ' + m.reject_reason + '</div>' : '';
-    return '<tr>' +
-      '<td style="font-size:.8rem;color:var(--muted);">' + new Date(m.reported_at.replace(' ', 'T') + 'Z').toLocaleString('ru-RU') + '</td>' +
-      '<td style="font-size:.82rem;">' + (m.point_icon || (m.point && m.point.icon) || '📍') + ' ' + (m.point_name || (m.point && m.point.name) || m.point_id) + '</td>' +
-      '<td style="font-size:.82rem;">' + itemsText + '</td>' +
-      '<td><span class="stock-pill ' + st[1] + '">' + st[0] + '</span>' + rejectNote + '</td>' +
-      '</tr>';
-  }).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:1.5rem;">Отчётов пока нет</td></tr>';
-}
-
-async function submitStockMovement() {
-  const msgEl = document.getElementById('restock-form-msg');
-  const pointId = document.getElementById('movement-point-select').value;
-  if (!pointId) {
-    msgEl.textContent = 'Нет точки для размещения — сначала добавьте свою точку с адресом.';
-    msgEl.style.color = '#9B2335';
-    return;
-  }
-  const inputs = document.querySelectorAll('.restock-qty-input');
-  const items = [];
-  inputs.forEach(function(inp) {
-    const qty = parseInt(inp.value, 10) || 0;
-    if (qty > 0) items.push({ variant_id: parseInt(inp.dataset.variantId, 10), qty: qty });
-  });
-  if (items.length === 0) {
-    msgEl.textContent = 'Укажите хотя бы один товар с количеством больше 0.';
-    msgEl.style.color = '#9B2335';
-    return;
-  }
-  const comment = document.getElementById('movement-comment').value.trim();
-  const button = document.getElementById('submit-stock-movement');
-  if (button.disabled) return;
-  button.disabled = true;
-  try {
-    const res = await authFetch('/api/stock-movements', { method: 'POST', body: { point_id: pointId, items: items, comment: comment } });
-    const data = await res.json();
-    if (!res.ok) {
-      msgEl.textContent = data.error || 'Не удалось переместить товар.';
-      msgEl.style.color = '#9B2335';
-      return;
-    }
-    msgEl.textContent = '✅ Товар перемещён на точку. Остатки обновлены.';
-    msgEl.style.color = '#2D7D46';
-    document.querySelectorAll('.restock-qty-input').forEach(function(inp) { inp.value = 0; });
-    document.getElementById('movement-comment').value = '';
-    try { await renderRestock(); } catch (_) {
-      msgEl.textContent = '✅ Товар перемещён. Обновите страницу для просмотра остатков.';
-    }
-  } catch (error) {
-    msgEl.textContent = 'Не удалось получить ответ сервера. Проверьте историю перемещений перед повторной отправкой.';
-    msgEl.style.color = '#9B2335';
-  } finally {
-    button.disabled = false;
-  }
+  const root=document.getElementById('manager-point-receipts'),token=getMgrToken();
+  if(!root||!token)return;
+  if(!window.HvostPointReceipts){root.textContent='Обновите страницу для нового раздела пополнения.';return;}
+  return window.HvostPointReceipts.open({root,token,isValid:()=>currentSec==='restock'&&getMgrToken()===token});
 }
 
 // All payout amounts share one server-side ledger and are fetched on demand.

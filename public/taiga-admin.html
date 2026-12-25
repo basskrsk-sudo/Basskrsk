@@ -1712,12 +1712,12 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           <span>Отчёты менеджеров о размещении товара <span id="restock-count" style="font-weight:400;color:var(--muted);font-size:.75rem;"></span></span>
         </div>
         <p style="font-size:.82rem;color:var(--muted);margin-bottom:1rem;line-height:1.5;">
-          После отчёта менеджера товар сразу списывается со склада города и зачисляется на точку. Здесь отображается история перемещений; вручную обработать можно только старые заявки, созданные до отмены согласования.
+          Новые приходы менеджеров зачисляются непосредственно на точки, без центрального склада. История старых складских перемещений сохранена; согласовываются только старые ожидающие заявки.
         </p>
         <div style="margin-bottom:.8rem;">
           <select id="movements-status-filter" onchange="renderStockMovements()" class="pm-select" style="max-width:220px;">
             <option value="">Все статусы</option>
-            <option value="approved">Перемещено</option>
+            <option value="approved">Проведено</option>
             <option value="pending">Старые заявки на проверке</option>
             <option value="rejected">Отклонено</option>
           </select>
@@ -6159,11 +6159,11 @@ async function renderStockMovements() {
   };
 
   document.getElementById('restock-tbody').innerHTML = movements.length ? movements.map(function(m) {
-    const st = statusMap[m.status] || [m.status, 'stock-low'];
-    const itemsText = m.items.map(function(i) { return i.product_name + ' (' + i.weight + ') — ' + i.qty + ' шт.'; }).join('<br>');
-    const commentNote = m.comment ? '<div style="font-size:.72rem;color:var(--muted);margin-top:.3rem;">💬 ' + m.comment + '</div>' : '';
+    const st = m.status === 'approved' && m.source_type === 'direct_receipt' ? ['✓ Прямой приход','stock-ok'] : (statusMap[m.status] || [m.status, 'stock-low']);
+    const itemsText = m.items.map(function(i) { return escapeOrderCell(i.product_name) + ' (' + escapeOrderCell(i.weight) + ') — ' + escapeOrderCell(i.qty) + ' шт.'; }).join('<br>');
+    const commentNote = m.comment ? '<div style="font-size:.72rem;color:var(--muted);margin-top:.3rem;">💬 ' + escapeOrderCell(m.comment) + '</div>' : '';
     const rejectNote = m.status === 'rejected' && m.reject_reason
-      ? '<div style="font-size:.72rem;color:#9B2335;margin-top:.3rem;">Причина: ' + m.reject_reason + '</div>' : '';
+      ? '<div style="font-size:.72rem;color:#9B2335;margin-top:.3rem;">Причина: ' + escapeOrderCell(m.reject_reason) + '</div>' : '';
     const actions = m.status === 'pending'
       ? '<button class="row-btn" onclick="approveStockMovement(' + m.id + ')">Согласовать</button> ' +
         '<button class="row-btn danger" onclick="rejectStockMovement(' + m.id + ')">Отклонить</button>'

@@ -171,4 +171,62 @@ function receiveWarehouseStock(database,{variantId,quantity,supplierNote,keeperI
   });
 }
 
-module.exports={approveStockMovement,createStockMovement,receiveWarehouseStock};
+// A direct receipt is NEW physically delivered stock not previously booked
+// at a warehouse or point. The legacy warehouse transfer keeps its own
+// endpoint and semantics, including pending approvals.
+const MAX_RECEIPT_QTY=100000;
+const MAX_POINT_QTY=1000000000;
+function createPointReceipt(database,{managerId,pointId,items,comment,receiptKey,confirmed}={}) {
+  if(typeof pointId!=='string'||!pointId.trim()||pointId.length>200||
+     typeof receiptKey!=='string'||!/^[a-f0-9]{32}$/.test(receiptKey)||
+     confirmed!==true||!Array.isArray(items)||items.length<1||items.length>200)
+    return {ok:false,status:400,code:'INVALID_RECEIPT',message:'Выберите точку, товары и подтвердите фактическое новое поступление.'};
+  if(comment!=null&&(typeof comment!=='string'||comment.length>500))
+    return {ok:false,status:400,code:'INVALID_COMMENT',message:'Комментарий не должен превышать 500 символов.'};
+  const grouped=new Map();
+  for(const item of items){
+    if(!item||!Number.isSafeInteger(item.variant_id)||item.variant_id<=0||
+       !Number.isSafeInteger(item.qty)||item.qty<1||item.qty>MAX_RECEIPT_QTY)
+      return {ok:false,status:400,code:'INVALID_QUANTITY',message:'Количество каждой позиции должно быть целым числом от 1 до 100 000.'};
+    const qty=(grouped.get(item.variant_id)||0)+item.qty;
+    if(qty>MAX_RECEIPT_QTY)return {ok:false,status:400,code:'INVALID_QUANTITY',message:'Суммарное количество позиции превышает 100 000.'};
+    grouped.set(item.variant_id,qty);
+  }
+  const lines=[...grouped].sort((a,b)=>a[0]-b[0]),note=(comment||'').trim()||null;
+  const digest=require('node:crypto').createHash('sha256').update(JSON.stringify([pointId,lines,note])).digest('hex');
+  return stockTransaction(database,()=>{
+    const manager=database.prepare('SELECT id,full_name,login FROM managers WHERE id=? AND active=1 AND archived_at IS NULL').get(managerId);
+    if(!manager)throw new StockTransactionError('Менеджер отключён',403,'MANAGER_UNAVAILABLE');
+    const old=database.prepare('SELECT id,status,source_type,receipt_hash FROM stock_movements WHERE manager_id=? AND receipt_key=?').get(managerId,receiptKey);
+    if(old){
+      if(old.source_type!=='direct_receipt'||old.status!=='approved'||old.receipt_hash!==digest)
+        throw new StockTransactionError('Ключ поступления уже использован для другого отчёта. Проверьте историю.',409,'RECEIPT_CONFLICT');
+      return {ok:true,movement_id:Number(old.id),status:'approved',source_type:'direct_receipt',replayed:true};
+    }
+    const point=database.prepare('SELECT id,name,city_id FROM points WHERE id=? AND manager_id=? AND active=1 AND COALESCE(is_hub,0)=0').get(pointId,managerId);
+    if(!point||!point.city_id)throw new StockTransactionError('Выберите действующую точку, закреплённую за вами.',403,'POINT_UNAVAILABLE');
+    const find=database.prepare('SELECT p.name,v.weight FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND p.active=1 AND p.archived_at IS NULL AND v.active=1');
+    const descriptions=[];
+    for(const [id,qty] of lines){
+      const v=find.get(id);
+      if(!v)throw new StockTransactionError('Товар или фасовка больше не доступны в каталоге.',400,'VARIANT_UNAVAILABLE',{variantId:id});
+      descriptions.push(v.name+' ('+v.weight+') — '+qty+' шт. [#'+id+']');
+    }
+    const movement=database.prepare("INSERT INTO stock_movements(manager_id,point_id,city_id,comment,status,source_type,receipt_key,receipt_hash,reviewed_at,reviewed_by) VALUES(?,?,?,?,'approved','direct_receipt',?,?,datetime('now'),?)")
+      .run(manager.id,point.id,point.city_id,note,receiptKey,digest,manager.login);
+    const insert=database.prepare('INSERT INTO stock_movement_items(movement_id,variant_id,qty) VALUES(?,?,?)');
+    const increment=database.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(?,?,?) ON CONFLICT(variant_id,point_id) DO UPDATE SET qty=stock.qty+excluded.qty WHERE stock.qty<=?');
+    let quantity=0;
+    for(const [id,qty] of lines){
+      if(increment.run(id,point.id,qty,MAX_POINT_QTY-qty).changes!==1)
+        throw new StockTransactionError('Слишком большой итоговый остаток.',409,'STOCK_LIMIT',{variantId:id});
+      insert.run(movement.lastInsertRowid,id,qty);quantity+=qty;
+    }
+    database.prepare('INSERT INTO manager_action_log(manager_id,manager_name,manager_login,action,target_type,target_id,target_name,details) VALUES(?,?,?,?,?,?,?,?)')
+      .run(manager.id,manager.full_name,manager.login,'Прямой приход товара на точку','stock_movement',String(movement.lastInsertRowid),point.name,
+        lines.length+' поз. · '+quantity+' шт. · без склада · '+descriptions.join('; ')+(note?' · '+note:''));
+    return {ok:true,movement_id:Number(movement.lastInsertRowid),status:'approved',source_type:'direct_receipt',replayed:false,lines:lines.length,quantity};
+  });
+}
+
+module.exports={approveStockMovement,createStockMovement,receiveWarehouseStock,createPointReceipt};

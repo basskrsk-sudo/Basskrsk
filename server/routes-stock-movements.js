@@ -35,6 +35,7 @@ function submitStockMovement(req,res,ctx) {
 }
 
 function registerStockMovementRoutes(router) {
+  require('./routes-point-receipts').registerPointReceiptRoutes(router);
   router.post('/api/stock-movements',submitStockMovement);
 
   // GET /api/stock-movements — менеджер видит только свои отчёты; админ —
