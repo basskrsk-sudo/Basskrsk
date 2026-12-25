@@ -1208,6 +1208,20 @@ db.exec(`
     WHERE id=NEW.id AND (first_purchase_promo_code IS NULL OR TRIM(first_purchase_promo_code)='');
   END;
 
+  CREATE TABLE IF NOT EXISTS personal_promos (
+    phone TEXT PRIMARY KEY,
+    secret_hash TEXT NOT NULL CHECK(length(secret_hash)=64),
+    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+    updated_by INTEGER NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS personal_promo_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('issue','revoke')),
+    admin_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE TABLE IF NOT EXISTS first_purchase_promo_claims (
     phone       TEXT PRIMARY KEY,
     partner_id  INTEGER NOT NULL REFERENCES partners(id),

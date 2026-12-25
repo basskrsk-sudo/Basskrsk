@@ -144,7 +144,7 @@
 
 <script src="/config.js"></script>
 <script src="/qr-metrika.js?v=20261224-minimal"></script>
-<script src="/first-purchase-promo-display.js?v=20261124-4"></script>
+<script src="/first-purchase-promo-display.js?v=20261225-svoi15"></script>
 <script src="/android-payment.js?v=20261224-delete-orders"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/qr-cart.js"></script>
@@ -308,10 +308,10 @@ function openSavedQrHandoff(saved,message){
   return true;
 }
 // Preflight checks should not hold the checkout hostage during a network switch.
-async function fetchQrPrecheck(url) {
+async function fetchQrPrecheck(url, options) {
   var controller = new AbortController();
   var timer = setTimeout(function() { controller.abort(); }, 4500);
-  try { return await fetch(url, { signal: controller.signal }); }
+  try { return await fetch(url, { ...(options||{}), signal: controller.signal }); }
   finally { clearTimeout(timer); }
 }
 function qrPaymentFetch(body) {
@@ -681,7 +681,7 @@ function showPhoneStep(useBasket) {
     + '<label for="phone">Номер телефона</label>'
     + '<input type="tel" id="phone" inputmode="tel" autocomplete="tel" placeholder="+7 (900) 000-00-00" value="' + esc(restored?.customerPhone || knownPhone()) + '" oninput="invalidateQrPromo();checkQrSelfOrder()" onblur="checkQrSelfOrder();validateQrPromo(false)">'
     + '<p class="small muted" id="qrBonesNote" style="margin-top:6px">Свяжем заказ с вашим номером и начислим косточки-бонусы.</p>'
-    + '<label for="qrPromo">Промокод грумера или салона на первую покупку</label>'
+    + '<label for="qrPromo">Промокод (если есть)</label>'
     + '<div style="display:flex;gap:8px;margin-bottom:4px"><input id="qrPromo" value="' + esc(restored?.promoCode || window.HvostFirstPurchasePromo.codeFromLink(new URLSearchParams(location.search).get('promo'))) + '" placeholder="Введите промокод" oninput="this.value=this.value.toUpperCase();invalidateQrPromo()" style="margin-bottom:0;flex:1;min-width:0"><button type="button" class="variant" onclick="validateQrPromo(true)" style="white-space:nowrap">Применить</button></div>'
     + '<p class="small" id="qrPromoMsg" style="min-height:18px;margin-bottom:6px"></p>'
     + '<p class="small" style="color:#775000;margin:0 0 12px;line-height:1.5">' + esc(window.HvostFirstPurchasePromo.checkoutNotice()) + '</p>'
@@ -744,13 +744,15 @@ async function validateQrPromo(showEmptyError) {
   }
   try {
     // Для промокодов салонов серверу необходим ID выбранной точки.
-    var res = await fetchQrPrecheck('/api/first-purchase-promo/validate?code=' + encodeURIComponent(code)
+    var res = window.HvostFirstPurchasePromo.isPersonalCode?.(code)
+      ? await fetchQrPrecheck('/api/personal-promo/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone}),cache:'no-store'})
+      : await fetchQrPrecheck('/api/first-purchase-promo/validate?code=' + encodeURIComponent(code)
       + '&phone=' + encodeURIComponent(phone)
       + '&point_id=' + encodeURIComponent(CTX.pointId));
     var data = await res.json();
     QR_PROMO_VALID = !!data.valid;
     QR_PROMO_PERCENT = data.valid ? data.discount_percent : 0;
-    QR_PROMO_CODE = data.valid ? data.promo_code : '';
+    QR_PROMO_CODE = data.valid ? (window.HvostFirstPurchasePromo.isPersonalCode?.(code) ? code : data.promo_code) : '';
     if (msg) {
       msg.textContent = data.valid
         ? '✓ Скидка ' + data.discount_percent + '% применена. ' +

@@ -799,6 +799,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           <button type="button" class="row-btn" onclick="showSection('news')">📰 Новости</button>
           <button type="button" class="row-btn" onclick="showSection('winback')">🔔 Возврат клиентов</button>
           <button type="button" class="row-btn" onclick="showSection('reviews')">⭐ Отзывы</button>
+          <a id="personal-promos-admin-link" href="/personal-promo-admin.html" class="row-btn hm-link-action" style="display:none;">🐾 Для своих −15%</a>
           <a id="partner-club-admin-link" href="partner-club-settings.html" class="row-btn hm-link-action"
             style="display:none;">🐾 Клуб партнёров</a>
         </div>
@@ -8082,6 +8083,7 @@ if (currentAdminRole === 'super') { document.addEventListener('DOMContentLoaded'
 function showCurrentAdmin(admin) {
   if (!admin) return;
   currentAdminRole = admin.role || 'admin';
+  document.getElementById('personal-promos-admin-link').style.display=currentAdminRole==='super'?'flex':'none';
   localStorage.setItem('taiga_admin_role', currentAdminRole);
   const name = String(admin.full_name || admin.login || 'Администратор').trim();
   const login = String(admin.login || '').trim();

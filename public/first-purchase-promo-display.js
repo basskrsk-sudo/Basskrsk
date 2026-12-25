@@ -7,21 +7,23 @@
   var publicCode='HV15';
   function isUniversal15(code){return /^HV15$/i.test(String(code||'').trim())}
   function isUniversal20(code){return /^HV20$/i.test(String(code||'').trim())}
+  function isPersonalCode(code){return /^SVOI15(?:-|$)/i.test(String(code||'').trim())}
   function isNewCode(code){return isUniversal15(code)||/^(HVOST|HV)15(?=-)/i.test(String(code||'').trim())}
   function checkoutNotice(now){
-    return 'Если у вас есть промокод на первую покупку, введите его полностью и нажмите «Применить».';
+    return 'Если у вас есть промокод на первую покупку или персональный промокод, введите его полностью и нажмите «Применить».';
   }
   function codeFromLink(value){
     var code=String(value||'').trim().toUpperCase();
-    return /^(HV15|HV20|15|20)$/.test(code)?'':code;
+    return /^(HV15|HV20|15|20)$/.test(code)||isPersonalCode(code)?'':code;
   }
   function customerCode(value){return /^(HVOST|HV)(20|15)(?=-)/i.test(String(value||'').trim())?publicCode:String(value||'').trim().toUpperCase()}
-  function percent(now,code){return changed(now)||isNewCode(code)?15:20}
+  function percent(now,code){return changed(now)||isNewCode(code)||isPersonalCode(code)?15:20}
   function displayCode(value,now){
     var code=String(value||'').trim().toUpperCase();
     return changed(now)?code.replace(/^(HVOST|HV)20(?=-)/,function(_,p){return p+'15'}):code;
   }
   function notice(code,now){
+    if(isPersonalCode(code))return 'Персональная скидка «Для своих» — 15% на товары при каждой покупке.';
     if(isUniversal15(code))return 'Единый промокод HV15: скидка 15% на первую покупку в любой точке ХвостМаркета.';
     if(isUniversal20(code))return changed(now)
       ?'Промокод HV20 действует. С 1 декабря 2026 скидка на первую покупку составляет 15% вместо 20%.'
@@ -32,5 +34,5 @@
       return 'С 1 декабря 2026 скидка на первую покупку — 15%. Старый промокод принят, вместо 20% действует 15%.';
     return 'С 1 декабря 2026 года скидка на первую покупку — 15%. Ранее выданные промокоды тоже действуют.';
   }
-  window.HvostFirstPurchasePromo={changed:changed,percent:percent,displayCode:displayCode,notice:notice,checkoutNotice:checkoutNotice,codeFromLink:codeFromLink,publicCode:publicCode,publicPercent:15,customerCode:customerCode};
+  window.HvostFirstPurchasePromo={isPersonalCode:isPersonalCode,changed:changed,percent:percent,displayCode:displayCode,notice:notice,checkoutNotice:checkoutNotice,codeFromLink:codeFromLink,publicCode:publicCode,publicPercent:15,customerCode:customerCode};
 })();
