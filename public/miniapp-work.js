@@ -1401,6 +1401,9 @@
     html += surface('📦 Пополнение моих точек',
       '<button class="work-primary" type="button" data-work-action="manager-receipt-open">➕ Оприходовать товар</button>'+
       '<p class="work-note">Новый товар сразу зачисляется на выбранную точку. Без центрального склада и согласования.</p>');
+    if(isMaxMiniApp&&phoneRoleAvailable('manager'))html += surface('📱 QR-коды для продажи',
+      '<button class="work-primary" type="button" data-work-action="manager-sale-qr">Показать QR товара</button>'+
+      '<p class="work-note">Выберите свою точку и товар. Клиент сканирует код с экрана телефона.</p>');
     html += surface('📍 Новые минимаркеты',
       '<button type="button" class="work-primary" data-work-action="manager-point-new">➕ Добавить минимаркет</button>' +
       '<p class="work-note">Точка автоматически закрепится за вами, появится на карте и будет доступна для регистрации сотрудников.</p>');
@@ -2107,6 +2110,25 @@
     if (action === 'network-map-back' && (activeRole === 'manager' || activeRole === 'admin')) return chooseRole(activeRole);
     if (action === 'manager-leads-open' && activeRole === 'manager') return openManagerLeads();
     if (action === 'manager-leads-back' && activeRole === 'manager') return chooseRole('manager');
+    if (action === 'manager-sale-qr' && isMaxMiniApp && activeRole === 'manager' && phoneRoleAvailable('manager')) {
+      var qrToken=getToken('manager'),qrRequest=serial;
+      if(!qrToken||button.disabled)return;
+      button.disabled=true;
+      return (async function(){
+        try{
+          await ensureWorkModule('manager-sale-qr','HvostManagerSaleQr');
+          if(qrRequest!==serial||activeRole!=='manager'||!phoneRoleAvailable('manager')||getToken('manager')!==qrToken||!workStillVisible()||!root.contains(button))return;
+          var qrSerial=++serial;
+          root.innerHTML='<div id="workManagerSaleQr"></div>';
+          var qrRoot=document.getElementById('workManagerSaleQr');
+          if(!qrRoot)return;
+          return await window.HvostManagerSaleQr.open({root:qrRoot,token:qrToken,
+            isValid:function(){return serial===qrSerial&&activeRole==='manager'&&phoneRoleAvailable('manager')&&getToken('manager')===qrToken&&document.getElementById('workManagerSaleQr')===qrRoot&&workStillVisible();},
+            onBack:function(){return chooseRole('manager');}});
+        }catch(error){if(qrRequest===serial&&root.contains(button))button.textContent='Не удалось загрузить QR. Повторить';}
+        finally{button.disabled=false;}
+      })();
+    }
     if (action === 'manager-receipt-open' && activeRole === 'manager' && phoneRoleAvailable('manager')) {
       var receiptToken=getToken('manager'),receiptSerial=++serial;
       if(!receiptToken||!window.HvostPointReceipts)return;
