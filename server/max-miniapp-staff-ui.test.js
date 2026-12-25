@@ -355,3 +355,27 @@ test('MAX grouped person cards display a single recipient and request one all-ro
  filter.value='';await filter.fire('change');
  const state=h.root.querySelector('#scState');state.value='all';await state.fire('change');assert.equal(getCards().length,2);
 });
+
+test('manager sale QR uses canonical product routing and MAX-only lazy entry',async()=>{
+ const script=fs.readFileSync(path.join(root,'public/manager-sale-qr.js'),'utf8');
+ const config=fs.readFileSync(path.join(root,'public/config.js'),'utf8');
+ let independent=true;
+ const context={window:{},URL,fetch:async()=>({ok:true,json:async()=>({independent})}),AbortSignal};
+ vm.runInNewContext(config,context);
+ vm.runInNewContext(script,context);
+ assert.match(html,/data-hm-lazy="manager-sale-qr" data-src="\/manager-sale-qr\.js\?v=1"/);
+ assert.doesNotMatch(fs.readFileSync(path.join(root,'public/miniapp.html'),'utf8'),/manager-sale-qr/);
+ assert.match(work,/action === 'manager-sale-qr' && isMaxMiniApp && activeRole === 'manager' && phoneRoleAvailable/);
+ assert.match(script,/window\.TAIGA_QR\.load\(\)/);
+ assert.match(script,/new QRCode\(qr,\{text:url/);
+ assert.match(script,/script\.src='\/qrcode\.min\.js'/);
+ assert.doesNotMatch(script,/method:\s*['"]POST|\/api\/orders|\/api\/payment|https:\/\/cdnjs/);
+ await context.window.TAIGA_QR.load();
+ const build=()=>new URL(context.window.HvostManagerSaleQr.purchaseURL(context.window.TAIGA_QR,'point-a','lung'));
+ assert.equal(build().pathname,'/q/p/point-a/lung');
+ assert.equal(build().hostname,new URL('https://qr.хвостмаркет.рф').hostname);
+ independent=false;await context.window.TAIGA_QR.load();
+ assert.equal(build().pathname,'/p/point-a/lung');
+ assert.equal(build().hostname,new URL('https://хвостмаркет.рф').hostname);
+ assert.throws(()=>context.window.HvostManagerSaleQr.purchaseURL({product:()=> 'http://example.test'},'a','b'));
+});
