@@ -6,6 +6,33 @@ const {validate,MAX_REQUEST,MAX_PDF,MAX_PAGES}=require('./contract.cjs');
 const TAG='settlement-pdf-v1';
 const reply=(statusCode,payload)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(payload)});
 const fmt=n=>Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
+// The wire labels are the stable accounting contract, not display labels.
+// Only the renderer groups/relabels them: it never changes the ledger totals.
+function summaryGroups(items){
+ const byLabel=new Map(items.map(x=>[x.label,x]));
+ const take=(label,shown)=>{
+  const x=byLabel.get(label);
+  if(!x)throw Error('missing_summary_item');
+  byLabel.delete(label);
+  return {label:shown,amount:x.amount};
+ };
+ const components=[
+  take('Комиссия','Вознаграждение за продажи'),
+  take('Бонусы','Дополнительные бонусы'),
+  take('Оплата часов','Оплата рабочих часов')
+ ];
+ const total=take('Начислено','Итого начислено');
+ const review=[take('Требует сверки','Начисления, требующие сверки (не входят в итог)')];
+ const settlements=[
+  take('Денежные выплаты','Выплачено за период'),
+  take('Зачтено авансом','Зачтено из аванса'),
+  take('Внесено авансов','Внесено авансов за период'),
+  take('Аннулировано авансов','Аннулировано авансов'),
+  take('Удержания за возвраты','Удержано за возвраты')
+ ];
+ if(byLabel.size)throw Error('unknown_summary_item');
+ return {components,total,review,settlements};
+}
 async function render(report){
  validate(report);
  const PDFDocument=require('pdfkit');
@@ -50,7 +77,19 @@ async function render(report){
   addPage();line('Отчёт по расчётам',{size:22,weight:true,color:'#124D38',gap:8});
   line(report.recipient,{size:15,weight:true});line(report.roles,{size:11});
   line('Сформирован: '+new Date(report.generated).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})+' (Красноярск)',{size:9,color:'#52665C'});
-  totals('Итоги за закрытый период',report.totals);
+  const groups=summaryGroups(report.totals);
+  const components=groups.components.filter(x=>x.amount!==0);
+  if(components.length||groups.total.amount!==0){
+   room(42+components.length*18);
+   heading('Начисления за закрытый период');
+   for(const x of components)line(x.label+': '+fmt(x.amount),{size:10,gap:2});
+   room(34);doc.y+=3;doc.moveTo(44,doc.y).lineTo(551,doc.y).strokeColor('#D6E4DC').stroke();doc.y+=7;
+   line(groups.total.label+': '+fmt(groups.total.amount),{size:13,weight:true,color:'#124D38',gap:6});
+  }
+  totals('Требует отдельной сверки',groups.review);
+  totals('Выплаты и движения авансов за период',groups.settlements);
+  if(groups.settlements.some(x=>x.amount!==0))
+   line('Выплаты и зачёты не входят в сумму начислений за этот период.',{size:9,color:'#52665C'});
   totals('Текущие остатки на дату отчёта',report.current);
   totals('Начисления по ролям',report.sections);
   if(![...report.totals,...report.current,...report.sections].some(x=>x.amount!==0))
@@ -78,4 +117,4 @@ function createHandler({renderPdf=render,enabled=()=>process.env.HM_SETTLEMENT_P
   }catch{return reply(500,{ok:false,code:'render_failed'});}
  };
 }
-module.exports={handler:createHandler(),createHandler,render};
+module.exports={handler:createHandler(),createHandler,render,summaryGroups};

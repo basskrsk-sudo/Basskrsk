@@ -1,9 +1,16 @@
 'use strict';
 const fs=require('node:fs'),assert=require('node:assert/strict');
-const {project}=require('./contract.cjs'),{createHandler}=require('./index.js');
+const {project}=require('./contract.cjs'),{createHandler,summaryGroups}=require('./index.js');
 const crypto=require('node:crypto');
-const report=project({recipient:{name:'Тестовый получатель',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:1400,commission:1400,cash_paid:0,deposit_settled:1400},current:{pending:0,cash:0,deposit_balance_kopecks:160000,deposit_advanced_kopecks:300000,deposit_settled_kopecks:140000},sections:[{role_label:'Грумер',point:'Тестовая точка',totals:{accrued:1000}},{role_label:'Владелец',point:'Тестовая точка',totals:{accrued:400}}],accruals:Array.from({length:65},(_,i)=>({date:'2026-12-24',kind:'commission',label:'Заказ TG-79991234567-fixture-'+i,order_time:'18:07',amount:i===0?120:20,status:'Зачтено авансом',role_label:'Грумер',point:'Тестовая точка',detail:'База 7000 ₽ · ставка 20%'})),operations:[{date:'2026-12-24',kind:'deposit_offset',label:'Зачёт из аванса',amount:-1400,status:'Движение авансового остатка'}],notes:['Тестовые данные.']},new Date('2026-12-25T05:00:00Z'));
+const report=project({recipient:{name:'Тестовый получатель',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:1900,commission:1400,bonuses:500,cash_paid:129,deposit_settled:1400},current:{pending:0,cash:0,deposit_balance_kopecks:160000,deposit_advanced_kopecks:300000,deposit_settled_kopecks:140000},sections:[{role_label:'Грумер',point:'Тестовая точка',totals:{accrued:1500}},{role_label:'Владелец',point:'Тестовая точка',totals:{accrued:400}}],accruals:[...Array.from({length:65},(_,i)=>({date:'2026-12-24',kind:'commission',label:'Заказ TG-79991234567-fixture-'+i,order_time:'18:07',amount:i===0?120:20,status:'Зачтено авансом',role_label:'Грумер',point:'Тестовая точка',detail:'База 7000 ₽ · ставка 20%'})),{date:'2026-12-24',kind:'manual_bonus',label:'Бонус компании',amount:500,status:'Закрыто выплатой',role_label:'Грумер',point:'Тестовая точка'}],operations:[{date:'2026-12-24',kind:'deposit_offset',label:'Зачёт из аванса',amount:-1400,status:'Движение авансового остатка'},{date:'2026-12-24',kind:'payment',label:'Комиссия · выплата #15',amount:129,status:'Зафиксировано',detail:'СБП'}],notes:['Тестовые данные.']},new Date('2026-12-25T05:00:00Z'));
 assert.equal(report.accruals[0].date,'24.12.2026, 18:07');assert.equal(report.accruals[64].label,'Покупка · №65 в отчёте');assert.doesNotMatch(JSON.stringify(report),/TG-|79991234567|\[скрыто\]/);
+const groups=summaryGroups(report.totals);
+assert.deepEqual(groups.components,[{label:'Вознаграждение за продажи',amount:1400},{label:'Дополнительные бонусы',amount:500},{label:'Оплата рабочих часов',amount:0}]);
+assert.deepEqual(groups.total,{label:'Итого начислено',amount:1900});
+assert.equal(groups.components.reduce((s,x)=>s+x.amount,0),groups.total.amount);
+assert.equal(groups.settlements[0].amount,129);
+assert.equal(groups.settlements[1].amount,1400);
+assert.equal(groups.review[0].amount,0);
 const payload={action:'settlement-pdf-v1',requestId:'00000000-0000-4000-8000-000000000001',report};
 (async()=>{
  const disabled=await createHandler({enabled:()=>false})(payload);assert.equal(disabled.statusCode,503);
