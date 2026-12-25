@@ -53,40 +53,42 @@ function openLedger(db){
   }
   // Record only confirmed advances. Offset integration must be atomic with
   // the existing payout bookkeeping; it is deliberately not exposed here.
-  function recordAdvance({operationId,point,role,recipient,kopecks,actor}){
+  function recordAdvance({operationId,point,role,recipient,kopecks,actor},{inTransaction=false}={}){
     if(typeof operationId!=='string'||! /^[a-zA-Z0-9:_-]{1,128}$/.test(operationId))throw new Error('Invalid operation');
     id(kopecks);id(actor);
-    db.exec('BEGIN IMMEDIATE');
+    if(inTransaction&&!db.isTransaction)throw new Error('Transaction required');
+    if(!inTransaction)db.exec('BEGIN IMMEDIATE');
     try{
       const old=db.prepare('SELECT * FROM partner_deposit_entries WHERE operation_id=?').get(operationId);
       if(old){
         if(old.point_id!==point||old.role!==role||old.account_id!==recipient||old.amount_kopecks!==kopecks||old.actor_id!==actor)throw new Error('Operation conflict');
-        db.exec('COMMIT');return false;
+        if(!inTransaction)db.exec('COMMIT');return false;
       }
       account(point,role,recipient);
       if(!enabled(point))throw new Error('Deposit disabled');
       if(!Number.isSafeInteger(balance(point,role,recipient)+kopecks))throw new Error('Balance overflow');
       db.prepare('INSERT INTO partner_deposit_entries(operation_id,point_id,role,account_id,amount_kopecks,actor_id) VALUES(?,?,?,?,?,?)').run(operationId,point,role,recipient,kopecks,actor);
-      db.exec('COMMIT');return true;
-    }catch(error){db.exec('ROLLBACK');throw error;}
+      if(!inTransaction)db.exec('COMMIT');return true;
+    }catch(error){if(!inTransaction)db.exec('ROLLBACK');throw error;}
   }
   // A real repayment by the partner can close a residual advance. Never
   // fabricate a repayment or treat this as a new outgoing bank transfer.
-  function recordRepayment({operationId,point,role,recipient,kopecks,actor}){
+  function recordRepayment({operationId,point,role,recipient,kopecks,actor},{inTransaction=false}={}){
     if(typeof operationId!=='string'||! /^repayment:[a-zA-Z0-9:_-]{1,80}$/.test(operationId))throw new Error('Invalid operation');
     id(kopecks);id(actor);
-    db.exec('BEGIN IMMEDIATE');
+    if(inTransaction&&!db.isTransaction)throw new Error('Transaction required');
+    if(!inTransaction)db.exec('BEGIN IMMEDIATE');
     try{
       const old=db.prepare('SELECT * FROM partner_deposit_entries WHERE operation_id=?').get(operationId);
       if(old){
         if(old.point_id!==point||old.role!==role||old.account_id!==recipient||old.amount_kopecks!==-kopecks)throw new Error('Operation conflict');
-        db.exec('COMMIT');return false;
+        if(!inTransaction)db.exec('COMMIT');return false;
       }
       account(point,role,recipient);
       if(balance(point,role,recipient)<kopecks)throw new Error('Repayment exceeds advance balance');
       db.prepare('INSERT INTO partner_deposit_entries(operation_id,point_id,role,account_id,amount_kopecks,actor_id) VALUES(?,?,?,?,?,?)').run(operationId,point,role,recipient,-kopecks,actor);
-      db.exec('COMMIT');return true;
-    }catch(error){db.exec('ROLLBACK');throw error;}
+      if(!inTransaction)db.exec('COMMIT');return true;
+    }catch(error){if(!inTransaction)db.exec('ROLLBACK');throw error;}
   }
   // Permanent, explicit superadmin association. Never merge by display name.
   function linkPerson(point,partnerId,ownerId,actor){

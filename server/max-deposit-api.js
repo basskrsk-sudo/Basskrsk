@@ -32,8 +32,10 @@ function execute(db,body,adminId){
  body=body||{};
  const admin=db.prepare("SELECT id,login FROM admins WHERE id=? AND active=1 AND role='super'").get(adminId);
  if(!admin)throw Object.assign(new Error('Требуется суперадминистратор'),{statusCode:403,publicMessage:true});
- if(body.action==='overview')return overview(db,body);
+ const tickets=require('./max-deposit-transfer-tickets');
+ if(body.action==='overview')return {...overview(db,body),transfer:tickets.current(db,admin.id)};
  const ledger=openLedger(db);
+ if(['transfer_prepare','transfer_commit','transfer_cancel','transfer_ack'].includes(body.action))return tickets.execute(db,ledger,body,admin.id);
  if(body.action==='mode'){
   if(typeof body.enabled!=='boolean')throw fail('Укажите режим');
   const point=pointId(body.point);ledger.setEnabled(point,body.enabled);
@@ -58,11 +60,13 @@ function execute(db,body,adminId){
   return settlePerson(db,point,role,id,body.token,admin.id);
  }
  if(body.action==='credit'){
+  if(tickets.current(db,admin.id))throw fail('Сначала завершите операцию в обновлённом центре расчётов.');
   const [role,recipient,point]=account(body);
   if(body.confirmed!==true||typeof body.transfer_id!=='string'||! /^[a-zA-Z0-9:_-]{1,80}$/.test(body.transfer_id)||!Number.isSafeInteger(body.kopecks)||body.kopecks<=0||body.kopecks>999999999)throw fail('Укажите подтверждённый перевод, сумму и его уникальный ID');
   return {ok:true,inserted:ledger.recordAdvance({operationId:'advance:'+body.transfer_id,point,role,recipient,kopecks:body.kopecks,actor:admin.id})};
  }
  if(body.action==='repayment'){
+  if(tickets.current(db,admin.id))throw fail('Сначала завершите операцию в обновлённом центре расчётов.');
   const [role,recipient,point]=account(body);
   if(body.confirmed!==true||typeof body.transfer_id!=='string'||! /^[a-zA-Z0-9:_-]{1,80}$/.test(body.transfer_id)||!Number.isSafeInteger(body.kopecks)||body.kopecks<=0||body.kopecks>999999999)throw fail('Укажите подтверждённый возврат аванса, сумму и его уникальный ID');
   return {ok:true,inserted:ledger.recordRepayment({operationId:'repayment:'+body.transfer_id,point,role,recipient,kopecks:body.kopecks,actor:admin.id})};

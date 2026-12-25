@@ -763,3 +763,45 @@ test('MAX settlement center includes the shared deposit even without outstanding
  const historical=moved.json.accounts.find(x=>x.role==='partner'&&x.id===pid).deposits.find(x=>x.point_id===salon);
  assert.equal(historical.balance_kopecks,275000);assert.equal(historical.can_open,false);
 });
+
+
+test('MAX deposit transfers generate a durable operation ID, retry atomically and recover without manual entry',async()=>{
+ const phone='79135559871',user=825871,chat='885871',salon='max-deposit-transfer-ticket';
+ point(salon);const pid=partner('79135559872',{point:salon}),adm=admin(phone,chat),init_data=signedLaunch(user,chat);
+ const endpoint='/api/max/miniapp/deposits',token=signToken({role:'admin',id:adm,adminRole:'super',miniappAuthVersion:0});
+ const call=body=>api(endpoint,{init_data,...body},token);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ const prepare={action:'transfer_prepare',kind:'credit',point:salon,role:'partner',recipient:pid,kopecks:300000,confirmed:true};
+ assert.equal((await call(prepare)).status,409);
+ assert.equal((await call({action:'mode',point:salon,enabled:true})).status,200);
+ assert.equal((await call({...prepare,confirmed:false})).status,400);
+ const one=await call(prepare);assert.equal(one.status,200,JSON.stringify(one.json));
+ const t=one.json.transfer.token;assert.match(t,/^[a-f0-9]{32}$/);
+ assert.equal((await call(prepare)).json.transfer.token,t);
+ assert.equal((await call({...prepare,kopecks:1})).status,409);
+ assert.equal((await call({action:'overview'})).json.transfer.token,t);
+ const ledger=require('./partner-deposit-ledger').openLedger(db);
+ assert.equal(ledger.balance(salon,'partner',pid),0);
+ const commit={action:'transfer_commit',token:t,confirmed:true};
+ assert.equal((await call({...commit,confirmed:false})).status,400);
+ const done=await call(commit);assert.equal(done.status,200,JSON.stringify(done.json));assert.equal(done.json.transfer.state,'recorded');
+ assert.equal((await call(commit)).json.already,true);
+ assert.equal((await call({action:'overview'})).json.transfer.state,'recorded');
+ assert.equal((await call({action:'transfer_cancel',token:t,confirmed:true})).status,409);
+ assert.equal(ledger.balance(salon,'partner',pid),300000);
+ assert.equal((await call({action:'transfer_ack',token:t})).json.transfer,null);
+ assert.equal((await call(commit)).json.already,true);
+ const refund=await call({...prepare,kind:'repayment',kopecks:100000});
+ assert.equal(refund.status,200,JSON.stringify(refund.json));
+ const rt=refund.json.transfer.token;
+ assert.notEqual(rt,t);
+ assert.equal((await call({action:'transfer_commit',token:rt,confirmed:true})).status,200);
+ assert.equal((await call({action:'transfer_commit',token:rt,confirmed:true})).json.already,true);
+ assert.equal(ledger.balance(salon,'partner',pid),200000);
+ assert.equal((await call({action:'transfer_ack',token:rt})).json.transfer,null);
+ const pending=(await call(prepare)).json.transfer.token;
+ assert.equal((await call({action:'transfer_cancel',token:pending,confirmed:true})).status,200);
+ assert.equal((await call({action:'transfer_commit',token:pending,confirmed:true})).status,409);
+ assert.equal(ledger.balance(salon,'partner',pid),200000);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM partner_deposit_entries WHERE point_id=?").get(salon).n,2);
+});
