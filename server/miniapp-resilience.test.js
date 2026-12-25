@@ -89,7 +89,7 @@ test('Mini App only resubmits the same payment after explicit physical-stock con
    assert.equal(data.code,'STOCK_CONFIRMATION_REQUIRED');
    return scenario==='yes'?{...body,physicalStockConfirmation:{pointId:'salon',items:[{variantId:1,qty:2}]}}:null;
   }}},currentPoint:()=>({id:'salon',name:'Salon'}),el:id=>fields[id],
-  cleanPhone:x=>x,reloadStock:async()=>true,checkoutTotal:()=>500,money:String,
+  cleanPhone:x=>x,applyPromo:async(showError)=>{assert.equal(showError,false);state.promoValid=false;return true;},reloadStock:async()=>true,checkoutTotal:()=>500,money:String,
   api:async(url,opts)=>{assert.equal(url,'/api/create-payment');const body=JSON.parse(opts.body);calls.push(body);
    if(calls.length===1)throw scenario==='network'?Object.assign(Error('Connection lost'),{code:'network'}):error;
    return {display_number:'HM-1',confirmation_url:'https://bank.example'};
@@ -181,4 +181,20 @@ test('diagnostic batch has a hard eight-event bound and never retries on page hi
  assert.equal(timers.size,0);
  h.events.pagehide();
  assert.equal(h.calls.length,1);
+});
+
+test('Mini App phone quote applies discount without replacing payment inputs and ignores stale responses',async()=>{
+  const source=html.slice(html.indexOf('var miniPromoSequence=0;'),html.indexOf('async function reloadStock()'));
+  const fields={buyerName:{value:'Buyer'},buyerPhone:{value:'+79990001122'},advisorSelect:{value:'self'},promoInput:{value:''},promoMessage:{}};
+  const calls=[],updates=[],state={view:'checkout',pointId:'salon'};
+  const ctx={state,el:id=>fields[id],cleanPhone:x=>x,promoKey:()=>state.phone,updateMiniDiscount:()=>updates.push(state.promoInfo),toast(){},
+    api:(url,opts)=>new Promise((resolve,reject)=>calls.push({url,opts,resolve,reject}))};
+  vm.createContext(ctx);vm.runInContext(source,ctx);
+  const old=ctx.applyPromo(false);fields.buyerPhone.value='+79990001123';const next=ctx.applyPromo(false);
+  assert.equal(calls.length,2);assert.equal(calls[1].url,'/api/personal-promo/validate');
+  assert.deepEqual(JSON.parse(calls[1].opts.body),{code:'',phone:'+79990001123',point_id:'salon'});
+  calls[1].resolve({valid:true,personal:true,discount_percent:15});assert.equal(await next,true);
+  calls[0].reject(Error('Late error'));assert.equal(await old,false);
+  assert.equal(state.promoValid,true);assert.equal(state.promoInfo.personal,true);
+  assert.equal(updates.length,1);
 });

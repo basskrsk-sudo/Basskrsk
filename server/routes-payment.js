@@ -215,8 +215,8 @@ function createReservedOrder(orderData, pricedItems, inventorySource, bonesCusto
     for (const item of pricedItems) {
       insertItem.run(orderRowId, item.variantId, item.name, item.weight, item.price, item.qty);
     }
-    if(orderData.promoValidation?.personal)personalPromo.assertPersonalPromoActive(db,orderData.promoValidation);
-    else claimFirstPurchasePromo(orderData.promoValidation, orderRowId);
+    personalPromo.assertPersonalPromoSelection(db,orderData.promoValidation,orderData.customerPhone);
+    if(!orderData.promoValidation?.personal)claimFirstPurchasePromo(orderData.promoValidation, orderRowId);
     reserveForOrder(orderRowId, inventorySource, pricedItems, bonesCustomerId, orderData.bonesUsed, orderData.physicalStockConfirmation);
     return {id:orderRowId,display_number:displayNumber,created_at:info.created_at,
       reservation_expires_at:info.reservation_expires_at};
@@ -632,14 +632,9 @@ function registerPaymentRoutes(router) {
     }
     const authoritativeFulfillment = fulfillmentType === 'home_delivery' ? 'home_delivery' : 'pickup';
     const authoritativeDeliveryFee = calculateDeliveryFee(authoritativeFulfillment, pricedCart.subtotal);
-    let promoValidation = null;
+    let promoValidation = personalPromo.selectCheckoutPromo(db,promoCode,customerPhone,pointId,validateFirstPurchasePromo);
     let promoDiscount = 0;
-    if (String(promoCode || '').trim()) {
-      promoValidation = personalPromo.isPersonalPromoCode(promoCode)
-        ? (ctx.personalPromoRetry === true && promoCode === personalPromo.MARKER
-            ? personalPromo.validatePersonalPromoRetry(db,customerPhone)
-            : personalPromo.validatePersonalPromo(db,promoCode,customerPhone))
-        : validateFirstPurchasePromo(promoCode, customerPhone, pointId);
+    if (promoValidation) {
       if (!promoValidation.valid) {
         return sendJson(res, 409, {
           error: promoValidation.error,
@@ -1052,7 +1047,7 @@ function registerPaymentRoutes(router) {
       return sendJson(res,409,{code:'RETRY_NOT_CONFIRMED',error:'Статус прежнего заказа изменился. Проверьте оплату.'});
     const body=retryCheckoutBody(latest,db.prepare('SELECT * FROM order_items WHERE order_id=? ORDER BY id').all(order.id));
     if(!body)return sendJson(res,409,{code:'RETRY_CHECKOUT_REQUIRED',error:'Вернитесь к покупке, чтобы уточнить её состав.'});
-    return createPaymentHandler(req,res,{...ctx,body,personalPromoRetry:latest.promo_code===personalPromo.MARKER});
+    return createPaymentHandler(req,res,{...ctx,body});
   });
 
   // POST /api/yookassa-webhook — ЮKassa уведомляет о смене статуса платежа

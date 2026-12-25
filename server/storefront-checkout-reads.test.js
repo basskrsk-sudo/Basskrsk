@@ -104,7 +104,7 @@ function catalogForm(){
     Date,AbortController,setTimeout,clearTimeout,
     window:{},cart:[{variantId:1,qty:1}],fulfillmentType:'pickup',
     setFieldError:(id,msg)=>fieldErrors.push([id,msg]),
-    clearFieldErrors(){},
+    clearFieldErrors(){},renderBonesBlock(){},
     validatePhone:p=>p.length>=10,validateEmail:()=>true,
     fetch:(url,opts)=>new Promise((resolve,reject)=>{
       calls.push({url,opts,reply:data=>resolve({ok:true,json:async()=>data}),fail:()=>reject(Error('offline'))});
@@ -112,6 +112,7 @@ function catalogForm(){
   });
   vm.runInContext(
     slice('function createCheckoutReadSlot(', 'let loyaltyPercent')+
+    slice('let firstPurchasePromoValid = false;', 'function onWantReceiptChange()')+
     slice('async function checkPointGroomers(', '// Возвращает id выбранного грумера.')+
     slice('function setCheckoutStepError(', '  // Сохраняем корректный номер')+
     "\n globalThis.reachedSummary=true; }",
@@ -154,7 +155,10 @@ test('checkout button explains missing consent without network calls and retries
   assert.match(nodes['checkout-step-error'].textContent,/Список грумеров обновлён/);
   assert.equal(nodes.oGroomerSelect.value,'5');
   assert.notEqual(ctx.reachedSummary,true);
-  await ctx.goToPayment();assert.equal(ctx.reachedSummary,true);
+  const checkout=ctx.goToPayment();await flush();const quote=calls.at(-1);
+  assert.equal(quote.url,'/api/personal-promo/validate');assert.equal(quote.opts.method,'POST');
+  assert.equal(JSON.parse(quote.opts.body).code,'');quote.reply({valid:false,discount_percent:0});
+  await checkout;assert.equal(ctx.reachedSummary,true);
 });
 test('failed explicit advisor retry shows one short error without duplicating the VPN notice',async()=>{
   const {ctx,nodes,calls,flush}=catalogForm();
@@ -178,7 +182,10 @@ test('empty advisor list is accepted only from a valid response; close invalidat
   calls[1].reply({partners:[],default_partner_id:null,default_source:null});assert.equal(await next,true);
   calls[0].reply(advisors(12,'Stale'));assert.equal(await old,false);
   assert.equal(nodes.oGroomerWrap.style.display,'none');
-  await ctx.goToPayment();assert.equal(ctx.reachedSummary,true);
+  const checkout=ctx.goToPayment();await flush();const quote=calls.at(-1);
+  assert.equal(quote.url,'/api/personal-promo/validate');assert.equal(quote.opts.method,'POST');
+  assert.equal(JSON.parse(quote.opts.body).code,'');quote.reply({valid:false,discount_percent:0});
+  await checkout;assert.equal(ctx.reachedSummary,true);
 });
 
 function paymentConfirmationForm(){
@@ -189,7 +196,7 @@ function paymentConfirmationForm(){
   const ctx=vm.createContext({
     document:{getElementById:id=>nodes[id]},cart:[{variantId:1,qty:1,price:250}],fulfillmentType:'pickup',
     getCurrentCity:()=> 'krsk',checkoutFormEpoch:1,
-    firstPurchasePromoValid:false,firstPurchasePromoPercent:0,referralCodeValid:false,
+    firstPurchasePromoValid:false,firstPurchasePromoPersonal:false,firstPurchasePromoPercent:0,referralCodeValid:false,
     isCurrentOrderSelfOrder:false,useBones:false,bonesToUse:0,
     backToStep1(){backs++;nodes['modal-step-2'].style.display='none';vm.runInContext('catalogConfirmedCheckout=null',ctx);}
   });
@@ -205,6 +212,7 @@ test('confirmed checkout cannot submit different salon, groomer, price, or withd
     ({ctx})=>{ctx.cart[0].price=360;},
     ({nodes})=>{nodes.oConsentPD.checked=false;},
     ({ctx})=>{ctx.bonesToUse=15;},
+    ({ctx})=>{ctx.firstPurchasePromoPersonal=true;},
   ]){
     const f=paymentConfirmationForm(),confirmed=f.ctx.confirmCheckout();
     assert.equal(f.ctx.requireCatalogConfirmation(confirmed),true);
@@ -234,4 +242,21 @@ test('cart salon has priority over original QR and provider preparation precedes
   assert.ok(widget>=0&&guard>widget&&order>guard);
   assert.match(launch,/total !== confirmation.total/);
   assert.match(html,/Советник: ' \+ escapeHtml\(advisorText\)/);
+});
+
+test('catalog automatic quote ignores delayed previous number, recognizes listed phones and keeps ordinary checkout available',async()=>{
+  const {ctx,nodes,calls,flush}=catalogForm();
+  const old=ctx.validateFirstPurchasePromo();await flush();
+  nodes.oPhone.value='79130000002';ctx.onFirstPurchasePromoContextChange();
+  const fresh=ctx.validateFirstPurchasePromo();await flush();
+  assert.equal(calls.length,2);
+  assert.deepEqual(JSON.parse(calls[1].opts.body),{code:'',phone:'79130000002',point_id:'salon-a'});
+  calls[1].reply({valid:false,discount_percent:0});assert.equal(await fresh,true);
+  calls[0].reply({valid:true,personal:true,discount_percent:15});assert.equal(await old,false);
+  assert.equal(ctx.getFirstPurchasePromoDiscount(1000),0);
+  const a=ctx.validateFirstPurchasePromo();await flush();calls[2].reply({valid:true,personal:true,discount_percent:15});
+  assert.equal(await a,true);assert.equal(ctx.getFirstPurchasePromoDiscount(1000),150);
+  const stale=ctx.validateFirstPurchasePromo();await flush();ctx.clearCheckoutReadSlots();
+  const b=ctx.validateFirstPurchasePromo();await flush();calls[4].reply({valid:true,personal:true,discount_percent:15});await b;
+  calls[3].fail();assert.equal(await stale,false);assert.equal(ctx.getFirstPurchasePromoDiscount(1000),150);
 });

@@ -1856,6 +1856,9 @@
     if(isMaxMiniApp&&adminRegisterAuthorized())html += surface('💸 Отчёты вознаграждений',
       '<button class="work-primary" type="button" data-work-action="max-reward-reports">📄 Получить текстовую сводку в MAX</button>'+
       '<p class="work-note">Только в ваш личный чат с ботом. Пересылку партнёру выполняете самостоятельно.</p>');
+    if(isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')html += surface('🐾 Для своих −15%',
+      '<button class="work-primary" type="button" data-work-action="personal-discounts">Управление номерами →</button>'+
+      '<p class="work-note">Скидка автоматически по телефону, без промокода.</p>');
     html += keyStockSurface('admin');
     html += surface('🏷️ Каталог товаров',
       '<button class="work-primary" type="button" data-work-action="admin-product-create">' +
@@ -2049,6 +2052,14 @@
         var request=serial;
         return window.HvostManualBonuses.open({root,isValid:function(){return request===serial&&adminRegisterAuthorized()&&getToken('admin')===token&&workStillVisible();},
           request:function(url,body){return fetchJSON(url,token,body===undefined?undefined:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});},
+          onBack:function(){return chooseRole('admin');}});
+      });
+    if(action==='personal-discounts'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')
+      return openLazyAdminPanel(button,'personal-discounts','HvostPersonalDiscountAdmin',function(token){
+        if(!currentUser||currentUser.role!=='super')return;
+        var request=++serial;
+        return window.HvostPersonalDiscountAdmin.open({root,isValid:function(){return request===serial&&adminRegisterAuthorized()&&currentUser.role==='super'&&getToken('admin')===token&&workStillVisible();},
+          request:function(method,body){return fetchJSON('/api/admin/personal-promos',token,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});},
           onBack:function(){return chooseRole('admin');}});
       });
     if(action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')
