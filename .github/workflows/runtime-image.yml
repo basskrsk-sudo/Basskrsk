@@ -6,11 +6,6 @@ on:
       - 'Dockerfile'
       - '.dockerignore'
       - '.github/workflows/runtime-image.yml'
-  push:
-    branches: [fix/amvera-cold-build-verification-window]
-    paths:
-      - 'Dockerfile'
-      - '.github/workflows/runtime-image.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -52,9 +47,9 @@ jobs:
             test "$(identify -format "%m %wx%h" /tmp/check.webp)" = "WEBP 5x5"
           '
   publish-base:
-    # Never use PR/fork code in a package-write job. Only this repo branch
-    # or a manual dispatch from main can publish.
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && ((github.event_name == 'push' && github.ref == 'refs/heads/fix/amvera-cold-build-verification-window') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    # Optional GHCR path; the registry denied publication on 2026-12-25.
+    # Retry only on an explicit main-branch dispatch after access is resolved.
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

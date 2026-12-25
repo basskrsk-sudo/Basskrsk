@@ -1,0 +1,68 @@
+name: Fast Deploy offline dependencies
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - 'scripts/build-runtime-apk-bundle.sh'
+      - 'scripts/install-runtime-apk-bundle.sh'
+      - '.github/workflows/runtime-apk-bundle.yml'
+  push:
+    branches: [fix/amvera-cold-build-verification-window]
+    paths:
+      - 'scripts/build-runtime-apk-bundle.sh'
+      - 'scripts/install-runtime-apk-bundle.sh'
+      - '.github/workflows/runtime-apk-bundle.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hm-runtime-apk-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify-bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify signed packages without network at installation
+        run: sh scripts/build-runtime-apk-bundle.sh "$RUNNER_TEMP/hm-runtime-apks.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hm-runtime-apks
+          path: ${{ runner.temp }}/hm-runtime-apks.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+  publish-bundle:
+    needs: verify-bundle
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && ((github.event_name == 'push' && github.ref == 'refs/heads/fix/amvera-cold-build-verification-window') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: hm-runtime-apks
+          path: ${{ runner.temp }}/hm-bundle
+      - name: Publish only the verified public dependency archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          asset="$RUNNER_TEMP/hm-bundle/hm-runtime-apks.tar.gz"
+          sha="$(sha256sum "$asset" | cut -d ' ' -f 1)"
+          tag="runtime-apks-$GITHUB_SHA"
+          target="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$target" --prerelease --latest=false --title "Fast Deploy dependency archive" --notes "Public Alpine-signed runtime dependencies and public certificates only. Recipe commit: $GITHUB_SHA. SHA256: $sha. Offline installation tested; no application or customer data."
+          fi
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/hm-runtime-apks.tar.gz"
+          # Test without the GitHub token. A conflicting asset is never overwritten.
+          curl --fail --silent --show-error --location --max-time 90 "$url" --output "$RUNNER_TEMP/anonymous.tar.gz"
+          test "$(sha256sum "$RUNNER_TEMP/anonymous.tar.gz" | cut -d ' ' -f 1)" = "$sha"
+          echo "Verified anonymous bundle: $url"
+          echo "SHA256: $sha"
+          printf 'Verified anonymous bundle: %s\n\nSHA256: %s\n' "$url" "$sha" >> "$GITHUB_STEP_SUMMARY"

@@ -9,8 +9,8 @@ LABEL org.opencontainers.image.source="https://github.com/basskrsk-sudo/Basskrsk
 RUN set -eu; \
     installed=0; \
     for i in 1 2 3 4 5; do \
-      if apk add --no-cache ca-certificates openssl curl font-dejavu \
-           imagemagick libjpeg-turbo jpeg libwebp libwebp-tools; then \
+      if apk add --no-cache imagemagick ca-certificates openssl curl font-dejavu \
+           libjpeg-turbo jpeg libwebp libwebp-tools; then \
         installed=1; break; \
       fi; \
       if [ "$i" -lt 5 ]; then sleep 5; fi; \

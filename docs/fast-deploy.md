@@ -16,3 +16,7 @@ The `runtime-dependencies` target does not contain application source, customer 
 After a clean anonymous pull and full application smoke test succeed, replace the default value of `HM_RUNTIME_BASE` in Dockerfile with the verified `ghcr.io/basskrsk-sudo/hvostmarket-runtime@sha256:...` digest. This bypasses the package-installation stage in BuildKit. Do not use a mutable latest tag or embed credentials. Restore the default `runtime-dependencies` stage for rollback. Update the upstream digest/dependencies periodically in a separate tested change.
 
 The initial optimization does not guarantee a one- or two-minute build. Measure actual savings using the next Amvera build log. The 15-minute liveness polling window is a separate reliability improvement, not a build speed improvement.
+
+## Registry-independent alternative
+
+The GHCR push was denied even with `packages: write`. The branch therefore prepares a small archive of original signed Alpine packages and public certificates. The dedicated workflow tests installation in the pinned Node image with networking disabled, using the existing Alpine signing keys. It then attempts to publish a dependency-only prerelease asset to the public repository, validates the anonymous download and records its SHA-256. No access settings are changed and no application image is published. Only after these checks may the Dockerfile use a pinned URL and digest; if publication fails, retain the consolidated online installation and resolve the blocker rather than weakening verification.
