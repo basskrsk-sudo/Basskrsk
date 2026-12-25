@@ -15,7 +15,7 @@ function readSettlementDeposits(db,accounts){
   const k=key(point,role,id),link=links.get(k);
   const poolKey=link?JSON.stringify([point,'link',link.id]):k;
   if(!pools.has(poolKey))pools.set(poolKey,{key:poolKey,point_id:point,point_name:names.get(point)||point,enabled:modes.get(point)===true,auto:modes.get(point)===true&&auto.has(point),shared:!!link,
-   members:link?[{role:'partner',id:link.partner_id},{role:'owner',id:link.owner_id}]:[{role,id}],balance_kopecks:0,advanced_kopecks:0,offset_kopecks:0,repaid_kopecks:0});
+   members:link?[{role:'partner',id:link.partner_id},{role:'owner',id:link.owner_id}]:[{role,id}],balance_kopecks:0,advanced_kopecks:0,offset_kopecks:0,repaid_kopecks:0,voided_kopecks:0});
   return pools.get(poolKey);
  }
  if(tables.has('partner_deposit_links')){
@@ -30,12 +30,13 @@ function readSettlementDeposits(db,accounts){
   const rows=db.prepare("SELECT point_id,role,account_id,SUM(amount_kopecks) balance,"+
     "SUM(CASE WHEN amount_kopecks>0 AND operation_id NOT LIKE 'reverse:%' THEN amount_kopecks ELSE 0 END) advanced,"+
     "SUM(CASE WHEN operation_id LIKE 'offset:%' OR operation_id LIKE 'reverse:%' THEN -amount_kopecks ELSE 0 END) offsets,"+
-    "SUM(CASE WHEN amount_kopecks<0 AND operation_id NOT LIKE 'offset:%' THEN -amount_kopecks ELSE 0 END) repaid "+
+    "SUM(CASE WHEN amount_kopecks<0 AND operation_id NOT LIKE 'offset:%' AND operation_id NOT LIKE 'void:%' THEN -amount_kopecks ELSE 0 END) repaid,"+
+    "SUM(CASE WHEN operation_id LIKE 'void:%' THEN -amount_kopecks ELSE 0 END) voided "+
     "FROM partner_deposit_entries GROUP BY point_id,role,account_id").all();
   for(const x of rows){
    const p=ensure(x.point_id,x.role,x.account_id);
    p.balance_kopecks+=Number(x.balance||0);p.advanced_kopecks+=Number(x.advanced||0);
-   p.offset_kopecks+=Number(x.offsets||0);p.repaid_kopecks+=Number(x.repaid||0);
+   p.offset_kopecks+=Number(x.offsets||0);p.repaid_kopecks+=Number(x.repaid||0);p.voided_kopecks+=Number(x.voided||0);
   }
  }
  for(const a of registered.values())if(a.point_id&&modes.get(a.point_id)===true)ensure(a.point_id,a.role,a.id);

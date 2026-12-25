@@ -418,8 +418,8 @@ const MAX_FOUNDER_WORK_CHANGES=[
 
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
   const liveMax=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
-  assert.equal(liveMax.split('/max-admin-reward-reports.js?v=16').length,2);
-  const currentHtml=undoPhoneDiscount(liveMax.replace('/max-admin-reward-reports.js?v=16','/max-admin-reward-reports.js?v=11'),'public/max-miniapp.html');
+  assert.equal(liveMax.split('/max-admin-reward-reports.js?v=17').length,2);
+  const currentHtml=undoPhoneDiscount(liveMax.replace('/max-admin-reward-reports.js?v=17','/max-admin-reward-reports.js?v=11'),'public/max-miniapp.html');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
   assert.match(currentHtml,/src="\/point-receipts\.js\?v=1"/);
   assert.match(currentHtml,/src="\/miniapp-work\.js\?v=point-receipts-20261225"/);

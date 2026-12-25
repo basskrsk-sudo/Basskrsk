@@ -33,7 +33,7 @@ function groupPeople(accounts,identities,rows){
    current:{pending:pendingAmount,cash:pendingAmount-blocked,blocked,commission:sum(rs,'commission'),
     bonuses:sum(rs,'bonus'),hours:sum(rs,'hours'),
     deposit_balance_kopecks:sum(deposits,'balance_kopecks'),deposit_advanced_kopecks:sum(deposits,'advanced_kopecks'),
-    deposit_settled_kopecks:sum(deposits,'offset_kopecks'),deposit_repaid_kopecks:sum(deposits,'repaid_kopecks')}};
+    deposit_settled_kopecks:sum(deposits,'offset_kopecks'),deposit_repaid_kopecks:sum(deposits,'repaid_kopecks'),deposit_voided_kopecks:sum(deposits,'voided_kopecks')}};
  }).sort((a,b)=>b.current.cash-a.current.cash||b.current.pending-a.current.pending||a.name.localeCompare(b.name,'ru'));
 }
 function buildReport(db,list,body,now){

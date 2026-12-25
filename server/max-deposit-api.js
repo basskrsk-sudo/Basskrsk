@@ -17,7 +17,13 @@ function overview(db,body){
   const totals=readUnpaidSummaries(db,role,rows.map(r=>r.id));
   for(const row of rows)accounts.push({role,id:row.id,name:row.full_name,active:row.active,balance_kopecks:ledger.balance(point,role,row.id),pending_amount:totals.get(row.id).amount});
  }
- const history=db.prepare(`SELECT e.operation_id,e.role,e.account_id,e.amount_kopecks,e.created_at,EXISTS(SELECT 1 FROM partner_deposit_entries r WHERE r.operation_id='reverse:'||substr(e.operation_id,8)) AS reversed FROM partner_deposit_entries e WHERE e.point_id=? ORDER BY e.rowid DESC LIMIT 50`).all(point);
+ const history=db.prepare(`SELECT e.operation_id,e.role,e.account_id,e.amount_kopecks,e.created_at,v.reason,v.source_id,EXISTS(SELECT 1 FROM partner_deposit_entries r WHERE r.operation_id='reverse:'||substr(e.operation_id,8)) AS reversed FROM partner_deposit_entries e LEFT JOIN partner_deposit_voids v ON v.operation_id=e.operation_id WHERE e.point_id=? ORDER BY e.rowid DESC LIMIT 50`).all(point);
+ // An older active offset must remain reversible even if newer operations
+ // pushed it out of the recent history.
+ const older=db.prepare("SELECT e.operation_id,e.role,e.account_id,e.amount_kopecks,e.created_at,0 reversed FROM partner_deposit_entries e WHERE e.point_id=? AND e.operation_id LIKE 'offset:%' AND NOT EXISTS(SELECT 1 FROM partner_deposit_entries r WHERE r.operation_id='reverse:'||substr(e.operation_id,8)) ORDER BY e.rowid DESC").all(point);
+ const known=new Set(history.map(x=>x.operation_id));
+ for(const x of older)if(!known.has(x.operation_id))history.push(x);
+ const advances=require('./deposit-advance-voids').advances(db,point);
  const people=[],seen=new Set();
  for(const a of accounts){
   const pool=poolState(db,point,a.role,a.id),key=pool.link_id?'link:'+pool.link_id:a.role+':'+a.id;
@@ -26,7 +32,7 @@ function overview(db,body){
   const complete=members.every(Boolean);
   people.push({...a,key,roles:pool.members,linked:!!pool.link_id,complete,balance_kopecks:pool.balance,pending_amount:members.filter(Boolean).reduce((n,m)=>n+m.pending_amount,0)});
  }
- return {points,accounts,people,history,enabled:ledger.enabled(point),auto:db.prepare('SELECT enabled FROM partner_deposit_auto WHERE point_id=?').get(point)?.enabled===1};
+ return {points,accounts,people,history,advances,enabled:ledger.enabled(point),auto:db.prepare('SELECT enabled FROM partner_deposit_auto WHERE point_id=?').get(point)?.enabled===1};
 }
 function execute(db,body,adminId){
  body=body||{};
@@ -36,6 +42,10 @@ function execute(db,body,adminId){
  if(body.action==='overview')return {...overview(db,body),transfer:tickets.current(db,admin.id)};
  const ledger=openLedger(db);
  if(['transfer_prepare','transfer_commit','transfer_cancel','transfer_ack'].includes(body.action))return tickets.execute(db,ledger,body,admin.id);
+ if(['void_preview','void_commit'].includes(body.action)){
+  if(tickets.current(db,admin.id))throw fail('Сначала завершите предыдущую операцию с авансом.');
+  return require('./deposit-advance-voids').execute(db,ledger,body,admin.id);
+ }
  if(body.action==='mode'){
   if(typeof body.enabled!=='boolean')throw fail('Укажите режим');
   const point=pointId(body.point);ledger.setEnabled(point,body.enabled);
