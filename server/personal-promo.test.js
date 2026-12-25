@@ -20,7 +20,9 @@ test('personal credential is reusable, phone-bound, non-public, and revocable',(
   db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,subtotal,total,payment_method,status,promo_code,commission_rate) VALUES(?,?,?,?,?,?,?,?,?,?)")
     .run('PERSONAL-TEST','Тест',number,'Тест',1000,850,'sbp','paid',promo.MARKER,0);
   assert.equal(promo.validatePersonalPromo(db,first.code,number).valid,true);
-  assert.equal(validateFirstPurchasePromo('HV15',number).valid,false);
+  db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)').run('personal-promo-point','Тестовая точка','Тест','🐾');
+  assert.equal(validateFirstPurchasePromo('HV15',number,'personal-promo-point').valid,false);
+  assert.equal(validateFirstPurchasePromo('HV15','+79997001129','personal-promo-point').valid,true);
   assert.equal(db.prepare('SELECT count(*) n FROM first_purchase_promo_claims').get().n,0);
   assert.equal(db.prepare('SELECT count(*) n FROM first_purchase_point_promo_claims').get().n,0);
   assert.notEqual(db.prepare('SELECT secret_hash FROM personal_promos WHERE phone=?').get(first.phone).secret_hash,first.code);
