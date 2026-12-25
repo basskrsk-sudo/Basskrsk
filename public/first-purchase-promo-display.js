@@ -10,7 +10,7 @@
   function isPersonalCode(code){return /^SVOI15(?:-|$)/i.test(String(code||'').trim())}
   function isNewCode(code){return isUniversal15(code)||/^(HVOST|HV)15(?=-)/i.test(String(code||'').trim())}
   function checkoutNotice(now){
-    return 'Если у вас есть промокод на первую покупку или персональный промокод, введите его полностью и нажмите «Применить».';
+    return 'Скидка «Для своих» применяется автоматически по номеру телефона. Если есть промокод на первую покупку, введите его полностью и нажмите «Применить».';
   }
   function codeFromLink(value){
     var code=String(value||'').trim().toUpperCase();
@@ -23,7 +23,7 @@
     return changed(now)?code.replace(/^(HVOST|HV)20(?=-)/,function(_,p){return p+'15'}):code;
   }
   function notice(code,now){
-    if(isPersonalCode(code))return 'Персональная скидка «Для своих» — 15% на товары при каждой покупке.';
+    if(isPersonalCode(code))return 'Скидка «Для своих» — 15% на товары, автоматически по номеру телефона.';
     if(isUniversal15(code))return 'Единый промокод HV15: скидка 15% на первую покупку в любой точке ХвостМаркета.';
     if(isUniversal20(code))return changed(now)
       ?'Промокод HV20 действует. С 1 декабря 2026 скидка на первую покупку составляет 15% вместо 20%.'

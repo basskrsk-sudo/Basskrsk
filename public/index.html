@@ -2731,7 +2731,7 @@
 <!-- TOAST -->
 <div class="toast" id="toast"></div>
 
-<script src="/first-purchase-promo-display.js?v=20261225-svoi15"></script>
+<script src="/first-purchase-promo-display.js?v=20261225-phone"></script>
 <script src="/android-payment.js?v=20261224-delete-orders"></script>
 <script src="/payment-countdown.js?v=1"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
@@ -3027,6 +3027,7 @@ let referralBonesAwarded = 0; // сколько косточек начисля�
 let referralCodeValid = false;
 let referralReferrerName = '';
 let firstPurchasePromoValid = false;
+let firstPurchasePromoPersonal = false;
 let firstPurchasePromoPercent = 0;
 let firstPurchasePromoPartnerName = '';
 let lastCheckedFirstPurchasePromoKey = '';
@@ -3040,7 +3041,7 @@ function updateFirstPurchasePromoNotice(code) {
   const label = document.getElementById('first-purchase-promo-label');
   const note = document.getElementById('first-purchase-promo-policy-notice');
   const enteredCode = code || document.getElementById('oFirstPurchasePromo')?.value || '';
-  if (label) label.textContent = p.isPersonalCode?.(enteredCode) ? 'Персональный промокод −15%' : 'Промокод (если есть)';
+  if (label) label.textContent = 'Промокод (если есть)';
   const input=document.getElementById('oFirstPurchasePromo');
   if (input) input.placeholder='Введите промокод';
   if (note) note.textContent = p.checkoutNotice();
@@ -3048,6 +3049,7 @@ function updateFirstPurchasePromoNotice(code) {
 
 function onFirstPurchasePromoContextChange() {
   firstPurchasePromoValid = false;
+  firstPurchasePromoPersonal = false;
   firstPurchasePromoPercent = 0;
   firstPurchasePromoPartnerName = '';
   lastCheckedFirstPurchasePromoKey = '';
@@ -3065,44 +3067,39 @@ async function validateFirstPurchasePromo(showEmptyError = false) {
   const code = codeInput.value.trim().toUpperCase();
   const phone = phoneInput.value.trim();
   updateFirstPurchasePromoNotice(code);
-  if (!code) {
-    onFirstPurchasePromoContextChange();
-    if (showEmptyError && msg) { msg.textContent = 'Введите промокод'; msg.style.color = '#9B2335'; }
-    return !showEmptyError;
-  }
   const digits = phone.replace(/\D/g, '');
   if (digits.length < 10) {
     firstPurchasePromoValid = false;
-    if (msg) { msg.textContent = 'Сначала укажите номер телефона'; msg.style.color = '#9B2335'; }
-    return false;
+    firstPurchasePromoPersonal = false;
+    if ((code || showEmptyError) && msg) { msg.textContent = 'Сначала укажите номер телефона'; msg.style.color = '#9B2335'; }
+    return !code && !showEmptyError;
   }
   const pickupPointId = document.getElementById('oPickupSelect')?.value || '';
   const key = code + ':' + digits.slice(-10) + ':' + pickupPointId + ':' +
     (firstPurchasePromoOffer()?.percent(undefined, code) || 20);
-  if (firstPurchasePromoValid && key === lastCheckedFirstPurchasePromoKey && !firstPurchasePromoOffer()?.isPersonalCode?.(code)) return true;
   try {
-    const data = firstPurchasePromoOffer()?.isPersonalCode?.(code)
-      ? await readCheckoutJson('/api/personal-promo/validate',{allowErrorResponse:true,requestOptions:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone})}})
-      : await readCheckoutJson('/api/first-purchase-promo/validate?code=' + encodeURIComponent(code) + '&phone=' + encodeURIComponent(phone) + '&point_id=' + encodeURIComponent(pickupPointId), { allowErrorResponse: true });
+    const data = await readCheckoutJson('/api/personal-promo/validate',{requestOptions:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone,point_id:pickupPointId})}});
     if (codeInput.value.trim().toUpperCase() !== code ||
         phoneInput.value.replace(/\D/g, '').slice(-10) !== digits.slice(-10) ||
         (document.getElementById('oPickupSelect')?.value || '') !== pickupPointId) return false;
     lastCheckedFirstPurchasePromoKey = key;
     firstPurchasePromoValid = !!data.valid;
+    firstPurchasePromoPersonal = !!data.personal && !!data.valid;
     firstPurchasePromoPercent = data.valid ? data.discount_percent : 0;
     firstPurchasePromoPartnerName = data.valid ? (data.partner_name || data.point_name || '') : '';
     if (msg) {
       msg.textContent = data.valid
-        ? '✓ Скидка ' + data.discount_percent + '% применена' + ((data.partner_name || data.point_name) ? ' · ' + (data.partner_name || data.point_name) : '')
-        : '⚠ ' + (data.error || 'Промокод недействителен');
+        ? (data.personal ? '✓ Скидка «Для своих» −15% применена автоматически' : '✓ Скидка ' + data.discount_percent + '% применена' + ((data.partner_name || data.point_name) ? ' · ' + (data.partner_name || data.point_name) : ''))
+        : code || showEmptyError ? '⚠ ' + (data.error || 'Введите промокод') : '';
       msg.style.color = data.valid ? '#2D7D46' : '#9B2335';
     }
     const note = document.getElementById('first-purchase-promo-policy-notice');
     if (note && data.valid && data.notice) note.textContent = data.notice;
     renderBonesBlock();
-    return !!data.valid;
+    return !!data.valid || (!code && !showEmptyError);
   } catch (e) {
     firstPurchasePromoValid = false;
+    firstPurchasePromoPersonal = false;
     if (msg) { msg.textContent = 'Не удалось проверить промокод. Попробуйте ещё раз.'; msg.style.color = '#9B2335'; }
     return false;
   }
@@ -6048,7 +6045,7 @@ async function goToPaymentImpl(run) {
     if (checkoutStepRun === run) setCheckoutStepError('Данные заказа изменились. Проверьте их и нажмите «Перейти к оплате» ещё раз.');
   };
   const promoInput = document.getElementById('oFirstPurchasePromo');
-  if (promoInput && promoInput.value.trim() && !(await validateFirstPurchasePromo())) {
+  if (promoInput && !(await validateFirstPurchasePromo())) {
     if (checkoutStepRun === run) setCheckoutStepError('Не удалось применить промокод. Проверьте его или очистите поле.');
     return;
   }
@@ -6103,10 +6100,10 @@ async function goToPaymentImpl(run) {
     </div>` : ''}
     ${promoDiscount > 0 ? `
     <div style="display:flex;justify-content:space-between;color:#2D7D46;">
-      <span>🏷️ Промокод −${firstPurchasePromoPercent}%</span><span>−${promoDiscount} ₽</span>
+      <span>🏷️ ${firstPurchasePromoPersonal ? 'Для своих' : 'Промокод'} −${firstPurchasePromoPercent}%</span><span>−${promoDiscount} ₽</span>
     </div>
     <div style="font-size:.8rem;color:#775000;margin-top:8px;padding:8px;background:#FFF8E6;border-radius:8px;">
-      ℹ️ ${escapeHtml(firstPurchasePromoOffer()?.notice(document.getElementById('oFirstPurchasePromo')?.value) || '')}
+      ℹ️ ${escapeHtml(firstPurchasePromoOffer()?.notice(firstPurchasePromoPersonal ? 'SVOI15' : document.getElementById('oFirstPurchasePromo')?.value) || '')}
     </div>` : ''}
     ${isCurrentOrderSelfOrder ? '<div style="color:#7A4A00;">🐾 Самозаказ: при скидке на первую покупку комиссия не начисляется, без промокода — по тарифу; косточки отключены.</div>' : ''}
     <div style="border-top:1px solid var(--border);margin-top:.75rem;padding-top:.75rem;display:flex;justify-content:space-between;font-weight:700;font-size:1rem;">
@@ -6367,7 +6364,7 @@ async function launchYooKassaPaymentImpl() {
   if (!requireCatalogConfirmation(confirmation)) return;
   const promoInput = document.getElementById('oFirstPurchasePromo');
   const percentBeforeValidation = firstPurchasePromoPercent;
-  const promoOk = !promoInput || !promoInput.value.trim() || await validateFirstPurchasePromo();
+  const promoOk = !promoInput || await validateFirstPurchasePromo();
   if (!requireCatalogConfirmation(confirmation)) return;
   if (!promoOk) {
     backToStep1();
@@ -6376,11 +6373,10 @@ async function launchYooKassaPaymentImpl() {
   }
   // A checkout left open across midnight must not charge a new amount without
   // showing it. Recalculate and ask the shopper to confirm the changed offer.
-  if (promoInput && promoInput.value.trim() && percentBeforeValidation &&
-    percentBeforeValidation !== firstPurchasePromoPercent) {
+  if (promoInput && percentBeforeValidation !== firstPurchasePromoPercent) {
     backToStep1();
     const note = document.getElementById('first-purchase-promo-policy-notice');
-    if (note) note.textContent = 'С 01.12.2026 скидка на первую покупку — 15%. Проверьте сумму и подтвердите оформление повторно.';
+    if (note) note.textContent = 'Условия скидки изменились. Проверьте сумму и подтвердите оформление повторно.';
     return;
   }
   if (isCurrentOrderSelfOrder) { useBones = false; bonesToUse = 0; }
@@ -6465,7 +6461,7 @@ async function launchYooKassaPaymentImpl() {
         deliveryAddress: isDelivery ? deliveryAddress : null,
         cityId: getCurrentCity(),
         referralCode: referralCodeValid ? document.getElementById('oReferralCode').value.trim().toUpperCase() : null,
-        promoCode: firstPurchasePromoValid ? promoInput.value.trim().toUpperCase() : null,
+        promoCode: firstPurchasePromoValid && !firstPurchasePromoPersonal ? promoInput.value.trim().toUpperCase() : null,
         confirmationMode,
         cartItems: cart.map((i) => ({ variantId: i.variantId, qty: i.qty })),
       };

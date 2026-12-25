@@ -144,7 +144,7 @@
 
 <script src="/config.js"></script>
 <script src="/qr-metrika.js?v=20261224-minimal"></script>
-<script src="/first-purchase-promo-display.js?v=20261225-svoi15"></script>
+<script src="/first-purchase-promo-display.js?v=20261225-phone"></script>
 <script src="/android-payment.js?v=20261224-delete-orders"></script>
 <script src="/physical-stock-confirmation.js?v=1"></script>
 <script src="/qr-cart.js"></script>
@@ -376,7 +376,7 @@ async function runQrPayment(saved) {
     if (!response.ok) {
       if(['PAYMENT_RETRY_REQUIRED','RESERVATION_CLOSED','PAYMENT_RETRY_MISMATCH'].includes(data.code)&&
          openSavedQrHandoff(saved,'Проверим состояние прежнего заказа, прежде чем продолжить.'))return;
-      if (['PAYMENT_RETRY_REQUIRED','ORDER_TOTAL_CHANGED','FIRST_PURCHASE_PROMO_INVALID','STOCK_UNAVAILABLE','STOCK_CONFIRMATION_REQUIRED','VARIANT_NOT_FOUND','VARIANT_INACTIVE','POINT_UNAVAILABLE','ADVISOR_SELECTION_REQUIRED','PARTNER_POINT_MISMATCH','INVALID_QUANTITY','INVALID_CATALOG_PRICE','PAYMENT_NOT_CONFIGURED'].indexOf(data.code)>=0) {
+      if (['PAYMENT_RETRY_REQUIRED','ORDER_TOTAL_CHANGED','FIRST_PURCHASE_PROMO_INVALID','PERSONAL_PROMO_CHANGED','STOCK_UNAVAILABLE','STOCK_CONFIRMATION_REQUIRED','VARIANT_NOT_FOUND','VARIANT_INACTIVE','POINT_UNAVAILABLE','ADVISOR_SELECTION_REQUIRED','PARTNER_POINT_MISMATCH','INVALID_QUANTITY','INVALID_CATALOG_PRICE','PAYMENT_NOT_CONFIGURED'].indexOf(data.code)>=0) {
         clearPendingQrPayment(saved.orderId);
         QR_PAYMENT_PREFILL = saved.body;
         QR_CART_MESSAGE = data.error || 'Предыдущий платёж не завершён. Проверьте заказ и попробуйте ещё раз.';
@@ -733,37 +733,32 @@ async function validateQrPromo(showEmptyError) {
   if (!input || !phoneInput) return true;
   var code = input.value.trim().toUpperCase();
   var phone = normPhone(phoneInput.value);
-  if (!code) {
-    invalidateQrPromo();
-    if (showEmptyError && msg) { msg.textContent = 'Введите промокод'; msg.style.color = '#9B2335'; }
-    return !showEmptyError;
-  }
   if (!phone) {
-    if (msg) { msg.textContent = 'Сначала укажите номер телефона'; msg.style.color = '#9B2335'; }
-    return false;
+    invalidateQrPromo();
+    if ((code||showEmptyError) && msg) { msg.textContent = 'Сначала укажите номер телефона'; msg.style.color = '#9B2335'; }
+    return !code&&!showEmptyError;
   }
   try {
-    // Для промокодов салонов серверу необходим ID выбранной точки.
-    var res = window.HvostFirstPurchasePromo.isPersonalCode?.(code)
-      ? await fetchQrPrecheck('/api/personal-promo/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone}),cache:'no-store'})
-      : await fetchQrPrecheck('/api/first-purchase-promo/validate?code=' + encodeURIComponent(code)
-      + '&phone=' + encodeURIComponent(phone)
-      + '&point_id=' + encodeURIComponent(CTX.pointId));
+    // One authoritative quote handles automatic phone eligibility and regular promo codes.
+    var pointId=CTX.pointId;
+    var res=await fetchQrPrecheck('/api/personal-promo/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone,point_id:pointId}),cache:'no-store'});
     var data = await res.json();
+    if(res.ok===false)throw Error('Discount unavailable');
+    if(document.getElementById('qrPromo')!==input||document.getElementById('phone')!==phoneInput||
+      input.value.trim().toUpperCase()!==code||normPhone(phoneInput.value)!==phone||CTX.pointId!==pointId)return false;
     QR_PROMO_VALID = !!data.valid;
     QR_PROMO_PERCENT = data.valid ? data.discount_percent : 0;
-    QR_PROMO_CODE = data.valid ? (window.HvostFirstPurchasePromo.isPersonalCode?.(code) ? code : data.promo_code) : '';
+    QR_PROMO_CODE = data.valid && !data.personal ? (data.promo_code||'') : '';
     if (msg) {
       msg.textContent = data.valid
-        ? '✓ Скидка ' + data.discount_percent + '% применена. ' +
-          (data.notice || '')
-        : '⚠ ' + (data.error || 'Промокод недействителен');
+        ? (data.personal?'✓ Скидка «Для своих» −15% применена автоматически. ':'✓ Скидка ' + data.discount_percent + '% применена. ') + (data.notice||'')
+        : code||showEmptyError?'⚠ ' + (data.error || 'Введите промокод'):'';
       msg.style.color = data.valid ? '#2D7D46' : '#9B2335';
     }
     updateQrPayButton();
-    return !!data.valid;
+    return !!data.valid||(!code&&!showEmptyError);
   } catch (e) {
-    if (msg) { msg.textContent = 'Не удалось проверить промокод'; msg.style.color = '#9B2335'; }
+    if(document.getElementById('qrPromo')===input){invalidateQrPromo();if(msg){msg.textContent='Не удалось проверить скидку';msg.style.color='#9B2335';}}
     return false;
   }
 }
@@ -818,10 +813,9 @@ async function startPayment() {
   var selectedPartnerId = advisorValue && advisorValue !== 'self' ? Number(advisorValue) : null;
   var promoInput = document.getElementById('qrPromo');
   var previousPromoPercent = QR_PROMO_PERCENT;
-  if (promoInput && promoInput.value.trim() && !(await validateQrPromo(false))) return;
-  if (promoInput && promoInput.value.trim() && previousPromoPercent &&
-      previousPromoPercent !== QR_PROMO_PERCENT) {
-    showErr('С 1 декабря 2026 скидка на первую покупку — 15%. Сумма обновилась. Проверьте её и нажмите «Оплатить» ещё раз.');
+  if (promoInput && !(await validateQrPromo(false))) return;
+  if (promoInput && previousPromoPercent !== QR_PROMO_PERCENT) {
+    showErr('Скидка обновилась. Проверьте новую сумму и нажмите «Оплатить» ещё раз.');
     return;
   }
   // The server independently detects groomer self-orders. Do not block

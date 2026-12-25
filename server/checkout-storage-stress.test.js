@@ -861,21 +861,22 @@ test('explicit self-selection uses the same YooKassa flow and survives confirmed
   assert.deepEqual(providerErrors,[]);assert.equal(unexpectedNetwork,0);
 });
 
-test('personal 15% checkout: repeat paid phone, no groomer reward, owner reward, verified retry',async()=>{
+test('automatic personal 15% checkout: repeat paid phone, no groomer reward, owner reward, verified retry',async()=>{
   const promo=require('./personal-promo');
   const phone='+79997009911';
   const p=await point('stress-personal-promo');
   const issued=await fixtureWrite(()=>{
     db.prepare("INSERT INTO salon_owners(login,password_hash,full_name,phone,point_id,commission_rate,active) VALUES(?,?,?,?,?,?,1)")
       .run('stress-personal-owner','test','Владелец','79997009912',p.id,0.2);
-    return promo.issuePersonalPromo(db,phone,1);
+    return promo.activatePersonalPhone(db,phone,1);
   });
-  const first={...orderBody(p,phone),promoCode:issued.code};
-  const forged={...orderBody(p,phone),promoCode:promo.MARKER};
+  assert.equal(issued.active,1);
+  const first={...orderBody(p,phone),promoCode:null};
+  const forged={...orderBody(p,'+79997009913'),promoCode:promo.MARKER};
   assert.equal((await post(forged)).status,409);
   assert.equal(order(forged),undefined);
-  const wrongPhone={...orderBody(p,'+79997009913'),promoCode:issued.code};
-  assert.equal((await post(wrongPhone)).status,409);
+  const wrongPhone={...orderBody(p,'+79997009913'),promoCode:null};
+  assert.equal((await post(wrongPhone)).body.code,'ORDER_TOTAL_CHANGED');
   assert.equal((await post(first)).status,201);
   assert.equal(order(first).commission_rate,0);
   assert.equal(order(first).promo_code,promo.MARKER);
@@ -883,7 +884,7 @@ test('personal 15% checkout: repeat paid phone, no groomer reward, owner reward,
   assert.equal(promoCount(first),0);
   await settlePaid(first);
   assert.equal(require('./partner-club-sale-reward').salePartnerReward(db,order(first)),136);
-  const repeat={...orderBody(p,phone),promoCode:issued.code};
+  const repeat={...orderBody(p,phone),promoCode:null};
   assert.equal((await post(repeat)).status,201);
   assert.equal(order(repeat).commission_rate,0);
   providerStatus(repeat.orderId,'canceled');
@@ -898,5 +899,5 @@ test('personal 15% checkout: repeat paid phone, no groomer reward, owner reward,
   assert.equal(order(next).commission_rate,0);assert.equal(order(next).promo_code,promo.MARKER);
   await settlePaid(next);
   await fixtureWrite(()=>promo.revokePersonalPromo(db,phone,1));
-  assert.equal((await post({...orderBody(p,phone),promoCode:issued.code})).status,409);
+  assert.equal((await post({...orderBody(p,phone),promoCode:null})).body.code,'ORDER_TOTAL_CHANGED');
 });

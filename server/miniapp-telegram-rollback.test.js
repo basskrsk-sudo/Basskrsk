@@ -116,8 +116,79 @@ function undoFullStock(work,telegram){
   return work;
 }
 
+// Undo the exact phone-only checkout and MAX admin changes before the older
+// reviewed reversals. The previous historical blob hashes remain unchanged.
+const PHONE_DISCOUNT_HUNKS={
+  "public/miniapp.html": [
+    [
+      "document.addEventListener('focusout',function(e){if(e.target.id==='buyerPhone'&&!miniPayRunning&&cleanPhone(e.target.value))void applyPromo(false)});\ndocument.addEventListener('change',function(e){if(e.target.id==='advisorSelect')state.advisor=e.target.value});",
+      "document.addEventListener('change',function(e){if(e.target.id==='advisorSelect')state.advisor=e.target.value});"
+    ],
+    [
+      "promoCode:state.promoValid&&!state.promoInfo?.personal?state.promo.trim().toUpperCase():null",
+      "promoCode:state.promoValid?state.promo.trim().toUpperCase():null"
+    ],
+    [
+      "var previousTotal=checkoutTotal();var previousPersonal=!!(state.promoValid&&state.promoInfo?.personal);if(!await applyPromo(false)){showCheckoutError('Не удалось проверить скидку. Повторите попытку.');return}if(previousTotal!==checkoutTotal()||previousPersonal!==!!(state.promoValid&&state.promoInfo?.personal)){showCheckoutError('Скидка обновилась. Проверьте сумму и подтвердите оплату повторно.');return}",
+      "if(state.promo){if(!state.promoValid||state.promoKey!==promoKey()||window.HvostFirstPurchasePromo.isPersonalCode?.(state.promo)){var ok=await applyPromo();if(!ok){showCheckoutError('Промокод нужно проверить перед оплатой');return}}}else{state.promoValid=false;state.promoKey=''}"
+    ],
+    [
+      "var miniPromoSequence=0;\nasync function applyPromo(showEmptyError=true){\n  var input=el('promoInput'),phoneInput=el('buyerPhone');if(!input||!phoneInput)return false;\n  state.promo=input.value.trim();state.phone=phoneInput.value;state.name=el('buyerName').value;state.advisor=el('advisorSelect').value;\n  var code=state.promo,phone=cleanPhone(state.phone),pointId=state.pointId,sequence=++miniPromoSequence;\n  if(!phone){if(code||showEmptyError)el('promoMessage').textContent='Сначала укажите корректный номер телефона';return !code&&!showEmptyError;}\n  function current(){return sequence===miniPromoSequence&&state.view==='checkout'&&state.pointId===pointId&&\n    el('promoInput')===input&&el('buyerPhone')===phoneInput&&input.value.trim()===code&&cleanPhone(phoneInput.value)===phone;}\n  try{\n    var result=await api('/api/personal-promo/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone,point_id:pointId})});\n    if(!current())return false;\n    var previous=!!state.promoValid,previousPersonal=!!state.promoInfo?.personal;\n    state.promoValid=!!result.valid;state.promoInfo=result.valid?result:null;state.promoKey=result.valid?promoKey():'';\n    if(previous||result.valid||previousPersonal)renderCheckout();\n    if(!result.valid&&(code||showEmptyError)){el('promoMessage').textContent=result.error||'Введите промокод';return false;}\n    if(result.valid&&showEmptyError)toast(result.personal?'Скидка «Для своих» применена':'Промокод применён');\n    return true;\n  }catch(e){if(current()){state.promoValid=false;state.promoInfo=null;state.promoKey='';renderCheckout();el('promoMessage').textContent=e.message;}return false;}\n}\n",
+      "async function applyPromo(){state.promo=el('promoInput').value.trim();state.phone=el('buyerPhone').value;state.name=el('buyerName').value;state.advisor=el('advisorSelect').value;state.promoValid=false;state.promoKey='';if(!state.promo){renderCheckout();return false}var phone=cleanPhone(state.phone);if(!phone){el('promoMessage').innerHTML='<div class=\"error\">Сначала укажите корректный номер телефона</div>';return false}try{var result=window.HvostFirstPurchasePromo.isPersonalCode?.(state.promo)?await api('/api/personal-promo/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:state.promo,phone:phone})}):await api('/api/first-purchase-promo/validate?code='+encodeURIComponent(state.promo)+'&phone='+encodeURIComponent(phone)+'&point_id='+encodeURIComponent(state.pointId));if(!result.valid){el('promoMessage').innerHTML='<div class=\"error\">'+esc(result.error||'Промокод не подходит для этой покупки')+'</div>';return false}state.promoValid=true;state.promoInfo=result;state.promoKey=promoKey();renderCheckout();toast('Промокод применён');return true}catch(e){el('promoMessage').innerHTML='<div class=\"error\">'+esc(e.message)+'</div>';return false}}\n"
+    ],
+    [
+      "<span>'+(state.promoInfo?.personal?'Для своих':'Промокод')+' −'+esc(state.promoInfo&&state.promoInfo.discount_percent",
+      "<span>Промокод −'+esc(state.promoInfo&&state.promoInfo.discount_percent"
+    ],
+    [
+      "state.promoValid?window.HvostFirstPurchasePromo.notice(state.promoInfo?.personal?'SVOI15':state.promo):window.HvostFirstPurchasePromo.checkoutNotice()",
+      "state.promoValid?window.HvostFirstPurchasePromo.notice(state.promo):window.HvostFirstPurchasePromo.checkoutNotice()"
+    ],
+    [
+      "<div class=\"ok\">'+(state.promoInfo?.personal?'Скидка «Для своих» применена автоматически: ':'Промокод применён: скидка ')+esc(state.promoInfo&&state.promoInfo.discount_percent||window.HvostFirstPurchasePromo.percent(undefined,state.promo))+'% на товары. '+esc(window.HvostFirstPurchasePromo.notice(state.promoInfo?.personal?'SVOI15':state.promo))",
+      "<div class=\"ok\">Промокод применён: скидка '+esc(state.promoInfo&&state.promoInfo.discount_percent||window.HvostFirstPurchasePromo.percent(undefined,state.promo))+'% на товары. '+esc(window.HvostFirstPurchasePromo.notice(state.promo))"
+    ],
+    [
+      "/first-purchase-promo-display.js?v=20261225-phone",
+      "/first-purchase-promo-display.js?v=20261225-svoi15"
+    ]
+  ],
+  "public/miniapp-work.js": [
+    [
+      "    if(action==='personal-discounts'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')\n      return openLazyAdminPanel(button,'personal-discounts','HvostPersonalDiscountAdmin',function(token){\n        if(!currentUser||currentUser.role!=='super')return;\n        var request=++serial;\n        return window.HvostPersonalDiscountAdmin.open({root,isValid:function(){return request===serial&&adminRegisterAuthorized()&&currentUser.role==='super'&&getToken('admin')===token&&workStillVisible();},\n          request:function(method,body){return fetchJSON('/api/admin/personal-promos',token,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});},\n          onBack:function(){return chooseRole('admin');}});\n      });\n    if(action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')",
+      "    if(action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')"
+    ],
+    [
+      "    if(isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')html += surface('🐾 Для своих −15%',\n      '<button class=\"work-primary\" type=\"button\" data-work-action=\"personal-discounts\">Управление номерами →</button>'+\n      '<p class=\"work-note\">Скидка автоматически по телефону, без промокода.</p>');\n    html += keyStockSurface('admin');",
+      "    html += keyStockSurface('admin');"
+    ]
+  ],
+  "public/max-miniapp.html": [
+    [
+      "/miniapp-work.js?v=personal-discounts-20261225",
+      "/miniapp-work.js?v=point-receipts-20261225"
+    ],
+    [
+      "<script type=\"application/json\" data-hm-lazy=\"manual-bonuses\" data-src=\"/manual-bonus-admin.js?v=20261205\"></script>\n<script type=\"application/json\" data-hm-lazy=\"personal-discounts\" data-src=\"/personal-promo-admin.js?v=1\"></script>",
+      "<script type=\"application/json\" data-hm-lazy=\"manual-bonuses\" data-src=\"/manual-bonus-admin.js?v=20261205\"></script>"
+    ]
+  ],
+  "public/miniapp-module-loader.js": [
+    [
+      "    'manual-bonuses':['manual-bonus-admin.js','HvostManualBonuses'],\n    'personal-discounts':['personal-promo-admin.js','HvostPersonalDiscountAdmin']",
+      "    'manual-bonuses':['manual-bonus-admin.js','HvostManualBonuses']"
+    ]
+  ]
+};
+function undoPhoneDiscount(source,file){
+  for(const [after,before] of PHONE_DISCOUNT_HUNKS[file]){
+    assert.equal(source.split(after).length,2,'Exactly one reviewed phone discount hunk: '+file);
+    source=source.replace(after,()=>before);
+  }
+  return source;
+}
 test('Telegram uses November 27 pre-optimization shell with isolated scripts and the manual bonus addition',()=>{
-  const currentHtml=fs.readFileSync(path.join(root,'miniapp.html'),'utf8');
+  const currentHtml=undoPhoneDiscount(fs.readFileSync(path.join(root,'miniapp.html'),'utf8'),'public/miniapp.html');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
   assert.match(currentHtml,/src="\/point-receipts\.js\?v=1"/);
   assert.match(currentHtml,/src="\/telegram-20261127\/miniapp-work\.js\?v=point-receipts-20261225"/);
@@ -304,7 +375,7 @@ const MAX_FOUNDER_WORK_CHANGES=[
 ];
 
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
-  const currentHtml=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
+  const currentHtml=undoPhoneDiscount(fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8'),'public/max-miniapp.html');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
   assert.match(currentHtml,/src="\/point-receipts\.js\?v=1"/);
   assert.match(currentHtml,/src="\/miniapp-work\.js\?v=point-receipts-20261225"/);
@@ -327,7 +398,7 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
   // Only explicitly tested MAX optimizations may differ from the baseline.
-  const settlementWork=undoMaxFounderChanges(undoReceiptChanges(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),RECEIPT_MAX_WORK),[
+  const settlementWork=undoMaxFounderChanges(undoReceiptChanges(undoPhoneDiscount(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),'public/miniapp-work.js'),RECEIPT_MAX_WORK),[
     ["      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>'+(isMaxMiniApp&&currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-settlements\">Центр расчётов →</button><p class=\"work-note\">Все начисления, рекомендации и оплата часов менеджеров.</p><button class=\"work-primary\" type=\"button\" data-work-action=\"max-deposits\">Депозиты и зачёт →</button><p class=\"work-note\">Авансы, задолженность и история расчётов по точкам.</p>':''));","      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>'+(isMaxMiniApp&&currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-deposits\">Депозиты и зачёт →</button><p class=\"work-note\">Авансы, задолженность и история расчётов по точкам.</p>':''));"],
     ["    if(action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')\n      return openLazyAdminPanel(button,'max-rewards','HvostMaxRewardReports',function(token){\n        var request=serial;\n        return window.HvostMaxRewardReports.openSettlements({root,identity,token,isValid:function(){return request===serial&&adminRegisterAuthorized()&&currentUser.role==='super'&&getToken('admin')===token&&workStillVisible();},\n          onBack:function(){return chooseRole('admin');}});\n      });\n    if(action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')","    if(action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')"],
   ]);
@@ -345,7 +416,7 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   let baseline=work;
   for(const [after,before] of changes){assert.ok(baseline.includes(after));baseline=baseline.replace(after,before);}
   assert.equal(gitBlob(baseline.replace(stockNew,stockOld).replace(guard,"      var normalCalls=endpoints[role].map(function(url) { return fetchJSON(url, token); });")),'4c44fceda3149c3530b9978f057d6bec88a95c5a');
-  const loader=fs.readFileSync(path.join(root,'miniapp-module-loader.js'),'utf8');
+  const loader=undoPhoneDiscount(fs.readFileSync(path.join(root,'miniapp-module-loader.js'),'utf8'),'public/miniapp-module-loader.js');
   assert.match(loader, /'manual-bonuses':\['manual-bonus-admin\.js','HvostManualBonuses'\]/);
   assert.equal(gitBlob(loader.replace(",\n    'manual-bonuses':['manual-bonus-admin.js','HvostManualBonuses']",'')),'b97110f5d59680d4cfcc42aa21c97aed0f503589');
 });
