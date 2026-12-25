@@ -417,9 +417,13 @@ const MAX_FOUNDER_WORK_CHANGES=[
 ];
 
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
-  const liveMax=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
-  assert.equal(liveMax.split('/max-admin-reward-reports.js?v=17').length,2);
-  const currentHtml=undoPhoneDiscount(liveMax.replace('/max-admin-reward-reports.js?v=17','/max-admin-reward-reports.js?v=11'),'public/max-miniapp.html');
+  const saleQrMax=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
+  assert.equal(saleQrMax.split("<script type=\"application/json\" data-hm-lazy=\"manager-sale-qr\" data-src=\"/manager-sale-qr.js?v=1\"></script>\n").length,2);
+  assert.equal(saleQrMax.split('/miniapp-module-loader.js?v=manager-sale-qr-1').length,2);
+  assert.equal(saleQrMax.split('/miniapp-work.js?v=manager-sale-qr-20261225').length,2);
+  const liveMax=saleQrMax.replace("<script type=\"application/json\" data-hm-lazy=\"manager-sale-qr\" data-src=\"/manager-sale-qr.js?v=1\"></script>\n",'').replace('/miniapp-module-loader.js?v=manager-sale-qr-1','/miniapp-module-loader.js').replace('/miniapp-work.js?v=manager-sale-qr-20261225','/miniapp-work.js?v=personal-discounts-20261225');
+  assert.equal(liveMax.split('/max-admin-reward-reports.js?v=18').length,2);
+  const currentHtml=undoPhoneDiscount(liveMax.replace('/max-admin-reward-reports.js?v=18','/max-admin-reward-reports.js?v=11'),'public/max-miniapp.html');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
   assert.match(currentHtml,/src="\/point-receipts\.js\?v=1"/);
   assert.match(currentHtml,/src="\/miniapp-work\.js\?v=point-receipts-20261225"/);
@@ -442,7 +446,12 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
   // Only explicitly tested MAX optimizations may differ from the baseline.
-  const settlementWork=undoMaxFounderChanges(undoReceiptChanges(undoPhoneDiscount(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),'public/miniapp-work.js'),RECEIPT_MAX_WORK),[
+  let saleQrWork=fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8');
+  for(const hunk of ["    if(isMaxMiniApp&&phoneRoleAvailable('manager'))html += surface('📱 QR-коды для продажи',\n      '<button class=\"work-primary\" type=\"button\" data-work-action=\"manager-sale-qr\">Показать QR товара</button>'+\n      '<p class=\"work-note\">Выберите свою точку и товар. Клиент сканирует код с экрана телефона.</p>');\n","    if (action === 'manager-sale-qr' && isMaxMiniApp && activeRole === 'manager' && phoneRoleAvailable('manager')) {\n      var qrToken=getToken('manager'),qrRequest=serial;\n      if(!qrToken||button.disabled)return;\n      button.disabled=true;\n      return (async function(){\n        try{\n          await ensureWorkModule('manager-sale-qr','HvostManagerSaleQr');\n          if(qrRequest!==serial||activeRole!=='manager'||!phoneRoleAvailable('manager')||getToken('manager')!==qrToken||!workStillVisible()||!root.contains(button))return;\n          var qrSerial=++serial;\n          root.innerHTML='<div id=\"workManagerSaleQr\"></div>';\n          var qrRoot=document.getElementById('workManagerSaleQr');\n          if(!qrRoot)return;\n          return await window.HvostManagerSaleQr.open({root:qrRoot,token:qrToken,\n            isValid:function(){return serial===qrSerial&&activeRole==='manager'&&phoneRoleAvailable('manager')&&getToken('manager')===qrToken&&document.getElementById('workManagerSaleQr')===qrRoot&&workStillVisible();},\n            onBack:function(){return chooseRole('manager');}});\n        }catch(error){if(qrRequest===serial&&root.contains(button))button.textContent='Не удалось загрузить QR. Повторить';}\n        finally{button.disabled=false;}\n      })();\n    }\n"]){
+    assert.equal(saleQrWork.split(hunk).length,2,'Exactly one reviewed MAX sale QR hunk');
+    saleQrWork=saleQrWork.replace(hunk,'');
+  }
+  const settlementWork=undoMaxFounderChanges(undoReceiptChanges(undoPhoneDiscount(saleQrWork,'public/miniapp-work.js'),RECEIPT_MAX_WORK),[
     ["      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>'+(isMaxMiniApp&&currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-settlements\">Центр расчётов →</button><p class=\"work-note\">Все начисления, рекомендации и оплата часов менеджеров.</p><button class=\"work-primary\" type=\"button\" data-work-action=\"max-deposits\">Депозиты и зачёт →</button><p class=\"work-note\">Авансы, задолженность и история расчётов по точкам.</p>':''));","      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>'+(isMaxMiniApp&&currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-deposits\">Депозиты и зачёт →</button><p class=\"work-note\">Авансы, задолженность и история расчётов по точкам.</p>':''));"],
     ["    if(action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')\n      return openLazyAdminPanel(button,'max-rewards','HvostMaxRewardReports',function(token){\n        var request=serial;\n        return window.HvostMaxRewardReports.openSettlements({root,identity,token,isValid:function(){return request===serial&&adminRegisterAuthorized()&&currentUser.role==='super'&&getToken('admin')===token&&workStillVisible();},\n          onBack:function(){return chooseRole('admin');}});\n      });\n    if(action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')","    if(action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')"],
   ]);
@@ -460,7 +469,9 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   let baseline=work;
   for(const [after,before] of changes){assert.ok(baseline.includes(after));baseline=baseline.replace(after,before);}
   assert.equal(gitBlob(baseline.replace(stockNew,stockOld).replace(guard,"      var normalCalls=endpoints[role].map(function(url) { return fetchJSON(url, token); });")),'4c44fceda3149c3530b9978f057d6bec88a95c5a');
-  const loader=undoPhoneDiscount(fs.readFileSync(path.join(root,'miniapp-module-loader.js'),'utf8'),'public/miniapp-module-loader.js');
+  const saleQrLoader=fs.readFileSync(path.join(root,'miniapp-module-loader.js'),'utf8');
+  assert.equal(saleQrLoader.split(",\n    'manager-sale-qr':['manager-sale-qr.js','HvostManagerSaleQr']").length,2);
+  const loader=undoPhoneDiscount(saleQrLoader.replace(",\n    'manager-sale-qr':['manager-sale-qr.js','HvostManagerSaleQr']",''),'public/miniapp-module-loader.js');
   assert.match(loader, /'manual-bonuses':\['manual-bonus-admin\.js','HvostManualBonuses'\]/);
   assert.equal(gitBlob(loader.replace(",\n    'manual-bonuses':['manual-bonus-admin.js','HvostManualBonuses']",'')),'b97110f5d59680d4cfcc42aa21c97aed0f503589');
 });

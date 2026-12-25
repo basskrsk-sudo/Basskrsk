@@ -186,3 +186,36 @@ test('manager registry batches 65 managers and aggregates shared historical/curr
   const options=call('/api/managers','admin',1,{view:'options'});
   assert.deepEqual(Object.keys(options.body.managers.find(m=>m.id===owner)).sort(),['full_name','id','mgr_code']);
 });
+
+test('manager sale QR API only returns current assigned point and sellable in-stock products',()=>{
+ const {registerManagerRoutes}=require('./routes-managers'),{signToken}=require('./auth');
+ const a=manager('sale-qr-manager'),b=manager('sale-qr-other');
+ point('sale-qr-a','Own shop',a);point('sale-qr-b','Other shop',b);
+ point('sale-qr-disabled','Closed',a,0);point('sale-qr-hub','Old hub',a);
+ db.prepare("UPDATE points SET is_hub=1 WHERE id='sale-qr-hub'").run();
+ const prod=(slug,active=1)=>Number(db.prepare("INSERT INTO products(slug,name,category,icon,desc,comp,active) VALUES(?,?,'treats','X','Test','[]',?)").run(slug,slug,active).lastInsertRowid);
+ const variant=(id,weight,price,active=1)=>Number(db.prepare("INSERT INTO product_variants(product_id,weight,price,active) VALUES(?,?,?,?)").run(id,weight,price,active).lastInsertRowid);
+ const p=prod('sale-qr-lung'),v=variant(p,'50 г',250),v2=variant(p,'100 г',400),zero=variant(p,'20 г',150),inactive=variant(p,'30 г',200,0),free=variant(p,'10 г',0);
+ const archived=prod('sale-qr-archived');db.prepare('UPDATE products SET archived_at=CURRENT_TIMESTAMP WHERE id=?').run(archived);
+ const ap=variant(archived,'1 шт.',200),hidden=variant(prod('sale-qr-hidden',0),'1 шт.',300);
+ const stock=db.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(?,?,?)');
+ for(const [id,qty] of [[v,2],[v2,3],[zero,0],[inactive,1],[free,1],[ap,1],[hidden,1]])stock.run(id,'sale-qr-a',qty);
+ stock.run(v,'sale-qr-b',99);
+ const routes=new Map(),router={};for(const verb of ['get','post','put','delete','patch'])router[verb]=(url,fn)=>routes.set(verb+' '+url,fn);
+ registerManagerRoutes(router);
+ const call=(query={},role='manager',id=a)=>{
+  const res={status:0,headers:{},setHeader(k,v){this.headers[k]=v;},writeHead(s){this.status=s;},end(raw){this.body=JSON.parse(raw);}};
+  routes.get('get /api/managers/me/sale-qr')({headers:{authorization:'Bearer '+signToken({role,id})}},res,{query,params:{}});
+  return res;
+ };
+ const before=db.prepare('SELECT count(*) n FROM orders').get().n;
+ const list=call();assert.equal(list.status,200);assert.deepEqual(list.body.points.map(p=>p.id),['sale-qr-a']);
+ const own=call({point_id:'sale-qr-a'});assert.equal(own.status,200);assert.equal(own.headers['Cache-Control'],'private, no-store');
+ assert.equal(own.body.products.length,1);assert.equal(own.body.products[0].slug,'sale-qr-lung');
+ assert.deepEqual(own.body.products[0].variants.map(x=>[x.id,x.qty,x.price]),[[v,2,250],[v2,3,400]]);
+ assert.equal(call({point_id:'sale-qr-b'}).status,404);assert.equal(call({point_id:'sale-qr-disabled'}).status,404);assert.equal(call({point_id:'sale-qr-hub'}).status,404);
+ assert.equal(call({},'partner',a).status,401);
+ db.prepare("UPDATE points SET manager_id=? WHERE id='sale-qr-a'").run(b);
+ assert.equal(call({point_id:'sale-qr-a'}).status,404);
+ assert.equal(db.prepare('SELECT count(*) n FROM orders').get().n,before);
+});
