@@ -31,6 +31,7 @@ test('purchase display uses saved local time and shared safe numbers, keeps publ
 test('cloud renderer has no fallback, authenticates to fixed private tagged function and validates returned PDF',async()=>{
  const d=project(fixture,now);
  a.equal(FUNCTION_ID,TEST_FUNCTION_ID);
+ a.equal(TAG,'settlement-pdf-v2');
  await a.rejects(()=>renderSettlementPdf(d,{env:{},fetchImpl:()=>a.fail('no call')}),/ключ/);
  for(const functionId of ['d4efheiubajqjon8ie24','https://evil.example/','a'.repeat(20)])await a.rejects(()=>renderSettlementPdf(d,{env:{HM_SETTLEMENT_PDF_FUNCTION_ID:functionId},fetchImpl:()=>a.fail('no call')}),/не совпадает/);
  const key=crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs8'});
@@ -42,7 +43,7 @@ test('cloud renderer has no fallback, authenticates to fixed private tagged func
  const fetchImpl=async(url,opt)=>{
   calls.push(url);const body=JSON.parse(opt.body);a.equal(opt.redirect,'error');
   if(calls.length%2===1){a.ok(url.includes('/iam/v1/tokens'));a.match(body.jwt,/^[^.]+\.[^.]+\.[^.]+$/);return json({iamToken:'t'.repeat(32),expiresAt:'2026-12-25T07:00:00Z'});}
-  a.equal(url,'https://functions.yandexcloud.net/'+TEST_FUNCTION_ID+'?tag='+TAG+'&integration=raw');a.equal(opt.headers.Authorization,'Bearer '+'t'.repeat(32));a.deepEqual(body.report,d);
+  a.equal(url,'https://functions.yandexcloud.net/'+TEST_FUNCTION_ID+'?tag='+TAG+'&integration=raw');a.equal(opt.headers.Authorization,'Bearer '+'t'.repeat(32));a.equal(body.action,'settlement-pdf-v1');a.deepEqual(body.report,d);
   return json({statusCode:200,body:JSON.stringify({ok:true,requestId:body.requestId,start:d.period.start,end:d.period.end,pages:1,bytes:pdf.length,sha256:corrupt?'0'.repeat(64):crypto.createHash('sha256').update(pdf).digest('hex'),pdfBase64:pdf.toString('base64')})});
  };
  a.deepEqual(await renderSettlementPdf(d,{env,now:()=>now.getTime(),fetchImpl}),pdf);
