@@ -78,9 +78,9 @@
   function openDeposits(config){
     if(!config.isValid())return;
     var root=config.root;
-    root.innerHTML='<button type="button" class="work-back" id="depBack">← В кабинет</button><div class="work-surface"><h2>Депозиты партнёров</h2><p class="work-note">Учёт уже перечисленных авансов. Банковские переводы не выполняются.</p><p id="depStatus" role="status" aria-live="polite" style="padding:12px;background:#eef4ee;border-radius:12px"></p><button type="button" class="work-secondary" id="depReload">Обновить данные</button><label class="work-label">Точка</label><select class="work-register-input" id="depPoint"></select><div id="depState" style="padding:16px;border:1px solid #b8cdbf;border-radius:12px;font-weight:bold"></div><button class="work-secondary" type="button" id="depMode" disabled>Режим</button><button class="work-secondary" type="button" id="depAuto" disabled>Автозачёт после продажи</button><label class="work-label">Получатель</label><select class="work-register-input" id="depAccount"></select><p id="depBalance" style="padding:16px;background:#eef4ee;border-radius:12px;font-weight:bold"></p><button type="button" class="work-secondary" id="depLink" disabled>Объединить роли одного человека</button><p class="work-note">Если грумер и владелец — один человек, объедините роли перед внесением аванса.</p><label class="work-label">Сумма переведённого аванса, ₽</label><input id="depAmount" class="work-register-input" inputmode="decimal" placeholder="1000,00"><label class="work-label">Уникальный ID перевода</label><input id="depTransfer" class="work-register-input" maxlength="80"><button type="button" class="work-secondary" id="depCredit" disabled>Зафиксировать аванс</button><button type="button" class="work-secondary" id="depRepay" disabled>Зафиксировать возврат аванса партнёром</button><button type="button" class="work-primary" id="depPreview" disabled>Рассчитать зачёт</button><p id="depQuote"></p><button type="button" class="work-primary" id="depSettle" disabled>Подтвердить зачёт</button><h3>Последние операции</h3><div id="depHistory"></div></div>';
+    root.innerHTML='<button type="button" class="work-back" id="depBack">← В кабинет</button><div class="work-surface"><h2>Депозиты партнёров</h2><p class="work-note">Учёт уже перечисленных авансов. Банковские переводы не выполняются.</p><p id="depStatus" role="status" aria-live="polite" style="padding:12px;background:#eef4ee;border-radius:12px"></p><button type="button" class="work-secondary" id="depReload">Обновить данные</button><label class="work-label">Точка</label><select class="work-register-input" id="depPoint"></select><div id="depState" style="padding:16px;border:1px solid #b8cdbf;border-radius:12px;font-weight:bold"></div><button class="work-secondary" type="button" id="depMode" disabled>Режим</button><button class="work-secondary" type="button" id="depAuto" disabled>Автозачёт после продажи</button><label class="work-label">Получатель</label><select class="work-register-input" id="depAccount"></select><p id="depBalance" style="padding:16px;background:#eef4ee;border-radius:12px;font-weight:bold"></p><button type="button" class="work-secondary" id="depLink" disabled>Объединить роли одного человека</button><p class="work-note">Если грумер и владелец — один человек, объедините роли перед внесением аванса.</p><div id="depPending" hidden></div><label class="work-label">Сумма аванса или возврата, ₽</label><input id="depAmount" class="work-register-input" inputmode="decimal" placeholder="1000,00"><p class="work-note">Номер операции создаётся автоматически. Фиксируйте только фактически переведённые деньги.</p><button type="button" class="work-secondary" id="depCredit" disabled>Зафиксировать аванс</button><button type="button" class="work-secondary" id="depRepay" disabled>Зафиксировать возврат аванса партнёром</button><button type="button" class="work-primary" id="depPreview" disabled>Рассчитать зачёт</button><p id="depQuote"></p><button type="button" class="work-primary" id="depSettle" disabled>Подтвердить зачёт</button><h3>Последние операции</h3><div id="depHistory"></div></div>';
     var get=id=>root.querySelector('#'+id),back=get('depBack'),point=get('depPoint'),account=get('depAccount'),mode=get('depMode'),auto=get('depAuto'),credit=get('depCredit'),link=get('depLink'),repay=get('depRepay'),preview=get('depPreview'),settle=get('depSettle'),status=get('depStatus'),quoteText=get('depQuote'),history=get('depHistory'),balance=get('depBalance');
-    var busy=false,data={},quote=null,linkPanel=null;
+    var busy=false,data={},quote=null,linkPanel=null,transfer=null,transferKnown=false;
     function closeLink(){if(linkPanel){linkPanel.remove();linkPanel=null;}}
     function confirmInline(message){return new Promise(resolve=>{var panel=document.createElement('div');panel.className='work-surface';var note=document.createElement('p');note.textContent=message;panel.append(note);for(const [label,value] of [['Подтвердить',true],['Отмена',false]]){var b=document.createElement('button');b.type='button';b.className=value?'work-primary':'work-secondary';b.textContent=label;b.addEventListener('click',()=>{panel.remove();resolve(value);},{once:true});panel.append(b);}status.after(panel);panel.scrollIntoView({block:'center'});});}
     function reasonInline(){return new Promise(resolve=>{var panel=document.createElement('div');panel.className='work-surface';var label=document.createElement('p');label.textContent='Причина отмены зачёта (не банковский возврат)';var input=document.createElement('input');input.className='work-register-input';input.maxLength=500;panel.append(label,input);for(const [name,ok] of [['Продолжить',true],['Отмена',false]]){var b=document.createElement('button');b.type='button';b.className=ok?'work-primary':'work-secondary';b.textContent=name;b.addEventListener('click',()=>{if(ok&&input.value.trim().length<3){label.textContent='Укажите причину (минимум 3 символа)';return;}panel.remove();resolve(ok?input.value:null);});panel.append(b);}status.after(panel);panel.scrollIntoView({block:'center'});});}
@@ -90,14 +90,36 @@
     function selected(){return account.value===''?null:(data.people||data.accounts||[])[Number(account.value)]||null;}
     function clearQuote(){quote=null;quoteText.textContent='';}
     function controls(){
-      var a=selected(),ready=!!point.value&&data.selectedPoint===point.value;back.disabled=busy;point.disabled=busy;account.disabled=busy||!ready;get('depReload').disabled=busy;
+      var a=selected(),ready=!!point.value&&data.selectedPoint===point.value,locked=!transferKnown||!!transfer;back.disabled=busy;point.disabled=busy||locked;account.disabled=busy||locked||!ready;get('depReload').disabled=busy;get('depAmount').disabled=busy||locked;
       get('depState').textContent=!ready?'Выберите точку':data.enabled?(data.auto?'● Депозит включён · автозачёт включён':'● Депозит включён · ручной зачёт'):'○ Обычные выплаты · депозит выключен';
       get('depState').style.background=ready&&data.enabled?'#dcefe1':'#f0f1f0';
-      mode.disabled=busy||!point.value||data.selectedPoint!==point.value;credit.disabled=busy||!a||!data.enabled;repay.disabled=busy||!a||a.balance_kopecks<=0;
-      link.hidden=!!a?.linked;link.disabled=busy||!!linkPanel||!a||a.linked||!(data.people||[]).some(x=>!x.linked&&x.role!==a.role);preview.disabled=busy||!a||a.balance_kopecks<=0||a.complete===false;settle.disabled=busy||!quote?.token;
+      mode.disabled=busy||locked||!point.value||data.selectedPoint!==point.value;credit.disabled=busy||locked||!a||!data.enabled;repay.disabled=busy||locked||!a||a.balance_kopecks<=0;
+      link.hidden=!!a?.linked;link.disabled=busy||locked||!!linkPanel||!a||a.linked||!(data.people||[]).some(x=>!x.linked&&x.role!==a.role);preview.disabled=busy||locked||!a||a.balance_kopecks<=0||a.complete===false;settle.disabled=busy||locked||!quote?.token;
       balance.textContent=a?(a.linked?'✓ Роли объединены · Грумер + владелец. ':'')+'Остаток: '+money(a.balance_kopecks/100)+' · начислено: '+money(a.pending_amount):'';
-      auto.disabled=busy||!data.enabled||data.selectedPoint!==point.value;auto.textContent=data.auto?'Выключить автозачёт после продажи':'Включить автозачёт после продажи';
+      auto.disabled=busy||locked||!data.enabled||data.selectedPoint!==point.value;auto.textContent=data.auto?'Выключить автозачёт после продажи':'Включить автозачёт после продажи';
       mode.textContent=data.enabled?'Выключить депозитный режим':'Включить депозитный режим';
+      renderTransfer();
+    }
+    function renderTransfer(){
+      var panel=get('depPending');panel.replaceChildren();panel.hidden=!transfer&&!(!transferKnown&&!busy);
+      if(!transferKnown){if(!busy){var n=document.createElement('p');n.textContent='Статус операции не подтверждён. Нажмите «Обновить данные», прежде чем вносить новый аванс.';panel.append(n);}return;}
+      if(!transfer)return;
+      panel.style.cssText='padding:12px;margin:12px 0;background:#eef4ee;border:1px solid #b8cdbf;border-radius:12px';
+      var t=transfer,done=t.state==='recorded',title=document.createElement('strong');title.textContent=(done?'✓ Записано: ':'Незавершённая операция: ')+(t.kind==='credit'?'аванс':'возврат')+' '+money(t.kopecks/100);panel.append(title);
+      var who=document.createElement('p');who.textContent=t.name+' · '+t.point_name;panel.append(who);
+      var add=(label,fn)=>{var b=document.createElement('button');b.type='button';b.className='work-secondary';b.textContent=label;b.disabled=busy;b.addEventListener('click',()=>run(fn));panel.append(b);};
+      if(done)add('Готово · закрыть операцию',async()=>{transferKnown=false;var result=await api({action:'transfer_ack',token:t.token});transfer=result.transfer||null;transferKnown=true;get('depAmount').value='';await load(t.point,{role:t.role,id:t.recipient});if(valid())status.textContent='Операция сохранена.';});
+      else{
+        add('Проверить / завершить фиксацию',()=>commitTransfer(t));
+        add('Отменить незаписанную операцию',async()=>{if(!await confirmInline('Отменить только незаписанную операцию? Уже проведённые записи не удаляются.'))return;transferKnown=false;var result=await api({action:'transfer_cancel',token:t.token,confirmed:true});transfer=result.transfer||null;transferKnown=true;await load(t.point,{role:t.role,id:t.recipient});if(valid())status.textContent='Незаписанная операция отменена.';});
+      }
+    }
+    async function commitTransfer(t){
+      transferKnown=false;
+      var result=await api({action:'transfer_commit',token:t.token,confirmed:true});if(!valid())return;
+      if(!result?.ok||!result.transfer)throw Error('Не получено подтверждение записи. Обновите данные.');
+      transfer=result.transfer;transferKnown=true;
+      get('depAmount').value='';await load(t.point,{role:t.role,id:t.recipient});if(valid())status.textContent=result.already?'Операция уже записана. Повторного начисления нет.':'Операция зарегистрирована.';
     }
     function options(el,rows,label,value,empty){
       el.replaceChildren();var p=document.createElement('option');p.value='';p.textContent=empty;el.append(p);
@@ -109,8 +131,9 @@
       finally{busy=false;if(valid())controls();}
     }
     async function load(p,keep){
-      closeLink();clearQuote();data={};account.replaceChildren();history.replaceChildren();controls();
+      closeLink();clearQuote();data={};transferKnown=false;account.replaceChildren();history.replaceChildren();controls();
       var d=await api({action:'overview',point:p||undefined});if(!valid())return;
+      transfer=d.transfer||null;transferKnown=true;
       data={...d,selectedPoint:p||''};
       options(point,d.points||[],r=>r.name+(r.enabled?' · депозит':''),r=>r.id,'Выберите точку');point.value=p||'';
       options(account,d.people||d.accounts||[],r=>r.name+' · '+(r.linked?'Грумер + владелец':r.role==='partner'?'Грумер':'Владелец')+' · остаток '+money(r.balance_kopecks/100),(r,i)=>String(i),'Выберите получателя');
@@ -121,6 +144,7 @@
         if(r.operation_id.startsWith('offset:')&&!r.reversed){
           var b=document.createElement('button');b.type='button';b.className='work-secondary';b.textContent='Отменить зачёт';
           b.addEventListener('click',()=>run(async()=>{
+            if(!transferKnown||transfer)throw Error('Сначала завершите предыдущую операцию.');
             var reason=await reasonInline();if(!reason||reason.trim().length<3)return;
             if(!await confirmInline('Восстановить авансовый остаток и открыть заказы для расчёта?'))return;
             await api({action:'reverse',point:p,role:r.role,recipient:r.account_id,payout_id:Number(r.operation_id.split(':').at(-1)),expected_amount:-r.amount_kopecks/100,reason:reason.trim(),confirmed:true});
@@ -132,7 +156,7 @@
     back.addEventListener('click',()=>{if(!busy)config.onBack();});
     point.addEventListener('change',()=>run(()=>load(point.value)));
     account.addEventListener('change',()=>{closeLink();clearQuote();controls();});
-    get('depReload').addEventListener('click',()=>run(()=>load(point.value,selected())));
+    get('depReload').addEventListener('click',()=>run(()=>load(transfer?.point||point.value,transfer?{role:transfer.role,id:transfer.recipient}:selected())));
     mode.addEventListener('click',()=>run(async()=>{
       var p=point.value,enabled=!data.enabled;
       if(!await confirmInline(enabled?'Включить депозит для этой точки?':'Выключить новые авансы? Остатки сохранятся.'))return;
@@ -162,23 +186,28 @@
         closeLink();await load(p,a);if(valid())status.textContent='Общий депозит создан.';
       }));
     }));
-    credit.addEventListener('click',()=>run(async()=>{
-      var a=selected(),p=point.value,raw=get('depAmount').value.trim().replace(',','.'),id=get('depTransfer').value.trim();
-      if(!a||!/^\d{1,7}(?:\.\d{1,2})?$/.test(raw)||!id)throw Error('Введите сумму и ID фактического перевода.');
+    async function startTransfer(kind){
+      if(!transferKnown||transfer)throw Error('Сначала завершите предыдущую операцию.');
+      var a=selected(),p=point.value,raw=get('depAmount').value.trim().replace(',','.');
+      if(!a||!/^\d{1,7}(?:\.\d{1,2})?$/.test(raw))throw Error('Введите корректную сумму.');
       var kopecks=Math.round(Number(raw)*100);
-      if(kopecks<=0||!await confirmInline('Подтверждаете уже выполненный перевод '+money(kopecks/100)+'? Новый перевод не выполняется.'))return;
-      var result=await api({action:'credit',point:p,role:a.role,recipient:a.id,kopecks,transfer_id:id,confirmed:true});
-      await load(p,a);if(valid()){get('depAmount').value='';get('depTransfer').value='';status.textContent=result.inserted?'Аванс зарегистрирован.':'Перевод уже зарегистрирован.';}
-    }));
-    repay.addEventListener('click',()=>run(async()=>{
-      var a=selected(),p=point.value,raw=get('depAmount').value.trim().replace(',','.'),id=get('depTransfer').value.trim();
-      if(!a||!/^\d{1,7}(?:\.\d{1,2})?$/.test(raw)||!id)throw Error('Введите сумму и ID фактического возврата аванса.');
-      var kopecks=Math.round(Number(raw)*100);
-      if(kopecks<=0||kopecks>a.balance_kopecks)throw Error('Возврат превышает остаток аванса.');
-      if(!await confirmInline('Партнёр уже вернул компании '+money(kopecks/100)+'? Это не зачёт продаж и не новый перевод.'))return;
-      var result=await api({action:'repayment',point:p,role:a.role,recipient:a.id,kopecks,transfer_id:id,confirmed:true});
-      await load(p,a);if(valid()){get('depAmount').value='';get('depTransfer').value='';status.textContent=result.inserted?'Возврат аванса зарегистрирован.':'Возврат уже зарегистрирован.';}
-    }));
+      if(kopecks<=0)throw Error('Сумма должна быть больше нуля.');
+      if(kind==='repayment'&&kopecks>a.balance_kopecks)throw Error('Возврат превышает остаток аванса.');
+      var message=kind==='credit'?'Подтверждаете уже выполненный перевод ':'Партнёр уже вернул компании ';
+      if(!await confirmInline(message+money(kopecks/100)+' · '+a.name+'? Новый перевод не выполняется.'))return;
+      if(!valid())return;
+      // Do not enable another operation after an uncertain network response.
+      // The durable ticket is visible on the next overview, even after reopening MAX.
+      transferKnown=false;
+      var result=await api({action:'transfer_prepare',kind,point:p,role:a.role,recipient:a.id,kopecks,confirmed:true});
+      if(!valid())return;
+      if(!result.transfer)throw Error('Не удалось подтвердить номер операции. Обновите данные.');
+      transfer=result.transfer;transferKnown=true;
+      if(transfer.state==='recorded'){status.textContent='Операция уже зарегистрирована. Повторного начисления нет.';await load(p,a);return;}
+      await commitTransfer(transfer);
+    }
+    credit.addEventListener('click',()=>run(()=>startTransfer('credit')));
+    repay.addEventListener('click',()=>run(()=>startTransfer('repayment')));
     preview.addEventListener('click',()=>run(async()=>{
       var a=selected();if(!a)return;
       quote=await api({action:'person_preview',point:point.value,role:a.role,recipient:a.id});

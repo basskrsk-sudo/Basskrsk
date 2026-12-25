@@ -166,7 +166,11 @@ test('deposit panel is lazy, does not initiate transfers and requires an adminis
  const panel=fs.readFileSync(path.join(root,'public/max-admin-reward-reports.js'),'utf8');
  for(const name of ['depPoint','depAccount','depCredit','depRepay','depPreview','depSettle','depHistory'])assert.ok(panel.includes(name),name);
  assert.match(panel,/action:'person_settle'.*token:q.token/);
- assert.match(panel,/action:'repayment'/);
+ assert.match(panel,/startTransfer\('repayment'\)/);
+ assert.match(panel,/action:'transfer_prepare'/);
+ assert.match(panel,/action:'transfer_commit',token:t.token/);
+ assert.match(panel,/action:'transfer_ack',token:t.token/);
+ assert.doesNotMatch(panel,/depTransfer|Уникальный ID перевода/);
  assert.doesNotMatch(panel,/\/api\/create-payment/);
  const h=harness();
  await h.api.init({id:123},'signed-max-initData');
