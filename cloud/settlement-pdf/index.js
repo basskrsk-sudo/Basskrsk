@@ -30,10 +30,15 @@ async function render(report){
   room(h);doc.font(weight?bold:font).fontSize(size).fillColor(color);doc.text(value,44,doc.y,opts);doc.y+=gap;
  }
  function heading(t){room(36);doc.y+=7;line(t,{size:13,weight:true,color:'#124D38',gap:7});}
- function totals(items){for(const x of items)line(x.label+': '+fmt(x.amount),{size:10,gap:2});}
+ function totals(title,items){
+  const nonzero=items.filter(x=>x.amount!==0);
+  if(!nonzero.length)return;
+  heading(title);
+  for(const x of nonzero)line(x.label+': '+fmt(x.amount),{size:10,gap:2});
+ }
  function rows(title,items){
+  if(!items.length)return;
   heading(title+' ('+items.length+')');
-  if(!items.length)line('Нет записей.');
   for(const x of items){
    room(58);
    line(x.date+'  |  '+x.label+'  |  '+fmt(x.amount),{size:10,weight:true,gap:2});
@@ -45,9 +50,11 @@ async function render(report){
   addPage();line('Отчёт по расчётам',{size:22,weight:true,color:'#124D38',gap:8});
   line(report.recipient,{size:15,weight:true});line(report.roles,{size:11});
   line('Сформирован: '+new Date(report.generated).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})+' (Красноярск)',{size:9,color:'#52665C'});
-  heading('Итоги за закрытый период');totals(report.totals);
-  heading('Текущие остатки на дату отчёта');totals(report.current);
-  if(report.sections.length){heading('Начисления по ролям');totals(report.sections);}
+  totals('Итоги за закрытый период',report.totals);
+  totals('Текущие остатки на дату отчёта',report.current);
+  totals('Начисления по ролям',report.sections);
+  if(![...report.totals,...report.current,...report.sections].some(x=>x.amount!==0))
+   line('Ненулевых итогов и остатков нет.',{size:10});
   rows('Начисления',report.accruals);rows('Операции',report.operations);
   heading('Примечания');for(const n of report.notes)line(n,{size:9});
   line('С уважением, команда ХвостМаркет',{size:10,weight:true,color:'#124D38'});doc.end();

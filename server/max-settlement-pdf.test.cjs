@@ -14,6 +14,20 @@ test('projection preserves combined period amounts and current deposit, omits pr
  a.equal(d.accruals[0].detail,'');a.doesNotMatch(JSON.stringify(d),/79991234567|999 123/);
  a.throws(()=>validate({...d,phone:'79991234567'}));a.throws(()=>validate({...d,operations:Array(501).fill(d.accruals[0])}));
 });
+test('purchase display uses saved local time and shared safe numbers, keeps public codes and hides raw identifiers',()=>{
+ const make=(label,order_time,kind='commission')=>({date:'2026-12-24',kind,label,order_time,amount:8,status:'Закрыто выплатой',role_label:'Владелец',point:'Тестовая точка',detail:'Реестр #15'});
+ const d=project({...fixture,accruals:[make('Заказ TG-79991234567-a249a0fa11c610de','14:32'),make('Заказ TG-79991234567-a249a0fa11c610de','14:32'),make('Заказ ХМ-00207','18:07'),make('Заказ TG-other',undefined)],operations:[make('Возврат товара TG-79991234567-a249a0fa11c610de',undefined,'return')]},now);
+ a.equal(d.accruals[0].date,'24.12.2026, 14:32');
+ a.equal(d.accruals[0].label,'Покупка · №1 в отчёте');
+ a.equal(d.accruals[1].label,d.accruals[0].label);
+ a.equal(d.accruals[2].label,'Покупка ХМ-00207');
+ a.equal(d.accruals[3].date,'24.12.2026');
+ a.equal(d.operations[0].label,'Возврат товара · №1 в отчёте');
+ a.equal(d.accruals[0].detail,'Реестр №15');
+ a.doesNotMatch(JSON.stringify(d),/TG-|a249a0fa11c610de|79991234567|\[скрыто\]/);
+ a.equal(d.totals[0].amount,1400);
+ a.equal(d.current.length,8); // wire format remains compatible with v1
+});
 test('cloud renderer has no fallback, authenticates to fixed private tagged function and validates returned PDF',async()=>{
  const d=project(fixture,now);
  a.equal(FUNCTION_ID,TEST_FUNCTION_ID);

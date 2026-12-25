@@ -55,8 +55,8 @@ def direct(fid):
     require(valid_id(fid) and fid != RETIRED, "Invalid dedicated function ID")
     return FUNCTIONS + "/functions/" + fid
 
-def version_url(fid):
-    return FUNCTIONS + "/versions:byTag?" + u.urlencode({"functionId": fid, "tag": TAG})
+def version_url(fid, tag=TAG):
+    return FUNCTIONS + "/versions:byTag?" + u.urlencode({"functionId": fid, "tag": tag})
 
 def inventory(get):
     response = get(FUNCTIONS + "/functions?" + u.urlencode({"folderId": FOLDER, "pageSize": "100"}))
@@ -142,9 +142,9 @@ def ensure_function(get, call, cloud):
     print("Dedicated settlement PDF function ID: " + fid, flush=True)
     return fid
 
-def verify_version(v, fid, description):
+def verify_version(v, fid, description, tag=TAG):
     require(v.get("functionId") == fid and valid_id(v.get("id")) and v.get("status") == "ACTIVE" and
-            TAG in v.get("tags", []) and v.get("runtime") == "nodejs22" and v.get("entrypoint") == "index.handler" and
+            tag in v.get("tags", []) and v.get("runtime") == "nodejs22" and v.get("entrypoint") == "index.handler" and
             v.get("description") == description and v.get("environment") == ENV and
             str(v.get("resources", {}).get("memory")) == MEMORY and v.get("executionTimeout") == TIMEOUT and
             str(v.get("concurrency")) == "1" and v.get("logOptions", {}).get("disabled") is True and
