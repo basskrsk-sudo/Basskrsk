@@ -694,3 +694,72 @@ test('MAX monthly settlement report includes closed cycle operations and zero-ba
  db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
  assert.equal((await call({action:'monthly_report',role:'partner',id:pid},signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
 });
+
+
+test('MAX settlement cards read the current admin payout preference for every recipient without mutating it',async()=>{
+ const phone='79135559851',user=825851,chat='885851',salon='max-settlement-preferences';
+ point(salon);const pid=partner('8 (913) 555-98-52',{point:salon}),oid=owner('79135559853',{point:salon}),mid=manager('79135559854'),adm=admin(phone,chat),init_data=signedLaunch(user,chat);
+ const endpoint='/api/max/miniapp/settlements',token=signToken({role:'admin',id:adm,adminRole:'super',miniappAuthVersion:0});
+ const call=(body,auth=token)=>api(endpoint,{init_data,...body},auth);
+ db.prepare("UPDATE partners SET payout_method='sbp',bank_details='private-test-details',commission_rate=.2 WHERE id=?").run(pid);
+ db.prepare("UPDATE salon_owners SET payout_method='bank_account' WHERE id=?").run(oid);
+ db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate) VALUES('MAX-SETTLE-PREFERENCE','Client','79999999999','Salon',?,?,1000,1000,'sbp','paid',.2)").run(salon,pid);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ const list=await call({action:'list'});assert.equal(list.status,200,JSON.stringify(list.json));assert.equal(list.headers['Cache-Control'],'private, no-store');
+ const account=(role,id)=>list.json.accounts.find(x=>x.role===role&&x.id===id);
+ assert.deepEqual(account('partner',pid).ordinary_payment,{method:'sbp',label:'СБП на номер телефона',phone:'+79135559852'});
+ assert.deepEqual(account('owner',oid).ordinary_payment,{method:'bank_account',label:'Безналичный расчёт по договору (на счёт)',phone:null});
+ assert.deepEqual(account('manager',mid).ordinary_payment,{method:null,label:'Не указан',phone:null});
+ assert.ok(!JSON.stringify(list.json).includes('private-test-details'));
+ assert.equal(Object.hasOwn(account('partner',pid),'phone'),false);
+ const row=list.json.rows.find(x=>x.role==='partner'&&x.id===pid);
+ db.prepare("UPDATE partners SET payout_method='mobile_balance' WHERE id=?").run(pid);
+ const preview=await call({action:'preview',role:'partner',id:pid,key:row.key,kind:'all'});
+ assert.equal(preview.status,200,JSON.stringify(preview.json));
+ assert.deepEqual(preview.json.ordinary_payment,{method:'mobile_balance',label:'Пополнение баланса мобильного телефона',phone:'+79135559852'});
+ const result=await call({action:'confirm',token:preview.json.token,method:'cash',confirmed:true});
+ assert.equal(result.status,200,JSON.stringify(result.json));
+ assert.equal(db.prepare('SELECT payout_method FROM partners WHERE id=?').get(pid).payout_method,'mobile_balance');
+ assert.equal(db.prepare('SELECT payout_method FROM partner_payouts WHERE partner_id=?').get(pid).payout_method,'cash');
+ db.prepare("UPDATE partners SET payout_method=NULL WHERE id=?").run(pid);
+ const next=await call({action:'list'});
+ assert.deepEqual(next.json.accounts.find(x=>x.role==='partner'&&x.id===pid).ordinary_payment,{method:null,label:'Не указан',phone:null});
+ assert.equal((await call({action:'list'},signToken({role:'partner',id:pid}))).status,401);
+ db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
+ assert.equal((await call({action:'list'},signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
+});
+
+
+test('MAX settlement center includes the shared deposit even without outstanding accruals and never counts both roles twice',async()=>{
+ const phone='79135559861',user=825861,chat='885861',salon='max-settlement-shared-deposit',oldPoint='max-settlement-old-deposit';
+ point(salon);point(oldPoint);
+ const pid=partner('79135559862',{point:salon}),oid=owner('79135559862',{point:salon}),adm=admin(phone,chat),init_data=signedLaunch(user,chat);
+ const endpoint='/api/max/miniapp/settlements',token=signToken({role:'admin',id:adm,adminRole:'super',miniappAuthVersion:0});
+ const call=body=>api(endpoint,{init_data,...body},token);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ const ledger=require('./partner-deposit-ledger').openLedger(db);
+ const before=await call({action:'list'});assert.equal(before.status,200,JSON.stringify(before.json));
+ ledger.setEnabled(salon,true);ledger.linkPerson(salon,pid,oid,adm);
+ ledger.recordAdvance({operationId:'advance:shared-card-test',point:salon,role:'partner',recipient:pid,kopecks:300000,actor:adm});
+ ledger.recordRepayment({operationId:'repayment:shared-card-test',point:salon,role:'owner',recipient:oid,kopecks:25000,actor:adm});
+ const count=()=>db.prepare('SELECT count(*) n FROM partner_deposit_entries').get().n;
+ const n=count(),result=await call({action:'list'});
+ assert.equal(result.status,200,JSON.stringify(result.json));assert.equal(count(),n);
+ const pool=(role,id)=>result.json.accounts.find(x=>x.role===role&&x.id===id).deposits.find(x=>x.point_id===salon);
+ const a=pool('partner',pid),b=pool('owner',oid);
+ assert.equal(a.shared,true);assert.equal(a.key,b.key);assert.equal(a.balance_kopecks,275000);
+ assert.equal(a.balance_kopecks,ledger.balance(salon,'partner',pid));assert.equal(b.balance_kopecks,ledger.balance(salon,'owner',oid));
+ assert.equal(a.advanced_kopecks,300000);assert.equal(a.repaid_kopecks,25000);assert.equal(a.offset_kopecks,0);assert.equal(a.can_open,true);
+ assert.equal(result.json.deposits.balance_kopecks-before.json.deposits.balance_kopecks,275000);
+ assert.equal(result.json.deposits.people-before.json.deposits.people,1);
+ assert.ok(!result.json.rows.some(x=>x.role==='partner'&&x.id===pid));
+ assert.ok(!result.json.rows.some(x=>x.role==='owner'&&x.id===oid));
+ ledger.setEnabled(salon,false);
+ const disabled=await call({action:'list'});
+ const disabledPool=disabled.json.accounts.find(x=>x.role==='owner'&&x.id===oid).deposits.find(x=>x.point_id===salon);
+ assert.equal(disabledPool.enabled,false);assert.equal(disabledPool.balance_kopecks,275000);
+ db.prepare('UPDATE partners SET point_id=? WHERE id=?').run(oldPoint,pid);
+ const moved=await call({action:'list'});
+ const historical=moved.json.accounts.find(x=>x.role==='partner'&&x.id===pid).deposits.find(x=>x.point_id===salon);
+ assert.equal(historical.balance_kopecks,275000);assert.equal(historical.can_open,false);
+});
