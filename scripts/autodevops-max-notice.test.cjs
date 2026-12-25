@@ -1,6 +1,7 @@
 'use strict';
 const test=require('node:test'),a=require('node:assert/strict');
 const {allowed,binding,reportState,notify}=require('./autodevops-max-notice.cjs');
+const {DELAYS}=require('./verify-amvera-release.cjs');
 const {authorized,ROUTE}=require('../server/autodevops-max-relay.cjs');
 const repo='basskrsk-sudo/Basskrsk';
 const dest={reviewer:{chatId:'-11',userId:'12',botId:'13'},groups:{max:'-14',telegram:'-15'}};
@@ -59,7 +60,7 @@ test('unverified relay acknowledgements never count as delivered and are not ret
 });
 test('unverified payment/readiness evidence cannot produce a positive notice',async()=>{
  for(const r of [{...ready,reason:'unknown'},{...ready,paymentsCreated:1},
-  {...ready,actualPaymentVerified:true},{...ready,liveRequests:7},{...ready,readinessRequests:0}]){
+  {...ready,actualPaymentVerified:true},{...ready,liveRequests:DELAYS.length+1},{...ready,readinessRequests:0}]){
   a.equal(reportState(r),'unknown');
   const result=await notify(env,r,{fetchImpl:async(url,opt)=>{
    const p=JSON.parse(opt.body);a.equal(p.state,'unknown');
@@ -67,4 +68,9 @@ test('unverified payment/readiness evidence cannot produce a positive notice',as
   }});
   a.equal(result.status,'confirmed');
  }
+});
+
+test('long build window still permits a positive result only after verified readiness',()=>{
+ a.equal(reportState({...ready,liveRequests:DELAYS.length}),'ready');
+ a.equal(reportState({...ready,liveRequests:DELAYS.length,deployed:false,ready:false,readinessRequests:0,reason:'revision_unconfirmed'}),'revision_unconfirmed');
 });

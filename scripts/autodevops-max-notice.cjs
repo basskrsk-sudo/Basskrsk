@@ -3,6 +3,7 @@
 // connection to the MAX API. Do not retry an uncertain relay request.
 const fs=require('node:fs');
 const {ROUTE,sign}=require('../server/autodevops-max-relay.cjs');
+const {DELAYS}=require('./verify-amvera-release.cjs');
 const REPO='basskrsk-sudo/Basskrsk',ORIGIN=new URL('https://хвостмаркет.рф').origin;
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const safeId=(v,positive=false)=>typeof v==='string'&&/^-?[1-9]\d{0,15}$/.test(v)&&Number.isSafeInteger(Number(v))&&(!positive||Number(v)>0);
@@ -26,7 +27,7 @@ function allowed(env){
 function reportState(r){
  if(!r||typeof r!=='object'||Array.isArray(r)||typeof r.expectedFingerprint!=='string'||
     !/^[a-f0-9]{64}$/.test(r.expectedFingerprint)||typeof r.deployed!=='boolean'||typeof r.ready!=='boolean'||
-    !Number.isInteger(r.liveRequests)||r.liveRequests<1||r.liveRequests>6||
+    !Number.isInteger(r.liveRequests)||r.liveRequests<1||r.liveRequests>DELAYS.length||
     r.paymentsCreated!==0||r.actualPaymentVerified!==false||r.readinessRequests!==(r.deployed?1:0)||
     (r.ready&&(!r.deployed||r.reason!=='confirmed')))return 'unknown';
  return r.ready?'ready':r.deployed?'readiness_unconfirmed':'revision_unconfirmed';

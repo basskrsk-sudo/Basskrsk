@@ -57,7 +57,8 @@ jobs:
       group: amvera-release-confirmation
       cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    # 900s between polls + up to 16x10s HTTP probes, setup and notification.
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
