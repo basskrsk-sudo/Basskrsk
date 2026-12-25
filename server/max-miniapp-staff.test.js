@@ -849,6 +849,15 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  assert.equal(report.json.accruals.filter(x=>x.kind==='manual_bonus').length,1);
  assert.equal(report.json.accruals.filter(x=>x.label.includes('PERSON-FINANCE-ORDER')).length,2);
  assert.equal(report.json.operations.filter(x=>x.kind==='deposit_advance').length,1);
+ // Exercise the real grouped financial statement against the exact deployed
+ // cloud contract, not just a synthetic shape; no network or private key.
+ const projected=require('./settlement-pdf-contract.cjs').project(report.json);
+ assert.equal(projected.totals.find(x=>x.label==='Начислено').amount,750);
+ assert.equal(projected.totals.find(x=>x.label==='Денежные выплаты').amount,200);
+ assert.equal(projected.current.find(x=>x.label==='Остаток депозита').amount,3000);
+ assert.equal(projected.sections.length,3);
+ assert.equal(projected.operations.filter(x=>x.label.includes('Аванс')).length,report.json.operations.filter(x=>x.label.includes('Аванс')).length);
+ assert.doesNotMatch(JSON.stringify(projected),/79999999999|customer_phone|account_id|test bonus/);
  assert.deepEqual(count(),before);
  assert.equal((await call({...request,person_key:'0'.repeat(16)})).status,409);
  assert.equal((await call(request,signToken({role:'partner',id:pid}))).status,401);

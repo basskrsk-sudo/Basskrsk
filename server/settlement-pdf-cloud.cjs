@@ -4,14 +4,16 @@
 const crypto=require('node:crypto');
 const {MAX_REQUEST,MAX_PDF,MAX_PAGES,validate}=require('./settlement-pdf-contract.cjs');
 const IAM='https://iam.api.cloud.yandex.net/iam/v1/tokens';
-// Pinned only after the new private function passes synthetic acceptance.
-const FUNCTION_ID='',SA='aje57ev86nf6p6fihdh3',TAG='settlement-pdf-v1';
-const RETIRED_FUNCTION_ID='d4efheiubajqjon8ie24';
+// Dedicated private renderer: cloud synthetic acceptance in run 51809174973;
+// owner confirmed the exact direct functionInvoker binding afterwards.
+// A configured URL or ID must never redirect financial data to another function.
+const FUNCTION_ID='d4eokgprmong5004n9dt',SA='aje57ev86nf6p6fihdh3',TAG='settlement-pdf-v1';
+const URL='https://functions.yandexcloud.net/'+FUNCTION_ID+'?tag='+TAG+'&integration=raw';
 const fail=(message,statusCode=502)=>Object.assign(Error(message),{statusCode,publicMessage:true});
 function connection(env){
- const functionId=FUNCTION_ID||env.HM_SETTLEMENT_PDF_FUNCTION_ID||'';
- if(typeof functionId!=='string'||!/^[a-z0-9]{20}$/.test(functionId)||functionId===RETIRED_FUNCTION_ID)
-  throw fail('Подключение закрытой PDF-функции Яндекса ещё не завершено. Локальная генерация отключена.',503);
+ const configured=env.HM_SETTLEMENT_PDF_FUNCTION_ID;
+ if(configured&&configured!==FUNCTION_ID)
+  throw fail('Настройка ID PDF-функции не совпадает с проверенной закрытой функцией. Локальная генерация отключена.',503);
  const raw=env.HM_SETTLEMENT_PDF_SA_KEY_B64||env.HM_OWNER_PDF_SA_KEY_B64||'';
  try{
   if(typeof raw!=='string'||raw.length>24000)throw Error();
@@ -22,7 +24,7 @@ function connection(env){
   const pem=k.private_key.match(/-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA )?PRIVATE KEY-----/);
   const privateKey=crypto.createPrivateKey(pem[0]);
   if(privateKey.asymmetricKeyType!=='rsa'||privateKey.asymmetricKeyDetails.modulusLength<2048)throw Error();
-  return {id:k.id,privateKey,functionId};
+  return {id:k.id,privateKey,functionId:FUNCTION_ID};
  }catch{throw fail('Облачный PDF ещё не подключён: требуется действующий закрытый ключ сервисного аккаунта Яндекса.',503);}
 }
 const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
@@ -42,15 +44,20 @@ async function renderSettlementPdf(report,{env=process.env,fetchImpl=globalThis.
  const payload={action:TAG,requestId,report};
  if(Buffer.byteLength(JSON.stringify(payload))>MAX_REQUEST)throw fail('Отчёт превышает безопасный размер.',413);
  async function post(url,body,token,timeout,max){
-  return boundedJson(await fetchImpl(url,{method:'POST',redirect:'error',cache:'no-store',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(timeout)}),max);
+  const res=await fetchImpl(url,{method:'POST',redirect:'error',cache:'no-store',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
+  if(res?.status===401||res?.status===403||(url===IAM&&res?.status===400)){
+   try{await res.body?.cancel();}catch{}
+   throw fail(url===IAM?'Яндекс отклонил авторизацию сервисного аккаунта. Проверьте действующий закрытый ключ в Amvera.':'Яндекс отклонил вызов закрытой PDF-функции. Проверьте право functions.functionInvoker. Локальная генерация отключена.',503);
+  }
+  if(url===URL&&res?.status===404){try{await res.body?.cancel();}catch{}throw fail('Проверенная облачная PDF-функция или её версия недоступна. Локальная генерация отключена.',503);}
+  return boundedJson(res,max);
  }
  try{
   authorize();
   const auth=await post(IAM,{jwt:jwt(c,now())},null,6000,32768);
   if(typeof auth.iamToken!=='string'||auth.iamToken.length<16||auth.iamToken.length>16384||/\s/.test(auth.iamToken)||!(Date.parse(auth.expiresAt)>now()+60000))throw Error('iam');
   authorize();
-  const url='https://functions.yandexcloud.net/'+c.functionId+'?tag='+TAG+'&integration=raw';
-  const envelope=await post(url,payload,auth.iamToken,22000,1500000);
+  const envelope=await post(URL,payload,auth.iamToken,22000,1500000);
   if(envelope.statusCode!==200||typeof envelope.body!=='string')throw Error('remote');
   const r=JSON.parse(envelope.body);
   if(r.ok!==true||r.requestId!==requestId||r.start!==report.period.start||r.end!==report.period.end||!Number.isInteger(r.pages)||r.pages<1||r.pages>MAX_PAGES||typeof r.pdfBase64!=='string'||r.pdfBase64.length>4*Math.ceil(MAX_PDF/3)||!/^[A-Za-z0-9+/]+={0,2}$/.test(r.pdfBase64))throw Error('response');
