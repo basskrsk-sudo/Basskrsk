@@ -6,6 +6,7 @@ on:
       - 'Dockerfile'
       - '.dockerignore'
       - 'scripts/install-runtime-apk-bundle.sh'
+      - 'vendor/runtime/**'
       - '.github/workflows/runtime-image.yml'
   workflow_dispatch:
 permissions:
@@ -25,8 +26,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Build complete application image with pinned offline archive
+      - name: Verify the vendored dependency archive
+        run: |
+          printf '%s  %s\n' 'cb35e6960405fc90fa90f24e83b8995837116fed561a7a732f4d950c107f5fbd' vendor/runtime/hm-runtime-apks.tar.gz | sha256sum -c -
+      - name: Build complete application image with local offline archive
         run: docker build --progress=plain -t hm-application:test .
+      - name: Verify only compact final layers are exported
+        run: |
+          set -eu
+          docker build --progress=plain --target runtime-offline -t hm-runtime:offline .
+          upstream='node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400'
+          docker pull "$upstream"
+          base_layers="$(docker image inspect --format '{{len .RootFS.Layers}}' "$upstream")"
+          runtime_layers="$(docker image inspect --format '{{len .RootFS.Layers}}' hm-runtime:offline)"
+          app_layers="$(docker image inspect --format '{{len .RootFS.Layers}}' hm-application:test)"
+          echo "Fast Deploy layer counts: upstream=$base_layers runtime=$runtime_layers application=$app_layers"
+          test "$runtime_layers" -eq "$((base_layers + 1))"
+          test "$app_layers" -gt "$runtime_layers"
+          test "$app_layers" -le "$((runtime_layers + 2))"
       - name: Check runtime fingerprint, SQLite, image codecs, and trust store offline
         run: |
           set -eu
@@ -38,6 +55,13 @@ jobs:
             test "$PORT" = 80
             test "$NODE_EXTRA_CA_CERTS" = /etc/ssl/certs/ca-certificates.crt
             test -s "$NODE_EXTRA_CA_CERTS"
+            test ! -e /tmp/hm-runtime-apks.tar.gz
+            test ! -e /tmp/hm-runtime-apks
+            test ! -e /tmp/hm-install-runtime-apks.sh
+            test ! -e /app/vendor
+            test ! -e /app/data/taiga.db
+            test -s /app/build-info.json
+            test -s /app/runtime-release.json
             node -e "const {DatabaseSync}=require(\"node:sqlite\"); const d=new DatabaseSync(\":memory:\"); if(d.prepare(\"SELECT 1 n\").get().n!==1) process.exit(1); d.close()"
             command -v curl
             command -v cwebp
