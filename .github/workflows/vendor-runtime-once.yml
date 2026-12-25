@@ -1,0 +1,32 @@
+name: Prepare verified local runtime archive
+on:
+  push:
+    branches: [prep/fast-deploy-vendor-archive]
+    paths:
+      - '.github/workflows/vendor-runtime-once.yml'
+permissions:
+  contents: read
+jobs:
+  vendor:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/prep/fast-deploy-vendor-archive' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Import exactly the previously verified dependency asset
+        run: |
+          set -eu
+          mkdir -p vendor/runtime
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 'https://github.com/basskrsk-sudo/Basskrsk/releases/download/runtime-apks-0d20fbb1a8a99dc1bfd2c1bcf581c5d40fbf670d/hm-runtime-apks.tar.gz' --output 'vendor/runtime/hm-runtime-apks.tar.gz'
+          printf '%s  %s\n' 'cb35e6960405fc90fa90f24e83b8995837116fed561a7a732f4d950c107f5fbd' 'vendor/runtime/hm-runtime-apks.tar.gz' | sha256sum -c -
+          test "$(wc -c < 'vendor/runtime/hm-runtime-apks.tar.gz')" -eq 23624046
+          git add -- 'vendor/runtime/hm-runtime-apks.tar.gz'
+          test "$(git diff --cached --name-only)" = 'vendor/runtime/hm-runtime-apks.tar.gz'
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Vendor the SHA-256 verified public Alpine dependency archive'
+          git push origin HEAD:refs/heads/prep/fast-deploy-vendor-archive
+          echo "Verified archive blob: $(git rev-parse HEAD:vendor/runtime/hm-runtime-apks.tar.gz)"
+          echo "Prepared archive commit: $(git rev-parse HEAD)"
