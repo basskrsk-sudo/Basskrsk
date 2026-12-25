@@ -658,3 +658,39 @@ test('direct receipt route exposes only assigned retail points and posts one aud
  assert.equal(history.json.history[0].id,added.json.movement_id);
  assert.equal(history.json.history[0].quantity,3);
 });
+
+
+test('MAX monthly settlement report includes closed cycle operations and zero-balance recipients without creating payouts',async()=>{
+ const phone='79135558951',user=825951,chat='885951',salon='max-monthly-settlement-test';
+ point(salon);const pid=partner('79135558952',{point:salon}),mid=manager('79135558953'),adm=admin(phone,chat),init_data=signedLaunch(user,chat);
+ const endpoint='/api/max/miniapp/settlements',token=signToken({role:'admin',id:adm,adminRole:'super',miniappAuthVersion:0});
+ const call=(body,auth=token)=>api(endpoint,{init_data,...body},auth);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ const monthly=require('./max-settlement-monthly'),p=monthly.period('cycle'),at=p.from;
+ assert.deepEqual(monthly.period('cycle',new Date('2026-12-25T05:00:00Z')).start,'2026-11-25');
+ assert.equal(monthly.period('cycle',new Date('2026-12-25T05:00:00Z')).end,'2026-12-24');
+ assert.equal(monthly.period('calendar',new Date('2026-12-25T05:00:00Z')).start,'2026-11-01');
+ db.prepare('UPDATE partners SET commission_rate=.2 WHERE id=?').run(pid);
+ const insert=db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate,created_at) VALUES(?,'Client','79999999999','Salon',?,?,1000,1000,'sbp','paid',.2,?)");
+ const old=Number(insert.run('MONTHLY-PAID',salon,pid,at).lastInsertRowid);
+ const paid=require('./partner-payouts').createPartnerPayout(pid,{id:adm,login:'Test'},{payout_method:'sbp'});
+ db.prepare('UPDATE partner_payouts SET paid_at=? WHERE id=?').run(at,paid.id);
+ insert.run('MONTHLY-PENDING',salon,pid,at);
+ insert.run('MONTHLY-OUTSIDE',salon,pid,p.until);
+ db.prepare("INSERT INTO manual_bonus_accruals(role,recipient_id,recipient_name,amount,reason,request_key,created_by_admin_id,created_by_admin_login,accrued_at) VALUES('partner',?,'Test',100,'test bonus','monthly-test-unique',?,'Test',?)").run(pid,adm,at);
+ const ledger=require('./partner-deposit-ledger').openLedger(db);
+ ledger.setEnabled(salon,true);ledger.recordAdvance({operationId:'advance:monthly-test',point:salon,role:'partner',recipient:pid,kopecks:50000,actor:adm});
+ db.prepare("UPDATE partner_deposit_entries SET created_at=? WHERE operation_id='advance:monthly-test'").run(at);
+ const count=()=>db.prepare('SELECT count(*) n FROM partner_payouts WHERE partner_id=?').get(pid).n;
+ const before=count(),report=await call({action:'monthly_report',role:'partner',id:pid,period:'cycle'});
+ assert.equal(report.status,200,JSON.stringify(report.json));assert.equal(count(),before);
+ assert.equal(report.json.totals.commission,400);assert.equal(report.json.totals.bonuses,100);assert.equal(report.json.totals.cash_paid,200);assert.equal(report.json.totals.advances,500);
+ assert.ok(report.json.accruals.some(x=>x.label.includes('MONTHLY-PAID')));assert.ok(!report.json.accruals.some(x=>x.label.includes('MONTHLY-OUTSIDE')));
+ assert.equal(report.json.operations.filter(x=>x.kind==='payment').length,1);
+ const empty=await call({action:'monthly_report',role:'manager',id:mid,period:'calendar'});
+ assert.equal(empty.status,200);assert.equal(empty.json.totals.accrued,0);
+ assert.equal((await call({action:'monthly_report',role:'manager',id:mid,period:'invalid'})).status,400);
+ assert.equal((await call({action:'monthly_report',role:'partner',id:pid},signToken({role:'partner',id:pid}))).status,401);
+ db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
+ assert.equal((await call({action:'monthly_report',role:'partner',id:pid},signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
+});

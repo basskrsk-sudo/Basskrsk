@@ -191,7 +191,12 @@ test('unified MAX settlements have explicit actual payment confirmation and isol
  const panel=fs.readFileSync(path.join(root,'public/max-admin-reward-reports.js'),'utf8');
  assert.match(work,/action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized\(\)&&currentUser.role==='super'/);
  for(const name of ['scTotal','scFilter','scRecord','scHistory','scDeposits','scReports'])assert.ok(panel.includes(name));
- assert.match(panel,/action:'confirm',token:p.token,method:select.value,confirmed:true/);
+ assert.match(panel,/action:'confirm',token:p.token,method:q.method,confirmed:true/);
+ const center=panel.slice(panel.indexOf('function openSettlements'));
+ assert.doesNotMatch(center,/window\.(confirm|prompt)\(/);
+ assert.match(center,/action:'monthly_report',role:r.role,id:r.id/);
+ assert.match(center,/Подтверждаю: деньги уже переданы/);
+ assert.match(center,/Проверить \/ повторить фиксацию/);
  assert.match(panel,/action:'record_hours'/);
  const h=harness();await h.api.init({id:123},'signed-max-initData');await h.api.requestContact();
  await assert.rejects(()=>h.api.settlements({action:'list'},'max-session-token'),/администратора/);

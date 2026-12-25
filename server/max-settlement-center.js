@@ -33,7 +33,11 @@ function list(db){
   row.hours=h.amount;row.minutes=h.minutes;row.total+=h.amount;
  }
  rows.sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name,'ru'));
- const accounts=[];for(const [role,table] of [['partner','partners'],['owner','salon_owners'],['manager','managers']])for(const a of db.prepare('SELECT id,full_name name FROM '+table+' ORDER BY full_name,id').all())accounts.push({...a,role});
+ const accounts=[];for(const [role,table] of [['partner','partners'],['owner','salon_owners'],['manager','managers']]){
+  const projection=role==='manager'?"r.id,r.full_name name,r.active,'' point,NULL partner_type":
+   "r.id,r.full_name name,r.active,COALESCE(p.name,'') point,"+(role==='partner'?'r.partner_type':'NULL partner_type');
+  for(const a of db.prepare('SELECT '+projection+' FROM '+table+' r '+(role==='manager'?'':'LEFT JOIN points p ON p.id=r.point_id')+' ORDER BY r.full_name,r.id').all())accounts.push({...a,role});
+ }
  return {rows,accounts,managers,methods:PAYOUT_METHODS,rate:RATE,today:today(),total:sum(rows,'total'),cash_total:sum(rows,'total')-sum(rows.filter(r=>r.blocked||r.review),'commission')};
 }
 function selection(body){if(!roles.includes(body.role)||!Number.isSafeInteger(body.id)||body.id<=0||!kinds.includes(body.kind))throw fail('Выберите получателя и вид расчёта',400);return {role:body.role,id:body.id,kind:body.kind,key:body.key||null};}
@@ -62,6 +66,10 @@ function execute(db,body,adminId){
  body=body||{};admin(db,adminId);init(db);
  if(db!==require('./db'))throw fail('Недоступная база расчётов');
  if(body.action==='list')return list(db);
+ if(body.action==='monthly_report'){
+  const {role,id}=selection({...body,kind:'all'});
+  return require('./max-settlement-monthly').build(db,role,id,body.period||'cycle');
+ }
  if(body.action==='record_hours'){
   const {id,day,minutes}=body;
   if(body.confirmed!==true||!Number.isSafeInteger(id)||!Number.isSafeInteger(minutes)||minutes<1||minutes>1440||typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day<'2026-12-19'||day>today()||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day)throw fail('Укажите подтверждённые часы работы с 19 декабря 2026 года',400);
