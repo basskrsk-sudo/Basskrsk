@@ -4,10 +4,11 @@
 const crypto=require('node:crypto');
 const {MAX_REQUEST,MAX_PDF,MAX_PAGES,validate}=require('./settlement-pdf-contract.cjs');
 const IAM='https://iam.api.cloud.yandex.net/iam/v1/tokens';
-// Dedicated private renderer: cloud synthetic acceptance in run 51809174973;
-// owner confirmed the exact direct functionInvoker binding afterwards.
+// Dedicated private renderer v2: cloud synthetic acceptance in run 51815518913;
+// version d4ebtgnejgc9dc05novb and original v1 preservation verified.
+// The invocation tag changes; the stable request protocol does not.
 // A configured URL or ID must never redirect financial data to another function.
-const FUNCTION_ID='d4eokgprmong5004n9dt',SA='aje57ev86nf6p6fihdh3',TAG='settlement-pdf-v1';
+const FUNCTION_ID='d4eokgprmong5004n9dt',SA='aje57ev86nf6p6fihdh3',TAG='settlement-pdf-v2',ACTION='settlement-pdf-v1';
 const URL='https://functions.yandexcloud.net/'+FUNCTION_ID+'?tag='+TAG+'&integration=raw';
 const fail=(message,statusCode=502)=>Object.assign(Error(message),{statusCode,publicMessage:true});
 function connection(env){
@@ -41,7 +42,7 @@ async function boundedJson(response,max){
 }
 async function renderSettlementPdf(report,{env=process.env,fetchImpl=globalThis.fetch,now=Date.now,authorize=()=>{}}={}){
  validate(report);const c=connection(env),requestId=crypto.randomUUID();
- const payload={action:TAG,requestId,report};
+ const payload={action:ACTION,requestId,report};
  if(Buffer.byteLength(JSON.stringify(payload))>MAX_REQUEST)throw fail('Отчёт превышает безопасный размер.',413);
  async function post(url,body,token,timeout,max){
   const res=await fetchImpl(url,{method:'POST',redirect:'error',cache:'no-store',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
