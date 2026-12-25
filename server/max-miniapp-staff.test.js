@@ -694,3 +694,37 @@ test('MAX monthly settlement report includes closed cycle operations and zero-ba
  db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
  assert.equal((await call({action:'monthly_report',role:'partner',id:pid},signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
 });
+
+
+test('MAX settlement cards read the current admin payout preference for every recipient without mutating it',async()=>{
+ const phone='79135559851',user=825851,chat='885851',salon='max-settlement-preferences';
+ point(salon);const pid=partner('8 (913) 555-98-52',{point:salon}),oid=owner('79135559853',{point:salon}),mid=manager('79135559854'),adm=admin(phone,chat),init_data=signedLaunch(user,chat);
+ const endpoint='/api/max/miniapp/settlements',token=signToken({role:'admin',id:adm,adminRole:'super',miniappAuthVersion:0});
+ const call=(body,auth=token)=>api(endpoint,{init_data,...body},auth);
+ db.prepare("UPDATE partners SET payout_method='sbp',bank_details='private-test-details',commission_rate=.2 WHERE id=?").run(pid);
+ db.prepare("UPDATE salon_owners SET payout_method='bank_account' WHERE id=?").run(oid);
+ db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate) VALUES('MAX-SETTLE-PREFERENCE','Client','79999999999','Salon',?,?,1000,1000,'sbp','paid',.2)").run(salon,pid);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ const list=await call({action:'list'});assert.equal(list.status,200,JSON.stringify(list.json));assert.equal(list.headers['Cache-Control'],'private, no-store');
+ const account=(role,id)=>list.json.accounts.find(x=>x.role===role&&x.id===id);
+ assert.deepEqual(account('partner',pid).ordinary_payment,{method:'sbp',label:'СБП на номер телефона',phone:'+79135559852'});
+ assert.deepEqual(account('owner',oid).ordinary_payment,{method:'bank_account',label:'Безналичный расчёт по договору (на счёт)',phone:null});
+ assert.deepEqual(account('manager',mid).ordinary_payment,{method:null,label:'Не указан',phone:null});
+ assert.ok(!JSON.stringify(list.json).includes('private-test-details'));
+ assert.equal(Object.hasOwn(account('partner',pid),'phone'),false);
+ const row=list.json.rows.find(x=>x.role==='partner'&&x.id===pid);
+ db.prepare("UPDATE partners SET payout_method='mobile_balance' WHERE id=?").run(pid);
+ const preview=await call({action:'preview',role:'partner',id:pid,key:row.key,kind:'all'});
+ assert.equal(preview.status,200,JSON.stringify(preview.json));
+ assert.deepEqual(preview.json.ordinary_payment,{method:'mobile_balance',label:'Пополнение баланса мобильного телефона',phone:'+79135559852'});
+ const result=await call({action:'confirm',token:preview.json.token,method:'cash',confirmed:true});
+ assert.equal(result.status,200,JSON.stringify(result.json));
+ assert.equal(db.prepare('SELECT payout_method FROM partners WHERE id=?').get(pid).payout_method,'mobile_balance');
+ assert.equal(db.prepare('SELECT payout_method FROM partner_payouts WHERE partner_id=?').get(pid).payout_method,'cash');
+ db.prepare("UPDATE partners SET payout_method=NULL WHERE id=?").run(pid);
+ const next=await call({action:'list'});
+ assert.deepEqual(next.json.accounts.find(x=>x.role==='partner'&&x.id===pid).ordinary_payment,{method:null,label:'Не указан',phone:null});
+ assert.equal((await call({action:'list'},signToken({role:'partner',id:pid}))).status,401);
+ db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
+ assert.equal((await call({action:'list'},signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
+});

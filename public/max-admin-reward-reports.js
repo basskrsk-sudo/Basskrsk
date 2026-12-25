@@ -261,6 +261,25 @@
       closePanel();var box=node('div',card,undefined,'work-surface');
       box.style.marginTop='12px';box.style.padding='12px';openPanel=box;return box;
     }
+    function usualPayment(parent,preference){
+      var pref=preference||{},method=Object.hasOwn(data.methods||{},pref.method)?pref.method:null;
+      var block=node('div',parent);block.style.cssText='padding:10px;margin:8px 0;border-radius:10px;background:#eef4ee;overflow-wrap:anywhere';
+      text(block,'Обычный способ расчёта · из профиля');
+      node('strong',block,method?data.methods[method]:'Не указан');
+      if(!method){text(block,'Выберите фактический способ при выплате.');return;}
+      if(['sbp','mobile_balance'].includes(method)){
+        if(typeof pref.phone==='string'&&/^\+79\d{9}$/.test(pref.phone)){
+          var number=node('div',block,pref.phone);number.style.cssText='font-size:1.05rem;font-weight:650;user-select:text;padding:6px 0';
+          var feedback=node('p',block,'','work-note');feedback.setAttribute('role','status');feedback.setAttribute('aria-live','polite');
+          button(block,'Скопировать номер',async()=>{
+            if(!valid()||!block.isConnected||busy||locked())return;
+            try{await navigator.clipboard.writeText(pref.phone);message(feedback,'Номер скопирован.');}
+            catch(_){if(!valid()||!block.isConnected)return;var field=block.querySelector('input');if(!field){field=node('input',block,undefined,'work-register-input');field.type='text';field.readOnly=true;field.value=pref.phone;field.setAttribute('aria-label','Номер из профиля');}field.focus?.();field.select?.();message(feedback,'Скопируйте выделенный номер вручную.');}
+          });
+          text(block,'Номер из профиля. Перед переводом сверьте получателя в банке.');
+        }else text(block,'Корректный мобильный номер не сохранён. Уточните реквизиты.');
+      }else if(method==='card'||method==='bank_account')text(block,'Реквизиты сверяйте по согласованным данным партнёра.');
+    }
     function panelStatus(box){var s=node('p',box,'','work-note');s.setAttribute('role','status');s.setAttribute('aria-live','polite');return s;}
     function checkbox(box,label){var wrap=node('label',box);wrap.style.display='flex';wrap.style.alignItems='flex-start';wrap.style.gap='9px';wrap.style.margin='12px 0';var el=node('input',wrap);el.type='checkbox';node('span',wrap,label);return el;}
     function metric(parent,label,amount,count=false){var box=node('div',parent);box.style.cssText='padding:10px;border:1px solid #d5e0d6;border-radius:10px;overflow-wrap:anywhere';text(box,label);node('strong',box,count?String(amount):money(amount));}
@@ -272,13 +291,16 @@
         var p=await api({action:'preview',role:r.role,id:r.id,key:r.key,kind});if(!valid()||openPanel!==box)return;
         if(!p?.token||!(p.amount>0))throw Error('Не получен расчёт. Обновите начисления.');
         node('h3',box,money(p.amount));text(box,'Деньги уже должны быть переведены получателю.');
+        var pref=p.ordinary_payment||r.ordinary_payment||{};
+        usualPayment(box,pref);
         for(var s of p.sections||[]){text(box,'Комиссия '+money(s.commission)+' · заказов '+s.orders+' · бонусы '+money(s.bonus));
           for(var b of s.bonuses||[])text(box,(b.type==='manual_bonus'?'Бонус компании':r.role==='manager'?'Бонус запуска':'Рекомендация')+' '+money(b.amount)+' · '+(b.accrued_at||'без даты'));
           for(var a of s.adjustments||[])text(box,'Удержание за возврат '+(a.order_code||'')+' · '+money(a.amount));}
         for(var w of p.hours||[])text(box,w.work_day+' · '+w.minutes+' мин · '+money(w.amount));
         var select=node('select',box,undefined,'work-register-input');select.setAttribute('aria-label','Фактический способ выплаты');
         options(select,Object.entries(data.methods||{}),x=>x[1],x=>x[0],'Выберите фактический способ');
-        if(Object.hasOwn(data.methods||{},r.method))select.value=r.method;
+        if(Object.hasOwn(data.methods||{},pref.method))select.value=pref.method;
+        text(box,'Можно выбрать другой фактический способ: сохранённое предпочтение партнёра не изменится.');
         var ack=checkbox(box,'Подтверждаю: деньги уже переданы или переведены. Зафиксировать выплату в реестре.');
         var q={p,select,ack,confirm:null,submitted:false,method:null};quote=q;
         q.confirm=button(box,'Зафиксировать выплату '+money(p.amount),()=>run(async()=>{
@@ -368,6 +390,7 @@
       for(const r of visible){
         const card=node('article',rows,undefined,'work-surface');card.style.cssText='padding:14px;margin:12px 0;border:1px solid #d5e0d6;border-radius:12px';
         node('h3',card,r.name);text(card,roleLabel(r)+(r.point?' · '+r.point:'')+(r.active===0?' · Неактивен':''));
+        usualPayment(card,r.ordinary_payment);
         var cash=available(r),headline=node('div',card);headline.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0';
         node('span',headline,cash>0?'К выплате':r.review?'Требует сверки':r.blocked?'Депозит':'Нет суммы к выплате');node('strong',headline,money(cash)).style.fontSize='1.35rem';
         var breakdown=[['Комиссия',r.commission],['Рекомендации',r.referral],['Бонусы',Number(r.manual||0)+Number(r.launch||0)],['Часы',r.hours]].filter(x=>x[1]>0);

@@ -2,7 +2,7 @@
 // On-demand superadmin financial workspace. No payment provider calls.
 const {randomBytes}=require('node:crypto');
 const {MANAGER_HOURLY_RATE_RUB:RATE}=require('./manager-compensation-policy');
-const {PAYOUT_METHODS,parsePayoutMethod}=require('./payout-methods');
+const {PAYOUT_METHODS,parsePayoutMethod,payoutMethodCode,payoutMethodLabel}=require('./payout-methods');
 const fail=(message,statusCode=409)=>Object.assign(new Error(message),{statusCode,publicMessage:true});
 const roles=['partner','owner','manager'],kinds=['all','commission','referral_bonus','manual_bonus','launch_bonus','hours'];
 function init(db){
@@ -17,6 +17,23 @@ function admin(db,id){const a=db.prepare("SELECT id,login FROM admins WHERE id=?
 function held(db,role,id){if(role==='manager')return false;try{require('./partner-deposit-ledger').assertNoOutstandingAdvance(db,role,id);return false;}catch(e){if(e.code==='DEPOSIT_SETTLEMENT_REQUIRED')return true;throw e;}}
 function hours(db,id){return db.prepare('SELECT id,work_day,minutes,rate,amount FROM manager_hour_entries WHERE manager_id=? AND payout_id IS NULL ORDER BY work_day,id').all(id);}
 const sum=(a,k='amount')=>a.reduce((n,r)=>n+Number(r[k]||0),0);
+// The ordinary payout method is a preference saved in the web admin/account.
+// Do not derive it from a past transfer, deposit, or automatic payout mode.
+// Only expose the profile phone for phone-based preferences; no bank details.
+function ordinaryPayment(profile){
+ const method=payoutMethodCode(profile.payout_method);
+ const raw=typeof profile.phone==='string'?profile.phone.trim():'';
+ const digits=raw.replace(/\D/g,'');
+ const phone=['sbp','mobile_balance'].includes(method)&&/^[+\d()\s-]+$/.test(raw)
+   ? (/^9\d{9}$/.test(digits)?'+7'+digits:/^[78]9\d{9}$/.test(digits)?'+7'+digits.slice(1):null)
+   :null;
+ return {method,label:payoutMethodLabel(method),phone};
+}
+function paymentProfile(db,role,id){
+ const table={partner:'partners',owner:'salon_owners',manager:'managers'}[role];
+ const row=db.prepare('SELECT phone,'+(role==='manager'?'NULL AS payout_method':'payout_method')+' FROM '+table+' WHERE id=?').get(id);
+ return ordinaryPayment(row||{});
+}
 function list(db){
  const report=require('./payout-brief').collectPayoutBrief(new Date(),{summaryOnly:true});
  const rows=[];
@@ -34,9 +51,10 @@ function list(db){
  }
  rows.sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name,'ru'));
  const accounts=[];for(const [role,table] of [['partner','partners'],['owner','salon_owners'],['manager','managers']]){
-  const projection=role==='manager'?"r.id,r.full_name name,r.active,'' point,NULL partner_type":
-   "r.id,r.full_name name,r.active,COALESCE(p.name,'') point,"+(role==='partner'?'r.partner_type':'NULL partner_type');
-  for(const a of db.prepare('SELECT '+projection+' FROM '+table+' r '+(role==='manager'?'':'LEFT JOIN points p ON p.id=r.point_id')+' ORDER BY r.full_name,r.id').all())accounts.push({...a,role});
+  const projection=role==='manager'?"r.id,r.full_name name,r.active,'' point,NULL partner_type,r.phone,NULL payout_method":
+   "r.id,r.full_name name,r.active,"+(role==='partner'?"COALESCE(p.name,r.point_name,'') point,r.partner_type":"COALESCE(p.name,'') point,NULL partner_type")+",r.phone,r.payout_method";
+  for(const {phone,payout_method,...a} of db.prepare('SELECT '+projection+' FROM '+table+' r '+(role==='manager'?'':'LEFT JOIN points p ON p.id=r.point_id')+' ORDER BY r.full_name,r.id').all())
+   accounts.push({...a,role,ordinary_payment:ordinaryPayment({phone,payout_method})});
  }
  return {rows,accounts,managers,methods:PAYOUT_METHODS,rate:RATE,today:today(),total:sum(rows,'total'),cash_total:sum(rows,'total')-sum(rows.filter(r=>r.blocked||r.review),'commission')};
 }
@@ -99,7 +117,7 @@ function execute(db,body,adminId){
   const s=snapshot(db,selection(body)),token=randomBytes(16).toString('hex');
   db.prepare("DELETE FROM max_settlement_quotes WHERE used_at IS NULL AND created_at<datetime('now','-1 day')").run();
   db.prepare('INSERT INTO max_settlement_quotes(id,admin_id,snapshot) VALUES(?,?,?)').run(token,adminId,JSON.stringify(s));
-  return {...view(s),token};
+  return {...view(s),token,ordinary_payment:paymentProfile(db,s.sel.role,s.sel.id)};
  }
  if(body.action==='confirm'){
   if(body.confirmed!==true||typeof body.token!=='string'||!/^[a-f0-9]{32}$/.test(body.token))throw fail('Подтвердите фактически выполненный перевод',400);
