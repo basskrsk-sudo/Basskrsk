@@ -226,7 +226,7 @@ test('deposit operations never use native WebView dialogs',()=>{
 
 // Drive the real settlement panel with a minimal DOM and an isolated API.
 // No browser dialogs, provider calls, or production payout operations.
-function settlementHarness(withDeposit=false){
+function settlementHarness(withDeposit=false,withPeople=false){
  class Element{
   constructor(tag,id=''){this.tag=tag;this.id=id;this.children=[];this.parent=null;this.dataset={};this.style={};this.events={};this.disabled=false;this.checked=false;this.value='';this._text='';}
   get isConnected(){return this.tag==='root'||!!this.parent?.isConnected;}
@@ -265,15 +265,17 @@ function settlementHarness(withDeposit=false){
  ];
  const accounts=[...rows,{id:33,role:'manager',name:'Без долга',point:'',active:1}];
  if(withDeposit)accounts.push({id:44,role:'partner',name:'Депозит без долга',point:'Салон В',active:1,deposits:[{key:'shared-1',point_id:'salon-v',point_name:'Салон В',shared:true,enabled:true,auto:true,balance_kopecks:275000,advanced_kopecks:300000,offset_kopecks:25000,repaid_kopecks:0,can_open:true}]});
+ const people=withPeople?[{key:'combined-key',name:'Один человек',members:[{role:'partner',id:11},{role:'owner',id:22}],current:{pending:500,cash:500,deposit_balance_kopecks:0,deposit_settled_kopecks:0}},{key:'zero-key',name:'Без долга',members:[{role:'manager',id:33}],current:{pending:0,cash:0}}]:null;
  let failures=1;
  const identity={settlements:async body=>{
   calls.push({...body});
-  if(body.action==='list')return {rows,accounts,managers:[],methods:{sbp:'СБП',cash:'Наличные'},today:'2026-12-25',rate:250,total:500,cash_total:500,deposits:{balance_kopecks:withDeposit?275000:0,people:withDeposit?1:0}};
+  if(body.action==='list')return {rows,accounts,...(people?{people}:{}),managers:[],methods:{sbp:'СБП',cash:'Наличные'},today:'2026-12-25',rate:250,total:500,cash_total:500,deposits:{balance_kopecks:withDeposit?275000:0,people:withDeposit?1:0}};
   if(body.action==='preview')return {token:'same-quote',name:'Первый',amount:300,sections:[],hours:[],ordinary_payment:{method:'cash',label:'Наличные',phone:null}};
   if(body.action==='confirm'){
    if(failures-->0)throw Error('Ответ потерян');
    rows.shift();return {ok:true,already:true,amount:300};
   }
+  if(body.action==='person_report')return {recipient:{name:'Один человек',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:916,commission:416,bonuses:500},current:{cash:500,pending:500,deposit_balance_kopecks:258400},sections:[],accruals:[{date:'2026-12-24',kind:'manual_bonus',label:'Бонус компании',amount:500,status:'Не закрыто',role_label:'Владелец'}],operations:[],notes:[]};
   if(body.action==='monthly_report')return {recipient:{name:accounts.find(x=>x.id===body.id).name,role_label:'Роль'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{},accruals:[],operations:[],notes:[]};
   throw Error('Unexpected request: '+body.action);
  }};
@@ -336,4 +338,20 @@ test('MAX shows a shared deposit in the default view even when there is no payab
  const state=h.root.querySelector('#scState');state.value='deposit';await state.fire('change');
  assert.equal(getCards().length,1);assert.match(getCards()[0].textContent,/Депозит без долга/);
  assert.match(h.root.querySelector('#scTotal').textContent,/Остаток авансов по сети2[\s\u00a0]750 ₽/);
+});
+
+test('MAX grouped person cards display a single recipient and request one all-role statement',async()=>{
+ const h=settlementHarness(false,true);await h.flush();
+ const getCards=()=>h.root.querySelector('#scRows').querySelectorAll('article');
+ assert.equal(getCards().length,1);
+ const card=getCards()[0];assert.match(card.textContent,/Один человек/);assert.match(card.textContent,/К отдельной выплате500 ₽/);
+ assert.equal(card.querySelectorAll('button').filter(x=>x.textContent.includes('Рассчитать выплату')).length,2);
+ await h.findButton(card,'Общий отчёт за период').fire('click');
+ assert.deepEqual(h.calls.at(-1),{action:'person_report',role:'partner',id:11,person_key:'combined-key',period:'cycle'});
+ assert.match(card.textContent,/Начислено за период916 ₽/);assert.match(card.textContent,/Остаток аванса сейчас2[\s\u00a0]584 ₽/);
+ assert.match(card.textContent,/Бонус компании · 500 ₽.*Владелец/);
+ const filter=h.root.querySelector('#scFilter');filter.value='owner';await filter.fire('change');assert.equal(getCards().length,1);
+ assert.match(getCards()[0].textContent,/Один человек/);
+ filter.value='';await filter.fire('change');
+ const state=h.root.querySelector('#scState');state.value='all';await state.fire('change');assert.equal(getCards().length,2);
 });

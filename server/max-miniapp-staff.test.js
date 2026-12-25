@@ -805,3 +805,53 @@ test('MAX deposit transfers generate a durable operation ID, retry atomically an
  assert.equal(ledger.balance(salon,'partner',pid),200000);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM partner_deposit_entries WHERE point_id=?").get(salon).n,2);
 });
+
+
+// All-role financial reporting never creates payouts or changes the shared pool.
+test('MAX person report includes all roles, single deposit, paid and unpaid accruals and zero recipients',async()=>{
+ const phone='79135559681',user=825681,chat='885681',salon='max-person-finance';
+ point(salon);
+ const pid=partner('79135559682',{point:salon}),oid=owner('79135559683',{point:salon}),mid=manager('79135559682'),other=partner('79135559684',{point:salon});
+ const adm=admin(phone,chat),init_data=signedLaunch(user,chat),token=signToken({role:'admin',id:adm,adminRole:'super',miniappAuthVersion:0});
+ const call=(body,auth=token)=>api('/api/max/miniapp/settlements',{init_data,...body},auth);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ db.prepare("UPDATE partners SET full_name='Иванова Анна',commission_rate=.2 WHERE id=?").run(pid);
+ db.prepare("UPDATE partners SET full_name='Иванова Анна' WHERE id=?").run(other);
+ db.prepare("UPDATE salon_owners SET full_name='Анна Иванова',commission_rate=.05 WHERE id=?").run(oid);
+ db.prepare("UPDATE managers SET full_name='Анна Иванова' WHERE id=?").run(mid);
+ const p=require('./max-settlement-monthly').period('cycle'),at=p.from;
+ db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate,created_at) VALUES('PERSON-FINANCE-ORDER','Client','79999999999','Salon',?,?,1000,1000,'sbp','paid',.2,?)").run(salon,pid,at);
+ // A recorded cash payout is part of earnings even after it leaves the pending list.
+ const paid=require('./partner-payouts').createPartnerPayout(pid,{id:adm,login:'Test'},{payout_method:'sbp'});
+ db.prepare('UPDATE partner_payouts SET paid_at=? WHERE id=?').run(at,paid.id);
+ db.prepare("INSERT INTO manual_bonus_accruals(role,recipient_id,recipient_name,amount,reason,request_key,created_by_admin_id,created_by_admin_login,accrued_at) VALUES('owner',?,'Анна Иванова',500,'test bonus','person-finance-manual',?,'Test',?)").run(oid,adm,at);
+ const ledger=require('./partner-deposit-ledger').openLedger(db);
+ ledger.setEnabled(salon,true);ledger.linkPerson(salon,pid,oid,adm);
+ ledger.recordAdvance({operationId:'advance:person-finance',point:salon,role:'partner',recipient:pid,kopecks:300000,actor:adm});
+ db.prepare("UPDATE partner_deposit_entries SET created_at=? WHERE operation_id='advance:person-finance'").run(at);
+ const count=()=>['partner_payouts','owner_payouts','manual_bonus_payouts','partner_deposit_entries'].map(table=>db.prepare('SELECT count(*) n FROM '+table).get().n);
+ const before=count(),list=await call({action:'list'});assert.equal(list.status,200,JSON.stringify(list.json));
+ const person=list.json.people.find(g=>g.members.some(m=>m.role==='partner'&&m.id===pid));
+ assert.ok(person);assert.equal(person.members.length,3);
+ assert.ok(person.members.some(m=>m.role==='owner'&&m.id===oid));
+ assert.ok(person.members.some(m=>m.role==='manager'&&m.id===mid));
+ assert.ok(!person.members.some(m=>m.role==='partner'&&m.id===other));
+ assert.equal(person.current.deposit_balance_kopecks,300000);
+ assert.equal(person.current.deposit_advanced_kopecks,300000);
+ assert.equal(person.current.cash,500);
+ assert.ok(list.json.people.some(g=>g.members.length===1&&g.members[0].role==='partner'&&g.members[0].id===other));
+ const request={action:'person_report',role:'owner',id:oid,person_key:person.key,period:'cycle'};
+ const report=await call(request);assert.equal(report.status,200,JSON.stringify(report.json));
+ assert.equal(report.json.sections.length,3);assert.equal(report.json.totals.accrued,750);
+ assert.equal(report.json.totals.commission,250);assert.equal(report.json.totals.bonuses,500);
+ assert.equal(report.json.totals.cash_paid,200);assert.equal(report.json.totals.advances,3000);
+ assert.equal(report.json.current.deposit_balance_kopecks,300000);
+ assert.equal(report.json.accruals.filter(x=>x.kind==='manual_bonus').length,1);
+ assert.equal(report.json.accruals.filter(x=>x.label.includes('PERSON-FINANCE-ORDER')).length,2);
+ assert.equal(report.json.operations.filter(x=>x.kind==='deposit_advance').length,1);
+ assert.deepEqual(count(),before);
+ assert.equal((await call({...request,person_key:'0'.repeat(16)})).status,409);
+ assert.equal((await call(request,signToken({role:'partner',id:pid}))).status,401);
+ db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
+ assert.equal((await call(request,signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
+});
