@@ -1,0 +1,103 @@
+name: Fast Deploy runtime image
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/runtime-image.yml'
+  push:
+    branches: [fix/amvera-cold-build-verification-window]
+    paths:
+      - 'Dockerfile'
+      - '.github/workflows/runtime-image.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hm-runtime-image-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build complete application image
+        run: docker build --progress=plain -t hm-application:test .
+      - name: Check runtime fingerprint, SQLite, image codecs, and trust store offline
+        run: |
+          set -eu
+          expected="$(node scripts/release-fingerprint.cjs)"
+          actual="$(docker run --rm --network none --entrypoint cat hm-application:test /app/runtime-release.json)"
+          test "$expected" = "$actual"
+          docker run --rm --network none --entrypoint sh hm-application:test -ec '
+            test "$DATA_DIR" = /data
+            test "$PORT" = 80
+            test "$NODE_EXTRA_CA_CERTS" = /etc/ssl/certs/ca-certificates.crt
+            test -s "$NODE_EXTRA_CA_CERTS"
+            node -e "const {DatabaseSync}=require(\"node:sqlite\"); const d=new DatabaseSync(\":memory:\"); if(d.prepare(\"SELECT 1 n\").get().n!==1) process.exit(1); d.close()"
+            command -v curl
+            command -v cwebp
+            openssl x509 -in /usr/local/share/ca-certificates/russian_trusted_root_ca.crt -noout -subject | grep -F "Russian Trusted Root CA"
+            openssl x509 -in /usr/local/share/ca-certificates/russian_trusted_sub_ca.crt -noout -subject | grep -F "Russian Trusted Sub CA"
+            convert -size 10x10 xc:red /tmp/check.jpg
+            convert /tmp/check.jpg -resize 5x5 /tmp/check.webp
+            test "$(identify -format "%m %wx%h" /tmp/check.webp)" = "WEBP 5x5"
+          '
+  publish-base:
+    # Never use PR/fork code in a package-write job. Only this repo branch
+    # or a manual dispatch from main can publish.
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && ((github.event_name == 'push' && github.ref == 'refs/heads/fix/amvera-cold-build-verification-window') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build dependency-only image using an empty context
+        run: |
+          set -eu
+          empty="$(mktemp -d)"
+          cp Dockerfile "$empty/Dockerfile"
+          docker build --progress=plain --target runtime-dependencies -t hm-runtime:verified "$empty"
+          docker run --rm --network none --entrypoint sh hm-runtime:verified -ec '
+            test ! -e /app/server
+            test -s "$NODE_EXTRA_CA_CERTS"
+            node -e "require(\"node:sqlite\")"
+            command -v cwebp
+            convert -size 10x10 xc:red /tmp/check.jpg
+            convert /tmp/check.jpg -resize 5x5 /tmp/check.webp
+            test "$(identify -format "%m %wx%h" /tmp/check.webp)" = "WEBP 5x5"
+          '
+      - name: Publish only verified public-software dependency layers to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          image="ghcr.io/basskrsk-sudo/hvostmarket-runtime:sha-${GITHUB_SHA}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag hm-runtime:verified "$image"
+          docker push "$image"
+          ref="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep '^ghcr.io/basskrsk-sudo/hvostmarket-runtime@sha256:' | head -n 1)"
+          test -n "$ref"
+          docker logout ghcr.io
+          echo "Verified dependency image: $ref"
+          echo "Verified dependency image: $ref" >> "$GITHUB_STEP_SUMMARY"
+          empty_config="$(mktemp -d)"
+          if DOCKER_CONFIG="$empty_config" docker manifest inspect "$ref" >/dev/null 2>&1; then
+            echo "Anonymous pull manifest: available" >> "$GITHUB_STEP_SUMMARY"
+            echo "Anonymous pull manifest: available"
+          else
+            echo "Anonymous pull manifest: unavailable; keep the local stage until package access is configured and tested." >> "$GITHUB_STEP_SUMMARY"
+            echo "Anonymous pull manifest: unavailable"
+          fi
