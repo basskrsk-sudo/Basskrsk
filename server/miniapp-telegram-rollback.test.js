@@ -45,6 +45,57 @@ function undoPayoutMode(source,changes){
   return source;
 }
 
+
+// Exact reviewed direct receipt hunks; reversing these must restore the prior
+// protected source, leaving all historical hash checks unchanged.
+const RECEIPT_MAX_WORK=[
+  [
+    "    html += surface('📦 Пополнение моих точек',\n      '<button class=\"work-primary\" type=\"button\" data-work-action=\"manager-receipt-open\">➕ Оприходовать товар</button>'+\n      '<p class=\"work-note\">Новый товар сразу зачисляется на выбранную точку. Без центрального склада и согласования.</p>');\n",
+    ""
+  ],
+  [
+    "      'Менеджеры оприходуют новые товары непосредственно на своих точках.</p>');\n    html += surface('📦 Центральный склад — старые остатки',\n",
+    "      'Приход на центральный склад оформляется отдельно.</p>');\n    html += surface('📦 Центральный склад',\n"
+  ],
+  [
+    "    if (action === 'manager-receipt-open' && activeRole === 'manager' && phoneRoleAvailable('manager')) {\n      var receiptToken=getToken('manager'),receiptSerial=++serial;\n      if(!receiptToken||!window.HvostPointReceipts)return;\n      root.innerHTML='<div id=\"workPointReceiptPanel\"></div>';\n      var receiptRoot=document.getElementById('workPointReceiptPanel');\n      if(!receiptRoot)return;\n      return window.HvostPointReceipts.open({root:receiptRoot,token:receiptToken,\n        isValid:function(){return serial===receiptSerial&&activeRole==='manager'&&phoneRoleAvailable('manager')&&getToken('manager')===receiptToken&&document.getElementById('workPointReceiptPanel')===receiptRoot&&workStillVisible();},\n        onBack:function(){return chooseRole('manager');}});\n    }\n",
+    ""
+  ]
+];
+const RECEIPT_TG_WORK=[
+  [
+    "    html += surface('📦 Пополнение моих точек',\n      '<button class=\"work-primary\" type=\"button\" data-work-action=\"manager-receipt-open\">➕ Оприходовать товар</button>'+\n      '<p class=\"work-note\">Новый товар сразу зачисляется на выбранную точку. Без центрального склада и согласования.</p>');\n",
+    ""
+  ],
+  [
+    "      'Менеджеры оприходуют новые товары непосредственно на своих точках.</p>');\n    html += surface('📦 Центральный склад — старые остатки',\n",
+    "      'Приход на центральный склад оформляется отдельно.</p>');\n    html += surface('📦 Центральный склад',\n"
+  ],
+  [
+    "    if (action === 'manager-receipt-open' && activeRole === 'manager' && phoneRoleAvailable('manager')) {\n      var receiptToken=getToken('manager'),receiptSerial=++serial;\n      if(!receiptToken||!window.HvostPointReceipts)return;\n      root.innerHTML='<div id=\"workPointReceiptPanel\"></div>';\n      var receiptRoot=document.getElementById('workPointReceiptPanel');\n      if(!receiptRoot)return;\n      return window.HvostPointReceipts.open({root:receiptRoot,token:receiptToken,\n        isValid:function(){return serial===receiptSerial&&activeRole==='manager'&&phoneRoleAvailable('manager')&&getToken('manager')===receiptToken&&document.getElementById('workPointReceiptPanel')===receiptRoot;},\n        onBack:function(){return chooseRole('manager');}});\n    }\n",
+    ""
+  ]
+];
+const RECEIPT_MAX_SHELL=[
+  [
+    "<script defer src=\"/point-receipts.js?v=1\"></script>\n<script defer src=\"/miniapp-work.js?v=point-receipts-20261225\"></script>\n",
+    "<script defer src=\"/miniapp-work.js?v=settlement-20261224\"></script>\n"
+  ]
+];
+const RECEIPT_TG_SHELL=[
+  [
+    "<script src=\"/point-receipts.js?v=1\"></script>\n<script src=\"/telegram-20261127/miniapp-work.js?v=point-receipts-20261225\"></script>\n",
+    "<script src=\"/telegram-20261127/miniapp-work.js?v=payout-mode-20261220\"></script>\n"
+  ]
+];
+function undoReceiptChanges(source,changes){
+  for(const [after,before] of changes){
+    assert.equal(source.split(after).length,2,'Exactly one reviewed receipt hunk: '+after.slice(0,100));
+    source=source.replace(after,()=>before);
+  }
+  return source;
+}
+
 function undoFullStock(work,telegram){
   function exact(after,before){
     assert.equal(work.split(after).length,2,'Exactly one reviewed stock change: '+after.slice(0,80));
@@ -68,8 +119,9 @@ function undoFullStock(work,telegram){
 test('Telegram uses November 27 pre-optimization shell with isolated scripts and the manual bonus addition',()=>{
   const currentHtml=fs.readFileSync(path.join(root,'miniapp.html'),'utf8');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
-  assert.match(currentHtml,/src="\/telegram-20261127\/miniapp-work\.js\?v=payout-mode-20261220"/);
-  const html=undoPayoutMode(currentHtml,PAYOUT_MODE_TG_SHELL);
+  assert.match(currentHtml,/src="\/point-receipts\.js\?v=1"/);
+  assert.match(currentHtml,/src="\/telegram-20261127\/miniapp-work\.js\?v=point-receipts-20261225"/);
+  const html=undoPayoutMode(undoReceiptChanges(currentHtml,RECEIPT_TG_SHELL),PAYOUT_MODE_TG_SHELL);
   assert.match(html,/src="\/telegram-20261127\/miniapp-work\.js\?v=manual-bonus-20261205-stock-20261215"/);
   assert.match(html,/src="\/telegram-20261127\/partner-network-map\.js\?v=10"/);
   assert.match(html,/src="\/telegram-20261127\/miniapp-network-map\.js\?v=1"/);
@@ -185,7 +237,7 @@ test('Telegram uses November 27 pre-optimization shell with isolated scripts and
     'partner-network-map.js':'dc91d09e8d7aff95c5548affaba56d10e5620b77'
   })){
     const bytes=fs.readFileSync(path.join(root,'telegram-20261127',name));
-    assert.equal(gitBlob(name==='miniapp-work.js'?undoFullStock(undoPayoutMode(bytes.toString('utf8'),PAYOUT_MODE_WORK),true):bytes),sha);
+    assert.equal(gitBlob(name==='miniapp-work.js'?undoFullStock(undoPayoutMode(undoReceiptChanges(bytes.toString('utf8'),RECEIPT_TG_WORK),PAYOUT_MODE_WORK),true):bytes),sha);
   }
 });
 // The approved MAX founder feature has a small exact allowlist. Undo only
@@ -234,10 +286,11 @@ const MAX_FOUNDER_WORK_CHANGES=[
 test('MAX continues loading current modules and lazy key stock; manual bonuses remain lazy',()=>{
   const currentHtml=fs.readFileSync(path.join(root,'max-miniapp.html'),'utf8');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
-  assert.match(currentHtml,/src="\/miniapp-work\.js\?v=settlement-20261224"/);
+  assert.match(currentHtml,/src="\/point-receipts\.js\?v=1"/);
+  assert.match(currentHtml,/src="\/miniapp-work\.js\?v=point-receipts-20261225"/);
   // Only the two MAX-only deposit asset versions are changed. Keep the
   // Telegram baseline and the rest of the MAX shell byte-for-byte protected.
-  const depositBaseline=undoMaxFounderChanges(currentHtml,[
+  const depositBaseline=undoMaxFounderChanges(undoReceiptChanges(currentHtml,RECEIPT_MAX_SHELL),[
     ['/max-miniapp-identity.js?v=5','/max-miniapp-identity.js?v=3'],
     ['/max-admin-reward-reports.js?v=11','/max-admin-reward-reports.js?v=3'],
     ['/miniapp-work.js?v=settlement-20261224','/miniapp-work.js?v=payout-mode-20261220'],
@@ -254,7 +307,7 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   assert.match(html,/data-hm-lazy="manual-bonuses"/);
   assert.match(html,/src="\/miniapp-work\.js/);
   // Only explicitly tested MAX optimizations may differ from the baseline.
-  const settlementWork=undoMaxFounderChanges(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),[
+  const settlementWork=undoMaxFounderChanges(undoReceiptChanges(fs.readFileSync(path.join(root,'miniapp-work.js'),'utf8'),RECEIPT_MAX_WORK),[
     ["      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>'+(isMaxMiniApp&&currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-settlements\">Центр расчётов →</button><p class=\"work-note\">Все начисления, рекомендации и оплата часов менеджеров.</p><button class=\"work-primary\" type=\"button\" data-work-action=\"max-deposits\">Депозиты и зачёт →</button><p class=\"work-note\">Авансы, задолженность и история расчётов по точкам.</p>':''));","      '<p class=\"work-note\">Ручные начисления грумерам и владельцам салонов, без создания заказа.</p>'+(isMaxMiniApp&&currentUser&&currentUser.role==='super'?'<button class=\"work-primary\" type=\"button\" data-work-action=\"max-deposits\">Депозиты и зачёт →</button><p class=\"work-note\">Авансы, задолженность и история расчётов по точкам.</p>':''));"],
     ["    if(action==='max-settlements'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')\n      return openLazyAdminPanel(button,'max-rewards','HvostMaxRewardReports',function(token){\n        var request=serial;\n        return window.HvostMaxRewardReports.openSettlements({root,identity,token,isValid:function(){return request===serial&&adminRegisterAuthorized()&&currentUser.role==='super'&&getToken('admin')===token&&workStillVisible();},\n          onBack:function(){return chooseRole('admin');}});\n      });\n    if(action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')","    if(action==='max-deposits'&&isMaxMiniApp&&adminRegisterAuthorized()&&currentUser.role==='super')"],
   ]);
