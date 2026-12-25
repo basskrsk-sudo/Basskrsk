@@ -1,6 +1,6 @@
 # Fast Deploy: reusable dependencies without application code or data.
 # Pin the upstream digest observed in the Amvera build log.
-ARG HM_RUNTIME_BASE=runtime-dependencies
+ARG HM_RUNTIME_BASE=runtime-offline
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runtime-dependencies
 LABEL org.opencontainers.image.source="https://github.com/basskrsk-sudo/Basskrsk"
 
@@ -34,9 +34,24 @@ RUN set -eu; \
 
 ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
-# Default to the local dependency stage until a published image has passed
-# anonymous pull and full application checks. A pinned external image can
-# then replace the default above; BuildKit skips runtime-dependencies.
+# Fast Deploy: the published archive was installed successfully with network
+# disabled in GitHub Actions, then downloaded anonymously and SHA-256 checked.
+# Both the GitHub runner and Amvera used the same upstream image layers.
+# No APK index or remote package lookups in this stage. No --allow-untrusted.
+# The ADD checksum is enforced by BuildKit before extraction.
+# Rollback: set HM_RUNTIME_BASE=runtime-dependencies; that stage retains the
+# original online installation and codec/CA smoke checks.
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runtime-offline
+ADD --checksum=sha256:cb35e6960405fc90fa90f24e83b8995837116fed561a7a732f4d950c107f5fbd https://github.com/basskrsk-sudo/Basskrsk/releases/download/runtime-apks-0d20fbb1a8a99dc1bfd2c1bcf581c5d40fbf670d/hm-runtime-apks.tar.gz /tmp/hm-runtime-apks.tar.gz
+COPY scripts/install-runtime-apk-bundle.sh /tmp/hm-install-runtime-apks.sh
+RUN --network=none set -eu; \
+    mkdir /tmp/hm-runtime-apks; \
+    tar -xzf /tmp/hm-runtime-apks.tar.gz -C /tmp/hm-runtime-apks; \
+    sh /tmp/hm-install-runtime-apks.sh /tmp/hm-runtime-apks; \
+    rm -rf /tmp/hm-runtime-apks /tmp/hm-runtime-apks.tar.gz /tmp/hm-install-runtime-apks.sh
+
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+
 FROM $HM_RUNTIME_BASE AS application
 
 WORKDIR /app
@@ -57,6 +72,7 @@ RUN node -e 'require("./server/reserve-order-import")'
 # Fingerprint actual application inputs, not a possibly newer GitHub HEAD.
 COPY Dockerfile ./Dockerfile
 COPY scripts/release-fingerprint.cjs ./scripts/release-fingerprint.cjs
+COPY scripts/install-runtime-apk-bundle.sh ./scripts/install-runtime-apk-bundle.sh
 COPY scripts/reserve-club-max-ingress.cjs ./scripts/reserve-club-max-ingress.cjs
 RUN node ./scripts/release-fingerprint.cjs > runtime-release.json
 RUN node ./scripts/restore-doc-aliases.js

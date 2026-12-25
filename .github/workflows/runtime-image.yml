@@ -5,6 +5,7 @@ on:
     paths:
       - 'Dockerfile'
       - '.dockerignore'
+      - 'scripts/install-runtime-apk-bundle.sh'
       - '.github/workflows/runtime-image.yml'
   workflow_dispatch:
 permissions:
@@ -24,7 +25,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Build complete application image
+      - name: Build complete application image with pinned offline archive
         run: docker build --progress=plain -t hm-application:test .
       - name: Check runtime fingerprint, SQLite, image codecs, and trust store offline
         run: |
@@ -46,6 +47,8 @@ jobs:
             convert /tmp/check.jpg -resize 5x5 /tmp/check.webp
             test "$(identify -format "%m %wx%h" /tmp/check.webp)" = "WEBP 5x5"
           '
+      - name: Verify the original online fallback stage remains buildable
+        run: docker build --progress=plain --target runtime-dependencies -t hm-runtime:fallback .
   publish-base:
     # Optional GHCR path; the registry denied publication on 2026-12-25.
     # Retry only on an explicit main-branch dispatch after access is resolved.

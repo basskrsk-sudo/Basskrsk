@@ -20,3 +20,12 @@ The initial optimization does not guarantee a one- or two-minute build. Measure 
 ## Registry-independent alternative
 
 The GHCR push was denied even with `packages: write`. The branch therefore prepares a small archive of original signed Alpine packages and public certificates. The dedicated workflow tests installation in the pinned Node image with networking disabled, using the existing Alpine signing keys. It then attempts to publish a dependency-only prerelease asset to the public repository, validates the anonymous download and records its SHA-256. No access settings are changed and no application image is published. Only after these checks may the Dockerfile use a pinned URL and digest; if publication fails, retain the consolidated online installation and resolve the blocker rather than weakening verification.
+
+## Active candidate: offline APK archive
+
+The dependency artifact was published and anonymously downloaded successfully in Actions run 51789282001, job 160106797446. The pinned archive is:
+
+- https://github.com/basskrsk-sudo/Basskrsk/releases/download/runtime-apks-0d20fbb1a8a99dc1bfd2c1bcf581c5d40fbf670d/hm-runtime-apks.tar.gz
+- SHA-256: `cb35e6960405fc90fa90f24e83b8995837116fed561a7a732f4d950c107f5fbd`
+
+The candidate Dockerfile now selects `runtime-offline` by default, downloads exactly one immutable-by-checksum artifact, and runs its installation with Docker networking disabled. Package signatures and platform metadata are checked by the existing installer. The original `runtime-dependencies` online stage remains available as a rollback without changing the app or /data. The installer is included in the release fingerprint and CI triggers. Full container builds verify the candidate and the fallback. Actual Amvera build time and network accessibility still need production verification. Future archive publishing is manual from main, not part of routine application releases. Do not delete the pinned asset until all deployed/recoverable revisions have moved to a new one.

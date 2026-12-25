@@ -7,12 +7,6 @@ on:
       - 'scripts/build-runtime-apk-bundle.sh'
       - 'scripts/install-runtime-apk-bundle.sh'
       - '.github/workflows/runtime-apk-bundle.yml'
-  push:
-    branches: [fix/amvera-cold-build-verification-window]
-    paths:
-      - 'scripts/build-runtime-apk-bundle.sh'
-      - 'scripts/install-runtime-apk-bundle.sh'
-      - '.github/workflows/runtime-apk-bundle.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,7 +31,7 @@ jobs:
           retention-days: 7
   publish-bundle:
     needs: verify-bundle
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && ((github.event_name == 'push' && github.ref == 'refs/heads/fix/amvera-cold-build-verification-window') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
