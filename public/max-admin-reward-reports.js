@@ -271,7 +271,7 @@
       '<button class="work-secondary" type="button" id="scRefresh">↻ Обновить данные</button>'+
       '<details><summary style="padding:12px 0;font-weight:650;cursor:pointer">Дополнительные разделы</summary><button class="work-secondary" type="button" id="scDeposits">Депозиты и зачёт</button><button class="work-secondary" type="button" id="scReports">Текстовые справки</button><button class="work-secondary" type="button" id="scPointNames">Названия точек</button></details><div id="scPointEditor"></div>'+
       '<label class="work-label" for="scFilter">Получатели</label><select class="work-register-input" id="scFilter"><option value="">Все роли</option><option value="partner">Грумеры / рекомендатели</option><option value="owner">Владельцы</option><option value="manager">Менеджеры</option><option value="referral">Рекомендации</option></select>'+
-      '<label class="work-label" for="scState">Статус</label><select class="work-register-input" id="scState"><option value="due">Начисления / активные депозиты / сверка</option><option value="all">Все получатели, включая нулевые</option><option value="cash">Можно выплатить</option><option value="deposit">Депозиты</option><option value="review">Требует сверки</option></select>'+
+      '<label class="work-label" for="scState">Статус</label><select class="work-register-input" id="scState"><option value="all" selected>Все получатели</option><option value="cash">Можно выплатить</option><option value="deposit">С остатком депозита</option><option value="closed">Нет незакрытых начислений</option><option value="due">Начисления / депозиты / сверка</option><option value="review">Требует сверки</option></select>'+
       '<input id="scSearch" class="work-register-input" placeholder="Поиск по имени или точке" aria-label="Поиск получателя"><p id="scCount" class="work-note"></p><div id="scRows"></div></section>'+
       '<details class="work-surface"><summary style="font-weight:700;cursor:pointer">⏱ Часы менеджеров и табель</summary><label class="work-label">Менеджер</label><select class="work-register-input" id="scManager"></select><label class="work-label">Рабочий день (Красноярск)</label><input id="scDay" type="date" class="work-register-input"><label class="work-label">Часы / минуты</label><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><input aria-label="Часы" id="scHours" type="number" min="0" max="24" step="1" value="0" class="work-register-input"><input aria-label="Минуты" id="scMinutes" type="number" min="0" max="59" step="1" value="0" class="work-register-input"></div><label style="display:block;margin:12px 0"><input type="checkbox" id="scHoursAck"> Подтверждаю отработанное время</label><button type="button" id="scRecord" class="work-primary">Начислить оплату часов</button><p id="scHourStatus" role="status" aria-live="polite"></p><p id="scRate" class="work-note"></p><button type="button" class="work-secondary" id="scHourEntries">Табель и исправление часов</button><div id="scHourRows"></div></details>'+
       '<details class="work-surface"><summary style="font-weight:700;cursor:pointer">История выплат по получателю</summary><select class="work-register-input" id="scHistoryPerson"></select><button type="button" id="scHistory" class="work-secondary">Показать историю</button><div id="scHistoryRows"></div></details>';
@@ -320,13 +320,31 @@
       catch(e){if(valid()){message(target,e.message||'Не удалось выполнить операцию',true);target.scrollIntoView?.({block:'center'});}}
       finally{busy=false;if(valid())controls();}
     }
-    function hasDeposit(r){return (r.deposits||[]).some(d=>d.balance_kopecks!==0);}
+    function hasDeposit(r){return (r.deposits||[]).some(d=>Number(d.balance_kopecks)!==0);}
+    function needsReview(r){return !!r.review||(r.deposits||[]).some(d=>d.balance_kopecks<0||!d.can_open&&d.balance_kopecks!==0);}
+    function isClosed(g){return g.members.every(r=>!(Number(r.total)>0||r.blocked||needsReview(r)));}
+    function depositPools(members){
+      const pools=new Map();
+      for(const r of members)for(const d of r.deposits||[]){
+        const prev=pools.get(d.key);
+        if(!prev||!prev.deposit.can_open&&d.can_open)pools.set(d.key,{r,deposit:d});
+      }
+      return pools;
+    }
+    function remainingDeposit(g){return [...depositPools(g.members).values()].reduce((sum,{deposit:d})=>sum+Math.max(0,Number(d.balance_kopecks)||0),0);}
+    function totalFor(g,fn){return g.members.reduce((sum,r)=>sum+fn(r),0);}
     function available(r){return Math.max(0,Number(r.total||0)-(r.blocked||r.review?Number(r.commission||0):0));}
     function roleLabel(r){return r.role==='partner'&&r.partner_type==='referrer'?'Рекомендатель':labels[r.role];}
     function allRows(){
       var map=new Map((data.accounts||[]).map(r=>[r.role+':'+r.id,{...r,total:0,commission:0,referral:0,manual:0,launch:0,hours:0,review:0,blocked:false}]));
       for(var r of data.rows||[]){var key=r.role+':'+r.id;map.set(key,{...map.get(key),...r});}
       return [...map.values()].sort((a,b)=>available(b)-available(a)||Number(b.total||0)-Number(a.total||0)||a.name.localeCompare(b.name,'ru'));
+    }
+    function allGroups(){
+      const all=allRows(),byKey=new Map(all.map(r=>[r.role+':'+r.id,r]));
+      // All registered accounts are present, including inactive or zero-due.
+      const groups=Array.isArray(data.people)?data.people.map(person=>({person,members:person.members.map(m=>byKey.get(m.role+':'+m.id)).filter(Boolean)})):all.map(r=>({person:null,members:[r]}));
+      return groups.filter(g=>g.members.length).sort((a,b)=>totalFor(b,available)-totalFor(a,available)||totalFor(b,r=>Number(r.total)||0)-totalFor(a,r=>Number(r.total)||0)||remainingDeposit(b)-remainingDeposit(a)||(a.person?.name||a.members[0].name).localeCompare(b.person?.name||b.members[0].name,'ru'));
     }
     function section(card){
       closePanel();var box=node('div',card,undefined,'work-surface');
@@ -480,7 +498,7 @@
       box.scrollIntoView?.({block:'start'});await generate();
     }
     function renderRole(r,card,grouped=false){
-      if(!grouped){node('h3',card,r.name);depositCards(card,r);}
+      if(!grouped){node('h3',card,r.name);if(!(r.deposits||[]).length)text(card,'Остаток депозита: '+money(0));depositCards(card,r);if(isClosed({members:[r]}))text(card,'Нет незакрытых начислений');}
       text(card,roleLabel(r)+(r.point?' · '+r.point:'')+(r.active===0?' · Неактивен':''));
         usualPayment(card,r.ordinary_payment);
         var cash=available(r),headline=node('div',card);headline.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0';
@@ -497,14 +515,20 @@
     }
     function render(){
       if(locked())return;closePanel();rows.replaceChildren();
-      var q=search.value.trim().toLowerCase(),all=allRows(),byKey=new Map(all.map(r=>[r.role+':'+r.id,r]));
-      // Old clients/servers retain the role-only view. New server groups
-      // include zero-accrual accounts and never change role payout keys.
-      var groups=Array.isArray(data.people)?data.people.map(person=>({person,members:person.members.map(m=>byKey.get(m.role+':'+m.id)).filter(Boolean)})):all.map(r=>({person:null,members:[r]}));
+      var q=search.value.trim().toLowerCase(),groups=allGroups();
       function roleMatch(r){return !filter.value||(filter.value==='referral'?r.referral>0||r.partner_type==='referrer':r.role===filter.value);}
-      function stateMatch(r){return stateFilter.value==='all'||stateFilter.value==='cash'&&available(r)>0||stateFilter.value==='deposit'&&(r.deposits||[]).length>0||stateFilter.value==='review'&&(r.review||(r.deposits||[]).some(d=>d.balance_kopecks<0||!d.can_open&&d.balance_kopecks!==0))||stateFilter.value==='due'&&(r.total>0||r.review||r.blocked||hasDeposit(r));}
-      var visible=groups.filter(g=>g.members.length&&g.members.some(roleMatch)&&g.members.some(stateMatch)&&(!q||(g.person?.name||'').toLowerCase().includes(q)||g.members.some(r=>(r.name+' '+(r.point||'')).toLowerCase().includes(q))));
-      get('scCount').textContent='Получателей: '+visible.length;
+      function stateMatch(g){
+        switch(stateFilter.value){
+          case 'cash':return g.members.some(r=>available(r)>0);
+          case 'deposit':return remainingDeposit(g)>0;
+          case 'closed':return isClosed(g);
+          case 'review':return g.members.some(needsReview);
+          case 'due':return g.members.some(r=>r.total>0||r.blocked||hasDeposit(r)||needsReview(r));
+          default:return true;
+        }
+      }
+      var visible=groups.filter(g=>g.members.some(roleMatch)&&stateMatch(g)&&(!q||(g.person?.name||'').toLowerCase().includes(q)||g.members.some(r=>(r.name+' '+(r.point||'')).toLowerCase().includes(q)||(r.deposits||[]).some(d=>String(d.point_name||'').toLowerCase().includes(q)))));
+      get('scCount').textContent='Показано '+visible.length+' из '+groups.length+' получателей';
       if(!visible.length)text(rows,'Нет получателей по выбранным условиям. Для отчётов выберите «Все получатели».');
       for(const g of visible){
         const card=node('article',rows,undefined,'work-surface');card.style.cssText='padding:14px;margin:12px 0;border:1px solid #d5e0d6;border-radius:12px';
@@ -514,14 +538,12 @@
         text(card,[...new Set(g.members.map(roleLabel))].join(' + ')+(g.members.some(r=>r.point)?' · '+[...new Set(g.members.map(r=>r.point).filter(Boolean))].join(', '):''));
         var grid=node('div',card);grid.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px';
         metric(grid,'Незакрытые начисления',c.pending);metric(grid,'К отдельной выплате',c.cash);
-        metric(grid,'Остаток аванса',Number(c.deposit_balance_kopecks||0)/100);metric(grid,'Зачтено авансом за всё время',Number(c.deposit_settled_kopecks||0)/100);
+        metric(grid,'Остаток депозита',remainingDeposit(g)/100);metric(grid,'Зачтено авансом за всё время',Number(c.deposit_settled_kopecks||0)/100);
+        if(isClosed(g))text(card,'Нет незакрытых начислений');
+        if(g.members.every(r=>r.active===0))text(card,'Все роли неактивны');
+        if(g.members.some(needsReview))text(card,'Требуется сверка начислений или депозита.');
         text(card,'Заработок за выбранный период и полный состав начислений — в общем отчёте.');
-        const pools=new Map();
-        for(const r of g.members)for(const d of r.deposits||[]){
-          const prev=pools.get(d.key);
-          if(!prev||!prev.deposit.can_open&&d.can_open)pools.set(d.key,{r,deposit:d});
-        }
-        for(const {r,deposit} of pools.values())depositCards(card,{...r,deposits:[deposit]});
+        for(const {r,deposit} of depositPools(g.members).values())depositCards(card,{...r,deposits:[deposit]});
         button(card,'📄 Общий отчёт за период',()=>showReport(g.members[0],card,person),true);
         var details=node('details',card);details.open=g.members.length===1;
         node('summary',details,'Расчёты и история по ролям ('+g.members.length+')');
@@ -533,7 +555,7 @@
     }
     async function load(){
       var d=await api({action:'list'});if(!valid())return;data=d;closePanel();
-      var grid=get('scTotal');grid.replaceChildren();metric(grid,'Всего начислено',d.total);metric(grid,'К обычной выплате',d.cash_total);metric(grid,'Заблокировано / зачёт',Math.max(0,d.total-d.cash_total));metric(grid,'Получателей к выплате',(d.rows||[]).filter(r=>available(r)>0).length,true);metric(grid,'Остаток авансов по сети',(d.deposits?.balance_kopecks||0)/100);metric(grid,'Депозитов с остатком',d.deposits?.people||0,true);
+      var grid=get('scTotal');grid.replaceChildren();metric(grid,'Всего начислено',d.total);metric(grid,'К обычной выплате',d.cash_total);metric(grid,'Заблокировано / зачёт',Math.max(0,d.total-d.cash_total));var groups=allGroups();metric(grid,'Получателей к выплате',groups.filter(g=>g.members.some(r=>available(r)>0)).length,true);metric(grid,'Остаток депозитов по сети',(d.deposits?.balance_kopecks||0)/100);metric(grid,'Депозитов с остатком',d.deposits?.people||0,true);metric(grid,'Всего получателей',groups.length,true);metric(grid,'Без незакрытых начислений',groups.filter(isClosed).length,true);
       var keep=manager.value;options(manager,d.managers||[],r=>r.full_name,r=>String(r.id),'Выберите менеджера');if(keep)manager.value=keep;
       day.max=d.today;if(!day.value)day.value=d.today;day.min='2026-12-19';
       get('scRate').textContent='Ставка '+money(d.rate)+'/час. Одна подтверждённая запись на менеджера за дату.';

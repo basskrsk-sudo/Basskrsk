@@ -238,7 +238,7 @@ function settlementHarness(withDeposit=false,withPeople=false){
    // panels are built by createElement, just as on the real device.
    for(const m of v.matchAll(/<([a-z]+)\b[^>]*\bid="([^"]+)"[^>]*>/g)){
     const el=new Element(m[1],m[2]);
-    if(el.id==='scState')el.value='due';
+    if(el.id==='scState')el.value=v.match(/<select[^>]*id="scState"[^>]*>\s*<option value="([^"]+)"/)?.[1]||'';
     this.append(el);
    }
   }
@@ -265,7 +265,14 @@ function settlementHarness(withDeposit=false,withPeople=false){
  ];
  const accounts=[...rows,{id:33,role:'manager',name:'Без долга',point:'',active:1}];
  if(withDeposit)accounts.push({id:44,role:'partner',name:'Депозит без долга',point:'Салон В',active:1,deposits:[{key:'shared-1',point_id:'salon-v',point_name:'Салон В',shared:true,enabled:true,auto:true,balance_kopecks:275000,advanced_kopecks:300000,offset_kopecks:25000,repaid_kopecks:0,can_open:true}]});
+ if(withPeople&&withDeposit){
+  const pool=accounts.find(a=>a.id===44).deposits[0];
+  pool.enabled=false;pool.auto=false;
+  accounts.push({id:55,role:'owner',name:'Депозит без долга',point:'Салон В',active:0,deposits:[{...pool}]});
+  accounts.push({id:66,role:'partner',name:'Закрытый партнёр',point:'Салон Г',active:0,deposits:[{...pool,key:'empty-pool',point_id:'salon-g',point_name:'Салон Г',shared:false,balance_kopecks:0,advanced_kopecks:0,offset_kopecks:0}]});
+ }
  const people=withPeople?[{key:'combined-key',name:'Один человек',members:[{role:'partner',id:11},{role:'owner',id:22}],current:{pending:500,cash:500,deposit_balance_kopecks:0,deposit_settled_kopecks:0}},{key:'zero-key',name:'Без долга',members:[{role:'manager',id:33}],current:{pending:0,cash:0}}]:null;
+ if(withPeople&&withDeposit)people.push({key:'deposit-key',name:'Депозит без долга',members:[{role:'partner',id:44},{role:'owner',id:55}],current:{pending:0,cash:0,deposit_balance_kopecks:275000,deposit_settled_kopecks:25000}},{key:'inactive-key',name:'Закрытый партнёр',members:[{role:'partner',id:66}],current:{pending:0,cash:0,deposit_balance_kopecks:0}});
  let failures=1;
  const identity={settlements:async body=>{
   calls.push({...body});
@@ -287,7 +294,7 @@ function settlementHarness(withDeposit=false,withPeople=false){
 test('MAX recipient cards keep the selected account and retry the same confirmed payment token',async()=>{
  const h=settlementHarness();await h.flush();
  const cards=h.root.querySelector('#scRows').querySelectorAll('article');
- assert.equal(cards.length,2);
+ assert.equal(cards.length,3);
  assert.match(cards[0].textContent,/Обычный способ расчёта · из профиляСБП/);
  assert.match(cards[0].textContent,/\+79990000001/);
  assert.ok(h.findButton(cards[0],'Скопировать номер'));
@@ -315,9 +322,13 @@ test('MAX recipient cards keep the selected account and retry the same confirmed
  assert.match(h.root.querySelector('#scStatus').textContent,/Выплата уже зафиксирована/);
  const second=h.root.querySelector('#scRows').querySelectorAll('article')[0];
  assert.match(second.textContent,/Второй/);
+ const paid=h.root.querySelector('#scRows').querySelectorAll('article').find(x=>x.textContent.includes('Первый'));
+ assert.ok(paid,'recipient remains visible after full settlement');
+ assert.match(paid.textContent,/Нет незакрытых начислений/);
+ assert.equal(h.findButton(paid,'Рассчитать выплату'),undefined);
  await h.findButton(second,'Отчёт за прошедший месяц').fire('click');
  assert.deepEqual(h.calls.at(-1),{action:'monthly_report',role:'owner',id:22,period:'cycle'});
- const state=h.root.querySelector('#scState');state.value='all';await state.fire('change');
+ const state=h.root.querySelector('#scState');assert.equal(state.value,'all');state.value='closed';await state.fire('change');
  const zero=h.root.querySelector('#scRows').querySelectorAll('article').find(x=>x.textContent.includes('Без долга'));
  assert.ok(zero);assert.match(zero.textContent,/Не указан/);await h.findButton(zero,'Отчёт за прошедший месяц').fire('click');
  assert.deepEqual(h.calls.at(-1),{action:'monthly_report',role:'manager',id:33,period:'cycle'});
@@ -327,7 +338,7 @@ test('MAX recipient cards keep the selected account and retry the same confirmed
 test('MAX shows a shared deposit in the default view even when there is no payable balance',async()=>{
  const h=settlementHarness(true);await h.flush();
  const getCards=()=>h.root.querySelector('#scRows').querySelectorAll('article');
- assert.equal(getCards().length,3);
+ assert.equal(getCards().length,4);
  const deposit=getCards().find(x=>x.textContent.includes('Депозит без долга'));
  assert.match(deposit.textContent,/Общий депозит · грумер \+ владелец/);
  assert.match(deposit.textContent,/Остаток: 2[\s\u00a0]750 ₽/);
@@ -337,13 +348,13 @@ test('MAX shows a shared deposit in the default view even when there is no payab
  assert.equal(h.findButton(deposit,'Рассчитать выплату'),undefined);
  const state=h.root.querySelector('#scState');state.value='deposit';await state.fire('change');
  assert.equal(getCards().length,1);assert.match(getCards()[0].textContent,/Депозит без долга/);
- assert.match(h.root.querySelector('#scTotal').textContent,/Остаток авансов по сети2[\s\u00a0]750 ₽/);
+ assert.match(h.root.querySelector('#scTotal').textContent,/Остаток депозитов по сети2[\s\u00a0]750 ₽/);
 });
 
 test('MAX grouped person cards display a single recipient and request one all-role statement',async()=>{
  const h=settlementHarness(false,true);await h.flush();
  const getCards=()=>h.root.querySelector('#scRows').querySelectorAll('article');
- assert.equal(getCards().length,1);
+ assert.equal(getCards().length,2);
  const card=getCards()[0];assert.match(card.textContent,/Один человек/);assert.match(card.textContent,/К отдельной выплате500 ₽/);
  assert.equal(card.querySelectorAll('button').filter(x=>x.textContent.includes('Рассчитать выплату')).length,2);
  await h.findButton(card,'Общий отчёт за период').fire('click');
@@ -378,4 +389,29 @@ test('manager sale QR uses canonical product routing and MAX-only lazy entry',as
  assert.equal(build().pathname,'/p/point-a/lung');
  assert.equal(build().hostname,new URL('https://хвостмаркет.рф').hostname);
  assert.throws(()=>context.window.HvostManagerSaleQr.purchaseURL({product:()=> 'http://example.test'},'a','b'));
+});
+
+test('MAX defaults to all people, keeps inactive recipients, and filters positive remaining deposits once across roles',async()=>{
+ const h=settlementHarness(true,true);await h.flush();
+ const getCards=()=>h.root.querySelector('#scRows').querySelectorAll('article');
+ const state=h.root.querySelector('#scState');assert.equal(state.value,'all');
+ assert.equal(getCards().length,4);
+ assert.match(h.root.querySelector('#scCount').textContent,/Показано 4 из 4/);
+ const deposit=getCards().find(x=>x.textContent.includes('Депозит без долга'));
+ assert.match(deposit.textContent,/Остаток депозита2[\s\u00a0]750 ₽/);
+ assert.match(deposit.textContent,/Нет незакрытых начислений/);
+ assert.match(deposit.textContent,/Режим выключен, остаток сохранён/);
+ assert.equal(deposit.querySelectorAll('button').filter(x=>x.textContent.includes('Открыть депозит / зачёт')).length,1);
+ assert.equal(h.findButton(deposit,'Рассчитать выплату'),undefined);
+ const inactive=getCards().find(x=>x.textContent.includes('Закрытый партнёр'));
+ assert.match(inactive.textContent,/Все роли неактивны/);
+ assert.ok(h.findButton(inactive,'Общий отчёт за период'));
+ assert.match(h.root.querySelector('#scTotal').textContent,/Всего получателей4/);
+ assert.match(h.root.querySelector('#scTotal').textContent,/Получателей к выплате1/);
+ state.value='deposit';await state.fire('change');
+ assert.equal(getCards().length,1);assert.match(getCards()[0].textContent,/Депозит без долга/);
+ state.value='closed';await state.fire('change');assert.equal(getCards().length,3);
+ state.value='cash';await state.fire('change');assert.equal(getCards().length,1);
+ state.value='all';await state.fire('change');assert.equal(getCards().length,4);
+ assert.deepEqual(h.calls,[{action:'list'}],'filters and display must not write or fetch more data');
 });
