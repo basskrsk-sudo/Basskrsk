@@ -1,0 +1,53 @@
+'use strict';
+const test=require('node:test'),a=require('node:assert/strict'),crypto=require('node:crypto');
+const {project,validate}=require('./settlement-pdf-contract.cjs');
+const {renderSettlementPdf,SA,FUNCTION_ID,TAG}=require('./settlement-pdf-cloud.cjs');
+const {createSettlementPdfService}=require('./max-settlement-pdf.cjs');
+const {sendPdfToPrivateMax}=require('./settlement-pdf-delivery.cjs');
+const now=new Date('2026-12-25T05:00:00Z');
+const fixture={recipient:{name:'Тестовый партнёр',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:1400,commission:1400,deposit_settled:1400},current:{pending:0,cash:0,deposit_balance_kopecks:160000,deposit_advanced_kopecks:300000},sections:[{role_label:'Владелец',point:'Тестовая точка',totals:{accrued:400}}],accruals:[{date:'2026-12-24',kind:'manual_bonus',label:'Бонус компании',amount:500,status:'Закрыто выплатой',detail:'Позвонить +7 999 123 45 67'}],operations:[],notes:[],phone:'79991234567'};
+const pdf=Buffer.concat([Buffer.from('%PDF-1.7\n'),Buffer.alloc(1200),Buffer.from('%%EOF')]);
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+test('projection preserves combined period amounts and current deposit, omits private free text and other fields',()=>{
+ const d=project(fixture,now);a.equal(d.current.find(x=>x.label==='Остаток депозита').amount,1600);a.equal(d.totals[0].amount,1400);
+ a.equal(d.accruals[0].detail,'');a.doesNotMatch(JSON.stringify(d),/79991234567|999 123/);
+ a.throws(()=>validate({...d,phone:'79991234567'}));a.throws(()=>validate({...d,operations:Array(501).fill(d.accruals[0])}));
+});
+test('cloud renderer has no fallback, authenticates to fixed private tagged function and validates returned PDF',async()=>{
+ const d=project(fixture,now);
+ await a.rejects(()=>renderSettlementPdf(d,{env:{},fetchImpl:()=>a.fail('no call')}),/ключ/);
+ const key=crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs8'});
+ const env={HM_OWNER_PDF_SA_KEY_B64:Buffer.from(JSON.stringify({id:'a'.repeat(20),service_account_id:SA,private_key:key})).toString('base64')};
+ const calls=[];let corrupt=false;
+ const fetchImpl=async(url,opt)=>{
+  calls.push(url);const body=JSON.parse(opt.body);a.equal(opt.redirect,'error');
+  if(calls.length%2===1){a.ok(url.includes('/iam/v1/tokens'));a.match(body.jwt,/^[^.]+\.[^.]+\.[^.]+$/);return json({iamToken:'t'.repeat(32),expiresAt:'2026-12-25T07:00:00Z'});}
+  a.ok(url.includes(FUNCTION_ID+'?tag='+TAG));a.equal(opt.headers.Authorization,'Bearer '+'t'.repeat(32));a.deepEqual(body.report,d);
+  return json({statusCode:200,body:JSON.stringify({ok:true,requestId:body.requestId,start:d.period.start,end:d.period.end,pages:1,bytes:pdf.length,sha256:corrupt?'0'.repeat(64):crypto.createHash('sha256').update(pdf).digest('hex'),pdfBase64:pdf.toString('base64')})});
+ };
+ a.deepEqual(await renderSettlementPdf(d,{env,now:()=>now.getTime(),fetchImpl}),pdf);
+ corrupt=true;await a.rejects(()=>renderSettlementPdf(d,{env,now:()=>now.getTime(),fetchImpl}),/Локальная генерация отключена/);a.equal(calls.length,4);
+});
+test('only explicit superadmin person request generates once and sends to verified admin, including zero due',async()=>{
+ let active=true;const db={prepare:()=>({get:()=>active?{id:1}:null})},events=[];
+ const access={adminId:1,userId:123,token:'bot-test',authorize:()=>events.push('authorize')};
+ const send=createSettlementPdfService({now:()=>now,build:async(_db,b)=>{events.push('read');a.equal(b.id,22);return fixture;},render:async(d,o)=>{o.authorize();events.push('render');a.equal(d.current[1].amount,0);return pdf;},deliver:async d=>{d.authorize();events.push('deliver');a.equal(d.userId,123);a.deepEqual(d.pdf,pdf);return {messageId:'test'};}});
+ const body={action:'person_pdf',role:'owner',id:22,period:'cycle',person_key:'a'.repeat(16)};
+ a.equal((await send(db,body,access)).delivery,'private_max');a.deepEqual(events.filter(x=>x!=='authorize'),['read','render','deliver']);
+ await a.rejects(()=>send(db,{...body,user_id:999},access),/получателя/);
+ active=false;await a.rejects(()=>send(db,body,access),/суперадминистратор/);
+ a.equal(events.filter(x=>x==='render').length,1);
+ active=true;const revoked=createSettlementPdfService({build:()=>fixture,render:async()=>{active=false;return pdf;},deliver:()=>a.fail('revoked')});
+ await a.rejects(()=>revoked(db,body,access),/суперадминистратор/);
+});
+test('MAX uploads a private file with no bot credential at the signed URL; never retries an ambiguous send',async()=>{
+ const calls=[];let failSend=false;
+ const send=()=>sendPdfToPrivateMax({userId:123,token:'bot-test',pdf,filename:'report.pdf',caption:'test',authorize:()=>{}},{sleep:async()=>{},fetchImpl:async(url,opt)=>{
+  calls.push(url);
+  if(url.endsWith('/uploads?type=file'))return json({url:'https://fu.oneme.ru/api/upload.do?sig=fixture'});
+  if(url.includes('fu.oneme.ru')){a.equal(opt.headers,undefined);a.equal(opt.body.get('data').type,'application/pdf');return json({token:'uploaded'});}
+  a.match(url,/messages\?user_id=123$/);a.equal(JSON.parse(opt.body).attachments[0].payload.token,'uploaded');
+  if(failSend)throw Error('timeout');return json({message:{body:{mid:'private',attachments:[{type:'file'}]}}});
+ }});
+ a.equal((await send()).messageId,'private');failSend=true;await a.rejects(send,/Проверьте личный чат/);a.equal(calls.length,6);
+});

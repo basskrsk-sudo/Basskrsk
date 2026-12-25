@@ -285,7 +285,7 @@
       try{
         return await Promise.race([
           config.identity.settlements(body,config.token),
-          new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Сервер не ответил. Проверьте связь и повторите запрос.')),25000);})
+          new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(body.action==='person_pdf'?'Отправка PDF не подтверждена. Проверьте личный чат MAX перед повтором.':'Сервер не ответил. Проверьте связь и повторите запрос.')),body.action==='person_pdf'?75000:25000);})
         ]);
       }finally{clearTimeout(timer);}
     }
@@ -497,6 +497,23 @@
       select.addEventListener('change',()=>{content.replaceChildren();message(local,'Выберите «Сформировать отчёт».');});
       box.scrollIntoView?.({block:'start'});await generate();
     }
+    function showPdf(r,card,person=null){
+      if(busy||locked()||!valid())return;
+      var box=section(card);node('h3',box,'PDF · '+(person?person.name:r.name));
+      text(box,'Отчёт формируется на Яндексе только по нажатию кнопки и отправляется в ваш личный чат MAX. Партнёру не отправляется.');
+      var select=node('select',box,undefined,'work-register-input');select.setAttribute('aria-label','Период PDF');
+      options(select,[['cycle','Последний закрытый период 25–24'],['calendar','Предыдущий календарный месяц']],x=>x[1],x=>x[0]);
+      var local=panelStatus(box);
+      button(box,'Сформировать и получить PDF',()=>run(async()=>{
+        const body={action:'person_pdf',role:r.role,id:r.id,period:select.value,...(person?{person_key:person.key}:{})};
+        const d=await api(body);
+        if(!valid()||openPanel!==box)return;
+        if(d?.ok!==true||d.delivery!=='private_max')throw Error('Отправка PDF не подтверждена. Проверьте личный чат MAX.');
+        message(local,'PDF за '+d.start+' — '+d.end+' отправлен в ваш личный чат с ботом MAX.');
+      },local,'Формируем PDF на Яндексе и отправляем в MAX…'),true);
+      button(box,'Закрыть',()=>{if(!busy)closePanel();});
+      box.scrollIntoView?.({block:'start'});
+    }
     function renderRole(r,card,grouped=false){
       if(!grouped){node('h3',card,r.name);if(!(r.deposits||[]).length)text(card,'Остаток депозита: '+money(0));depositCards(card,r);if(isClosed({members:[r]}))text(card,'Нет незакрытых начислений');}
       text(card,roleLabel(r)+(r.point?' · '+r.point:'')+(r.active===0?' · Неактивен':''));
@@ -510,7 +527,7 @@
         if(cash>0)button(card,'Рассчитать выплату · '+money(cash),()=>showQuote(r,'all',card),true);
         var kinds=[['commission',r.blocked||r.review?0:r.commission],['referral_bonus',r.referral],['manual_bonus',r.manual],['launch_bonus',r.launch],['hours',r.hours]].filter(x=>x[1]>0);
         if(kinds.length>1){var more=node('details',card);node('summary',more,'Выплатить отдельно');for(var [kind,amount] of kinds){let k=kind;button(more,labels[k]+' · '+money(amount),()=>showQuote(r,k,card));}}
-        if(!grouped)button(card,'📄 Отчёт за прошедший месяц',()=>showReport(r,card));
+        if(!grouped){button(card,'📄 Отчёт за прошедший месяц',()=>showReport(r,card));button(card,'📥 PDF за прошедший период',()=>showPdf(r,card));}
         button(card,'История выплат',()=>{if(busy||locked())return;var box=section(card);node('h4',box,'История · '+r.name);var local=panelStatus(box);run(async()=>{var d=await api({action:'history',role:r.role,id:r.id});if(valid()&&openPanel===box){renderHistory(box,d.rows||[]);message(local,'История обновлена.');}},local,'Загружаем историю…');});
     }
     function render(){
@@ -545,6 +562,7 @@
         text(card,'Заработок за выбранный период и полный состав начислений — в общем отчёте.');
         for(const {r,deposit} of depositPools(g.members).values())depositCards(card,{...r,deposits:[deposit]});
         button(card,'📄 Общий отчёт за период',()=>showReport(g.members[0],card,person),true);
+        button(card,'📥 PDF за прошедший период',()=>showPdf(g.members[0],card,person));
         var details=node('details',card);details.open=g.members.length===1;
         node('summary',details,'Расчёты и история по ролям ('+g.members.length+')');
         for(const r of g.members){

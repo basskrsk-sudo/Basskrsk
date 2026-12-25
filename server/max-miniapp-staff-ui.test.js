@@ -282,6 +282,7 @@ function settlementHarness(withDeposit=false,withPeople=false){
    if(failures-->0)throw Error('Ответ потерян');
    rows.shift();return {ok:true,already:true,amount:300};
   }
+  if(body.action==='person_pdf')return {ok:true,delivery:'private_max',start:'2026-11-25',end:'2026-12-24'};
   if(body.action==='person_report')return {recipient:{name:'Один человек',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:916,commission:416,bonuses:500},current:{cash:500,pending:500,deposit_balance_kopecks:258400},sections:[],accruals:[{date:'2026-12-24',kind:'manual_bonus',label:'Бонус компании',amount:500,status:'Не закрыто',role_label:'Владелец'}],operations:[],notes:[]};
   if(body.action==='monthly_report')return {recipient:{name:accounts.find(x=>x.id===body.id).name,role_label:'Роль'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{},accruals:[],operations:[],notes:[]};
   throw Error('Unexpected request: '+body.action);
@@ -414,4 +415,25 @@ test('MAX defaults to all people, keeps inactive recipients, and filters positiv
  state.value='cash';await state.fire('change');assert.equal(getCards().length,1);
  state.value='all';await state.fire('change');assert.equal(getCards().length,4);
  assert.deepEqual(h.calls,[{action:'list'}],'filters and display must not write or fetch more data');
+});
+
+test('MAX PDF is available on every person card, including inactive and no-due, and runs only on explicit request',async()=>{
+ const h=settlementHarness(true,true);await h.flush();
+ const cards=h.root.querySelector('#scRows').querySelectorAll('article');
+ assert.equal(cards.length,4);
+ for(const card of cards)assert.ok(h.findButton(card,'PDF за прошедший период'));
+ assert.deepEqual(h.calls,[{action:'list'}]);
+ const card=cards.find(x=>x.textContent.includes('Депозит без долга'));
+ await h.findButton(card,'PDF за прошедший период').fire('click');
+ assert.deepEqual(h.calls,[{action:'list'}],'opening the PDF panel never generates a document');
+ const select=card.querySelector('select');select.value='calendar';await select.fire('change');
+ assert.equal(h.calls.length,1);
+ await h.findButton(card,'Сформировать и получить PDF').fire('click');
+ assert.deepEqual(h.calls.at(-1),{action:'person_pdf',role:'partner',id:44,period:'calendar',person_key:'deposit-key'});
+ assert.match(card.textContent,/отправлен в ваш личный чат/);
+ assert.equal(h.calls.filter(x=>x.action==='person_pdf').length,1);
+ const inactive=cards.find(x=>x.textContent.includes('Закрытый партнёр'));
+ await h.findButton(inactive,'PDF за прошедший период').fire('click');
+ await h.findButton(inactive,'Сформировать и получить PDF').fire('click');
+ assert.deepEqual(h.calls.at(-1),{action:'person_pdf',role:'partner',id:66,period:'cycle',person_key:'inactive-key'});
 });
