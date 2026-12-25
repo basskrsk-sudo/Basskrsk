@@ -34,8 +34,8 @@ function paymentProfile(db,role,id){
  const row=db.prepare('SELECT phone,'+(role==='manager'?'NULL AS payout_method':'payout_method')+' FROM '+table+' WHERE id=?').get(id);
  return ordinaryPayment(row||{});
 }
-function list(db){
- const report=require('./payout-brief').collectPayoutBrief(new Date(),{summaryOnly:true});
+function list(db,now=new Date()){
+ const report=require('./payout-brief').collectPayoutBrief(now,{summaryOnly:true});
  const rows=[];
  for(const p of report.people)for(const s of p.statements){
   const blocked=held(db,s.role,s.account_id);
@@ -50,14 +50,18 @@ function list(db){
   row.hours=h.amount;row.minutes=h.minutes;row.total+=h.amount;
  }
  rows.sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name,'ru'));
- const accounts=[];for(const [role,table] of [['partner','partners'],['owner','salon_owners'],['manager','managers']]){
+ const accounts=[],identities=[];for(const [role,table] of [['partner','partners'],['owner','salon_owners'],['manager','managers']]){
   const projection=role==='manager'?"r.id,r.full_name name,r.active,'' point,NULL point_id,NULL partner_type,r.phone,NULL payout_method":
    "r.id,r.full_name name,r.active,r.point_id,"+(role==='partner'?"COALESCE(p.name,r.point_name,'') point,r.partner_type":"COALESCE(p.name,'') point,NULL partner_type")+",r.phone,r.payout_method";
-  for(const {phone,payout_method,...a} of db.prepare('SELECT '+projection+' FROM '+table+' r '+(role==='manager'?'':'LEFT JOIN points p ON p.id=r.point_id')+' ORDER BY r.full_name,r.id').all())
+  const identityProjection=',r.telegram_chat_id,'+(role==='owner'?'NULL AS inn':'r.inn');
+  for(const {phone,payout_method,telegram_chat_id,inn,...a} of db.prepare('SELECT '+projection+identityProjection+' FROM '+table+' r '+(role==='manager'?'':'LEFT JOIN points p ON p.id=r.point_id')+' ORDER BY r.full_name,r.id').all()){
    accounts.push({...a,role,ordinary_payment:ordinaryPayment({phone,payout_method})});
+   identities.push({role,id:a.id,full_name:a.name,phone,telegram_chat_id,inn});
+  }
  }
  const deposits=require('./settlement-deposit-summary').readSettlementDeposits(db,accounts);
- return {rows,accounts,managers,deposits,methods:PAYOUT_METHODS,rate:RATE,today:today(),total:sum(rows,'total'),cash_total:sum(rows,'total')-sum(rows.filter(r=>r.blocked||r.review),'commission')};
+ const people=require('./max-settlement-people').groupPeople(accounts,identities,rows);
+ return {rows,accounts,people,managers,deposits,methods:PAYOUT_METHODS,rate:RATE,today:today(),total:sum(rows,'total'),cash_total:sum(rows,'total')-sum(rows.filter(r=>r.blocked||r.review),'commission')};
 }
 function selection(body){if(!roles.includes(body.role)||!Number.isSafeInteger(body.id)||body.id<=0||!kinds.includes(body.kind))throw fail('Выберите получателя и вид расчёта',400);return {role:body.role,id:body.id,kind:body.kind,key:body.key||null};}
 function snapshot(db,sel){
@@ -85,6 +89,12 @@ function execute(db,body,adminId){
  body=body||{};admin(db,adminId);init(db);
  if(db!==require('./db'))throw fail('Недоступная база расчётов');
  if(body.action==='list')return list(db);
+ if(body.action==='person_report'){
+  const {role,id}=selection({...body,kind:'all'});
+  if(typeof body.person_key!=='string'||!/^[a-f0-9]{16}$/.test(body.person_key))throw fail('Обновите список получателей',400);
+  const now=new Date();
+  return require('./max-settlement-people').buildReport(db,list(db,now),{...body,role,id},now);
+ }
  if(body.action==='monthly_report'){
   const {role,id}=selection({...body,kind:'all'});
   return require('./max-settlement-monthly').build(db,role,id,body.period||'cycle');
