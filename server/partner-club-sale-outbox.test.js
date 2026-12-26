@@ -169,4 +169,42 @@ test('ordinary and first-sale drafts sum the recorded groomer rate and active ow
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM partner_payout_items WHERE order_id=?').get(regular).n,0);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM owner_payout_items WHERE order_id=?').get(regular).n,0);
 });
+test('moderator can diagnose an exact paid order and uncertain preview without sending, recreating or changing it',async()=>{
+ configure();
+ const id=pending(360);
+ const number=require('./order-display-number').assignDisplayNumber(db,id);
+ pay(id);
+ const read=()=>club.showClubDrafts('991122','telegram',number);
+ const queued=await read();
+ assert.match(queued.message,/оплачен/);
+ assert.match(queued.message,/задание сохранено/);
+ assert.match(queued.message,/Отдельный черновик обычной продажи не найден/);
+ assert.equal((await club.showClubDrafts('unrelated','telegram',number)).ok,false);
+ assert.equal((await club.showClubDrafts('991122','max',number)).ok,false);
+ club.drainPaidClubSales();
+ const draft=event('paid:'+id);
+ assert.ok(draft);
+ db.prepare("INSERT INTO partner_club_reviews(event_id,state,reviewer_chat_id) VALUES(?,'pending','991122')").run(draft.id);
+ db.prepare("INSERT INTO partner_club_tg_preview_jobs(event_id,reviewer_chat_id,revision,state,attempts) VALUES(?,'991122','fixture','uncertain',1)").run(draft.id);
+ const before=db.prepare('SELECT * FROM partner_club_tg_preview_jobs WHERE event_id=?').get(draft.id);
+ const original=telegram.sendToChat;
+ telegram.sendToChat=()=>assert.fail('read-only diagnostics must never send a draft or publish');
+ try{
+   const result=await club.showClubDrafts('991122','telegram',number.replace('ХМ','XM'));
+   assert.equal(result.ok,true);
+   assert.match(result.message,new RegExp('Черновик продажи #'+draft.id+': ожидает согласования'));
+   assert.match(result.message,/результат доставки неизвестен/);
+   assert.match(result.message,new RegExp('/club '+draft.id+' —'));
+   assert.doesNotMatch(result.message,/79990000000|Покупатель|OUTBOX-/);
+   assert.deepEqual(db.prepare('SELECT * FROM partner_club_tg_preview_jobs WHERE event_id=?').get(draft.id),before);
+   assert.equal((await club.showClubDrafts('991122','telegram','ХМ-99999999')).ok,false);
+   const maxChat='881122';
+   db.prepare('UPDATE admins SET max_chat_id=? WHERE id=?').run(maxChat,admin);
+   try{
+     const max=await club.showClubDrafts(maxChat,'max',number);
+     assert.equal(max.ok,true);
+     assert.equal(max.message,result.message);
+   }finally{db.prepare('UPDATE admins SET max_chat_id=NULL WHERE id=?').run(admin);}
+ }finally{telegram.sendToChat=original;}
+});
 test.after(()=>{club.stopPartnerClubWorker();db.close();fs.rmSync(directory,{recursive:true,force:true});});

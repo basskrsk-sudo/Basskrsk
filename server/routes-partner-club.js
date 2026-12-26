@@ -469,10 +469,52 @@ function pendingTgPreviewDelay(){
  const next=db.prepare("SELECT MIN(next_attempt_at) AS due FROM partner_club_tg_preview_jobs WHERE state IN ('pending','retry')").get()?.due;
  return next==null?null:Math.max(CLUB_WAKE_MS,Number(next)-Date.now());
 }
+// Read-only diagnosis of one known public order number. Do not replay a
+// payment, recreate an historical first-sale draft or send anything to a group.
+// MAX preview delivery was not separately journaled: never guess its outcome.
+function diagnoseClubSale(number){
+ const order=db.prepare('SELECT id,display_number,status,refund_status,point_id FROM orders WHERE display_number=?').get(number);
+ if(!order)return {ok:false,message:'Заказ '+number+' не найден.'};
+ const cfg=settings();
+ const lines=['🐾 Клуб партнёров · '+number,
+   'Заказ: '+(order.status==='paid'?'оплачен':order.status==='pending'?'ожидает оплаты':order.status==='cancelled'?'отменён':'не оплачен')+(order.refund_status==='refunded'?' · возвращён':''),
+   'Клуб сейчас: '+(cfg.enabled&&cfg.chat_id&&cfg.club_started_at?'включён':'выключен или не подключён'),
+   'Обычные продажи: '+(cfg.sales?'включены':'выключены')+' · первые продажи: '+(cfg.first_sale?'включены':'выключены'),
+   'Модератор: '+(reviewerForClub()?'подключён':'не подключён')];
+ const job=db.prepare('SELECT club_started_at,sales,first_sale,record_check FROM partner_club_sale_jobs WHERE order_id=?').get(order.id);
+ if(job)lines.push('Очередь покупки: '+(String(cfg.club_started_at)===job.club_started_at?'задание сохранено, обработка ещё не завершена':'задание предыдущего запуска Клуба'));
+ else lines.push('Очередь покупки: активного задания нет.');
+ const entries=db.prepare("SELECT e.id,e.event_type,r.state AS review_state,p.state AS preview_state,p.attempts "+
+   "FROM partner_club_events e LEFT JOIN partner_club_reviews r ON r.event_id=e.id "+
+   "LEFT JOIN partner_club_tg_preview_jobs p ON p.event_id=e.id WHERE e.event_key IN (?,?) ORDER BY e.id")
+   .all('paid:'+order.id,'record-check:'+order.id);
+ const reviews={pending:'ожидает согласования',editing:'редактируется',approved:'одобрен',sending:'публикация обрабатывается',sent:'опубликован',rejected:'отклонён'};
+ const previews={pending:'ожидает отправки',sending:'отправка начата, подтверждение не сохранено',retry:'ожидает повтора',sent:'доставка предпросмотра подтверждена',failed:'отклонён после попыток',uncertain:'результат доставки неизвестен',obsolete:'предпросмотр устарел'};
+ for(const e of entries){
+   lines.push('',(e.event_type==='record_check'?'Рекорд':'Черновик продажи')+' #'+e.id+': '+(reviews[e.review_state]||'создан, ещё не поставлен на согласование'));
+   lines.push('Telegram: '+(previews[e.preview_state]||'отдельное подтверждение предпросмотра не сохранено')+(e.attempts?' · попыток: '+e.attempts:'')+'.');
+   if(e.review_state==='pending')lines.push('/club '+e.id+' — открыть сохранённый черновик для согласования.');
+ }
+ if(!entries.some(e=>e.event_type==='sales')){
+   lines.push('Отдельный черновик обычной продажи не найден.');
+   if(order.point_id){
+     const first=db.prepare("SELECT id FROM partner_club_events WHERE event_key=? AND event_type='first_sale'").get('first-sale:point:'+order.point_id);
+     if(first)lines.push('У точки есть черновик первой продажи #'+first.id+'. Его связь с этим заказом не хранится отдельно; не считаем его доказательством.');
+   }
+ }
+ lines.push('MAX: отдельное подтверждение доставки предпросмотра не сохраняется.','Проверка только для чтения. Платёж, черновики и публикации не изменены.');
+ return {ok:true,message:lines.join('\n')};
+}
 async function showClubDrafts(chatId,channel='telegram',rawId=null){
  const max=channel==='max';
  if(max?!isMaxClubModerator(chatId):!isClubModerator(chatId))return {ok:false,message:'Недостаточно прав'};
- if(rawId!==null&&!/^\d{1,12}$/.test(String(rawId)))return {ok:false,message:'Формат: /club или /club ID'};
+ const publicNumber=String(rawId??'').trim().match(/^(?:ХМ|XM|HM)-(\d{1,16})$/iu);
+ if(publicNumber){
+   const id=Number(publicNumber[1]);
+   if(!Number.isSafeInteger(id)||id<1)return {ok:false,message:'Неверный номер заказа.'};
+   return diagnoseClubSale(require('./order-display-number').numberForId(id));
+ }
+ if(rawId!==null&&!/^\d{1,12}$/.test(String(rawId)))return {ok:false,message:'Формат: /club, /club ID черновика или /club ХМ-00213'};
  const sql="SELECT r.event_id FROM partner_club_reviews r JOIN partner_club_events e ON e.id=r.event_id WHERE r.state='pending'"+
     (max?" AND NOT EXISTS (SELECT 1 FROM partner_club_event_photos p WHERE p.event_id=r.event_id)":"");
  const rows=rawId!==null?db.prepare(sql+" AND r.event_id=?").all(Number(rawId)):db.prepare(sql+" ORDER BY r.event_id DESC LIMIT 5").all();
