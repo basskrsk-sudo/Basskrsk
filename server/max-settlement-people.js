@@ -1,6 +1,8 @@
 'use strict';
-// A person is a read-only reporting group. Do not reuse its key for payout
-// confirmation, modify recipient identities, or silently link deposit pools.
+// A person group is an identity view, not an authorization or payout token.
+// The settlement center independently rebuilds and validates the group
+// and each underlying ledger before an atomic, explicitly confirmed payout.
+// Never modify recipient identities or silently link deposit pools here.
 const {groupRecipientEntries,recipientKeyForAccounts}=require('./payout-brief');
 const monthly=require('./max-settlement-monthly');
 const labels={partner:'Грумер',owner:'Владелец',manager:'Менеджер'};

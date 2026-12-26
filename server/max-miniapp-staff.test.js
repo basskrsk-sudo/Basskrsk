@@ -935,3 +935,67 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
  assert.equal((await call(request,signToken({role:'admin',id:adm,adminRole:'admin',miniappAuthVersion:0}))).status,403);
 });
+
+test('MAX one person payout commits both roles atomically, rejects stale snapshots, and safely retries',async()=>{
+ const phone='79135559811',user=825811,chat='885811',salon='max-person-one-payment';
+ point(salon);
+ const pid=partner('79135559812',{point:salon}),oid=owner('79135559812',{point:salon}),other=partner('79135559813',{point:salon}),adm=admin(phone,chat);
+ db.prepare("UPDATE partners SET full_name='Мария Орлова',commission_rate=.15,payout_method='sbp' WHERE id=?").run(pid);
+ db.prepare("UPDATE partners SET full_name='Мария Орлова' WHERE id=?").run(other);
+ db.prepare("UPDATE salon_owners SET full_name='Орлова Мария',commission_rate=.05,payout_method='cash' WHERE id=?").run(oid);
+ const init_data=signedLaunch(user,chat),token=signToken({role:'admin',id:adm,adminRole:'super',miniappAuthVersion:0});
+ const call=(body,auth=token)=>api('/api/max/miniapp/settlements',{init_data,...body},auth);
+ assert.equal((await api('/api/max/miniapp/verify-phone',{init_data,contact:signedContact(user,phone)})).status,200);
+ const sale=db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate) VALUES(?,'Client','79999999999','Salon',?,?,?,?, 'sbp','paid',.15)");
+ sale.run('PERSON-ONE-PAYMENT-1',salon,pid,1000,1000);
+ const listed=await call({action:'list'});assert.equal(listed.status,200,JSON.stringify(listed.json));
+ const person=listed.json.people.find(p=>p.members.some(m=>m.role==='partner'&&m.id===pid));
+ assert.equal(person.members.length,2);
+ assert.equal(person.current.cash,200);
+ assert.ok(!person.members.some(m=>m.role==='partner'&&m.id===other));
+ const request={action:'person_preview',role:'partner',id:pid,person_key:person.key};
+ assert.equal((await call({...request,id:other})).status,409);
+ assert.equal((await call({...request,person_key:'0'.repeat(16)})).status,409);
+ assert.equal((await call(request,signToken({role:'partner',id:pid}))).status,401);
+ const first=await call(request);assert.equal(first.status,200,JSON.stringify(first.json));
+ assert.equal(first.json.amount,200);
+ assert.deepEqual(first.json.parts.map(x=>[x.role,x.amount]),[['owner',50],['partner',150]]);
+ assert.equal(first.json.ordinary_payment.method,null);
+ assert.equal(first.json.ordinary_payment.phone,null);
+ assert.equal(first.json.payment_preferences_differ,true);
+ const confirm=(p,method='sbp')=>({action:'confirm',token:p.json.token,method,confirmed:true});
+ assert.equal((await call({...confirm(first),confirmed:false})).status,400);
+ const totals=()=>['partner','owner'].map(role=>db.prepare('SELECT COALESCE(SUM(amount),0) n FROM '+role+'_payouts WHERE '+role+'_id=?').get(role==='partner'?pid:oid).n);
+ assert.deepEqual(totals(),[0,0]);
+ sale.run('PERSON-ONE-PAYMENT-2',salon,pid,200,200);
+ assert.equal((await call(confirm(first))).status,409);
+ assert.deepEqual(totals(),[0,0]);
+ const fresh=await call(request);assert.equal(fresh.status,200,JSON.stringify(fresh.json));assert.equal(fresh.json.amount,240);
+ // The owner write precedes the partner write. Force the latter to fail
+ // in the actual database, verifying rollback of the former and its reports.
+ db.exec("CREATE TEMP TRIGGER max_person_payment_fail BEFORE INSERT ON partner_payouts WHEN NEW.partner_id="+pid+" BEGIN SELECT RAISE(ABORT,'test second ledger failure'); END");
+ try{
+  assert.equal((await call(confirm(fresh))).status,409);
+  assert.deepEqual(totals(),[0,0]);
+  assert.equal(db.prepare('SELECT used_at FROM max_settlement_quotes WHERE id=?').get(fresh.json.token).used_at,null);
+ }finally{db.exec('DROP TRIGGER max_person_payment_fail');}
+ const paid=await call(confirm(fresh));assert.equal(paid.status,200,JSON.stringify(paid.json));
+ assert.equal(paid.json.amount,240);assert.equal(paid.json.results.length,2);
+ assert.deepEqual(totals(),[180,60]);
+ assert.equal((await call(confirm(fresh))).json.already,true);
+ assert.equal((await call(confirm(fresh,'cash'))).status,409);
+ assert.deepEqual(totals(),[180,60]);
+ assert.equal((await call(request)).status,409);
+ assert.equal(db.prepare('SELECT payout_method FROM partners WHERE id=?').get(pid).payout_method,'sbp');
+ assert.equal(db.prepare('SELECT payout_method FROM salon_owners WHERE id=?').get(oid).payout_method,'cash');
+ // The same group stays combined when one commission is blocked by a
+ // deposit. Pay only the independently eligible part, not the advance.
+ sale.run('PERSON-ONE-PAYMENT-3',salon,pid,1000,1000);
+ const ledger=require('./partner-deposit-ledger').openLedger(db);
+ ledger.setEnabled(salon,true);
+ ledger.recordAdvance({operationId:'advance:one-person-payment',point:salon,role:'partner',recipient:pid,kopecks:50000,actor:adm});
+ const next=await call(request);assert.equal(next.status,200,JSON.stringify(next.json));
+ assert.equal(next.json.amount,50);assert.equal(next.json.parts.length,1);assert.equal(next.json.parts[0].role,'owner');
+ const remaining=await call(confirm(next,'cash'));assert.equal(remaining.status,200,JSON.stringify(remaining.json));
+ assert.deepEqual(totals(),[180,110]);assert.equal(ledger.balance(salon,'partner',pid),50000);
+});
