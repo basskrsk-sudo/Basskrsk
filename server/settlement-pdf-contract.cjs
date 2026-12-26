@@ -96,16 +96,66 @@ function displayDate(r){
  return r.kind==='commission'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(r.order_time||'')
   ?shown+', '+r.order_time:shown;
 }
+// Group only presentation rows for the same exact stored purchase code,
+// never by date, product, amount or recipient name. No ledger is changed.
+// Sum the recorded, separately rounded amounts in integer kopecks.
+const cents=v=>Math.round(Number(v||0)*100);
+const fmt=v=>Number(v).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
+const rolePriority={partner:0,owner:1,manager:2};
+const unique=values=>[...new Set(values.filter(Boolean))];
+function groupedAccruals(rows){
+ const sorted=(rows||[]).slice().sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.order_time||'99:99').localeCompare(String(b.order_time||'99:99')));
+ const groups=new Map(),output=[];
+ for(const row of sorted){
+  const code=row.kind==='commission'&&String(row.label||'').startsWith('Заказ ')?String(row.label).slice(6).trim():'';
+  if(!code){output.push(row);continue;}
+  if(!groups.has(code)){const group=[];groups.set(code,group);output.push(group);}
+  groups.get(code).push(row);
+ }
+ return output.map(entry=>{
+  if(!Array.isArray(entry))return entry;
+  const rows=entry.slice().sort((a,b)=>(rolePriority[a.role]??9)-(rolePriority[b.role]??9));
+  if(rows.length===1)return rows[0];
+  const first=entry[0],parts=[],rates=rows.filter(r=>typeof r.sale_rate==='number'&&Number.isFinite(r.sale_rate)&&r.sale_rate>=0);
+  const bases=rows.filter(r=>typeof r.sale_base==='number'&&Number.isFinite(r.sale_base)).map(r=>cents(r.sale_base));
+  if(bases.length===rows.length&&new Set(bases).size===1)parts.push('База '+fmt(bases[0]/100));
+  if(rates.length)parts.push('Ставка '+rates.map(r=>(r.sale_rate*100).toLocaleString('ru-RU',{maximumFractionDigits:4})+'%').join(' + '));
+  if(rates.length!==rows.length)parts.push(rates.length?'Часть ставок не сохранена':'Ставки не сохранены');
+  if(new Set(bases).size>1)parts.push('Базы начислений различаются');
+  else if(bases.length!==rows.length)parts.push('База сохранена не для всех начислений');
+  const times=unique(rows.map(r=>r.order_time)),days=unique(rows.map(r=>r.date));
+  if(times.length>1||days.length>1)parts.push('Даты или время в реестрах различаются');
+  const baskets=rows.filter(r=>Array.isArray(r.products)&&r.products.length);
+  const basket=baskets.find(r=>r.status==='Закрыто выплатой'||r.status==='Зачтено авансом')||baskets[0];
+  if(new Set(baskets.map(r=>JSON.stringify(r.products))).size>1)parts.push('Состав в реестрах различается; сверка в MAX');
+  const statuses=new Map();
+  for(const r of rows){const status=r.status||'Статус не сохранён';statuses.set(status,(statuses.get(status)||0)+cents(r.amount));}
+  const status=statuses.size===1?[...statuses.keys()][0]:[...statuses].map(([s,v])=>s+': '+fmt(v/100)).join(' · ');
+  return {...first,amount:rows.reduce((s,r)=>s+cents(r.amount),0)/100,
+   role_label:'',point:unique(rows.map(r=>r.point)).join(' / '),
+   status,detail:parts.join(' · '),
+   order_time:times.length===1?times[0]:first.order_time,
+   ...(basket?{products:basket.products}:rows.some(r=>Array.isArray(r.products))?{products:[]}:{} )};
+ });
+}
+function displayStatus(r){
+ if(r.kind!=='referral_bonus'||r.status!=='Закрыто выплатой')return r.status;
+ const base=r.bonus_paid_by_advance?'Зачтено из аванса':'Выплачено';
+ if(!date(r.bonus_paid_date))return base+' · дата выплаты не сохранена';
+ const d=r.bonus_paid_date,day=d.slice(8,10)+'.'+d.slice(5,7)+'.'+d.slice(0,4);
+ const time=/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(r.bonus_paid_time||'')?', '+r.bonus_paid_time:'';
+ return base+' '+day+time+' (по учёту)';
+}
 function project(d,now=new Date()){
  const numbers=new Map();
- const sorted=(d.accruals||[]).slice().sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.order_time||'99:99').localeCompare(String(b.order_time||'99:99')));
- const row=r=>({date:displayDate(r),...purchaseFields(r,numbers),amount:money(r.amount),status:scrub(r.status,180),role:scrub(r.role_label,100),point:scrub(r.point,120)});
+ const sorted=groupedAccruals(d.accruals);
+ const row=r=>({date:displayDate(r),...purchaseFields(r,numbers),amount:money(r.amount),status:scrub(displayStatus(r),180),role:scrub(r.role_label,100),point:scrub(r.point,120)});
  const result={recipient:scrub(d.recipient.name,160)||'Получатель',roles:scrub(d.recipient.role_label,180)||'Получатель',period:{start:d.period.start,end:d.period.end},generated:now.toISOString(),
   totals:Object.entries(totalLabels).map(([k,label])=>({label,amount:money(d.totals[k])})),
   current:Object.entries(currentLabels).map(([k,label])=>({label,amount:money(d.current?.[k])/(k.endsWith('_kopecks')?100:1)})),
   sections:(d.sections||[]).map(s=>({label:scrub(s.role_label+(s.point?' · '+s.point:''),240),amount:money(s.totals.accrued)})),
   accruals:sorted.map(row),operations:(d.operations||[]).map(row),
-  notes:[...(d.notes||[]).map(n=>scrub(n,500)),'Время покупки указано по Красноярску, если сохранено. Номера покупок в отчёте — порядковые, не номера заказов в системе.','Свободные комментарии и контактные данные не передаются в облачный PDF. Полная детализация доступна в центре расчётов.']};
+  notes:[...(d.notes||[]).map(n=>scrub(n,500)),'Одна покупка объединяет фактически начисленные суммы всех ролей этого получателя. Ставки показаны справочно, округления сохранены. Время — Красноярск; номера покупок — порядковые.','Свободные комментарии и контактные данные не передаются в облачный PDF. Полная детализация доступна в центре расчётов.']};
  return validate(result);
 }
 function validate(r){
@@ -125,4 +175,4 @@ function validate(r){
  assert(Buffer.byteLength(JSON.stringify(r))<=MAX_REQUEST-256);
  return r;
 }
-module.exports={project,validate,MAX_REQUEST,MAX_PDF,MAX_ROWS,MAX_PAGES};
+module.exports={project,validate,groupedAccruals,displayStatus,MAX_REQUEST,MAX_PDF,MAX_ROWS,MAX_PAGES};

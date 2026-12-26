@@ -19,11 +19,12 @@ test('purchase display uses saved local time and shared safe numbers, keeps publ
  const d=project({...fixture,accruals:[make('Заказ TG-79991234567-a249a0fa11c610de','14:32'),make('Заказ TG-79991234567-a249a0fa11c610de','14:32'),make('Заказ ХМ-00207','18:07'),make('Заказ TG-other',undefined)],operations:[make('Возврат товара TG-79991234567-a249a0fa11c610de',undefined,'return')]},now);
  a.equal(d.accruals[0].date,'24.12.2026, 14:32');
  a.equal(d.accruals[0].label,'Покупка · №1 в отчёте');
- a.equal(d.accruals[1].label,d.accruals[0].label);
- a.equal(d.accruals[2].label,'Покупка ХМ-00207');
- a.equal(d.accruals[3].date,'24.12.2026');
+ a.equal(d.accruals.length,3);
+ a.equal(d.accruals[0].amount,16);
+ a.equal(d.accruals[1].label,'Покупка ХМ-00207');
+ a.equal(d.accruals[2].date,'24.12.2026');
  a.equal(d.operations[0].label,'Возврат товара · №1 в отчёте');
- a.equal(d.accruals[0].detail,'Реестр №15');
+ a.match(d.accruals[0].detail,/Ставки не сохранены/);
  a.doesNotMatch(JSON.stringify(d),/TG-|a249a0fa11c610de|79991234567|\[скрыто\]/);
  a.equal(d.totals[0].amount,1400);
  a.equal(d.current.length,8); // wire format remains compatible with v1
@@ -33,9 +34,10 @@ test('existing cloud contract carries actual product names, weight and quantity 
  const products=[{name:'Сердце говяжье',weight:'50 г',qty:2,customer_phone:'79991234567'},{name:'Лёгкое говяжье',weight:'30 г',qty:1}];
  const d=project({...fixture,accruals:[make(products),{...make(products),role_label:'Грумер'},make([],'Заказ TG-unknown')]},now);
  a.equal(d.accruals[0].label,'Покупка · №1 в отчёте · Сердце говяжье (50 г) × 2 · Лёгкое говяжье (30 г) × 1');
- a.equal(d.accruals[1].label,d.accruals[0].label);
- a.equal(d.accruals[0].detail,'Реестр №15 · ставка 5%');
- a.match(d.accruals[2].label,/Состав покупки не сохранён/);
+ a.equal(d.accruals.length,2);
+ a.equal(d.accruals[0].amount,16);
+ a.match(d.accruals[0].detail,/Ставки не сохранены/);
+ a.match(d.accruals[1].label,/Состав покупки не сохранён/);
  a.doesNotMatch(JSON.stringify(d),/79991234567|customer_phone|TG-/);
  const many=Array.from({length:20},(_,i)=>({name:'Длинное название товара '+(i+1)+' а'.repeat(30),weight:'50 г',qty:1}));
  for(const detail of ['Реестр #15','а'.repeat(220)]){
@@ -48,6 +50,29 @@ test('existing cloud contract carries actual product names, weight and quantity 
   if(detail.length===220)a.equal(row.detail,detail);
  }
  a.equal(d.totals[0].amount,1400);
+});
+test('one purchase sums exact role amounts, keeps rates, mixed settlement state and dated referral payments',()=>{
+ const make=(role,rate,amount,status,base=306)=>({kind:'commission',label:'Заказ TG-grouped-one',date:'2026-11-27',order_time:'13:51',sale_rate:rate,sale_base:base,amount,status,role,role_label:role==='partner'?'Грумер':'Владелец',point:'Салон',products:[{name:'Трахея',weight:'100 г',qty:1}]});
+ const r1=make('owner',.05,15,'Не закрыто'),r2=make('partner',.15,46,'Закрыто выплатой');
+ const referral={kind:'referral_bonus',label:'Рекомендация',date:'2026-12-01',amount:1000,status:'Закрыто выплатой',bonus_paid_date:'2026-12-25',bonus_paid_time:'14:32',detail:'контакт +79991234567'};
+ const d=project({...fixture,current:{cash:394,pending:394},accruals:[r1,r2,{...r1,label:'Заказ TG-other'},referral]},now);
+ a.equal(d.accruals.length,3);
+ const sale=d.accruals[0];
+ a.equal(sale.amount,61);a.equal(sale.role,'');a.equal(sale.point,'Салон');
+ a.match(sale.detail,/База 306 ₽ · Ставка 15% \+ 5%/);
+ a.match(sale.status,/Закрыто выплатой: 46 ₽ · Не закрыто: 15 ₽/);
+ a.equal(d.accruals.filter(x=>x.label.includes('Трахея')).length,2);
+ a.equal(d.accruals[2].status,'Выплачено 25.12.2026, 14:32 (по учёту)');
+ a.equal(d.current[1].amount,394);
+ a.doesNotMatch(JSON.stringify(d),/79991234567|TG-/);
+ const unknown=project({...fixture,accruals:[{...r1,sale_base:200,sale_rate:null},r2,{...referral,bonus_paid_date:null,bonus_paid_by_advance:true}]},now);
+ a.match(unknown.accruals[0].detail,/Часть ставок не сохранена/);
+ a.match(unknown.accruals[0].detail,/Базы начислений различаются/);
+ a.equal(unknown.accruals[0].amount,61);
+ a.equal(unknown.accruals[1].status,'Зачтено из аванса · дата выплаты не сохранена');
+ const same=project({...fixture,accruals:[r1,{...r2,status:'Не закрыто'}]},now);
+ a.equal(same.accruals[0].status,'Не закрыто');
+ a.equal(same.accruals[0].amount,61);
 });
 test('cloud renderer has no fallback, authenticates to fixed private tagged function and validates returned PDF',async()=>{
  const d=project(fixture,now);

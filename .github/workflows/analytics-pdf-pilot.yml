@@ -23,11 +23,13 @@ on:
       - 'scripts/test_settlement_pdf_deploy.py'
       - 'scripts/settlement_pdf_v2_deploy.py'
       - 'scripts/test_settlement_pdf_v2_deploy.py'
+      - 'scripts/settlement_pdf_v3_deploy.py'
+      - 'scripts/test_settlement_pdf_v3_deploy.py'
       - 'server/max-settlement-monthly.js'
   workflow_dispatch:
     inputs:
       settlement_pdf_deploy:
-        description: 'Publish or verify compact PDF v2 on the existing private function; preserve v1'
+        description: 'Publish or verify compact PDF v3 with amount due on the existing private function; preserve v1 and v2'
         type: boolean
         default: false
       audit_only:
@@ -143,6 +145,7 @@ jobs:
           node --test server/max-settlement-pdf.test.cjs
           python3 -m unittest discover -s scripts -p 'test_settlement_pdf_deploy.py'
           python3 -m unittest discover -s scripts -p 'test_settlement_pdf_v2_deploy.py'
+          python3 -m unittest discover -s scripts -p 'test_settlement_pdf_v3_deploy.py'
           sudo apt-get -o Acquire::Retries=1 update -qq
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core poppler-utils zip
           work="$RUNNER_TEMP/settlement-pdf-build"
@@ -160,6 +163,7 @@ jobs:
           grep -q 'Остаток депозита' "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q '№65 в отчёте' "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q '24.12.2026, 18:07' "$RUNNER_TEMP/settlement-fixture.txt"
+          python3 -c 'import pathlib,sys; s=" ".join(pathlib.Path(sys.argv[1]).read_text().split()); expected=["К оплате: 394 ₽","Ставка 15% + 5%","Выплачено 25.12.2026, 14:32 (по учёту)","Сердце говяжье (50 г) × 2","Лёгкое говяжье (30 г) × 1"]; missing=[x for x in expected if x not in s]; assert not missing, "Missing grouped report text: "+repr(missing); assert s.count("№1 в отчёте")==1, "Duplicate role rows"; assert s.index("К оплате: 394 ₽")<s.index("Начисления за закрытый период"); assert "К отдельной выплате:" not in s' "$RUNNER_TEMP/settlement-fixture.txt"
           # Product titles can wrap across PDF lines. Normalize whitespace only.
           python3 -c 'import pathlib,sys; s=" ".join(pathlib.Path(sys.argv[1]).read_text().split()); expected=["Сердце говяжье (50 г) × 2","Лёгкое говяжье (30 г) × 1"]; missing=[x for x in expected if x not in s]; assert not missing, "Missing PDF product text: "+repr(missing)' "$RUNNER_TEMP/settlement-fixture.txt"
           ! grep -Eq 'Оплата часов:|Оплата рабочих часов:|Денежные выплаты:|Незакрытые начисления:|Требует отдельной сверки|TG-|\[скрыто\]' "$RUNNER_TEMP/settlement-fixture.txt"
@@ -195,12 +199,12 @@ jobs:
         with:
           name: settlement-pdf-candidate
           path: ${{ runner.temp }}/settlement-pdf-input
-      - name: Publish compact PDF v2 on the exact existing private function and verify synthetic PDF
+      - name: Publish compact PDF v3 on the exact existing private function and verify synthetic PDF
         env:
           HM_SETTLEMENT_PDF_DEPLOY_CONFIRMED: ${{ inputs.settlement_pdf_deploy }}
           HM_PUBLIC_MEDIA_CONFIRMED: ${{ inputs.media_pilot }}
           HM_PUBLIC_MEDIA_AUDIT_CONFIRMED: ${{ inputs.audit_only }}
-        run: python3 scripts/settlement_pdf_v2_deploy.py
+        run: python3 scripts/settlement_pdf_v3_deploy.py
       - name: Check synthetic cloud PDF text
         run: |
           sudo apt-get -o Acquire::Retries=1 update -qq
@@ -210,6 +214,7 @@ jobs:
           grep -q 'Остаток депозита' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
           grep -q '№65 в отчёте' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
           grep -q '24.12.2026, 18:07' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
+          python3 -c 'import pathlib,sys; s=" ".join(pathlib.Path(sys.argv[1]).read_text().split()); expected=["К оплате: 394 ₽","Ставка 15% + 5%","Выплачено 25.12.2026, 14:32 (по учёту)","Сердце говяжье (50 г) × 2","Лёгкое говяжье (30 г) × 1"]; missing=[x for x in expected if x not in s]; assert not missing, "Missing grouped report text: "+repr(missing); assert s.count("№1 в отчёте")==1, "Duplicate role rows"; assert s.index("К оплате: 394 ₽")<s.index("Начисления за закрытый период"); assert "К отдельной выплате:" not in s' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
           ! grep -Eq 'Оплата часов:|Оплата рабочих часов:|Денежные выплаты:|Незакрытые начисления:|Требует отдельной сверки|TG-|\[скрыто\]' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
           python3 -c 'import pathlib,sys; s=pathlib.Path(sys.argv[1]).read_text().replace("\u00a0"," ").replace("\u202f"," "); lines=["Начисления за закрытый период","Вознаграждение за продажи: 1 400 ₽","Дополнительные бонусы: 500 ₽","Итого начислено: 1 900 ₽","Выплаты и движения авансов за период","Выплачено за период: 129 ₽","Зачтено из аванса: 1 400 ₽"]; positions=[s.index(t) for t in lines]; assert positions == sorted(positions), "Accrual components, total and separate settlement ordering"' "$RUNNER_TEMP/settlement-cloud-fixture.txt"
       - uses: actions/upload-artifact@v4
