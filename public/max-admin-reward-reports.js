@@ -388,18 +388,23 @@
     function panelStatus(box){var s=node('p',box,'','work-note');s.setAttribute('role','status');s.setAttribute('aria-live','polite');return s;}
     function checkbox(box,label){var wrap=node('label',box);wrap.style.display='flex';wrap.style.alignItems='flex-start';wrap.style.gap='9px';wrap.style.margin='12px 0';var el=node('input',wrap);el.type='checkbox';node('span',wrap,label);return el;}
     function metric(parent,label,amount,count=false){var box=node('div',parent);box.style.cssText='padding:10px;border:1px solid #d5e0d6;border-radius:10px;overflow-wrap:anywhere';text(box,label);node('strong',box,count?String(amount):money(amount));}
-    async function showQuote(r,kind,card){
+    async function showQuote(r,kind,card,person=null){
       if(busy||locked()||!valid())return;
-      var box=section(card);box.id='scQuote';node('h3',box,'Проверка выплаты · '+r.name);var local=panelStatus(box);
+      var box=section(card);box.id='scQuote';node('h3',box,'Проверка выплаты · '+(person?person.name:r.name));var local=panelStatus(box);
       box.scrollIntoView?.({block:'center'});
       await run(async()=>{
-        var p=await api({action:'preview',role:r.role,id:r.id,key:r.key,kind});if(!valid()||openPanel!==box)return;
-        if(!p?.token||!(p.amount>0))throw Error('Не получен расчёт. Обновите начисления.');
+        var p=await api(person?{action:'person_preview',role:r.role,id:r.id,person_key:person.key}:{action:'preview',role:r.role,id:r.id,key:r.key,kind});if(!valid()||openPanel!==box)return;
+        if(!p?.token||!(p.amount>0)||person&&(!Array.isArray(p.parts)||!p.parts.length||!Array.isArray(p.members)||!p.members.length))throw Error('Не получен расчёт. Обновите начисления.');
         node('h3',box,money(p.amount));text(box,'Деньги уже должны быть переведены получателю.');
-        var pref=p.ordinary_payment||r.ordinary_payment||{};
+        if(person){
+          text(box,'Один перевод получателю; все доступные начисления по ролям будут зафиксированы вместе. Комиссии, заблокированные депозитом или сверкой, не включаются.');
+          for(const part of p.parts)text(box,roleLabel(part)+(part.point?' · '+part.point:'')+' — '+money(part.amount));
+        }
+        var pref=p.ordinary_payment||(person?{}:r.ordinary_payment)||{};
         usualPayment(box,pref);
-        for(var s of p.sections||[]){text(box,'Комиссия '+money(s.commission)+' · заказов '+s.orders+' · бонусы '+money(s.bonus));
-          for(var b of s.bonuses||[])text(box,(b.type==='manual_bonus'?'Бонус компании':r.role==='manager'?'Бонус запуска':'Рекомендация')+' '+money(b.amount)+' · '+(b.accrued_at||'без даты'));
+        if(p.payment_preferences_differ)text(box,'Способы или реквизиты ролей различаются либо не заполнены. Сверьте получателя в банке и выберите один фактический способ для всей суммы.');
+        for(var s of p.sections||[]){text(box,(person?(labels[s.role]||s.role)+' · ':'')+'Комиссия '+money(s.commission)+' · заказов '+s.orders+' · бонусы '+money(s.bonus));
+          for(var b of s.bonuses||[])text(box,(b.type==='manual_bonus'?'Бонус компании':(s.role||r.role)==='manager'?'Бонус запуска':'Рекомендация')+' '+money(b.amount)+' · '+(b.accrued_at||'без даты'));
           for(var a of s.adjustments||[])text(box,'Удержание за возврат '+(a.order_code||'')+' · '+money(a.amount));}
         for(var w of p.hours||[])text(box,w.work_day+' · '+w.minutes+' мин · '+money(w.amount));
         var select=node('select',box,undefined,'work-register-input');select.setAttribute('aria-label','Фактический способ выплаты');
@@ -418,7 +423,7 @@
           catch(e){q.confirm.textContent='Проверить / повторить фиксацию';message(local,'Ответ не подтверждён: '+(e.message||'ошибка связи')+'. Повторите эту же операцию или сверяйте историю. Новый перевод не нужен.',true);return;}
           if(!result?.ok||Number(result.amount)!==Number(p.amount)){q.confirm.textContent='Проверить / повторить фиксацию';message(local,'Результат не подтверждён. Повторите с тем же расчётом.',true);return;}
           q.submitted=false;
-          var notice=(result.already?'Выплата уже зафиксирована: ':'✓ Выплата зафиксирована: ')+money(result.amount)+' · '+r.name;
+          var notice=(result.already?'Выплата уже зафиксирована: ':'✓ Выплата зафиксирована: ')+money(result.amount)+' · '+(person?person.name:r.name);
           message(status,notice);message(local,notice);q.confirm.disabled=true;q.confirm.dataset.scOriginal='1';quote=null;
           try{await load();if(valid())message(status,notice);}catch(e){if(valid())message(status,notice+'. Список не обновился: нажмите «Обновить данные».',true);}
           status.scrollIntoView?.({block:'center'});
@@ -428,9 +433,14 @@
         button(box,'Проверить историю / обновить список',()=>run(async()=>{
           // Explicit escape from an uncertain or expired quote. Read history
           // first; no additional payout or new token is created by this button.
-          var h=await api({action:'history',role:r.role,id:r.id});if(!valid())return;
+          const histories=[];
+          for(const m of person?p.members:[r]){
+            const h=await api({action:'history',role:m.role,id:m.id});if(!valid()||openPanel!==box)return;
+            histories.push({m,rows:h.rows||[]});
+          }
           var history=node('div',box);node('h4',history,'Последние записи реестра');
-          renderHistory(history,h.rows||[]);q.confirm.textContent='Проверить / повторить фиксацию';
+          for(const h of histories){if(person)node('h4',history,roleLabel(h.m));renderHistory(history,h.rows);}
+          q.confirm.textContent='Проверить / повторить фиксацию';
           if(!q.submitted)return;
           if(!history.querySelector('[data-sc-release]')){
             var release=checkbox(history,'Я сверил реестр и фактический перевод. Закрыть этот расчёт.');
@@ -504,17 +514,15 @@
       for(var [title,items] of [['ДРУГИЕ НАЧИСЛЕНИЯ',compact?compact.other:d.accruals||[]],['ОПЕРАЦИИ',d.operations||[]]]){if(!items.length)continue;lines.push('',title);for(var x of items)lines.push(reportDate(x)+' · '+x.label+' · '+money(x.amount)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:'')+(reportProducts(x)?' · '+reportProducts(x):'')+(x.detail?' · '+x.detail:''));}
       lines.push('',...(d.notes||[]),'','С уважением, команда ХвостМаркет');return lines.join('\n');
     }
-    // Keep payment entry points visible even for a grouped person with
-    // collapsed role details. Each preview still uses its own exact ledger.
-    function paymentActions(parent,members,card,grouped=false){
+    // One button per verified recipient. Do not simulate a combined
+    // payment by confirming several independent client-side requests.
+    function paymentActions(parent,members,card,person=null){
       const payable=members.filter(r=>available(r)>0);
       if(!payable.length)return;
       const actions=node('div',parent);
       actions.style.cssText='display:grid;gap:6px;margin:10px 0;min-width:0';
-      for(const r of payable){
-        const label='Рассчитать выплату'+(grouped?' · '+roleLabel(r)+(r.point?' · '+r.point:''):'')+' · '+money(available(r));
-        button(actions,label,()=>showQuote(r,'all',card),true);
-      }
+      const amount=payable.reduce((sum,r)=>sum+available(r),0);
+      button(actions,'Рассчитать выплату · '+money(amount),()=>showQuote(payable[0],'all',card,person),true);
     }
     async function showReport(r,card,person=null,members=[r]){
       if(busy||locked()||!valid())return;
@@ -604,7 +612,7 @@
       if(members.some(r=>available(r)>0)){
         node('h4',box,'Перейти к выплате');
         text(box,'Текущий доступный остаток. Сумма будет заново проверена перед фиксацией; новый перевод не выполняется.');
-        paymentActions(box,members,card,!!person);
+        paymentActions(box,members,card,person);
       }
       button(box,'Закрыть отчёт',closeReport);
       select.addEventListener('change',()=>{generation++;reportLoading=false;content.replaceChildren();message(local,'Выберите «Сформировать отчёт».');});
@@ -674,7 +682,7 @@
         if(g.members.some(needsReview))text(card,'Требуется сверка начислений или депозита.');
         text(card,'Заработок за выбранный период и полный состав начислений — в общем отчёте.');
         for(const {r,deposit} of depositPools(g.members).values())depositCards(card,{...r,deposits:[deposit]});
-        paymentActions(card,g.members,card,true);
+        paymentActions(card,g.members,card,person);
         button(card,'📄 Общий отчёт за период',()=>showReport(g.members[0],card,person,g.members),true);
         button(card,'📥 PDF за прошедший период',()=>showPdf(g.members[0],card,person));
         var details=node('details',card);details.open=g.members.length===1;

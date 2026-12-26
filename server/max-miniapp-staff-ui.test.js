@@ -275,13 +275,19 @@ function settlementHarness(withDeposit=false,withPeople=false,personReport=null,
  }
  const people=withPeople?[{key:'combined-key',name:'Один человек',members:[{role:'partner',id:11},{role:'owner',id:22}],current:{pending:500,cash:500,deposit_balance_kopecks:0,deposit_settled_kopecks:0}},{key:'zero-key',name:'Без долга',members:[{role:'manager',id:33}],current:{pending:0,cash:0}}]:null;
  if(withPeople&&withDeposit)people.push({key:'deposit-key',name:'Депозит без долга',members:[{role:'partner',id:44},{role:'owner',id:55}],current:{pending:0,cash:0,deposit_balance_kopecks:275000,deposit_settled_kopecks:25000}},{key:'inactive-key',name:'Закрытый партнёр',members:[{role:'partner',id:66}],current:{pending:0,cash:0,deposit_balance_kopecks:0}});
- let failures=1;
+ let failures=1,combined=false;
  const identity={settlements:async body=>{
   calls.push({...body});
   if(body.action==='list')return {rows,accounts,...(people?{people}:{}),managers:[],methods:{sbp:'СБП',cash:'Наличные'},today:'2026-12-25',rate:250,total:500,cash_total:500,deposits:{balance_kopecks:withDeposit?275000:0,people:withDeposit?1:0}};
   if(body.action==='preview')return {token:'same-quote',name:'Первый',amount:300,sections:[],hours:[],ordinary_payment:{method:'cash',label:'Наличные',phone:null}};
+  if(body.action==='person_preview'){
+   combined=true;
+   return {token:'same-person-quote',name:'Один человек',amount:500,members:[{role:'partner',id:11},{role:'owner',id:22}],parts:[{role:'partner',amount:300,point:'Салон А'},{role:'owner',amount:200,point:'Салон Б'}],sections:[],hours:[],ordinary_payment:{method:null,phone:null},payment_preferences_differ:true};
+  }
+  if(body.action==='history')return {rows:[]};
   if(body.action==='confirm'){
    if(failures-->0)throw Error('Ответ потерян');
+   if(combined){rows.splice(0,2);people[0].current.cash=people[0].current.pending=0;return {ok:true,already:true,amount:500};}
    rows.shift();return {ok:true,already:true,amount:300};
   }
   if(body.action==='person_pdf')return {ok:true,delivery:'private_max',start:'2026-11-25',end:'2026-12-24'};
@@ -359,7 +365,7 @@ test('MAX grouped person cards display a single recipient and request one all-ro
  const getCards=()=>h.root.querySelector('#scRows').querySelectorAll('article');
  assert.equal(getCards().length,2);
  const card=getCards()[0];assert.match(card.textContent,/Один человек/);assert.match(card.textContent,/К отдельной выплате500 ₽/);
- assert.equal(card.querySelectorAll('button').filter(x=>x.textContent.includes('Рассчитать выплату')).length,2);
+ assert.equal(card.querySelectorAll('button').filter(x=>x.textContent.includes('Рассчитать выплату')).length,1);
  await h.findButton(card,'Общий отчёт за период').fire('click');
  assert.deepEqual(h.calls.at(-1),{action:'person_report',role:'partner',id:11,person_key:'combined-key',period:'cycle'});
  const report=card.textContent.replace(/[\u00a0\u202f]/g,' ');
@@ -386,7 +392,7 @@ test('MAX grouped payment actions stay outside collapsed role history and report
  const h=settlementHarness(false,true);await h.flush();
  const card=h.root.querySelector('#scRows').querySelectorAll('article')[0];
  const direct=card.querySelectorAll('button').filter(x=>x.textContent.includes('Рассчитать выплату'));
- assert.equal(direct.length,2);
+ assert.equal(direct.length,1);assert.equal(direct[0].textContent,'Рассчитать выплату · 500 ₽');
  const roleDetails=card.querySelector('details');
  assert.equal(roleDetails.open,false);assert.ok(direct.every(x=>!roleDetails.contains(x)));
  await h.findButton(card,'Общий отчёт за период').fire('click');
@@ -398,9 +404,9 @@ test('MAX grouped payment actions stay outside collapsed role history and report
  assert.ok(h.calls.every(x=>!['preview','confirm'].includes(x.action)));
  await h.findButton(card,'Общий отчёт за период').fire('click');
  const reopened=card.querySelector('#scReport');
- await h.findButton(reopened,'Рассчитать выплату · Владелец').fire('click');
+ await h.findButton(reopened,'Рассчитать выплату · 500 ₽').fire('click');
  assert.equal(card.querySelector('#scReport'),null);
- assert.deepEqual(h.calls.at(-1),{action:'preview',role:'owner',id:22,key:'second',kind:'all'});
+ assert.deepEqual(h.calls.at(-1),{action:'person_preview',role:'partner',id:11,person_key:'combined-key'});
  const quote=card.querySelector('#scQuote');assert.ok(quote);
  assert.equal(h.findButton(quote,'Зафиксировать выплату').disabled,true);
  assert.ok(h.calls.every(x=>x.action!=='confirm'));
@@ -413,13 +419,38 @@ test('MAX can leave a slow read-only report and open a payment without losing th
  const report=card.querySelector('#scReport');assert.ok(report);
  const close=h.findButton(report,'Закрыть отчёт');assert.equal(close.disabled,false);
  await close.fire('click');assert.equal(card.querySelector('#scReport'),null);
- await h.findButton(card,'Рассчитать выплату · Владелец').fire('click');
+ await h.findButton(card,'Рассчитать выплату · 500 ₽').fire('click');
  const quote=card.querySelector('#scQuote');assert.ok(quote);
  h.releaseReport();await pending;
  assert.equal(card.querySelector('#scQuote'),quote);
  assert.equal(card.querySelector('#scReport'),null);
  assert.equal(h.findButton(quote,'Зафиксировать выплату').disabled,true);
  assert.ok(h.calls.every(x=>x.action!=='confirm'));
+});
+
+test('MAX single person confirmation covers both roles and retries only the same token',async()=>{
+ const h=settlementHarness(false,true);await h.flush();
+ const card=h.root.querySelector('#scRows').querySelectorAll('article')[0];
+ await h.findButton(card,'Рассчитать выплату · 500 ₽').fire('click');
+ const quote=card.querySelector('#scQuote');
+ assert.match(quote.textContent,/Проверка выплаты · Один человек/);
+ assert.match(quote.textContent,/Грумер \/ рекомендатель · Салон А — 300 ₽/);
+ assert.match(quote.textContent,/Владелец · Салон Б — 200 ₽/);
+ assert.match(quote.textContent,/Сверьте получателя в банке/);
+ const select=quote.querySelector('select'),ack=quote.querySelector('input'),confirm=h.findButton(quote,'Зафиксировать выплату');
+ assert.equal(select.value,'');assert.equal(confirm.disabled,true);
+ ack.checked=true;await ack.fire('change');assert.equal(confirm.disabled,true);
+ select.value='sbp';await select.fire('change');assert.equal(confirm.disabled,false);
+ await confirm.fire('click');assert.match(quote.textContent,/Ответ не подтверждён/);
+ await h.findButton(quote,'Проверить историю / обновить список').fire('click');
+ assert.deepEqual(h.calls.filter(x=>x.action==='history'),[{action:'history',role:'partner',id:11},{action:'history',role:'owner',id:22}]);
+ await confirm.fire('click');
+ const attempts=h.calls.filter(x=>x.action==='confirm');
+ assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(attempts[0].token,'same-person-quote');
+ assert.equal(h.calls.filter(x=>x.action==='person_preview').length,1);
+ assert.match(h.root.querySelector('#scStatus').textContent,/Выплата уже зафиксирована: 500 ₽ · Один человек/);
+ const closed=h.root.querySelector('#scRows').querySelectorAll('article').find(x=>x.textContent.includes('Один человек'));
+ assert.ok(closed);assert.equal(h.findButton(closed,'Рассчитать выплату'),undefined);
 });
 
 test('MAX report separates referral earnings from both underlying recipient roles',async()=>{

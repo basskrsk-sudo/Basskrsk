@@ -64,13 +64,18 @@ function list(db,now=new Date()){
  return {rows,accounts,people,managers,deposits,methods:PAYOUT_METHODS,rate:RATE,today:today(),total:sum(rows,'total'),cash_total:sum(rows,'total')-sum(rows.filter(r=>r.blocked||r.review),'commission')};
 }
 function selection(body){if(!roles.includes(body.role)||!Number.isSafeInteger(body.id)||body.id<=0||!kinds.includes(body.kind))throw fail('Выберите получателя и вид расчёта',400);return {role:body.role,id:body.id,kind:body.kind,key:body.key||null};}
-function snapshot(db,sel){
+function snapshot(db,sel,cache=null){
+ if(sel.person_key)return personSnapshot(db,sel);
  const {role,id,kind,key}=sel;
  const table={partner:'partners',owner:'salon_owners',manager:'managers'}[role];
  const person=db.prepare('SELECT full_name FROM '+table+' WHERE id=?').get(id);if(!person)throw fail('Получатель не найден',404);
  let statement=null;
  if(key&&/^[a-f0-9]{16}$/.test(key)&&kind!=='hours'){
-  const p=require('./payout-brief').collectPayoutBrief(new Date(),{recipientKey:key}).people.find(x=>x.selection_key===key);
+  let p=cache?.get(key);
+  if(!cache?.has(key)){
+   p=require('./payout-brief').collectPayoutBrief(new Date(),{recipientKey:key}).people.find(x=>x.selection_key===key);
+   if(cache)cache.set(key,p);
+  }
   const s=p?.statements.find(x=>x.role===role&&x.account_id===id);
   if(s){
    const includeCommission=(kind==='all'||kind==='commission')&&!held(db,role,id)&&!s.held_orders;
@@ -84,7 +89,61 @@ function snapshot(db,sel){
  if(!Number.isSafeInteger(amount)||amount<=0)throw fail('Нет доступных начислений. При наличии депозита сначала выполните зачёт.');
  return {sel,name:person.full_name,statement,work,amount};
 }
-function view(s){return {name:s.name,amount:s.amount,sections:(s.statement?.statements||[]).map(x=>({role:x.role,commission:x.commission,bonus:x.bonus,orders:x.sales.length,bonuses:x.bonuses,adjustments:x.adjustments})),hours:s.work,blocked:false};}
+// A reporting key is only a selector, never authority to pay. Rebuild
+// the group from current identities and explicit shared-deposit links on
+// BOTH preview and confirmation. Each underlying account must independently
+// satisfy the existing payout/refund/deposit rules; the client supplies no
+// membership list or amounts. Retain the single-role snapshot schema.
+function personSelection(body){
+ const {role,id}=selection({...body,kind:'all'});
+ if(typeof body.person_key!=='string'||!/^[a-f0-9]{16}$/.test(body.person_key))throw fail('Обновите список получателей',400);
+ return {role,id,kind:'all',person_key:body.person_key};
+}
+function personSnapshot(db,sel){
+ const data=list(db),person=data.people.find(p=>p.members.some(m=>m.role===sel.role&&m.id===sel.id));
+ if(!person||person.key!==sel.person_key)throw fail('Состав ролей изменился. Обновите список получателей.');
+ const accountKey=r=>r.role+':'+r.id;
+ const members=person.members.slice().sort((a,b)=>a.role.localeCompare(b.role)||a.id-b.id);
+ const pending=new Map(data.rows.map(r=>[accountKey(r),r])),accounts=new Map(data.accounts.map(r=>[accountKey(r),r])),cache=new Map();
+ const parts=[];
+ for(const m of members){
+  const r=pending.get(accountKey(m));
+  const cash=r?Number(r.total)-((r.blocked||r.review)?Number(r.commission):0):0;
+  if(!Number.isSafeInteger(cash)||cash<0)throw fail('Суммы требуют сверки. Обновите список.');
+  if(!cash)continue;
+  const part=snapshot(db,{role:m.role,id:m.id,kind:'all',key:r.key||null},cache);
+  if(part.amount!==cash)throw fail('Состав начислений изменился. Получите новый расчёт.');
+  parts.push({...part,point:accounts.get(accountKey(m))?.point||''});
+ }
+ const amount=sum(parts);
+ if(!Number.isSafeInteger(amount)||amount<=0)throw fail('Нет доступных начислений. При наличии депозита сначала выполните зачёт.');
+ if(amount!==person.current.cash)throw fail('Суммы требуют сверки. Обновите список.');
+ return {sel,name:person.name,members,parts,amount};
+}
+function view(s){
+ if(s.parts)return {name:s.name,amount:s.amount,members:s.members,parts:s.parts.map(p=>({role:p.sel.role,name:p.name,point:p.point,amount:p.amount})),sections:s.parts.flatMap(p=>view(p).sections),hours:s.parts.flatMap(p=>p.work),blocked:false};
+ return {name:s.name,amount:s.amount,sections:(s.statement?.statements||[]).map(x=>({role:x.role,commission:x.commission,bonus:x.bonus,orders:x.sales.length,bonuses:x.bonuses,adjustments:x.adjustments})),hours:s.work,blocked:false};
+}
+function quotePaymentProfile(db,s){
+ if(!s.parts)return {ordinary_payment:paymentProfile(db,s.sel.role,s.sel.id)};
+ const profiles=s.parts.map(p=>paymentProfile(db,p.sel.role,p.sel.id)),first=profiles[0];
+ const common=first?.method&&profiles.every(p=>p.method===first.method&&p.phone===first.phone)&&(!['sbp','mobile_balance'].includes(first.method)||first.phone);
+ // Never default to one role's phone or method if the saved preferences
+ // differ. The admin must verify the actual transfer destination.
+ return {ordinary_payment:common?first:ordinaryPayment({}),payment_preferences_differ:!common};
+}
+function applyPart(db,s,a,method,adminId){
+ const results=s.statement?require('./payout-brief-confirmation').applyStatement(s.statement,a,method):[];
+ if(s.work.length){
+  const amount=sum(s.work),minutes=sum(s.work,'minutes');
+  const id=Number(db.prepare('INSERT INTO manager_hour_payouts(manager_id,amount,minutes,payout_method,admin_id) VALUES(?,?,?,?,?)').run(s.sel.id,amount,minutes,method,adminId).lastInsertRowid);
+  const mark=db.prepare('UPDATE manager_hour_entries SET payout_id=? WHERE id=? AND payout_id IS NULL');
+  for(const w of s.work)if(mark.run(id,w.id).changes!==1)throw fail('Часы уже оплачены');
+  results.push({role:'manager',type:'hours',amount,payout_id:id});
+ }
+ if(sum(results)!==s.amount)throw fail('Сумма выплаты изменилась');
+ return results;
+}
 function execute(db,body,adminId){
  body=body||{};admin(db,adminId);init(db);
  if(db!==require('./db'))throw fail('Недоступная база расчётов');
@@ -127,11 +186,11 @@ function execute(db,body,adminId){
    db.exec('COMMIT');return {ok:true,amount};
   }catch(e){db.exec('ROLLBACK');throw e;}
  }
- if(body.action==='preview'){
-  const s=snapshot(db,selection(body)),token=randomBytes(16).toString('hex');
+ if(body.action==='preview'||body.action==='person_preview'){
+  const s=snapshot(db,body.action==='person_preview'?personSelection(body):selection(body)),token=randomBytes(16).toString('hex');
   db.prepare("DELETE FROM max_settlement_quotes WHERE used_at IS NULL AND created_at<datetime('now','-1 day')").run();
   db.prepare('INSERT INTO max_settlement_quotes(id,admin_id,snapshot) VALUES(?,?,?)').run(token,adminId,JSON.stringify(s));
-  return {...view(s),token,ordinary_payment:paymentProfile(db,s.sel.role,s.sel.id)};
+  return {...view(s),token,...quotePaymentProfile(db,s)};
  }
  if(body.action==='confirm'){
   if(body.confirmed!==true||typeof body.token!=='string'||!/^[a-f0-9]{32}$/.test(body.token))throw fail('Подтвердите фактически выполненный перевод',400);
@@ -145,14 +204,9 @@ function execute(db,body,adminId){
    if(!db.prepare("SELECT 1 FROM max_settlement_quotes WHERE id=? AND created_at>=datetime('now','-30 minutes')").get(body.token))throw fail('Расчёт устарел');
    const old=JSON.parse(row.snapshot),s=snapshot(db,old.sel);
    if(JSON.stringify(s)!==row.snapshot)throw fail('Состав начислений изменился. Получите новый расчёт.');
-   const results=s.statement?require('./payout-brief-confirmation').applyStatement(s.statement,a,method):[];
-   if(s.work.length){
-    const amount=sum(s.work),minutes=sum(s.work,'minutes');
-    const id=Number(db.prepare('INSERT INTO manager_hour_payouts(manager_id,amount,minutes,payout_method,admin_id) VALUES(?,?,?,?,?)').run(s.sel.id,amount,minutes,method,adminId).lastInsertRowid);
-    const mark=db.prepare('UPDATE manager_hour_entries SET payout_id=? WHERE id=? AND payout_id IS NULL');
-    for(const w of s.work)if(mark.run(id,w.id).changes!==1)throw fail('Часы уже оплачены');
-    results.push({role:'manager',type:'hours',amount,payout_id:id});
-   }
+   // All role-specific writes and consumption of the ONE quote share
+   // the outer transaction. A failure in any role rolls back all others.
+   const results=(s.parts||[s]).flatMap(part=>applyPart(db,part,a,method,adminId));
    if(sum(results)!==s.amount)throw fail('Сумма выплаты изменилась');
    const result={amount:s.amount,method,results};
    db.prepare('UPDATE max_settlement_quotes SET used_at=CURRENT_TIMESTAMP,result=? WHERE id=?').run(JSON.stringify(result),body.token);
