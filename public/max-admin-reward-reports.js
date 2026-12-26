@@ -504,9 +504,31 @@
       for(var [title,items] of [['ДРУГИЕ НАЧИСЛЕНИЯ',compact?compact.other:d.accruals||[]],['ОПЕРАЦИИ',d.operations||[]]]){if(!items.length)continue;lines.push('',title);for(var x of items)lines.push(reportDate(x)+' · '+x.label+' · '+money(x.amount)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:'')+(reportProducts(x)?' · '+reportProducts(x):'')+(x.detail?' · '+x.detail:''));}
       lines.push('',...(d.notes||[]),'','С уважением, команда ХвостМаркет');return lines.join('\n');
     }
-    async function showReport(r,card,person=null){
+    // Keep payment entry points visible even for a grouped person with
+    // collapsed role details. Each preview still uses its own exact ledger.
+    function paymentActions(parent,members,card,grouped=false){
+      const payable=members.filter(r=>available(r)>0);
+      if(!payable.length)return;
+      const actions=node('div',parent);
+      actions.style.cssText='display:grid;gap:6px;margin:10px 0;min-width:0';
+      for(const r of payable){
+        const label='Рассчитать выплату'+(grouped?' · '+roleLabel(r)+(r.point?' · '+r.point:''):'')+' · '+money(available(r));
+        button(actions,label,()=>showQuote(r,'all',card),true);
+      }
+    }
+    async function showReport(r,card,person=null,members=[r]){
       if(busy||locked()||!valid())return;
-      var box=section(card);node('h3',box,'Отчёт · '+(person?person.name:r.name));
+      var box=section(card);box.id='scReport';node('h3',box,'Отчёт · '+(person?person.name:r.name));
+      // Closing a read-only report must not depend on network availability.
+      // Ignore responses for a dismissed/replaced panel; never clear an
+      // uncertain payment quote from an old report's handler.
+      var generation=0,reportLoading=false;
+      function closeReport(){
+        if(busy||locked()||openPanel!==box)return;
+        generation++;closePanel();
+        card.scrollIntoView?.({block:'start'});
+      }
+      button(box,'Закрыть отчёт',closeReport);
       var select=node('select',box,undefined,'work-register-input');select.setAttribute('aria-label','Период отчёта');
       options(select,[['cycle','Последний закрытый период 25–24'],['calendar','Предыдущий календарный месяц']],x=>x[1],x=>x[0]);
       var local=panelStatus(box),content=node('div',box);
@@ -557,7 +579,7 @@
           var details=node('details',content);details.open=true;node('summary',details,title+' ('+items.length+')');
           for(var x of items){var line=node('div',details);line.style.cssText='padding:9px 0;border-bottom:1px solid #dce5dc';node('strong',line,x.label+' · '+money(x.amount));text(line,reportDate(x)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:''));if(reportProducts(x))text(line,reportProducts(x));if(x.detail)text(line,x.detail);}
         }
-        for(var n of d.notes||[])text(content,n);
+        if(d.notes?.length){var notes=node('details',content);node('summary',notes,'Примечания к отчёту');for(var n of d.notes)text(notes,n);}
         var full=reportText(d);
         button(content,'Скопировать полный отчёт',async()=>{
           if(!valid()||openPanel!==box)return;
@@ -565,14 +587,27 @@
           catch(_){var field=content.querySelector('textarea');if(!field){field=node('textarea',content);field.className='work-register-input';field.readOnly=true;field.rows=12;field.value=full;}field.focus();field.select();message(local,'Выделите и скопируйте отчёт вручную.');}
         });
       }
-      async function generate(){await run(async()=>{
-        var d=await api(person?{action:'person_report',role:r.role,id:r.id,person_key:person.key,period:select.value}:{action:'monthly_report',role:r.role,id:r.id,period:select.value});
-        if(!valid()||openPanel!==box)return;if(!d?.period||!d?.recipient)throw Error('Отчёт не получен.');
-        renderReport(d);message(local,'Отчёт сформирован. Выплаты не изменены.');
-      },local,'Формируем отчёт…');}
+      async function generate(){
+        if(busy||locked()||!valid()||openPanel!==box||reportLoading)return;
+        reportLoading=true;const request=++generation,period=select.value;
+        const current=()=>valid()&&openPanel===box&&generation===request;
+        message(local,'Формируем отчёт…');
+        try{
+          const d=await api(person?{action:'person_report',role:r.role,id:r.id,person_key:person.key,period}:{action:'monthly_report',role:r.role,id:r.id,period});
+          if(!current())return;
+          if(!d?.period||!d?.recipient)throw Error('Отчёт не получен.');
+          renderReport(d);message(local,'Отчёт сформирован. Выплаты не изменены.');
+        }catch(e){if(current())message(local,e.message||'Не удалось сформировать отчёт',true);}
+        finally{if(generation===request)reportLoading=false;}
+      }
       button(box,'Сформировать отчёт',generate,true);
-      button(box,'Закрыть отчёт',()=>{if(!busy)closePanel();});
-      select.addEventListener('change',()=>{content.replaceChildren();message(local,'Выберите «Сформировать отчёт».');});
+      if(members.some(r=>available(r)>0)){
+        node('h4',box,'Перейти к выплате');
+        text(box,'Текущий доступный остаток. Сумма будет заново проверена перед фиксацией; новый перевод не выполняется.');
+        paymentActions(box,members,card,!!person);
+      }
+      button(box,'Закрыть отчёт',closeReport);
+      select.addEventListener('change',()=>{generation++;reportLoading=false;content.replaceChildren();message(local,'Выберите «Сформировать отчёт».');});
       box.scrollIntoView?.({block:'start'});await generate();
     }
     function showPdf(r,card,person=null){
@@ -602,7 +637,7 @@
         if(breakdown.length)text(card,breakdown.map(x=>x[0]+' '+money(x[1])).join(' · '));
         if(r.blocked||hasDeposit(r)&&r.deposits.some(d=>d.balance_kopecks>0))text(card,'Депозит: комиссия закрывается зачётом, не денежной выплатой.');
         if(r.review)text(card,'Возвраты требуют сверки; комиссия исключена из доступной выплаты.');
-        if(cash>0)button(card,'Рассчитать выплату · '+money(cash),()=>showQuote(r,'all',card),true);
+        if(cash>0&&!grouped)paymentActions(card,[r],card);
         var kinds=[['commission',r.blocked||r.review?0:r.commission],['referral_bonus',r.referral],['manual_bonus',r.manual],['launch_bonus',r.launch],['hours',r.hours]].filter(x=>x[1]>0);
         if(kinds.length>1){var more=node('details',card);node('summary',more,'Выплатить отдельно');for(var [kind,amount] of kinds){let k=kind;button(more,labels[k]+' · '+money(amount),()=>showQuote(r,k,card));}}
         if(!grouped){button(card,'📄 Отчёт за прошедший месяц',()=>showReport(r,card));button(card,'📥 PDF за прошедший период',()=>showPdf(r,card));}
@@ -639,7 +674,8 @@
         if(g.members.some(needsReview))text(card,'Требуется сверка начислений или депозита.');
         text(card,'Заработок за выбранный период и полный состав начислений — в общем отчёте.');
         for(const {r,deposit} of depositPools(g.members).values())depositCards(card,{...r,deposits:[deposit]});
-        button(card,'📄 Общий отчёт за период',()=>showReport(g.members[0],card,person),true);
+        paymentActions(card,g.members,card,true);
+        button(card,'📄 Общий отчёт за период',()=>showReport(g.members[0],card,person,g.members),true);
         button(card,'📥 PDF за прошедший период',()=>showPdf(g.members[0],card,person));
         var details=node('details',card);details.open=g.members.length===1;
         node('summary',details,'Расчёты и история по ролям ('+g.members.length+')');

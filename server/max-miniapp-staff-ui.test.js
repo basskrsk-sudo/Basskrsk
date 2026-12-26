@@ -226,7 +226,7 @@ test('deposit operations never use native WebView dialogs',()=>{
 
 // Drive the real settlement panel with a minimal DOM and an isolated API.
 // No browser dialogs, provider calls, or production payout operations.
-function settlementHarness(withDeposit=false,withPeople=false,personReport=null){
+function settlementHarness(withDeposit=false,withPeople=false,personReport=null,delayReport=false){
  class Element{
   constructor(tag,id=''){this.tag=tag;this.id=id;this.children=[];this.parent=null;this.dataset={};this.style={};this.events={};this.disabled=false;this.checked=false;this.value='';this._text='';}
   get isConnected(){return this.tag==='root'||!!this.parent?.isConnected;}
@@ -256,9 +256,11 @@ function settlementHarness(withDeposit=false,withPeople=false,personReport=null)
    return visit(this);
   }
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
-  scrollIntoView(){}
+  scrollIntoView(){this.scrolled=true;}
  }
  const root=new Element('root'),calls=[],window={},copied=[];
+ let releaseReport;
+ const reportGate=delayReport?new Promise(resolve=>{releaseReport=resolve;}):null;
  const rows=[
   {id:11,role:'partner',name:'Первый',point:'Салон А',key:'first',method:'sbp',ordinary_payment:{method:'sbp',label:'СБП',phone:'+79990000001'},total:300,commission:300,referral:0,manual:0,launch:0,hours:0,review:0,blocked:false},
   {id:22,role:'owner',name:'Второй',point:'Салон Б',key:'second',method:'cash',ordinary_payment:{method:'cash',label:'Наличные',phone:null},total:200,commission:200,referral:0,manual:0,launch:0,hours:0,review:0,blocked:false},
@@ -283,14 +285,14 @@ function settlementHarness(withDeposit=false,withPeople=false,personReport=null)
    rows.shift();return {ok:true,already:true,amount:300};
   }
   if(body.action==='person_pdf')return {ok:true,delivery:'private_max',start:'2026-11-25',end:'2026-12-24'};
-  if(body.action==='person_report')return personReport||{recipient:{name:'Один человек',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:1411,commission:411,bonuses:1000,hours:0,cash_paid:702},current:{cash:94,pending:94,deposit_balance_kopecks:258400,blocked:0},sections:[{role_label:'Грумер / рекомендатель',point:'Салон А',totals:{accrued:1317,commission:317,bonuses:1000,hours:0}},{role_label:'Владелец',point:'Салон А',totals:{accrued:94,commission:94,bonuses:0,hours:0}}],accruals:[{date:'2026-12-24',kind:'manual_bonus',label:'Бонус компании',amount:1000,status:'Не закрыто',role_label:'Грумер / рекомендатель'},{date:'2026-12-24',order_time:'14:32',kind:'commission',label:'Заказ ХМ-00207',products:[{name:'Сердце говяжье',weight:'50 г',qty:2},{name:'Лёгкое говяжье',weight:'30 г',qty:1}],amount:94,status:'Не закрыто',role_label:'Владелец'}],operations:[],notes:[]};
+  if(body.action==='person_report'){if(reportGate)await reportGate;return personReport||{recipient:{name:'Один человек',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:1411,commission:411,bonuses:1000,hours:0,cash_paid:702},current:{cash:94,pending:94,deposit_balance_kopecks:258400,blocked:0},sections:[{role_label:'Грумер / рекомендатель',point:'Салон А',totals:{accrued:1317,commission:317,bonuses:1000,hours:0}},{role_label:'Владелец',point:'Салон А',totals:{accrued:94,commission:94,bonuses:0,hours:0}}],accruals:[{date:'2026-12-24',kind:'manual_bonus',label:'Бонус компании',amount:1000,status:'Не закрыто',role_label:'Грумер / рекомендатель'},{date:'2026-12-24',order_time:'14:32',kind:'commission',label:'Заказ ХМ-00207',products:[{name:'Сердце говяжье',weight:'50 г',qty:2},{name:'Лёгкое говяжье',weight:'30 г',qty:1}],amount:94,status:'Не закрыто',role_label:'Владелец'}],operations:[],notes:[]};}
   if(body.action==='monthly_report')return {recipient:{name:accounts.find(x=>x.id===body.id).name,role_label:'Роль'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{},accruals:[],operations:[],notes:[]};
   throw Error('Unexpected request: '+body.action);
  }};
  const context={window,document:{createElement:tag=>new Element(tag)},navigator:{clipboard:{writeText:async value=>copied.push(value)}},setTimeout,clearTimeout,console};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../public/max-admin-reward-reports.js'),'utf8'),context);
  window.HvostMaxRewardReports.openSettlements({root,identity,token:'admin-token',isValid:()=>true,onBack(){}});
- return {root,calls,copied,flush:()=>new Promise(resolve=>setImmediate(resolve)),findButton:(el,part)=>el.querySelectorAll('button').find(x=>x.textContent.includes(part))};
+ return {root,calls,copied,releaseReport,flush:()=>new Promise(resolve=>setImmediate(resolve)),findButton:(el,part)=>el.querySelectorAll('button').find(x=>x.textContent.includes(part))};
 }
 test('MAX recipient cards keep the selected account and retry the same confirmed payment token',async()=>{
  const h=settlementHarness();await h.flush();
@@ -378,6 +380,46 @@ test('MAX grouped person cards display a single recipient and request one all-ro
  assert.match(getCards()[0].textContent,/Один человек/);
  filter.value='';await filter.fire('change');
  const state=h.root.querySelector('#scState');state.value='all';await state.fire('change');assert.equal(getCards().length,2);
+});
+
+test('MAX grouped payment actions stay outside collapsed role history and report closes back to recipient',async()=>{
+ const h=settlementHarness(false,true);await h.flush();
+ const card=h.root.querySelector('#scRows').querySelectorAll('article')[0];
+ const direct=card.querySelectorAll('button').filter(x=>x.textContent.includes('Рассчитать выплату'));
+ assert.equal(direct.length,2);
+ const roleDetails=card.querySelector('details');
+ assert.equal(roleDetails.open,false);assert.ok(direct.every(x=>!roleDetails.contains(x)));
+ await h.findButton(card,'Общий отчёт за период').fire('click');
+ const report=card.querySelector('#scReport');assert.ok(report);
+ assert.equal(report.querySelectorAll('button').filter(x=>x.textContent==='Закрыть отчёт').length,2);
+ card.scrolled=false;
+ await h.findButton(report,'Закрыть отчёт').fire('click');
+ assert.equal(card.querySelector('#scReport'),null);assert.equal(card.scrolled,true);
+ assert.ok(h.calls.every(x=>!['preview','confirm'].includes(x.action)));
+ await h.findButton(card,'Общий отчёт за период').fire('click');
+ const reopened=card.querySelector('#scReport');
+ await h.findButton(reopened,'Рассчитать выплату · Владелец').fire('click');
+ assert.equal(card.querySelector('#scReport'),null);
+ assert.deepEqual(h.calls.at(-1),{action:'preview',role:'owner',id:22,key:'second',kind:'all'});
+ const quote=card.querySelector('#scQuote');assert.ok(quote);
+ assert.equal(h.findButton(quote,'Зафиксировать выплату').disabled,true);
+ assert.ok(h.calls.every(x=>x.action!=='confirm'));
+});
+test('MAX can leave a slow read-only report and open a payment without losing the quote to a late response',async()=>{
+ const h=settlementHarness(false,true,null,true);await h.flush();
+ const card=h.root.querySelector('#scRows').querySelectorAll('article')[0];
+ const pending=h.findButton(card,'Общий отчёт за период').fire('click');
+ await h.flush();
+ const report=card.querySelector('#scReport');assert.ok(report);
+ const close=h.findButton(report,'Закрыть отчёт');assert.equal(close.disabled,false);
+ await close.fire('click');assert.equal(card.querySelector('#scReport'),null);
+ await h.findButton(card,'Рассчитать выплату · Владелец').fire('click');
+ const quote=card.querySelector('#scQuote');assert.ok(quote);
+ h.releaseReport();await pending;
+ assert.equal(card.querySelector('#scQuote'),quote);
+ assert.equal(card.querySelector('#scReport'),null);
+ assert.equal(h.findButton(quote,'Зафиксировать выплату').disabled,true);
+ assert.ok(h.calls.every(x=>x.action!=='confirm'));
 });
 
 test('MAX report separates referral earnings from both underlying recipient roles',async()=>{
