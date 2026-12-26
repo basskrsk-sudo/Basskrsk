@@ -110,7 +110,7 @@ test('compact sale fields use one reference, saved amounts, rates and non-repeat
 test('cloud renderer has no fallback, authenticates to fixed private tagged function and validates returned PDF',async()=>{
  const d=project(fixture,now);
  a.equal(FUNCTION_ID,TEST_FUNCTION_ID);
- a.equal(TAG,'settlement-pdf-v3');
+ a.equal(TAG,'settlement-pdf-v4');
  await a.rejects(()=>renderSettlementPdf(d,{env:{},fetchImpl:()=>a.fail('no call')}),/ключ/);
  for(const functionId of ['d4efheiubajqjon8ie24','https://evil.example/','a'.repeat(20)])await a.rejects(()=>renderSettlementPdf(d,{env:{HM_SETTLEMENT_PDF_FUNCTION_ID:functionId},fetchImpl:()=>a.fail('no call')}),/не совпадает/);
  const key=crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs8'});
