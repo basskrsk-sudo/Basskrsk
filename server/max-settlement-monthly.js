@@ -7,7 +7,7 @@ const {netOrder,isPayable,corrections}=require('./commission-refunds');
 const {getBonuses}=require('./report-bonuses');
 const {payoutMethodLabel}=require('./payout-methods');
 const OFFSET=7*3600000;
-const labels={partner:'Грумер / рекомендатель',owner:'Владелец',manager:'Менеджер'};
+const labels={partner:'Грумер',owner:'Владелец',manager:'Менеджер'};
 const kinds={commission:'Комиссия',referral_bonus:'Бонус за рекомендацию',manual_bonus:'Бонус компании',launch_bonus:'Прежний бонус запуска',hours:'Оплата часов'};
 const clean=s=>String(s??'').replace(/[\x00-\x1f\x7f]/g,' ').trim();
 const sqlTime=ms=>new Date(ms).toISOString().slice(0,19).replace('T',' ');
@@ -41,7 +41,7 @@ function period(mode='cycle',now=new Date()){
 const sum=(rows,predicate=()=>true)=>rows.reduce((n,r)=>n+(predicate(r)?Number(r.amount||0):0),0);
 function build(db,role,id,mode='cycle',now=new Date()){
  const c=roleConfig(role),p=period(mode,now);
- const account=db.prepare('SELECT id,full_name FROM '+c.table+' WHERE id=?').get(id);
+ const account=db.prepare('SELECT id,full_name'+(role==='partner'?',partner_type':'')+' FROM '+c.table+' WHERE id=?').get(id);
  if(!account)throw Object.assign(Error('Получатель не найден'),{statusCode:404,publicMessage:true});
  const within=v=>{const ms=moment(v);return ms>=p.start_ms&&ms<p.end_ms;};
  const withinDay=d=>typeof d==='string'&&d>=p.start&&d<=p.end;
@@ -103,6 +103,7 @@ function build(db,role,id,mode='cycle',now=new Date()){
    if(!Number.isFinite(moment(b.accrued_at))){undatedBonuses++;continue;}
    if(within(b.accrued_at)){
     add(role==='manager'?'launch_bonus':'referral_bonus',date(b.accrued_at),role==='manager'?'Бонус запуска':'Рекомендация',b.amount,state,[b.point_name,b.reason].filter(Boolean).join(' · '));
+    if(role!=='manager')accruals.at(-1).referral_point=clean(b.point_name);
     if(role!=='manager'&&state==='Закрыто выплатой'){
      const row=accruals.at(-1);
      if(Number.isFinite(moment(b.paid_at))){
@@ -176,8 +177,12 @@ function build(db,role,id,mode='cycle',now=new Date()){
  accruals.sort((a,b)=>a.date.localeCompare(b.date)||a.kind.localeCompare(b.kind));
  operations.sort((a,b)=>a.date.localeCompare(b.date)||a.kind.localeCompare(b.kind));
  const active=x=>!['Аннулировано','Требует сверки'].includes(x.status);
- return {recipient:{role,id,name:account.full_name,role_label:labels[role]},period:{mode:p.mode,start:p.start,end:p.end},accruals,operations,
-  totals:{accrued:sum(accruals,active),commission:sum(accruals,x=>active(x)&&x.kind==='commission'),bonuses:sum(accruals,x=>active(x)&&['referral_bonus','manual_bonus','launch_bonus'].includes(x.kind)),hours:sum(accruals,x=>active(x)&&x.kind==='hours'),held:sum(accruals,x=>x.status==='Требует сверки'),cash_paid:sum(cash),deposit_settled:sum(operations,x=>x.kind==='deposit_payout'),advances:sum(operations,x=>x.kind==='deposit_advance'),voided_advances:-sum(operations,x=>x.kind==='deposit_void'),refund_offsets:-sum(operations,x=>x.kind==='refund_offset')},
+ // A referral bonus is a distinct source of income. The underlying owner
+ // or partner ledger is still the authoritative payout recipient.
+ const roles=new Set([role==='partner'&&account.partner_type==='referrer'?'Рекомендатель':labels[role]]);
+ if(accruals.some(x=>x.kind==='referral_bonus')||operations.some(x=>x.label.startsWith('Бонус за рекомендацию')))roles.add('Рекомендатель');
+ return {recipient:{role,id,name:account.full_name,role_label:[...roles].join(' + ')},period:{mode:p.mode,start:p.start,end:p.end},accruals,operations,
+  totals:{accrued:sum(accruals,active),commission:sum(accruals,x=>active(x)&&x.kind==='commission'),bonuses:sum(accruals,x=>active(x)&&['referral_bonus','manual_bonus','launch_bonus'].includes(x.kind)),referral_bonuses:sum(accruals,x=>active(x)&&x.kind==='referral_bonus'),hours:sum(accruals,x=>active(x)&&x.kind==='hours'),held:sum(accruals,x=>x.status==='Требует сверки'),cash_paid:sum(cash),deposit_settled:sum(operations,x=>x.kind==='deposit_payout'),advances:sum(operations,x=>x.kind==='deposit_advance'),voided_advances:-sum(operations,x=>x.kind==='deposit_void'),refund_offsets:-sum(operations,x=>x.kind==='refund_offset')},
   notes:['Даты — Красноярск (UTC+7). Продажи — по дате заказа, начисления и операции — по сохранённой дате; часы — по рабочему дню.','Срез актуальных реестров, не исторический остаток на конец месяца. Выплаты могут закрывать начисления других периодов; суммы начислений и выплат нельзя просто вычитать.','Фиксация выплаты не является банковским подтверждением. Возвраты, отмены и депозитные движения не суммируются повторно.',...notes]};
 }
 module.exports={period,build,orderClock};

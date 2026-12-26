@@ -146,14 +146,29 @@ function displayStatus(r){
  const time=/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(r.bonus_paid_time||'')?', '+r.bonus_paid_time:'';
  return base+' '+day+time+' (по учёту)';
 }
+// The existing renderer accepts bounded label/amount pairs. Keep its wire
+// protocol, and split referral earnings out of the role that recorded them.
+// Use explicit ledger-derived category subtotals; never classify a bonus
+// by its text, payment amount or the current identity of the recipient.
+function displaySections(d){
+ const sections=d.sections||[];
+ const total=cents(d.totals?.referral_bonuses),hasCategory=Object.hasOwn(d.totals||{},'referral_bonuses');
+ const split=hasCategory&&total>=0&&sections.every(s=>{
+  const r=cents(s.totals?.referral_bonuses);
+  return r>=0&&r<=cents(s.totals?.bonuses)&&r<=cents(s.totals?.accrued);
+ })&&sections.reduce((n,s)=>n+cents(s.totals?.referral_bonuses),0)===total;
+ const result=sections.map(s=>({label:scrub(s.role_label.replace('Грумер / рекомендатель','Грумер')+(s.point?' · '+s.point:''),240),amount:split?(cents(s.totals.accrued)-cents(s.totals.referral_bonuses))/100:money(s.totals.accrued)}));
+ if(split&&total)result.push({label:'Рекомендатель · бонусы за рекомендации',amount:total/100});
+ return result;
+}
 function project(d,now=new Date()){
  const numbers=new Map();
  const sorted=groupedAccruals(d.accruals);
- const row=r=>({date:displayDate(r),...purchaseFields(r,numbers),amount:money(r.amount),status:scrub(displayStatus(r),180),role:scrub(r.role_label,100),point:scrub(r.point,120)});
+ const row=r=>({date:displayDate(r),...purchaseFields(r,numbers),amount:money(r.amount),status:scrub(displayStatus(r),180),role:scrub(r.kind==='referral_bonus'?'Рекомендатель':r.role_label,100),point:scrub(r.kind==='referral_bonus'?r.referral_point:r.point,120)});
  const result={recipient:scrub(d.recipient.name,160)||'Получатель',roles:scrub(d.recipient.role_label,180)||'Получатель',period:{start:d.period.start,end:d.period.end},generated:now.toISOString(),
   totals:Object.entries(totalLabels).map(([k,label])=>({label,amount:money(d.totals[k])})),
   current:Object.entries(currentLabels).map(([k,label])=>({label,amount:money(d.current?.[k])/(k.endsWith('_kopecks')?100:1)})),
-  sections:(d.sections||[]).map(s=>({label:scrub(s.role_label+(s.point?' · '+s.point:''),240),amount:money(s.totals.accrued)})),
+  sections:displaySections(d),
   accruals:sorted.map(row),operations:(d.operations||[]).map(row),
   notes:[...(d.notes||[]).map(n=>scrub(n,500)),'Одна покупка объединяет фактически начисленные суммы всех ролей этого получателя. Ставки показаны справочно, округления сохранены. Время — Красноярск; номера покупок — порядковые.','Свободные комментарии и контактные данные не передаются в облачный PDF. Полная детализация доступна в центре расчётов.']};
  return validate(result);

@@ -3,11 +3,18 @@
 // confirmation, modify recipient identities, or silently link deposit pools.
 const {groupRecipientEntries,recipientKeyForAccounts}=require('./payout-brief');
 const monthly=require('./max-settlement-monthly');
-const labels={partner:'Грумер / рекомендатель',owner:'Владелец',manager:'Менеджер'};
+const labels={partner:'Грумер',owner:'Владелец',manager:'Менеджер'};
 const key=a=>a.role+':'+a.id;
 const n=x=>Number(x)||0;
 const sum=(rows,k)=>rows.reduce((s,x)=>s+n(x[k]),0);
 const sorted=(a,b)=>a.date.localeCompare(b.date)||a.kind.localeCompare(b.kind)||a.role_label.localeCompare(b.role_label,'ru');
+const isReferral=row=>row.kind==='referral_bonus'||String(row.label||'').startsWith('Бонус за рекомендацию · выплата #')||row.kind==='cancelled_payment'&&String(row.label||'').startsWith('Бонус за рекомендацию #');
+// Keep role and account_id for the actual ledger; only change display labels.
+function displayRow(row,meta){
+ const result={...row,...meta};
+ if(isReferral(row)){result.role_label='Рекомендатель';result.point=row.referral_point||'';}
+ return result;
+}
 function groupPeople(accounts,identities,rows){
  const byKey=new Map(accounts.map(a=>[key(a),a])),pending=new Map(rows.map(a=>[key(a),a]));
  const parent=new Map(accounts.map(a=>[key(a),key(a)]));
@@ -49,7 +56,7 @@ function buildReport(db,list,body,now){
   const meta={role:account.role,account_id:account.id,role_label,point:account.point||''};
   sections.push({...meta,name:account.name,totals:report.totals});
   for(const [k,v] of Object.entries(report.totals))totals[k]=(totals[k]||0)+n(v);
-  for(const row of report.accruals)accruals.push({...row,...meta});
+  for(const row of report.accruals)accruals.push(displayRow(row,meta));
   for(const row of report.operations){
    // A refund to the buyer is informational, not partner remuneration.
    // Show one retail event even when both roles saw the same order. Never
@@ -59,13 +66,15 @@ function buildReport(db,list,body,now){
     const old=informationalReturns.get(k);
     if(old){old.role_label=[...new Set([...old.role_label.split(' + '),role_label])].join(' + ');continue;}
     const item={...row,...meta};informationalReturns.set(k,item);operations.push(item);
-   }else operations.push({...row,...meta});
+   }else operations.push(displayRow(row,meta));
   }
   for(const note of report.notes||[])if(!note.startsWith('Депозитные движения показаны по данной роли.'))notes.add(note);
  }
  notes.add('Роли объединены только для просмотра. Каждое начисление и выплата остаются в своём реестре. Бонус учитывается по исходной записи, а общий аванс — один раз.');
  notes.add('Остаток аванса и доступная денежная выплата — на дату просмотра по всем незакрытым начислениям, а не только по выбранному месяцу. Зачёт аванса и движение того же аванса не складываются повторно.');
- return {recipient:{name:person.name,role_label:[...new Set(sections.map(s=>s.role_label))].join(' + '),person_key:person.key},
+ const roles=new Set(sections.map(s=>s.role_label));
+ if(accruals.some(isReferral)||operations.some(isReferral))roles.add('Рекомендатель');
+ return {recipient:{name:person.name,role_label:[...roles].join(' + '),person_key:person.key},
   period:reports[0].report.period,totals,current:person.current,sections,
   accruals:accruals.sort(sorted),operations:operations.sort(sorted),notes:[...notes]};
 }

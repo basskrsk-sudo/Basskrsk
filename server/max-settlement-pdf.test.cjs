@@ -74,6 +74,16 @@ test('one purchase sums exact role amounts, keeps rates, mixed settlement state 
  a.equal(same.accruals[0].status,'Не закрыто');
  a.equal(same.accruals[0].amount,61);
 });
+test('referral category is displayed separately regardless of the owning payout ledger',()=>{
+ const d=project({...fixture,recipient:{name:'Тестовый получатель',role_label:'Грумер + Владелец + Рекомендатель'},totals:{accrued:1351,commission:351,bonuses:1000,referral_bonuses:1000},current:{cash:394,pending:394},sections:[{role_label:'Грумер',point:'Салон',totals:{accrued:552,commission:252,bonuses:300,referral_bonuses:300}},{role_label:'Владелец',point:'Салон',totals:{accrued:799,commission:99,bonuses:700,referral_bonuses:700}}],accruals:[{kind:'referral_bonus',date:'2026-12-01',label:'Рекомендация',amount:700,role:'owner',role_label:'Владелец',point:'Свой салон',referral_point:'Новая точка',status:'Закрыто выплатой',bonus_paid_date:'2026-12-25',bonus_paid_time:'18:53'},{kind:'referral_bonus',date:'2026-12-02',label:'Рекомендация',amount:300,role:'partner',role_label:'Грумер',point:'Свой салон',status:'Не закрыто'}]},now);
+ a.deepEqual(d.sections,[{label:'Грумер · Салон',amount:252},{label:'Владелец · Салон',amount:99},{label:'Рекомендатель · бонусы за рекомендации',amount:1000}]);
+ a.equal(d.sections.reduce((n,s)=>n+s.amount,0),1351);
+ a.equal(d.totals[0].amount,1351);a.equal(d.current[1].amount,394);
+ a.equal(d.accruals[0].role,'Рекомендатель');a.equal(d.accruals[0].point,'Новая точка');
+ a.equal(d.accruals[1].role,'Рекомендатель');a.equal(d.accruals[1].point,'');
+ a.equal(d.accruals[0].status,'Выплачено 25.12.2026, 18:53 (по учёту)');
+ a.equal(d.accruals[1].status,'Не закрыто');
+});
 test('cloud renderer has no fallback, authenticates to fixed private tagged function and validates returned PDF',async()=>{
  const d=project(fixture,now);
  a.equal(FUNCTION_ID,TEST_FUNCTION_ID);

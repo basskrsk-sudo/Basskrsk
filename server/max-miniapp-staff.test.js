@@ -890,6 +890,37 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  assert.deepEqual(archivedSales.find(x=>x.role==='owner').products,[]);
  assert.equal(archived.json.totals.accrued,750);
  assert.deepEqual(count(),before);
+ // The same person has a referral bonus recorded in the owner ledger and
+ // one in the partner ledger. Their original accounting identities stay intact.
+ const referred='max-person-finance-referred';
+ point(referred);
+ const mp=Number(db.prepare("INSERT INTO manager_points(manager_id,point_id,point_name,point_type,referred_owner_id,referred_owner_amount,referred_groomer_id,referred_groomer_amount,referral_bonus_accrued_at) VALUES(?,?,?,?,?,700,?,300,?)").run(mid,referred,'Новая точка','Груминг',oid,pid,at).lastInsertRowid);
+ const insertReferral=db.prepare("INSERT INTO referral_bonus_payouts(role,manager_point_id,recipient_id,recipient_name,point_id,point_name,amount,paid_at,payout_method) VALUES(?,?,?,'Анна Иванова',?,'Новая точка',?,?,'sbp')");
+ // The recorded payout may occur outside the selected accrual month.
+ const paidAt=p.until;
+ insertReferral.run('owner',mp,oid,referred,700,paidAt);
+ insertReferral.run('partner',mp,pid,referred,300,paidAt);
+ const referralBefore=db.prepare('SELECT * FROM referral_bonus_payouts WHERE manager_point_id=? ORDER BY id').all(mp);
+ const categorized=await call(request);
+ assert.equal(categorized.status,200,JSON.stringify(categorized.json));
+ assert.equal(categorized.json.totals.accrued,1750);
+ assert.equal(categorized.json.totals.bonuses,1500);
+ assert.equal(categorized.json.totals.referral_bonuses,1000);
+ assert.equal(categorized.json.totals.cash_paid,200);
+ assert.equal(categorized.json.current.cash,500);
+ assert.match(categorized.json.recipient.role_label,/Рекомендатель/);
+ const recommendations=categorized.json.accruals.filter(x=>x.kind==='referral_bonus');
+ assert.equal(recommendations.length,2);
+ assert.deepEqual(recommendations.map(x=>x.role).sort(),['owner','partner']);
+ assert.ok(recommendations.every(x=>x.role_label==='Рекомендатель'&&x.point==='Новая точка'));
+ const partnerPdf=require('./settlement-pdf-contract.cjs').project(categorized.json);
+ assert.equal(partnerPdf.sections.find(x=>x.label.startsWith('Рекомендатель')).amount,1000);
+ assert.equal(partnerPdf.sections.find(x=>x.label.startsWith('Грумер')).amount,200);
+ assert.equal(partnerPdf.sections.find(x=>x.label.startsWith('Владелец')).amount,550);
+ assert.equal(partnerPdf.sections.reduce((s,x)=>s+x.amount,0),1750);
+ assert.ok(partnerPdf.accruals.filter(x=>x.label==='Рекомендация').every(x=>x.status.startsWith('Выплачено ')));
+ assert.deepEqual(db.prepare('SELECT * FROM referral_bonus_payouts WHERE manager_point_id=? ORDER BY id').all(mp),referralBefore);
+ assert.deepEqual(count(),before);
  assert.equal((await call({...request,person_key:'0'.repeat(16)})).status,409);
  assert.equal((await call(request,signToken({role:'partner',id:pid}))).status,401);
  db.prepare("UPDATE admins SET role='admin' WHERE id=?").run(adm);
