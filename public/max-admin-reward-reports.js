@@ -445,12 +445,43 @@
       if(!items.length)text(target,'История пуста.');
       for(var r of items)text(target,(r.paid_at||'Дата не указана')+' · '+(labels[r.type]||r.type)+' · '+money(r.amount)+' · '+(r.cancelled?'Отменено':(data.methods?.[r.method]||(r.method==='deposit'?'Зачёт аванса':r.method)||'Способ не указан')));
     }
+    // Read-only presentation. Preserve the authoritative totals and use role
+    // rows only when they reconcile with each of the recorded categories.
+    function reportSummary(d){
+      var t=d.totals||{},categories=[['commission','Вознаграждение за продажи'],['bonuses','Дополнительные бонусы'],['hours','Оплата рабочих часов']];
+      var amount=v=>Number(v||0),cents=v=>Math.round(amount(v)*100);
+      var entries=(source,suffix='')=>categories.map(([k,label])=>({label:label+suffix,amount:amount(source?.[k])})).filter(x=>x.amount!==0);
+      var sections=Array.isArray(d.sections)?d.sections:[];
+      var hasRoles=sections.length>1&&sections.every(s=>s.totals&&s.role_label)&&categories.every(([k])=>sections.reduce((n,s)=>n+cents(s.totals[k]),0)===cents(t[k]));
+      var components=hasRoles?sections.flatMap(s=>entries(s.totals,' · '+s.role_label+(s.point?' · '+s.point:''))):entries(t);
+      var total=amount(t.accrued),reconciled=components.reduce((n,x)=>n+cents(x.amount),0)===cents(total);
+      var nonzero=rows=>rows.map(([label,value])=>({label,amount:amount(value)})).filter(x=>x.amount!==0);
+      var settlements=nonzero([['Выплачено за период (по учёту)',t.cash_paid],['Зачтено из аванса за период',t.deposit_settled],['Внесено авансов за период',t.advances],['Аннулировано авансов',t.voided_advances],['Удержано за возвраты',t.refund_offsets]]);
+      var review=nonzero([['Начисления, требующие сверки (не входят в итог)',t.held]]);
+      var c=d.current||{},current=d.current?nonzero([['К выплате сейчас',c.cash],['Остаток аванса сейчас',amount(c.deposit_balance_kopecks)/100],['Незакрытые начисления сейчас',c.pending],['Недоступно к денежной выплате сейчас',c.blocked]]):[];
+      return {components,total,reconciled,settlements,review,current,
+        settlementNote:'Выплаты и зачёты не входят в сумму начислений за этот период и могут относиться к другим периодам.',
+        currentNote:'Остатки и доступная выплата на сегодня, независимо от выбранного периода.',
+        mismatchNote:'Сумма слагаемых отличается от итога в учёте. Требуется сверка; суммы не изменены.'};
+    }
+    function reportDate(x){
+      var date=String(x.date||'');
+      if(!/^\d{4}-\d\d-\d\d$/.test(date))return date;
+      var day=date.slice(8,10)+'.'+date.slice(5,7)+'.'+date.slice(0,4);
+      return x.kind==='commission'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x.order_time||'')?day+', '+x.order_time:day;
+    }
     function reportText(d){
-      var t=d.totals||{},lines=['ХвостМаркет — отчёт по расчётам',d.recipient.name+' · '+d.recipient.role_label,'Период: '+d.period.start+' — '+d.period.end+' (Красноярск)',
-        'Начислено: '+money(t.accrued),'Комиссия: '+money(t.commission),'Бонусы: '+money(t.bonuses),'Часы: '+money(t.hours),'Требует сверки: '+money(t.held),'Выплаты за период: '+money(t.cash_paid),'Зачтено авансом: '+money(t.deposit_settled),'Внесено авансов: '+money(t.advances),'Аннулировано авансов: '+money(t.voided_advances),'Удержания: '+money(t.refund_offsets)];
-      if(d.current)lines.push('Остаток аванса сейчас: '+money(d.current.deposit_balance_kopecks/100),'К отдельной выплате сейчас: '+money(d.current.cash),'Незакрытые начисления сейчас: '+money(d.current.pending));
-      for(var s of d.sections||[])lines.push(s.role_label+(s.point?' · '+s.point:'')+' · начислено '+money(s.totals.accrued));
-      for(var [title,items] of [['НАЧИСЛЕНИЯ',d.accruals||[]],['ОПЕРАЦИИ',d.operations||[]]]){lines.push('',title);if(!items.length)lines.push('Нет записей.');for(var x of items)lines.push(x.date+' · '+x.label+' · '+money(x.amount)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:'')+(x.detail?' · '+x.detail:''));}
+      var summary=reportSummary(d),lines=['ХвостМаркет — отчёт по расчётам',d.recipient.name+' · '+d.recipient.role_label,'Период: '+d.period.start+' — '+d.period.end+' (Красноярск)','','НАЧИСЛЕНИЯ ЗА ПЕРИОД'];
+      for(var x of summary.components)lines.push(x.label+': '+money(x.amount));
+      if(!summary.components.length&&summary.total===0)lines.push('Нет начислений за период.');
+      else lines.push('Итого начислено: '+money(summary.total));
+      if(!summary.reconciled)lines.push(summary.mismatchNote);
+      function addGroup(title,rows,note){if(rows.length){lines.push('',title);for(var x of rows)lines.push(x.label+': '+money(x.amount));if(note)lines.push(note);}}
+      addGroup('ТРЕБУЕТ СВЕРКИ',summary.review);
+      addGroup('ВЫПЛАТЫ И ДВИЖЕНИЯ АВАНСОВ ЗА ПЕРИОД',summary.settlements,summary.settlementNote);
+      addGroup('ТЕКУЩИЕ ОСТАТКИ',summary.current,summary.currentNote);
+      if(d.current&&!summary.current.length)lines.push('','На сегодня нет незакрытых начислений и авансовых остатков.');
+      for(var [title,items] of [['НАЧИСЛЕНИЯ — ДЕТАЛИЗАЦИЯ',d.accruals||[]],['ОПЕРАЦИИ',d.operations||[]]]){if(!items.length)continue;lines.push('',title);for(var x of items)lines.push(reportDate(x)+' · '+x.label+' · '+money(x.amount)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:'')+(x.detail?' · '+x.detail:''));}
       lines.push('',...(d.notes||[]),'','С уважением, команда ХвостМаркет');return lines.join('\n');
     }
     async function showReport(r,card,person=null){
@@ -461,23 +492,36 @@
       var local=panelStatus(box),content=node('div',box);
       function renderReport(d){
         content.replaceChildren();node('h4',content,d.period.start+' — '+d.period.end+' · Красноярск');text(content,d.recipient.role_label);
-        var t=d.totals||{},grid=node('div',content);grid.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px';
-        metric(grid,'Начислено за период',t.accrued);metric(grid,'Денежные выплаты за период',t.cash_paid);metric(grid,'Зачтено авансом за период',t.deposit_settled);metric(grid,'Требует сверки',t.held);
-        if(d.current){
-          var current=node('div',content);current.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0';
-          metric(current,'Остаток аванса сейчас',d.current.deposit_balance_kopecks/100);metric(current,'К отдельной выплате сейчас',d.current.cash);
-          metric(current,'Незакрытые начисления сейчас',d.current.pending);metric(current,'Недоступно к денежной выплате',d.current.blocked);
+        var summary=reportSummary(d);
+        node('h4',content,'Начисления за период');
+        var breakdown=node('div',content);
+        breakdown.style.cssText='padding:12px;border:1px solid #d5e0d6;border-radius:12px';
+        function amountRow(parent,x,total=false){
+          var row=node('div',parent);
+          row.style.cssText='display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:8px 0;'+(total?'border-top:1px solid #aebfb3;margin-top:4px;color:#234e3d;font-weight:700;':'');
+          var label=node('span',row,x.label);label.style.cssText='min-width:0;overflow-wrap:anywhere';
+          var value=node('strong',row,money(x.amount));value.style.cssText='flex:none;white-space:nowrap;'+(total?'font-size:1.2em':'');
         }
-        if(d.sections?.length>1){
-          node('h4',content,'Начисления по ролям');
-          for(var s of d.sections)text(content,s.role_label+(s.point?' · '+s.point:'')+' · '+money(s.totals.accrued)+' (комиссия '+money(s.totals.commission)+', бонусы '+money(s.totals.bonuses)+', часы '+money(s.totals.hours)+')');
+        for(var x of summary.components)amountRow(breakdown,x);
+        if(!summary.components.length&&summary.total===0)text(breakdown,'Нет начислений за период.');
+        else amountRow(breakdown,{label:'Итого начислено',amount:summary.total},true);
+        if(!summary.reconciled)text(content,summary.mismatchNote);
+        function showGroup(title,rows,note){
+          if(!rows.length)return;
+          node('h4',content,title);
+          var group=node('div',content);
+          group.style.cssText='padding:4px 12px;border:1px solid #d5e0d6;border-radius:12px';
+          for(var x of rows)amountRow(group,x);
+          if(note)text(content,note);
         }
-        text(content,'Комиссии '+money(t.commission)+' · бонусы '+money(t.bonuses)+' · часы '+money(t.hours));
-        text(content,'Авансы '+money(t.advances)+' · аннулировано '+money(t.voided_advances)+' · удержания '+money(t.refund_offsets));
+        showGroup('Требует отдельной сверки',summary.review);
+        showGroup('Выплаты и движения авансов за период',summary.settlements,summary.settlementNote);
+        showGroup('Текущие остатки',summary.current,summary.currentNote);
+        if(d.current&&!summary.current.length)text(content,'На сегодня нет незакрытых начислений и авансовых остатков.');
         for(var [title,items] of [['Начисления',d.accruals||[]],['Все операции',d.operations||[]]]){
+          if(!items.length)continue;
           var details=node('details',content);details.open=true;node('summary',details,title+' ('+items.length+')');
-          if(!items.length)text(details,'Нет записей.');
-          for(var x of items){var line=node('div',details);line.style.cssText='padding:9px 0;border-bottom:1px solid #dce5dc';node('strong',line,x.label+' · '+money(x.amount));text(line,x.date+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:''));if(x.detail)text(line,x.detail);}
+          for(var x of items){var line=node('div',details);line.style.cssText='padding:9px 0;border-bottom:1px solid #dce5dc';node('strong',line,x.label+' · '+money(x.amount));text(line,reportDate(x)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:''));if(x.detail)text(line,x.detail);}
         }
         for(var n of d.notes||[])text(content,n);
         var full=reportText(d);

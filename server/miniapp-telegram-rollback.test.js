@@ -422,8 +422,9 @@ test('MAX continues loading current modules and lazy key stock; manual bonuses r
   assert.equal(saleQrMax.split('/miniapp-module-loader.js?v=manager-sale-qr-1').length,2);
   assert.equal(saleQrMax.split('/miniapp-work.js?v=manager-sale-qr-20261225').length,2);
   const liveMax=saleQrMax.replace("<script type=\"application/json\" data-hm-lazy=\"manager-sale-qr\" data-src=\"/manager-sale-qr.js?v=1\"></script>\n",'').replace('/miniapp-module-loader.js?v=manager-sale-qr-1','/miniapp-module-loader.js').replace('/miniapp-work.js?v=manager-sale-qr-20261225','/miniapp-work.js?v=personal-discounts-20261225');
-  assert.equal(liveMax.split('/max-admin-reward-reports.js?v=19').length,2);
-  const currentHtml=undoPhoneDiscount(liveMax.replace('/max-admin-reward-reports.js?v=19','/max-admin-reward-reports.js?v=11'),'public/max-miniapp.html');
+  // Only the reviewed MAX report presentation/cache-bust changed from v19 to v20.
+  assert.equal(liveMax.split('/max-admin-reward-reports.js?v=20').length,2);
+  const currentHtml=undoPhoneDiscount(liveMax.replace('/max-admin-reward-reports.js?v=20','/max-admin-reward-reports.js?v=11'),'public/max-miniapp.html');
   assert.match(currentHtml,/src="\/payout-mode\.js\?v=20261220"/);
   assert.match(currentHtml,/src="\/point-receipts\.js\?v=1"/);
   assert.match(currentHtml,/src="\/miniapp-work\.js\?v=point-receipts-20261225"/);
