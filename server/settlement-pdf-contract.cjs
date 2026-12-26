@@ -37,6 +37,58 @@ function purchaseLabel(r,numbers){
  if(!numbers.has(code))numbers.set(code,numbers.size+1);
  return kind[1]+' · №'+numbers.get(code)+' в отчёте';
 }
+// Keep the deployed v2 wire schema unchanged. Product names go in the
+// existing visible purchase label; a long basket continues in the detail
+// field, after the accounting detail. Never silently omit the remainder.
+function purchaseFields(r,numbers){
+ const label=purchaseLabel(r,numbers);
+ const detail=structuredDetails.has(r.kind)?scrub(r.detail,220):'';
+ if(r.kind!=='commission'||!Array.isArray(r.products))return {label,detail};
+ if(!r.products.length)return {label:label+' · Состав покупки не сохранён',detail};
+ const products=r.products.map(p=>{
+  const rawName=scrub(p?.name,1000),rawWeight=scrub(p?.weight,1000);
+  const clip=(s,n)=>s.length>n?s.slice(0,n-1)+'…':s;
+  const name=clip(rawName,85)||'Товар без сохранённого названия';
+  const weight=clip(rawWeight,22);
+  const qty=Number(p?.qty);
+  return name+(weight?' ('+weight+')':'')+(Number.isSafeInteger(qty)&&qty>0?' × '+qty:'');
+ });
+ let count=0,shown=label;
+ for(;count<products.length;count++){
+  const next=shown+' · '+products[count];
+  if(next.length>180)break;
+  shown=next;
+ }
+ const tailBudget=220-(detail?detail.length+3:0);
+ function suffix(n){return 'ещё '+n+' поз. в MAX';}
+ function fitTail(from){
+  let tail='',end=from;
+  for(;end<products.length;end++){
+   const next=tail+(tail?'; ':'Товары: ')+products[end];
+   const rest=products.length-end-1;
+   if(next.length+(rest?('; '+suffix(rest)).length:0)>tailBudget)break;
+   tail=next;
+  }
+  if(end<products.length){
+   const next=tail+(tail?'; ':'')+suffix(products.length-end);
+   if(next.length>tailBudget)return null;
+   tail=next;
+  }
+  return tail;
+ }
+ let tail=fitTail(count);
+ if(tail===null){
+  // When the financial detail has no free space, put the overflow notice
+  // in the label instead, preserving the original accounting detail.
+  while(count&&shown.length+3+suffix(products.length-count).length>180){
+   count--;shown=label+products.slice(0,count).map(x=>' · '+x).join('');
+  }
+  shown+=' · '+suffix(products.length-count);
+  tail='';
+ }
+ const extra=detail+(tail?(detail?' · ':'')+tail:'');
+ return {label:shown,detail:extra};
+}
 function displayDate(r){
  const day=String(r.date||'');
  if(!date(day))return scrub(day,32);
@@ -47,7 +99,7 @@ function displayDate(r){
 function project(d,now=new Date()){
  const numbers=new Map();
  const sorted=(d.accruals||[]).slice().sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.order_time||'99:99').localeCompare(String(b.order_time||'99:99')));
- const row=r=>({date:displayDate(r),label:purchaseLabel(r,numbers),amount:money(r.amount),status:scrub(r.status,180),role:scrub(r.role_label,100),point:scrub(r.point,120),detail:structuredDetails.has(r.kind)?scrub(r.detail,220):''});
+ const row=r=>({date:displayDate(r),...purchaseFields(r,numbers),amount:money(r.amount),status:scrub(r.status,180),role:scrub(r.role_label,100),point:scrub(r.point,120)});
  const result={recipient:scrub(d.recipient.name,160)||'Получатель',roles:scrub(d.recipient.role_label,180)||'Получатель',period:{start:d.period.start,end:d.period.end},generated:now.toISOString(),
   totals:Object.entries(totalLabels).map(([k,label])=>({label,amount:money(d.totals[k])})),
   current:Object.entries(currentLabels).map(([k,label])=>({label,amount:money(d.current?.[k])/(k.endsWith('_kopecks')?100:1)})),

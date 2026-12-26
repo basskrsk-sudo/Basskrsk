@@ -464,6 +464,11 @@
         currentNote:'Остатки и доступная выплата на сегодня, независимо от выбранного периода.',
         mismatchNote:'Сумма слагаемых отличается от итога в учёте. Требуется сверка; суммы не изменены.'};
     }
+    function reportProducts(x){
+      if(x.kind!=='commission'||!Array.isArray(x.products))return '';
+      if(!x.products.length)return 'Состав покупки не сохранён';
+      return 'Продано: '+x.products.map(p=>(p.name||'Товар без сохранённого названия')+(p.weight?' ('+p.weight+')':'')+(Number.isSafeInteger(p.qty)&&p.qty>0?' × '+p.qty:'')).join('; ');
+    }
     function reportDate(x){
       var date=String(x.date||'');
       if(!/^\d{4}-\d\d-\d\d$/.test(date))return date;
@@ -481,7 +486,7 @@
       addGroup('ВЫПЛАТЫ И ДВИЖЕНИЯ АВАНСОВ ЗА ПЕРИОД',summary.settlements,summary.settlementNote);
       addGroup('ТЕКУЩИЕ ОСТАТКИ',summary.current,summary.currentNote);
       if(d.current&&!summary.current.length)lines.push('','На сегодня нет незакрытых начислений и авансовых остатков.');
-      for(var [title,items] of [['НАЧИСЛЕНИЯ — ДЕТАЛИЗАЦИЯ',d.accruals||[]],['ОПЕРАЦИИ',d.operations||[]]]){if(!items.length)continue;lines.push('',title);for(var x of items)lines.push(reportDate(x)+' · '+x.label+' · '+money(x.amount)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:'')+(x.detail?' · '+x.detail:''));}
+      for(var [title,items] of [['НАЧИСЛЕНИЯ — ДЕТАЛИЗАЦИЯ',d.accruals||[]],['ОПЕРАЦИИ',d.operations||[]]]){if(!items.length)continue;lines.push('',title);for(var x of items)lines.push(reportDate(x)+' · '+x.label+' · '+money(x.amount)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:'')+(reportProducts(x)?' · '+reportProducts(x):'')+(x.detail?' · '+x.detail:''));}
       lines.push('',...(d.notes||[]),'','С уважением, команда ХвостМаркет');return lines.join('\n');
     }
     async function showReport(r,card,person=null){
@@ -521,7 +526,7 @@
         for(var [title,items] of [['Начисления',d.accruals||[]],['Все операции',d.operations||[]]]){
           if(!items.length)continue;
           var details=node('details',content);details.open=true;node('summary',details,title+' ('+items.length+')');
-          for(var x of items){var line=node('div',details);line.style.cssText='padding:9px 0;border-bottom:1px solid #dce5dc';node('strong',line,x.label+' · '+money(x.amount));text(line,reportDate(x)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:''));if(x.detail)text(line,x.detail);}
+          for(var x of items){var line=node('div',details);line.style.cssText='padding:9px 0;border-bottom:1px solid #dce5dc';node('strong',line,x.label+' · '+money(x.amount));text(line,reportDate(x)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:''));if(reportProducts(x))text(line,reportProducts(x));if(x.detail)text(line,x.detail);}
         }
         for(var n of d.notes||[])text(content,n);
         var full=reportText(d);

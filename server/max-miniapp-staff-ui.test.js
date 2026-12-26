@@ -283,7 +283,7 @@ function settlementHarness(withDeposit=false,withPeople=false,personReport=null)
    rows.shift();return {ok:true,already:true,amount:300};
   }
   if(body.action==='person_pdf')return {ok:true,delivery:'private_max',start:'2026-11-25',end:'2026-12-24'};
-  if(body.action==='person_report')return personReport||{recipient:{name:'Один человек',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:1411,commission:411,bonuses:1000,hours:0,cash_paid:702},current:{cash:94,pending:94,deposit_balance_kopecks:258400,blocked:0},sections:[{role_label:'Грумер / рекомендатель',point:'Салон А',totals:{accrued:1317,commission:317,bonuses:1000,hours:0}},{role_label:'Владелец',point:'Салон А',totals:{accrued:94,commission:94,bonuses:0,hours:0}}],accruals:[{date:'2026-12-24',kind:'manual_bonus',label:'Бонус компании',amount:1000,status:'Не закрыто',role_label:'Грумер / рекомендатель'},{date:'2026-12-24',order_time:'14:32',kind:'commission',label:'Заказ ХМ-00207',amount:94,status:'Не закрыто',role_label:'Владелец'}],operations:[],notes:[]};
+  if(body.action==='person_report')return personReport||{recipient:{name:'Один человек',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:1411,commission:411,bonuses:1000,hours:0,cash_paid:702},current:{cash:94,pending:94,deposit_balance_kopecks:258400,blocked:0},sections:[{role_label:'Грумер / рекомендатель',point:'Салон А',totals:{accrued:1317,commission:317,bonuses:1000,hours:0}},{role_label:'Владелец',point:'Салон А',totals:{accrued:94,commission:94,bonuses:0,hours:0}}],accruals:[{date:'2026-12-24',kind:'manual_bonus',label:'Бонус компании',amount:1000,status:'Не закрыто',role_label:'Грумер / рекомендатель'},{date:'2026-12-24',order_time:'14:32',kind:'commission',label:'Заказ ХМ-00207',products:[{name:'Сердце говяжье',weight:'50 г',qty:2},{name:'Лёгкое говяжье',weight:'30 г',qty:1}],amount:94,status:'Не закрыто',role_label:'Владелец'}],operations:[],notes:[]};
   if(body.action==='monthly_report')return {recipient:{name:accounts.find(x=>x.id===body.id).name,role_label:'Роль'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{},accruals:[],operations:[],notes:[]};
   throw Error('Unexpected request: '+body.action);
  }};
@@ -366,11 +366,13 @@ test('MAX grouped person cards display a single recipient and request one all-ro
  assert.doesNotMatch(report,/Оплата рабочих часов|Требует отдельной сверки|Зачтено из аванса за период|Недоступно к денежной выплате сейчас/);
  assert.match(report,/Бонус компании · 1 000 ₽.*Грумер/);
  assert.match(report,/24\.12\.2026, 14:32/);
+ assert.match(report,/Продано: Сердце говяжье \(50 г\) × 2; Лёгкое говяжье \(30 г\) × 1/);
  await h.findButton(card,'Скопировать полный отчёт').fire('click');
  const copied=h.copied[0].replace(/[\u00a0\u202f]/g,' ');
  assert.match(copied,/Вознаграждение за продажи · Грумер \/ рекомендатель · Салон А: 317 ₽\nДополнительные бонусы · Грумер \/ рекомендатель · Салон А: 1 000 ₽\nВознаграждение за продажи · Владелец · Салон А: 94 ₽\nИтого начислено: 1 411 ₽/);
  assert.match(copied,/ВЫПЛАТЫ И ДВИЖЕНИЯ АВАНСОВ ЗА ПЕРИОД\nВыплачено за период \(по учёту\): 702 ₽/);
  assert.doesNotMatch(copied,/Оплата рабочих часов|Требует сверки|Зачтено из аванса за период/);
+ assert.match(copied,/Продано: Сердце говяжье \(50 г\) × 2; Лёгкое говяжье \(30 г\) × 1/);
  assert.ok(h.calls.every(x=>!['confirm','preview'].includes(x.action)));
  const filter=h.root.querySelector('#scFilter');filter.value='owner';await filter.fire('change');assert.equal(getCards().length,1);
  assert.match(getCards()[0].textContent,/Один человек/);
