@@ -4,11 +4,11 @@
 const crypto=require('node:crypto');
 const {MAX_REQUEST,MAX_PDF,MAX_PAGES,validate}=require('./settlement-pdf-contract.cjs');
 const IAM='https://iam.api.cloud.yandex.net/iam/v1/tokens';
-// Dedicated private renderer v3: cloud synthetic acceptance in run 51921598399;
-// version d4eoqqrl8t7l8b9ql3oq; v1 and v2 preservation verified.
+// Dedicated private renderer v4: cloud synthetic acceptance in run 51926005983;
+// version d4e1r0q8blhso9tqqse7; v1, v2 and v3 preservation verified.
 // The invocation tag changes; the stable request protocol does not.
 // A configured URL or ID must never redirect financial data to another function.
-const FUNCTION_ID='d4eokgprmong5004n9dt',SA='aje57ev86nf6p6fihdh3',TAG='settlement-pdf-v3',ACTION='settlement-pdf-v1';
+const FUNCTION_ID='d4eokgprmong5004n9dt',SA='aje57ev86nf6p6fihdh3',TAG='settlement-pdf-v4',ACTION='settlement-pdf-v1';
 const URL='https://functions.yandexcloud.net/'+FUNCTION_ID+'?tag='+TAG+'&integration=raw';
 const fail=(message,statusCode=502)=>Object.assign(Error(message),{statusCode,publicMessage:true});
 function connection(env){
