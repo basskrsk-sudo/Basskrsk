@@ -393,6 +393,27 @@ test('MAX report separates referral earnings from both underlying recipient role
  assert.ok(h.calls.every(x=>!['confirm','preview'].includes(x.action)));
 });
 
+test('MAX renders compact sales as one horizontally scrollable row and copies one line per order',async()=>{
+ const sale={kind:'commission',label:'Заказ TG-private-fixture',date:'2026-11-27',order_time:'13:51',point:'Мистер Лапсик',sale_base:306,products:[{name:'Трахея говяжья (колечки)',weight:'100 г',qty:1}]};
+ const data={recipient:{name:'Один человек',role_label:'Грумер + Владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:61,commission:61},current:{cash:61,pending:61},sections:[],accruals:[{...sale,role:'partner',sale_rate:.15,amount:46,status:'Не закрыто'},{...sale,role:'owner',sale_rate:.05,amount:15,status:'Не закрыто'}],operations:[],notes:[]};
+ data.compact_accruals=require('./settlement-pdf-contract.cjs').compactAccrualView(data);
+ const h=settlementHarness(false,true,data);await h.flush();
+ const card=h.root.querySelector('#scRows').querySelectorAll('article')[0];
+ await h.findButton(card,'Общий отчёт за период').fire('click');
+ const table=card.querySelector('table');
+ assert.ok(table);
+ const rows=table.querySelectorAll('tr');assert.equal(rows.length,2);
+ const cells=rows[1].querySelectorAll('td').map(x=>x.textContent);
+ assert.deepEqual(cells,['27.11.2026, 13:51','№1 · Трахея говяжья (колечки) (100 г) × 1','306','15% + 5%','61 ₽','','']);
+ assert.doesNotMatch(rows[1].textContent,/Мистер Лапсик|Не закрыто|Покупка|в отчёте/);
+ await h.findButton(card,'Скопировать полный отчёт').fire('click');
+ const copied=h.copied[0],sales=copied.split('\n').filter(l=>l.startsWith('27.11.2026, 13:51'));
+ assert.equal(sales.length,1);assert.match(sales[0],/306 \| 15% \+ 5% \| 61 ₽$/);
+ assert.doesNotMatch(copied,/TG-private-fixture|в отчёте/);
+ assert.equal((copied.match(/Точка: Мистер Лапсик/g)||[]).length,1);
+ assert.ok(h.calls.every(x=>!['confirm','preview'].includes(x.action)));
+});
+
 test('MAX report uses authoritative aggregate if role totals disagree and flags an unreconciled sum',async()=>{
  const h=settlementHarness(false,true,{recipient:{name:'Один человек',role_label:'Грумер + владелец'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:100,commission:70,bonuses:20},current:{cash:0,pending:0},sections:[{role_label:'Грумер',totals:{commission:1}},{role_label:'Владелец',totals:{commission:2}}],accruals:[],operations:[],notes:[]});
  await h.flush();const card=h.root.querySelector('#scRows').querySelectorAll('article')[0];

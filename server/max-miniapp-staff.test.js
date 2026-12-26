@@ -866,6 +866,12 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  const sales=projected.accruals.filter(x=>x.label.startsWith('Покупка'));
  assert.equal(sales.length,1);
  assert.equal(sales[0].amount,250);
+ const compact=report.json.compact_accruals;
+ assert.equal(compact.sales.length,1);assert.equal(compact.sales[0].amount,250);
+ assert.equal(compact.sales[0].rate,'20% + 5%');assert.equal(compact.sales[0].status,'!');
+ assert.match(compact.sales[0].extra,/Закрыто выплатой: 200 ₽ · Не закрыто: 50 ₽/);
+ assert.equal(compact.other.length,1);assert.equal(compact.other[0].kind,'manual_bonus');
+ assert.doesNotMatch(JSON.stringify(compact.sales),/PERSON-FINANCE-ORDER|79999999999|в отчёте/);
  assert.match(sales[0].detail,/Ставка 20% \+ 5%/);
  assert.equal(sales[0].role,'');
  assert.match(sales[0].label,/Сердце говяжье \(50 г\) × 2/);
@@ -906,6 +912,9 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  assert.equal(categorized.json.totals.accrued,1750);
  assert.equal(categorized.json.totals.bonuses,1500);
  assert.equal(categorized.json.totals.referral_bonuses,1000);
+ assert.equal(categorized.json.compact_accruals.sales.length,1);
+ assert.equal(categorized.json.compact_accruals.other.filter(x=>x.kind==='referral_bonus').length,2);
+ assert.ok(categorized.json.compact_accruals.other.filter(x=>x.kind==='referral_bonus').every(x=>x.status.startsWith('Выплачено ')));
  assert.equal(categorized.json.totals.cash_paid,200);
  assert.equal(categorized.json.current.cash,500);
  assert.match(categorized.json.recipient.role_label,/Рекомендатель/);

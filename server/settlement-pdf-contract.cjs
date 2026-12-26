@@ -161,6 +161,51 @@ function displaySections(d){
  if(split&&total)result.push({label:'Рекомендатель · бонусы за рекомендации',amount:total/100});
  return result;
 }
+// Readable sale columns derived from the existing bounded v1 wire row.
+// The private order key never appears. Keep a short safe reference for
+// returns/clarifications; do not infer rates or bases from rounded amounts.
+function compactSale(row){
+ const match=String(row.label||'').match(/^Покупка(?: · №(\d+) в отчёте| ((?:ХМ|HM|XM)-\d{1,8}))?(?: · (.*))?$/iu);
+ if(!match)return null;
+ const ref=match[1]?'№'+match[1]:match[2]||'';
+ let products=match[3]||'Состав покупки не сохранён',base='',rate='',extra=[];
+ for(const raw of String(row.detail||'').split(' · ')){
+  if(!raw)continue;
+  const b=raw.match(/^База (.+) ₽$/iu),r=raw.match(/^Ставка (\d+(?:[,.]\d+)?%(?: \+ \d+(?:[,.]\d+)?%)*)$/iu);
+  if(b&&!base)base=b[1];
+  else if(r&&!rate)rate=r[1];
+  else if(/^Реестр №\d+$/u.test(raw)||raw==='Ставки не сохранены'||raw==='База сохранена не для всех начислений')continue;
+  else if(raw.startsWith('Товары: '))products+='; '+raw.slice(8);
+  else if(/^ещё \d+ поз\. в MAX$/u.test(raw))products+='; '+raw;
+  else extra.push(raw);
+ }
+ const status=row.status==='Не закрыто'?'':row.status==='Закрыто выплатой'?'В':row.status==='Зачтено авансом'?'А':'!';
+ if(status==='!')extra.push(row.status||'Статус не сохранён');
+ return {date:row.date,ref,products,base,rate,amount:row.amount,status,point:row.point||'',extra:extra.join(' · ')};
+}
+function salePoint(sales){
+ const points=new Set(sales.map(s=>s.point));
+ return points.size===1&&sales[0]?.point?sales[0].point:'';
+}
+// MAX gets the same grouped display columns with the full saved basket,
+// not the PDF's bounded projection. Original accounting rows remain intact.
+function compactAccrualView(d){
+ const numbers=new Map(),sales=[],other=[];
+ for(const r of groupedAccruals(d.accruals)){
+  if(r.kind!=='commission'){other.push({...r,status:displayStatus(r)});continue;}
+  const row={date:displayDate(r),...purchaseFields(r,numbers),amount:money(r.amount),status:scrub(displayStatus(r),180),point:scrub(r.point,120)};
+  const sale=compactSale(row);
+  if(!sale)throw Error('invalid_sale_display');
+  if(Array.isArray(r.products)){
+   sale.products=r.products.length?r.products.map(p=>{
+    const name=scrub(p?.name,1000)||'Товар без сохранённого названия',weight=scrub(p?.weight,1000),qty=Number(p?.qty);
+    return name+(weight?' ('+weight+')':'')+(Number.isSafeInteger(qty)&&qty>0?' × '+qty:'');
+   }).join('; '):'Состав покупки не сохранён';
+  }
+  sales.push(sale);
+ }
+ return {point:salePoint(sales),sales,other};
+}
 function project(d,now=new Date()){
  const numbers=new Map();
  const sorted=groupedAccruals(d.accruals);
@@ -190,4 +235,4 @@ function validate(r){
  assert(Buffer.byteLength(JSON.stringify(r))<=MAX_REQUEST-256);
  return r;
 }
-module.exports={project,validate,groupedAccruals,displayStatus,MAX_REQUEST,MAX_PDF,MAX_ROWS,MAX_PAGES};
+module.exports={project,validate,groupedAccruals,displayStatus,compactSale,salePoint,compactAccrualView,MAX_REQUEST,MAX_PDF,MAX_ROWS,MAX_PAGES};
