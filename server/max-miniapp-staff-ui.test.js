@@ -226,7 +226,7 @@ test('deposit operations never use native WebView dialogs',()=>{
 
 // Drive the real settlement panel with a minimal DOM and an isolated API.
 // No browser dialogs, provider calls, or production payout operations.
-function settlementHarness(withDeposit=false,withPeople=false,personReport=null,delayReport=false){
+function settlementHarness(withDeposit=false,withPeople=false,personReport=null,delayReport=false,withTransferPhone=false){
  class Element{
   constructor(tag,id=''){this.tag=tag;this.id=id;this.children=[];this.parent=null;this.dataset={};this.style={};this.events={};this.disabled=false;this.checked=false;this.value='';this._text='';}
   get isConnected(){return this.tag==='root'||!!this.parent?.isConnected;}
@@ -276,13 +276,18 @@ function settlementHarness(withDeposit=false,withPeople=false,personReport=null,
  const people=withPeople?[{key:'combined-key',name:'Один человек',members:[{role:'partner',id:11},{role:'owner',id:22}],current:{pending:500,cash:500,deposit_balance_kopecks:0,deposit_settled_kopecks:0}},{key:'zero-key',name:'Без долга',members:[{role:'manager',id:33}],current:{pending:0,cash:0}}]:null;
  if(withPeople&&withDeposit)people.push({key:'deposit-key',name:'Депозит без долга',members:[{role:'partner',id:44},{role:'owner',id:55}],current:{pending:0,cash:0,deposit_balance_kopecks:275000,deposit_settled_kopecks:25000}},{key:'inactive-key',name:'Закрытый партнёр',members:[{role:'partner',id:66}],current:{pending:0,cash:0,deposit_balance_kopecks:0}});
  let failures=1,combined=false;
+ let transferPhone={number:'+79990000001',custom:false,conflict:false,role_count:2,members:[{role:'partner',id:11},{role:'owner',id:22}],scope:'test-scope',revision:'original'};
  const identity={settlements:async body=>{
   calls.push({...body});
   if(body.action==='list')return {rows,accounts,...(people?{people}:{}),managers:[],methods:{sbp:'СБП',cash:'Наличные'},today:'2026-12-25',rate:250,total:500,cash_total:500,deposits:{balance_kopecks:withDeposit?275000:0,people:withDeposit?1:0}};
   if(body.action==='preview')return {token:'same-quote',name:'Первый',amount:300,sections:[],hours:[],ordinary_payment:{method:'cash',label:'Наличные',phone:null}};
   if(body.action==='person_preview'){
    combined=true;
-   return {token:'same-person-quote',name:'Один человек',amount:500,members:[{role:'partner',id:11},{role:'owner',id:22}],parts:[{role:'partner',amount:300,point:'Салон А'},{role:'owner',amount:200,point:'Салон Б'}],sections:[],hours:[],ordinary_payment:{method:null,phone:null},payment_preferences_differ:true};
+   return {token:'same-person-quote',name:'Один человек',amount:500,members:[{role:'partner',id:11},{role:'owner',id:22}],parts:[{role:'partner',amount:300,point:'Салон А'},{role:'owner',amount:200,point:'Салон Б'}],sections:[],hours:[],ordinary_payment:{method:null,phone:null},payment_preferences_differ:true,...(withTransferPhone?{transfer_phone:transferPhone}:{})};
+  }
+  if(body.action==='set_transfer_phone'){
+   transferPhone={...transferPhone,number:body.phone===null?'+79990000001':'+79995550001',custom:body.phone!==null,revision:body.phone===null?'reset':'saved'};
+   return {ok:true,transfer_phone:transferPhone,profiles:[{role:'partner',id:11,ordinary_payment:{method:'sbp',phone:transferPhone.number},transfer_phone_custom:transferPhone.custom},{role:'owner',id:22,ordinary_payment:{method:'cash',phone:null},transfer_phone_custom:transferPhone.custom}]};
   }
   if(body.action==='history')return {rows:[]};
   if(body.action==='confirm'){
@@ -565,4 +570,24 @@ test('MAX PDF is available on every person card, including inactive and no-due, 
  await h.findButton(inactive,'PDF за прошедший период').fire('click');
  await h.findButton(inactive,'Сформировать и получить PDF').fire('click');
  assert.deepEqual(h.calls.at(-1),{action:'person_pdf',role:'partner',id:66,period:'cycle',person_key:'inactive-key'});
+});
+
+test('MAX transfer phone editor saves or resets without confirming payment and copies only saved number',async()=>{
+ const h=settlementHarness(false,true,null,false,true);await h.flush();
+ const card=h.root.querySelector('#scRows').querySelectorAll('article')[0];
+ await h.findButton(card,'Рассчитать выплату · 500 ₽').fire('click');
+ const quote=card.querySelector('#scQuote'),field=quote.querySelector('#scTransferPhone'),ack=quote.querySelector('input'),select=quote.querySelector('select');
+ const confirm=h.findButton(quote,'Зафиксировать выплату');
+ assert.equal(field.value,'+79990000001');
+ select.value='sbp';await select.fire('change');ack.checked=true;await ack.fire('change');assert.equal(confirm.disabled,false);
+ field.value='8 (999) 555-00-01';await field.fire('input');
+ assert.equal(confirm.disabled,true);assert.equal(ack.checked,false);
+ await h.findButton(quote,'Скопировать номер для перевода').fire('click');assert.equal(h.copied.length,0);
+ await h.findButton(quote,'Сохранить номер для переводов').fire('click');
+ assert.deepEqual(h.calls.at(-1),{action:'set_transfer_phone',token:'same-person-quote',phone:'8 (999) 555-00-01',expected_revision:'original',scope:'test-scope'});
+ assert.equal(field.value,'+79995550001');assert.equal(confirm.disabled,true);
+ await h.findButton(quote,'Скопировать номер для перевода').fire('click');assert.equal(h.copied.at(-1),'+79995550001');
+ await h.findButton(quote,'Использовать основной номер').fire('click');
+ assert.equal(h.calls.at(-1).phone,null);assert.equal(h.calls.at(-1).expected_revision,'saved');assert.equal(field.value,'+79990000001');
+ assert.ok(h.calls.every(x=>x.action!=='confirm'));
 });
