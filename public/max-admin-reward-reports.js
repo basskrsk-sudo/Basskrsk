@@ -277,6 +277,7 @@
       '<details class="work-surface"><summary style="font-weight:700;cursor:pointer">История выплат по получателю</summary><select class="work-register-input" id="scHistoryPerson"></select><button type="button" id="scHistory" class="work-secondary">Показать историю</button><div id="scHistoryRows"></div></details>';
     var get=id=>root.querySelector('#'+id),back=get('scBack'),status=get('scStatus'),rows=get('scRows'),filter=get('scFilter'),search=get('scSearch'),stateFilter=get('scState'),manager=get('scManager'),day=get('scDay'),historyPerson=get('scHistoryPerson');
     var busy=false,data={},quote=null,openPanel=null;
+    const paymentBlocks=new Map();
     var valid=()=>back.isConnected&&config.isValid();
     var money=n=>Number(n||0).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
     var labels={partner:'Грумер / рекомендатель',owner:'Владелец',manager:'Менеджер',commission:'Комиссия',referral_bonus:'Рекомендации',manual_bonus:'Бонус компании',launch_bonus:'Прежний бонус запуска',hours:'Часы',all:'Все доступные начисления'};
@@ -304,7 +305,7 @@
         el.disabled=busy||(el.dataset.scOriginal==='1');
         if(!busy)delete el.dataset.scOriginal;
       });
-      if(!busy&&quote?.confirm)quote.confirm.disabled=!quote.ack.checked||!quote.select.value;
+      if(!busy&&quote?.confirm)quote.confirm.disabled=!quote.ack.checked||!quote.select.value||!!quote.phoneDirty;
       if(!busy&&locked()){
         // An ambiguous confirmation is retried using the SAME server token.
         // Never create a replacement quote while this outcome is unresolved.
@@ -312,6 +313,7 @@
           if(!openPanel?.contains(el)&&!el.disabled){el.dataset.scLock='1';el.disabled=true;}
         });
         quote.select.disabled=true;quote.ack.disabled=true;
+        for(const el of quote.phoneControls||[])el.disabled=true;
       }
     }
     async function run(fn,target=status,label='Выполняется…'){
@@ -366,13 +368,14 @@
         else text(block,'Депозит прежней точки — требуется сверка перед операциями.');
       }
     }
-    function usualPayment(parent,preference){
+    function usualPayment(parent,preference,showNumber=true,custom=false,existing=null){
       var pref=preference||{},method=Object.hasOwn(data.methods||{},pref.method)?pref.method:null;
-      var block=node('div',parent);block.style.cssText='padding:10px;margin:8px 0;border-radius:10px;background:#eef4ee;overflow-wrap:anywhere';
+      var block=existing||node('div',parent);block.replaceChildren();block.style.cssText='padding:10px;margin:8px 0;border-radius:10px;background:#eef4ee;overflow-wrap:anywhere';
       text(block,'Обычный способ расчёта · из профиля');
       node('strong',block,method?data.methods[method]:'Не указан');
-      if(!method){text(block,'Выберите фактический способ при выплате.');return;}
+      if(!method){text(block,'Выберите фактический способ при выплате.');return block;}
       if(['sbp','mobile_balance'].includes(method)){
+        if(!showNumber)return block;
         if(typeof pref.phone==='string'&&/^\+79\d{9}$/.test(pref.phone)){
           var number=node('div',block,pref.phone);number.style.cssText='font-size:1.05rem;font-weight:650;user-select:text;padding:6px 0';
           var feedback=node('p',block,'','work-note');feedback.setAttribute('role','status');feedback.setAttribute('aria-live','polite');
@@ -381,13 +384,75 @@
             try{await navigator.clipboard.writeText(pref.phone);message(feedback,'Номер скопирован.');}
             catch(_){if(!valid()||!block.isConnected)return;var field=block.querySelector('input');if(!field){field=node('input',block,undefined,'work-register-input');field.type='text';field.readOnly=true;field.value=pref.phone;field.setAttribute('aria-label','Номер из профиля');}field.focus?.();field.select?.();message(feedback,'Скопируйте выделенный номер вручную.');}
           });
-          text(block,'Номер из профиля. Перед переводом сверьте получателя в банке.');
+          text(block,(custom?'Отдельный номер для переводов.':'Номер из профиля.')+' Перед переводом сверьте получателя в банке.');
         }else text(block,'Корректный мобильный номер не сохранён. Уточните реквизиты.');
       }else if(method==='card'||method==='bank_account')text(block,'Реквизиты сверяйте по согласованным данным партнёра.');
+      return block;
+    }
+    // A save with an uncertain response must never leave the old number
+    // available for copying on the recipient card. Restore it only from
+    // the successful server response or a fresh list.
+    function updateTransferCards(members,profiles=null){
+      for(const m of members){
+        const fresh=profiles?.find(a=>a.role===m.role&&a.id===m.id);
+        for(const a of [...(data.accounts||[]),...(data.rows||[])]){
+          if(a.role!==m.role||a.id!==m.id)continue;
+          if(fresh){a.ordinary_payment=fresh.ordinary_payment;a.transfer_phone_custom=fresh.transfer_phone_custom;}
+          else if(a.ordinary_payment)a.ordinary_payment={...a.ordinary_payment,phone:null};
+        }
+        const block=paymentBlocks.get(m.role+':'+m.id);
+        if(!block?.isConnected)continue;
+        if(fresh)usualPayment(null,fresh.ordinary_payment,true,fresh.transfer_phone_custom,block);
+        else{block.replaceChildren();text(block,'Реквизиты обновляются. Для проверки откройте расчёт или обновите список.');}
+      }
     }
     function panelStatus(box){var s=node('p',box,'','work-note');s.setAttribute('role','status');s.setAttribute('aria-live','polite');return s;}
     function checkbox(box,label){var wrap=node('label',box);wrap.style.display='flex';wrap.style.alignItems='flex-start';wrap.style.gap='9px';wrap.style.margin='12px 0';var el=node('input',wrap);el.type='checkbox';node('span',wrap,label);return el;}
     function metric(parent,label,amount,count=false){var box=node('div',parent);box.style.cssText='padding:10px;border:1px solid #d5e0d6;border-radius:10px;overflow-wrap:anywhere';text(box,label);node('strong',box,count?String(amount):money(amount));}
+    function transferPhoneEditor(box,q){
+      var profile=q.p.transfer_phone;
+      const block=node('div',box,undefined,'work-surface');block.style.cssText='padding:10px;margin:10px 0;min-width:0';
+      node('h4',block,'Номер для переводов');
+      var field=node('input',block,undefined,'work-register-input');field.id='scTransferPhone';field.type='tel';field.inputMode='tel';field.maxLength=40;
+      field.setAttribute('aria-label','Номер для переводов');field.autocomplete='off';field.placeholder='+7 900 000-00-00';
+      const hint=text(block,''),feedback=panelStatus(block);
+      function display(next){
+        profile=next;field.value=next.number||'';q.phoneDirty=false;
+        hint.textContent=next.conflict?'Номера ролей различаются. Укажите согласованный номер для всей выплаты.':next.custom?'Сохранён отдельный номер для переводов.':'Используется основной номер, если он сохранён.';
+        if(next.role_count>1)hint.textContent+=' Настройка общая для всех '+next.role_count+' ролей.';
+      }
+      function editable(){return valid()&&quote===q&&!q.submitted&&!busy&&block.isConnected;}
+      function edited(){
+        if(!editable())return;
+        q.phoneDirty=field.value!==(profile.number||'');
+        q.ack.checked=false;controls();
+        message(feedback,q.phoneDirty?'Сохраните новый номер перед фиксацией выплаты.':'');
+      }
+      field.addEventListener('input',edited);
+      async function save(phone){
+        if(!editable())return;
+        q.ack.checked=false;q.phoneDirty=true;
+        updateTransferCards(profile.members||[]);
+        await run(async()=>{
+          const d=await api({action:'set_transfer_phone',token:q.p.token,phone,expected_revision:profile.revision,scope:profile.scope});
+          if(!valid()||quote!==q||!block.isConnected)return;
+          if(!d?.ok||!d.transfer_phone?.revision)throw Error('Сохранение номера не подтверждено.');
+          display(d.transfer_phone);
+          message(feedback,phone===null?'Основной номер восстановлен.':'Номер для переводов сохранён.');
+          updateTransferCards(profile.members||[],d.profiles||[]);
+        },feedback,'Сохраняем номер…');
+      }
+      const saveButton=button(block,'Сохранить номер для переводов',()=>{if(!field.value.trim()){message(feedback,'Введите номер или используйте основной.',true);return;}return save(field.value);});
+      const reset=button(block,'Использовать основной номер',()=>save(null));
+      const copy=button(block,'Скопировать номер для перевода',async()=>{
+        if(!editable())return;
+        if(q.phoneDirty||!profile.number){message(feedback,'Сначала сохраните согласованный номер.',true);return;}
+        try{await navigator.clipboard.writeText(profile.number);message(feedback,'Номер скопирован.');}
+        catch(_){if(!editable())return;field.focus?.();field.select?.();message(feedback,'Скопируйте выделенный номер вручную.');}
+      });
+      text(block,'Основной номер для входа и связи не меняется. Перед переводом сверьте имя получателя в банке.');
+      q.phoneControls=[field,saveButton,reset,copy];display(profile);
+    }
     async function showQuote(r,kind,card,person=null){
       if(busy||locked()||!valid())return;
       var box=section(card);box.id='scQuote';node('h3',box,'Проверка выплаты · '+(person?person.name:r.name));var local=panelStatus(box);
@@ -401,7 +466,7 @@
           for(const part of p.parts)text(box,roleLabel(part)+(part.point?' · '+part.point:'')+' — '+money(part.amount));
         }
         var pref=p.ordinary_payment||(person?{}:r.ordinary_payment)||{};
-        usualPayment(box,pref);
+        usualPayment(box,pref,!p.transfer_phone);
         if(p.payment_preferences_differ)text(box,'Способы или реквизиты ролей различаются либо не заполнены. Сверьте получателя в банке и выберите один фактический способ для всей суммы.');
         for(var s of p.sections||[]){text(box,(person?(labels[s.role]||s.role)+' · ':'')+'Комиссия '+money(s.commission)+' · заказов '+s.orders+' · бонусы '+money(s.bonus));
           for(var b of s.bonuses||[])text(box,(b.type==='manual_bonus'?'Бонус компании':(s.role||r.role)==='manager'?'Бонус запуска':'Рекомендация')+' '+money(b.amount)+' · '+(b.accrued_at||'без даты'));
@@ -412,9 +477,10 @@
         if(Object.hasOwn(data.methods||{},pref.method))select.value=pref.method;
         text(box,'Можно выбрать другой фактический способ: сохранённое предпочтение партнёра не изменится.');
         var ack=checkbox(box,'Подтверждаю: деньги уже переданы или переведены. Зафиксировать выплату в реестре.');
-        var q={p,select,ack,confirm:null,submitted:false,method:null};quote=q;
+        var q={p,select,ack,confirm:null,submitted:false,method:null,phoneDirty:false};quote=q;
+        if(p.transfer_phone)transferPhoneEditor(box,q);
         q.confirm=button(box,'Зафиксировать выплату '+money(p.amount),()=>run(async()=>{
-          if(quote!==q||!ack.checked||!select.value)throw Error('Подтвердите фактическую выплату и выберите способ.');
+          if(quote!==q||!ack.checked||!select.value||q.phoneDirty)throw Error('Сохраните номер, подтвердите фактическую выплату и выберите способ.');
           q.submitted=true;q.method=q.method||select.value;
           // A timeout or response loss does not authorize creating a second
           // quote. Repeating this same token is idempotent on the server.
@@ -638,7 +704,7 @@
     function renderRole(r,card,grouped=false){
       if(!grouped){node('h3',card,r.name);if(!(r.deposits||[]).length)text(card,'Остаток депозита: '+money(0));depositCards(card,r);if(isClosed({members:[r]}))text(card,'Нет незакрытых начислений');}
       text(card,roleLabel(r)+(r.point?' · '+r.point:'')+(r.active===0?' · Неактивен':''));
-        usualPayment(card,r.ordinary_payment);
+        paymentBlocks.set(r.role+':'+r.id,usualPayment(card,r.ordinary_payment,true,r.transfer_phone_custom));
         var cash=available(r),headline=node('div',card);headline.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0';
         node('span',headline,cash>0?'К выплате':r.review?'Требует сверки':r.blocked?'Депозит':'Нет суммы к выплате');node('strong',headline,money(cash)).style.fontSize='1.35rem';
         var breakdown=[['Комиссия',r.commission],['Рекомендации',r.referral],['Бонусы',Number(r.manual||0)+Number(r.launch||0)],['Часы',r.hours]].filter(x=>x[1]>0);
@@ -652,7 +718,7 @@
         button(card,'История выплат',()=>{if(busy||locked())return;var box=section(card);node('h4',box,'История · '+r.name);var local=panelStatus(box);run(async()=>{var d=await api({action:'history',role:r.role,id:r.id});if(valid()&&openPanel===box){renderHistory(box,d.rows||[]);message(local,'История обновлена.');}},local,'Загружаем историю…');});
     }
     function render(){
-      if(locked())return;closePanel();rows.replaceChildren();
+      if(locked())return;closePanel();paymentBlocks.clear();rows.replaceChildren();
       var q=search.value.trim().toLowerCase(),groups=allGroups();
       function roleMatch(r){return !filter.value||(filter.value==='referral'?r.referral>0||r.partner_type==='referrer':r.role===filter.value);}
       function stateMatch(g){
