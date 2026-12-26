@@ -478,6 +478,10 @@
       var day=date.slice(8,10)+'.'+date.slice(5,7)+'.'+date.slice(0,4);
       return x.kind==='commission'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x.order_time||'')?day+', '+x.order_time:day;
     }
+    function saleFields(s,common){
+      return [s.date,[s.ref,s.products,!common?s.point:''].filter(Boolean).join(' · '),s.base||'—',s.rate||'—',money(s.amount),s.status||'',s.extra||''];
+    }
+    function saleLegend(){return 'Без отметки — не закрыто; В — выплачено по учёту; А — зачтено авансом; ! — особый статус. Прочерк — нет подтверждённых данных.';}
     function reportText(d){
       var summary=reportSummary(d),lines=['ХвостМаркет — отчёт по расчётам',d.recipient.name+' · '+d.recipient.role_label,'Период: '+d.period.start+' — '+d.period.end+' (Красноярск)','','НАЧИСЛЕНИЯ ЗА ПЕРИОД'];
       for(var x of summary.components)lines.push(x.label+': '+money(x.amount));
@@ -489,7 +493,15 @@
       addGroup('ВЫПЛАТЫ И ДВИЖЕНИЯ АВАНСОВ ЗА ПЕРИОД',summary.settlements,summary.settlementNote);
       addGroup('ТЕКУЩИЕ ОСТАТКИ',summary.current,summary.currentNote);
       if(d.current&&!summary.current.length)lines.push('','На сегодня нет незакрытых начислений и авансовых остатков.');
-      for(var [title,items] of [['НАЧИСЛЕНИЯ — ДЕТАЛИЗАЦИЯ',d.accruals||[]],['ОПЕРАЦИИ',d.operations||[]]]){if(!items.length)continue;lines.push('',title);for(var x of items)lines.push(reportDate(x)+' · '+x.label+' · '+money(x.amount)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:'')+(reportProducts(x)?' · '+reportProducts(x):'')+(x.detail?' · '+x.detail:''));}
+      var compact=d.compact_accruals;
+      if(compact?.sales?.length){
+        lines.push('','ПРОДАЖИ ('+compact.sales.length+')');
+        if(compact.point)lines.push('Точка: '+compact.point);
+        lines.push('Дата / время | Товар | База, ₽ | Ставка | Начисление | Статус / уточнение');
+        for(var s of compact.sales)lines.push(saleFields(s,compact.point).filter((v,i)=>i<5||v).join(' | '));
+        lines.push(saleLegend());
+      }
+      for(var [title,items] of [['ДРУГИЕ НАЧИСЛЕНИЯ',compact?compact.other:d.accruals||[]],['ОПЕРАЦИИ',d.operations||[]]]){if(!items.length)continue;lines.push('',title);for(var x of items)lines.push(reportDate(x)+' · '+x.label+' · '+money(x.amount)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:'')+(reportProducts(x)?' · '+reportProducts(x):'')+(x.detail?' · '+x.detail:''));}
       lines.push('',...(d.notes||[]),'','С уважением, команда ХвостМаркет');return lines.join('\n');
     }
     async function showReport(r,card,person=null){
@@ -526,7 +538,21 @@
         showGroup('Выплаты и движения авансов за период',summary.settlements,summary.settlementNote);
         showGroup('Текущие остатки',summary.current,summary.currentNote);
         if(d.current&&!summary.current.length)text(content,'На сегодня нет незакрытых начислений и авансовых остатков.');
-        for(var [title,items] of [['Начисления',d.accruals||[]],['Все операции',d.operations||[]]]){
+        var compact=d.compact_accruals;
+        if(compact?.sales?.length){
+          var saleDetails=node('details',content);saleDetails.open=true;node('summary',saleDetails,'Продажи ('+compact.sales.length+')');
+          if(compact.point)text(saleDetails,'Точка: '+compact.point);
+          var scroll=node('div',saleDetails);scroll.style.cssText='max-width:100%;overflow-x:auto';
+          var table=node('table',scroll);table.style.cssText='border-collapse:collapse;font-size:12px;width:max-content;min-width:100%;white-space:nowrap';
+          function tableRow(fields,header=false){
+            var tr=node('tr',table);
+            for(var value of fields){var td=node(header?'th':'td',tr,value);td.style.cssText='padding:7px 8px;text-align:left;border-bottom:1px solid #dce5dc;white-space:nowrap';}
+          }
+          tableRow(['Дата / время','Товар','База, ₽','Ставка','Начисление','Статус','Уточнение'],true);
+          for(var s of compact.sales)tableRow(saleFields(s,compact.point));
+          text(saleDetails,saleLegend());
+        }
+        for(var [title,items] of [['Другие начисления',compact?compact.other:d.accruals||[]],['Все операции',d.operations||[]]]){
           if(!items.length)continue;
           var details=node('details',content);details.open=true;node('summary',details,title+' ('+items.length+')');
           for(var x of items){var line=node('div',details);line.style.cssText='padding:9px 0;border-bottom:1px solid #dce5dc';node('strong',line,x.label+' · '+money(x.amount));text(line,reportDate(x)+' · '+x.status+(x.role_label?' · '+x.role_label:'')+(x.point?' · '+x.point:''));if(reportProducts(x))text(line,reportProducts(x));if(x.detail)text(line,x.detail);}

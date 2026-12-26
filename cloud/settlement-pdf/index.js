@@ -2,7 +2,7 @@
 // Runs only as a privately invoked, pinned Yandex Cloud Functions version.
 // No DB, payment credentials, external requests, persistent files or logs.
 const crypto=require('node:crypto'),path=require('node:path');
-const {validate,MAX_REQUEST,MAX_PDF,MAX_PAGES}=require('./contract.cjs');
+const {validate,compactSale,salePoint,MAX_REQUEST,MAX_PDF,MAX_PAGES}=require('./contract.cjs');
 const TAG='settlement-pdf-v1';
 const reply=(statusCode,payload)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(payload)});
 const fmt=n=>Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
@@ -63,6 +63,69 @@ async function render(report){
   heading(title);
   for(const x of nonzero)line(x.label+': '+fmt(x.amount),{size:10,gap:2});
  }
+ // A sale's financial cells are always on the same baseline. On portrait
+ // A4 a long basket is referenced by * and printed in full below the table.
+ // Never let PDFKit wrap a financial cell or cut off a recorded amount.
+ function salesTable(sales){
+  if(!sales.length)return;
+  const common=salePoint(sales),notes=[];
+  const compactDate=s=>String(s||'').replace(/^(\d\d\.\d\d)\.\d\d(\d\d)(?:, (\d\d:\d\d))?$/u,(_,d,y,t)=>d+'.'+y+(t?' '+t:''));
+  function measure(value,size,weight=false){
+   doc.font(weight?bold:font).fontSize(size);
+   return doc.widthOfString(String(value));
+  }
+  const numbers=sales.map(s=>Number(s.amount).toLocaleString('ru-RU',{maximumFractionDigits:2}));
+  const baseWidth=Math.max(47,...sales.map(s=>Math.ceil(measure(s.base||'—',8))+2));
+  const amountWidth=Math.max(58,...numbers.map(s=>Math.ceil(measure(s,8,true))+2));
+  const dateWidth=Math.max(69,...sales.map(s=>Math.ceil(measure(compactDate(s.date),8))+2));
+  const rateWidth=65,statusWidth=23,gap=4;
+  const productWidth=507-dateWidth-baseWidth-rateWidth-amountWidth-statusWidth-gap*5;
+  if(productWidth<90)throw Error('sale_columns_overflow');
+  const widths=[dateWidth,productWidth,baseWidth,rateWidth,amountWidth,statusWidth];
+  const starts=widths.map((_,i)=>44+widths.slice(0,i).reduce((a,b)=>a+b,0)+gap*i);
+  function fit(value,width,weight=false,min=8){
+   let size=9;
+   while(size>min&&measure(value,size,weight)>width)size-=0.5;
+   return {size,ok:measure(value,size,weight)<=width};
+  }
+  function cell(value,i,y,{weight=false,right=false,header=false}={}){
+   const s=String(value),width=widths[i],f=fit(s,width,weight,header?7:8);
+   if(!f.ok)throw Error('sale_cell_overflow');
+   doc.font(weight?bold:font).fontSize(f.size).fillColor(header?'#527064':'#24352D');
+   const x=starts[i]+(right?width-measure(s,f.size,weight):0);
+   doc.text(s,x,y,{lineBreak:false});
+  }
+  function tableHeader(continued=false){
+   heading(continued?'Продажи — продолжение':'Продажи ('+sales.length+')');
+   if(common&&!continued)line('Точка: '+common,{size:9,color:'#52665C',gap:4});
+   const y=doc.y;
+   ['Дата / время','Товар','База, ₽','Ставка','Начисл., ₽','Ст.'].forEach((v,i)=>cell(v,i,y,{weight:true,right:[2,4].includes(i),header:true}));
+   doc.y=y+14;doc.moveTo(44,doc.y).lineTo(551,doc.y).strokeColor('#D6E4DC').stroke();doc.y+=5;doc.x=44;
+  }
+  room(92);tableHeader();
+  for(let i=0;i<sales.length;i++){
+   const s=sales[i],ref=s.ref||'стр. '+(i+1);
+   const fullProducts=[s.products,!common?s.point:''].filter(Boolean).join(' · ');
+   const full=ref+' '+fullProducts;
+   let product=full,rate=s.rate||'—',detail=[];
+   if(!fit(product,productWidth).ok){
+    const chars=Array.from(full);
+    while(chars.length&&!fit(chars.join('')+'…',productWidth).ok)chars.pop();
+    product=chars.join('').trimEnd()+'…';
+    detail.push(fullProducts);
+   }
+   if(!fit(rate,rateWidth).ok){detail.push('Ставка '+rate);rate='—';}
+   if(s.extra)detail.push(s.extra);
+   const mark=s.status+(detail.length?'*':'');
+   if(detail.length)notes.push(ref+': '+detail.join(' · '));
+   if(doc.y+15>790){addPage();tableHeader(true);}
+   const y=doc.y;
+   [compactDate(s.date),product,s.base||'—',rate,numbers[i],mark].forEach((v,j)=>cell(v,j,y,{weight:j===4,right:[2,4].includes(j)}));
+   doc.y=y+15;doc.x=44;
+  }
+  line('Без отметки — не закрыто; В — выплачено по учёту; А — зачтено авансом; ! — особый статус; * — уточнение ниже. Прочерк — нет подтверждённых данных.',{size:8,color:'#52665C',gap:4});
+  if(notes.length){heading('Уточнения к продажам');for(const n of notes)line(n,{size:9,gap:3});}
+ }
  function rows(title,items){
   if(!items.length)return;
   heading(title+' ('+items.length+')');
@@ -99,7 +162,9 @@ async function render(report){
   totals('Начисления по ролям',report.sections);
   if(![...report.totals,...report.current,...report.sections].some(x=>x.amount!==0))
    line('Ненулевых итогов и остатков нет.',{size:10});
-  rows('Начисления',report.accruals);rows('Операции',report.operations);
+  const sales=[],other=[];
+  for(const x of report.accruals){const sale=compactSale(x);if(sale)sales.push(sale);else other.push(x);}
+  salesTable(sales);rows('Другие начисления',other);rows('Операции',report.operations);
   heading('Примечания');for(const n of report.notes)line(n,{size:9});
   line('С уважением, команда ХвостМаркет',{size:10,weight:true,color:'#124D38'});doc.end();
  }catch(e){doc.destroy(e);}

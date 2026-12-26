@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),a=require('node:assert/strict'),crypto=require('node:crypto');
-const {project,validate}=require('./settlement-pdf-contract.cjs');
+const {project,validate,compactSale,compactAccrualView,salePoint}=require('./settlement-pdf-contract.cjs');
 const {renderSettlementPdf,connection,SA,FUNCTION_ID,TAG}=require('./settlement-pdf-cloud.cjs');
 const TEST_FUNCTION_ID='d4eokgprmong5004n9dt';
 const {createSettlementPdfService}=require('./max-settlement-pdf.cjs');
@@ -83,6 +83,29 @@ test('referral category is displayed separately regardless of the owning payout 
  a.equal(d.accruals[1].role,'Рекомендатель');a.equal(d.accruals[1].point,'');
  a.equal(d.accruals[0].status,'Выплачено 25.12.2026, 18:53 (по учёту)');
  a.equal(d.accruals[1].status,'Не закрыто');
+});
+test('compact sale fields use one reference, saved amounts, rates and non-repeated point',()=>{
+ const make=(role,rate,amount,status)=>({kind:'commission',label:'Заказ TG-compact-secret',date:'2026-11-27',order_time:'13:51',sale_rate:rate,sale_base:306,amount,status,role,role_label:role==='partner'?'Грумер':'Владелец',point:'Салон',products:[{name:'Трахея говяжья (колечки)',weight:'100 г',qty:1}]});
+ const r1=make('owner',.05,15,'Не закрыто'),r2=make('partner',.15,46,'Не закрыто');
+ const raw={...fixture,accruals:[r1,r2,{...r1,label:'Заказ ХМ-00207',status:'Закрыто выплатой',detail:'Реестр #15 · ставка 5%'},{kind:'referral_bonus',date:'2026-12-01',label:'Рекомендация',amount:1000,status:'Закрыто выплатой',bonus_paid_date:'2026-12-25',bonus_paid_time:'18:53'}]};
+ const projected=project(raw,now),view=compactAccrualView(raw);
+ a.equal(view.sales.length,2);
+ a.equal(view.point,'Салон');
+ a.deepEqual(view.sales[0],{date:'27.11.2026, 13:51',ref:'№1',products:'Трахея говяжья (колечки) (100 г) × 1',base:'306',rate:'15% + 5%',amount:61,status:'',point:'Салон',extra:''});
+ a.deepEqual(compactSale(projected.accruals[0]),view.sales[0]);
+ a.equal(view.sales[1].ref,'ХМ-00207');a.equal(view.sales[1].status,'В');a.equal(view.sales[1].rate,'5%');
+ a.equal(view.other[0].status,'Выплачено 25.12.2026, 18:53 (по учёту)');
+ a.doesNotMatch(JSON.stringify(view.sales),/TG-|в отчёте|Не закрыто|Реестр/);
+ a.equal(salePoint([{point:'А'},{point:'Б'}]),'');
+ a.equal(salePoint([{point:'А'},{point:''}]),'');
+ const mixed=compactAccrualView({...raw,accruals:[r1,{...r2,status:'Закрыто выплатой',sale_rate:null}]});
+ a.equal(mixed.sales[0].status,'!');a.equal(mixed.sales[0].amount,61);
+ a.match(mixed.sales[0].extra,/Часть ставок не сохранена/);
+ a.match(mixed.sales[0].extra,/Закрыто выплатой: 46 ₽ · Не закрыто: 15 ₽/);
+ const basket=Array.from({length:20},(_,i)=>({name:'Длинное название товара '+(i+1)+' а'.repeat(30),weight:'50 г',qty:1}));
+ const full=compactAccrualView({...raw,accruals:[{...r1,products:basket,detail:'База 306 ₽ · ставка 5%'}]});
+ a.equal(full.sales[0].products.match(/Длинное название товара \d+/g).length,20);
+ a.doesNotMatch(full.sales[0].products,/поз\. в MAX/);
 });
 test('cloud renderer has no fallback, authenticates to fixed private tagged function and validates returned PDF',async()=>{
  const d=project(fixture,now);

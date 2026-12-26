@@ -94,11 +94,13 @@ function execute(db,body,adminId){
   const {role,id}=selection({...body,kind:'all'});
   if(typeof body.person_key!=='string'||!/^[a-f0-9]{16}$/.test(body.person_key))throw fail('Обновите список получателей',400);
   const now=new Date();
-  return require('./max-settlement-people').buildReport(db,list(db,now),{...body,role,id},now);
+  const report=require('./max-settlement-people').buildReport(db,list(db,now),{...body,role,id},now);
+  return {...report,compact_accruals:require('./settlement-pdf-contract.cjs').compactAccrualView(report)};
  }
  if(body.action==='monthly_report'){
   const {role,id}=selection({...body,kind:'all'});
-  return require('./max-settlement-monthly').build(db,role,id,body.period||'cycle');
+  const report=require('./max-settlement-monthly').build(db,role,id,body.period||'cycle');
+  return {...report,compact_accruals:require('./settlement-pdf-contract.cjs').compactAccrualView(report)};
  }
  if(body.action==='record_hours'){
   const {id,day,minutes}=body;
