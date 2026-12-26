@@ -28,6 +28,27 @@ test('purchase display uses saved local time and shared safe numbers, keeps publ
  a.equal(d.totals[0].amount,1400);
  a.equal(d.current.length,8); // wire format remains compatible with v1
 });
+test('existing cloud contract carries actual product names, weight and quantity for both roles, with explicit missing/overflow',()=>{
+ const make=(products,label='Заказ TG-79991234567-fixture')=>({date:'2026-12-24',kind:'commission',label,order_time:'14:32',amount:8,status:'Закрыто выплатой',role_label:'Владелец',point:'Точка',detail:'Реестр #15 · ставка 5%',products});
+ const products=[{name:'Сердце говяжье',weight:'50 г',qty:2,customer_phone:'79991234567'},{name:'Лёгкое говяжье',weight:'30 г',qty:1}];
+ const d=project({...fixture,accruals:[make(products),{...make(products),role_label:'Грумер'},make([],'Заказ TG-unknown')]},now);
+ a.equal(d.accruals[0].label,'Покупка · №1 в отчёте · Сердце говяжье (50 г) × 2 · Лёгкое говяжье (30 г) × 1');
+ a.equal(d.accruals[1].label,d.accruals[0].label);
+ a.equal(d.accruals[0].detail,'Реестр №15 · ставка 5%');
+ a.match(d.accruals[2].label,/Состав покупки не сохранён/);
+ a.doesNotMatch(JSON.stringify(d),/79991234567|customer_phone|TG-/);
+ const many=Array.from({length:20},(_,i)=>({name:'Длинное название товара '+(i+1)+' а'.repeat(30),weight:'50 г',qty:1}));
+ for(const detail of ['Реестр #15','а'.repeat(220)]){
+  const row=project({...fixture,accruals:[{...make(many),detail}]},now).accruals[0];
+  a.ok(row.label.length<=180&&row.detail.length<=220);
+  a.match(row.label+' '+row.detail,/ещё \d+ поз\. в MAX/);
+  const found=(row.label+' '+row.detail).match(/Длинное название товара \d+/g)||[];
+  const omitted=Number((row.label+' '+row.detail).match(/ещё (\d+) поз\. в MAX/)[1]);
+  a.equal(found.length+omitted,many.length);
+  if(detail.length===220)a.equal(row.detail,detail);
+ }
+ a.equal(d.totals[0].amount,1400);
+});
 test('cloud renderer has no fallback, authenticates to fixed private tagged function and validates returned PDF',async()=>{
  const d=project(fixture,now);
  a.equal(FUNCTION_ID,TEST_FUNCTION_ID);

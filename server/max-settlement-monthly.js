@@ -1,7 +1,7 @@
 'use strict';
 // On-demand read-only accounting statement. Financial sources are the original
 // ledgers, not the current list of pending recipients or archived PDF files.
-const {roleConfig}=require('./payout-reports');
+const {roleConfig,enrichReportOrders}=require('./payout-reports');
 const {unpaidOrderQuery}=require('./payout-read-batches');
 const {netOrder,isPayable,corrections}=require('./commission-refunds');
 const {getBonuses}=require('./report-bonuses');
@@ -46,18 +46,24 @@ function build(db,role,id,mode='cycle',now=new Date()){
  const within=v=>{const ms=moment(v);return ms>=p.start_ms&&ms<p.end_ms;};
  const withinDay=d=>typeof d==='string'&&d>=p.start&&d<=p.end;
  const date=v=>Number.isFinite(moment(v))?localDay(moment(v)):'Дата не сохранена';
- const accruals=[],operations=[],notes=[];
+ const accruals=[],operations=[],notes=[],saleSources=[];
  const line=(target,kind,day,label,amount,status='',detail='')=>target.push({kind,date:day,label:clean(label),amount:Number(amount||0),status:clean(status),detail:clean(detail)});
  const add=(kind,day,label,amount,status,detail,orderTime='')=>{
   line(accruals,kind,day,label,amount,status,detail);
   if(orderTime)accruals.at(-1).order_time=orderTime;
+ };
+ // Product information is presentation only. Fetch missing historical items
+ // in the existing bounded batches, never one query per sale or current SKU.
+ const addSale=(code,day,amount,status,detail,time,products)=>{
+  add('commission',day,'Заказ '+code,amount,status,detail,time);
+  saleSources.push({row:accruals.at(-1),order_code:code,date:day,products});
  };
  const op=(kind,day,label,amount,status,detail)=>line(operations,kind,day,label,amount,status,detail);
  // Pending commission uses the exact same query and calculation as payout
  // previews, including the manager hourly cutoff and net refunded revenue.
  const unpaid=db.prepare(unpaidOrderQuery(role)).all(id).map(netOrder);
  for(const o of unpaid)if(within(o.created_at)&&isPayable(o)&&o.commission_amount>0)
-  add('commission',date(o.created_at),'Заказ '+o.order_code,o.commission_amount,'Не закрыто',
+  addSale(o.order_code,date(o.created_at),o.commission_amount,'Не закрыто',
     'База '+o.total+' ₽ · ставка '+(Number(o.commission_rate)*100).toLocaleString('ru-RU')+'%',orderClock(o.created_at));
  // Paid commission belongs to the saved payout recipient, not a mutable
  // point assignment. Never calculate an already paid amount using a new rate.
@@ -71,7 +77,17 @@ function build(db,role,id,mode='cycle',now=new Date()){
   if(within(when)){
    const day=date(when);
    const time=orderClock(when)||(date(x.created_at)===day?orderClock(x.created_at):'');
-   add('commission',day,'Заказ '+x.order_code,x.commission_amount,x.payout_method==='deposit'?'Зачтено авансом':'Закрыто выплатой','Реестр #'+x.payout_id+(historic?.rate!=null?' · ставка '+Number(historic.rate)*100+'%':''),time);
+   addSale(x.order_code,day,x.commission_amount,x.payout_method==='deposit'?'Зачтено авансом':'Закрыто выплатой','Реестр #'+x.payout_id+(historic?.rate!=null?' · ставка '+Number(historic.rate)*100+'%':''),time,historic?.products);
+  }
+ }
+ if(saleSources.length){
+  const enriched=enrichReportOrders(db,{items:saleSources.map(({order_code,date,products})=>({order_code,date,products}))}).items;
+  for(let i=0;i<saleSources.length;i++){
+   // Only the three explicitly permitted fields; no raw order/item objects.
+   saleSources[i].row.products=(enriched[i].products||[]).map(x=>{
+    const qty=Number(x?.qty);
+    return {name:clean(x?.name),weight:clean(x?.weight),qty:Number.isSafeInteger(qty)&&qty>0?qty:null};
+   });
   }
  }
  if(undatedSales)notes.push('Исторические строки без сохранённой даты заказа: '+undatedSales+'. Их нельзя отнести к месяцу.');

@@ -160,6 +160,8 @@ jobs:
           grep -q 'Остаток депозита' "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q '№65 в отчёте' "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q '24.12.2026, 18:07' "$RUNNER_TEMP/settlement-fixture.txt"
+          grep -Fq 'Сердце говяжье (50 г) × 2' "$RUNNER_TEMP/settlement-fixture.txt"
+          grep -Fq 'Лёгкое говяжье (30 г) × 1' "$RUNNER_TEMP/settlement-fixture.txt"
           ! grep -Eq 'Оплата часов:|Оплата рабочих часов:|Денежные выплаты:|Незакрытые начисления:|Требует отдельной сверки|TG-|\[скрыто\]' "$RUNNER_TEMP/settlement-fixture.txt"
           python3 -c 'import pathlib,sys; s=pathlib.Path(sys.argv[1]).read_text().replace("\u00a0"," ").replace("\u202f"," "); lines=["Начисления за закрытый период","Вознаграждение за продажи: 1 400 ₽","Дополнительные бонусы: 500 ₽","Итого начислено: 1 900 ₽","Выплаты и движения авансов за период","Выплачено за период: 129 ₽","Зачтено из аванса: 1 400 ₽"]; positions=[s.index(t) for t in lines]; assert positions == sorted(positions), "Accrual components, total and separate settlement ordering"' "$RUNNER_TEMP/settlement-fixture.txt"
           pdfinfo "$RUNNER_TEMP/settlement-fixture.pdf" | grep -Eq '^Pages:[[:space:]]+[2-9][0-9]*$'

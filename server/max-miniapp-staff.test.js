@@ -821,6 +821,10 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  db.prepare("UPDATE managers SET full_name='Анна Иванова' WHERE id=?").run(mid);
  const p=require('./max-settlement-monthly').period('cycle'),at=p.from;
  db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate,created_at) VALUES('PERSON-FINANCE-ORDER','Client','79999999999','Salon',?,?,1000,1000,'sbp','paid',.2,?)").run(salon,pid,at);
+ const orderId=db.prepare("SELECT id FROM orders WHERE order_code='PERSON-FINANCE-ORDER'").get().id;
+ const insertProduct=db.prepare("INSERT INTO order_items(order_id,name,weight,price,qty,is_custom) VALUES(?,?,?,?,?,1)");
+ insertProduct.run(orderId,'Сердце говяжье','50 г',360,2);
+ insertProduct.run(orderId,'Лёгкое говяжье','30 г',280,1);
  // A recorded cash payout is part of earnings even after it leaves the pending list.
  const paid=require('./partner-payouts').createPartnerPayout(pid,{id:adm,login:'Test'},{payout_method:'sbp'});
  db.prepare('UPDATE partner_payouts SET paid_at=? WHERE id=?').run(at,paid.id);
@@ -847,7 +851,10 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  assert.equal(report.json.totals.cash_paid,200);assert.equal(report.json.totals.advances,3000);
  assert.equal(report.json.current.deposit_balance_kopecks,300000);
  assert.equal(report.json.accruals.filter(x=>x.kind==='manual_bonus').length,1);
- assert.equal(report.json.accruals.filter(x=>x.label.includes('PERSON-FINANCE-ORDER')).length,2);
+ const originalSales=report.json.accruals.filter(x=>x.label.includes('PERSON-FINANCE-ORDER'));
+ assert.equal(originalSales.length,2);
+ const expectedProducts=[{name:'Сердце говяжье',weight:'50 г',qty:2},{name:'Лёгкое говяжье',weight:'30 г',qty:1}];
+ for(const sale of originalSales)assert.deepEqual(sale.products,expectedProducts);
  assert.equal(report.json.operations.filter(x=>x.kind==='deposit_advance').length,1);
  // Exercise the real grouped financial statement against the exact deployed
  // cloud contract, not just a synthetic shape; no network or private key.
@@ -859,6 +866,8 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  const sales=projected.accruals.filter(x=>x.label.startsWith('Покупка'));
  assert.equal(sales.length,2);
  assert.equal(sales[0].label,sales[1].label);
+ assert.match(sales[0].label,/Сердце говяжье \(50 г\) × 2/);
+ assert.match(sales[0].label,/Лёгкое говяжье \(30 г\) × 1/);
  assert.equal(sales[0].date,p.start.slice(8,10)+'.'+p.start.slice(5,7)+'.'+p.start.slice(0,4)+', 00:00');
  assert.equal(sales[1].date,sales[0].date);
  const {orderClock}=require('./max-settlement-monthly');
@@ -868,6 +877,16 @@ test('MAX person report includes all roles, single deposit, paid and unpaid accr
  assert.doesNotMatch(JSON.stringify(projected),/PERSON-FINANCE-ORDER|\[скрыто\]/);
  assert.equal(projected.operations.filter(x=>x.label.includes('Аванс')).length,report.json.operations.filter(x=>x.label.includes('Аванс')).length);
  assert.doesNotMatch(JSON.stringify(projected),/79999999999|customer_phone|account_id|test bonus/);
+ assert.deepEqual(count(),before);
+ // The payout snapshot remains the authority for a closed historical sale;
+ // deleted live positions do not erase it or fabricate the pending role's basket.
+ db.prepare('DELETE FROM order_items WHERE order_id=?').run(orderId);
+ const archived=await call(request);
+ assert.equal(archived.status,200);
+ const archivedSales=archived.json.accruals.filter(x=>x.kind==='commission');
+ assert.deepEqual(archivedSales.find(x=>x.role==='partner').products,expectedProducts);
+ assert.deepEqual(archivedSales.find(x=>x.role==='owner').products,[]);
+ assert.equal(archived.json.totals.accrued,750);
  assert.deepEqual(count(),before);
  assert.equal((await call({...request,person_key:'0'.repeat(16)})).status,409);
  assert.equal((await call(request,signToken({role:'partner',id:pid}))).status,401);
