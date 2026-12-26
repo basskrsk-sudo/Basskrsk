@@ -450,10 +450,13 @@
     function reportSummary(d){
       var t=d.totals||{},categories=[['commission','Вознаграждение за продажи'],['bonuses','Дополнительные бонусы'],['hours','Оплата рабочих часов']];
       var amount=v=>Number(v||0),cents=v=>Math.round(amount(v)*100);
-      var entries=(source,suffix='')=>categories.map(([k,label])=>({label:label+suffix,amount:amount(source?.[k])})).filter(x=>x.amount!==0);
+      var validReferral=source=>cents(source?.referral_bonuses)>=0&&cents(source?.referral_bonuses)<=cents(source?.bonuses);
+      var referral=cents(t.referral_bonuses),split=Object.hasOwn(t,'referral_bonuses')&&validReferral(t);
+      var entries=(source,suffix='')=>categories.map(([k,label])=>({label:label+suffix,amount:k==='bonuses'&&split?(cents(source?.bonuses)-cents(source?.referral_bonuses))/100:amount(source?.[k])})).filter(x=>x.amount!==0);
       var sections=Array.isArray(d.sections)?d.sections:[];
-      var hasRoles=sections.length>1&&sections.every(s=>s.totals&&s.role_label)&&categories.every(([k])=>sections.reduce((n,s)=>n+cents(s.totals[k]),0)===cents(t[k]));
-      var components=hasRoles?sections.flatMap(s=>entries(s.totals,' · '+s.role_label+(s.point?' · '+s.point:''))):entries(t);
+      var hasRoles=sections.length>1&&sections.every(s=>s.totals&&s.role_label)&&categories.every(([k])=>sections.reduce((n,s)=>n+cents(s.totals[k]),0)===cents(t[k]))&&(!split||sections.every(s=>validReferral(s.totals))&&sections.reduce((n,s)=>n+cents(s.totals.referral_bonuses),0)===referral);
+      var components=hasRoles?sections.flatMap(s=>entries(s.totals,' · '+s.role_label.replace('Грумер / рекомендатель','Грумер')+(s.point?' · '+s.point:''))):entries(t);
+      if(split&&referral)components.push({label:'Бонусы за рекомендации',amount:referral/100});
       var total=amount(t.accrued),reconciled=components.reduce((n,x)=>n+cents(x.amount),0)===cents(total);
       var nonzero=rows=>rows.map(([label,value])=>({label,amount:amount(value)})).filter(x=>x.amount!==0);
       var settlements=nonzero([['Выплачено за период (по учёту)',t.cash_paid],['Зачтено из аванса за период',t.deposit_settled],['Внесено авансов за период',t.advances],['Аннулировано авансов',t.voided_advances],['Удержано за возвраты',t.refund_offsets]]);

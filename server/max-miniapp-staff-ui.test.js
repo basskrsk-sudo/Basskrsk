@@ -361,7 +361,7 @@ test('MAX grouped person cards display a single recipient and request one all-ro
  await h.findButton(card,'Общий отчёт за период').fire('click');
  assert.deepEqual(h.calls.at(-1),{action:'person_report',role:'partner',id:11,person_key:'combined-key',period:'cycle'});
  const report=card.textContent.replace(/[\u00a0\u202f]/g,' ');
- const expected=['Вознаграждение за продажи · Грумер / рекомендатель · Салон А317 ₽','Дополнительные бонусы · Грумер / рекомендатель · Салон А1 000 ₽','Вознаграждение за продажи · Владелец · Салон А94 ₽','Итого начислено1 411 ₽','Выплачено за период (по учёту)702 ₽','К выплате сейчас94 ₽','Остаток аванса сейчас2 584 ₽'];
+ const expected=['Вознаграждение за продажи · Грумер · Салон А317 ₽','Дополнительные бонусы · Грумер · Салон А1 000 ₽','Вознаграждение за продажи · Владелец · Салон А94 ₽','Итого начислено1 411 ₽','Выплачено за период (по учёту)702 ₽','К выплате сейчас94 ₽','Остаток аванса сейчас2 584 ₽'];
  const positions=expected.map(x=>report.indexOf(x));assert.ok(positions.every(x=>x>=0),report);assert.deepEqual(positions,[...positions].sort((a,b)=>a-b));
  assert.doesNotMatch(report,/Оплата рабочих часов|Требует отдельной сверки|Зачтено из аванса за период|Недоступно к денежной выплате сейчас/);
  assert.match(report,/Бонус компании · 1 000 ₽.*Грумер/);
@@ -369,7 +369,7 @@ test('MAX grouped person cards display a single recipient and request one all-ro
  assert.match(report,/Продано: Сердце говяжье \(50 г\) × 2; Лёгкое говяжье \(30 г\) × 1/);
  await h.findButton(card,'Скопировать полный отчёт').fire('click');
  const copied=h.copied[0].replace(/[\u00a0\u202f]/g,' ');
- assert.match(copied,/Вознаграждение за продажи · Грумер \/ рекомендатель · Салон А: 317 ₽\nДополнительные бонусы · Грумер \/ рекомендатель · Салон А: 1 000 ₽\nВознаграждение за продажи · Владелец · Салон А: 94 ₽\nИтого начислено: 1 411 ₽/);
+ assert.match(copied,/Вознаграждение за продажи · Грумер · Салон А: 317 ₽\nДополнительные бонусы · Грумер · Салон А: 1 000 ₽\nВознаграждение за продажи · Владелец · Салон А: 94 ₽\nИтого начислено: 1 411 ₽/);
  assert.match(copied,/ВЫПЛАТЫ И ДВИЖЕНИЯ АВАНСОВ ЗА ПЕРИОД\nВыплачено за период \(по учёту\): 702 ₽/);
  assert.doesNotMatch(copied,/Оплата рабочих часов|Требует сверки|Зачтено из аванса за период/);
  assert.match(copied,/Продано: Сердце говяжье \(50 г\) × 2; Лёгкое говяжье \(30 г\) × 1/);
@@ -378,6 +378,19 @@ test('MAX grouped person cards display a single recipient and request one all-ro
  assert.match(getCards()[0].textContent,/Один человек/);
  filter.value='';await filter.fire('change');
  const state=h.root.querySelector('#scState');state.value='all';await state.fire('change');assert.equal(getCards().length,2);
+});
+
+test('MAX report separates referral earnings from both underlying recipient roles',async()=>{
+ const data={recipient:{name:'Один человек',role_label:'Грумер + Владелец + Рекомендатель'},period:{start:'2026-11-25',end:'2026-12-24'},totals:{accrued:1351,commission:351,bonuses:1000,referral_bonuses:1000},current:{cash:394,pending:394},sections:[{role_label:'Грумер',point:'Салон А',totals:{accrued:552,commission:252,bonuses:300,referral_bonuses:300}},{role_label:'Владелец',point:'Салон А',totals:{accrued:799,commission:99,bonuses:700,referral_bonuses:700}}],accruals:[],operations:[],notes:[]};
+ const h=settlementHarness(false,true,data);await h.flush();
+ const card=h.root.querySelector('#scRows').querySelectorAll('article')[0];
+ await h.findButton(card,'Общий отчёт за период').fire('click');
+ const shown=card.textContent.replace(/[\u00a0\u202f]/g,' ');
+ assert.match(shown,/Вознаграждение за продажи · Грумер · Салон А252 ₽Вознаграждение за продажи · Владелец · Салон А99 ₽Бонусы за рекомендации1 000 ₽Итого начислено1 351 ₽/);
+ assert.doesNotMatch(shown,/Дополнительные бонусы · Владелец|Дополнительные бонусы · Грумер/);
+ await h.findButton(card,'Скопировать полный отчёт').fire('click');
+ assert.match(h.copied[0].replace(/[\u00a0\u202f]/g,' '),/Бонусы за рекомендации: 1 000 ₽\nИтого начислено: 1 351 ₽/);
+ assert.ok(h.calls.every(x=>!['confirm','preview'].includes(x.action)));
 });
 
 test('MAX report uses authoritative aggregate if role totals disagree and flags an unreconciled sum',async()=>{

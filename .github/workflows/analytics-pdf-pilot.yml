@@ -161,6 +161,8 @@ jobs:
           pdftotext -layout "$RUNNER_TEMP/settlement-fixture.pdf" "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q 'Тестовый получатель' "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q 'Остаток депозита' "$RUNNER_TEMP/settlement-fixture.txt"
+          grep -Fq 'Рекомендатель · бонусы за рекомендации: 500 ₽' "$RUNNER_TEMP/settlement-fixture.txt"
+          grep -Fq 'Владелец · Тестовая точка: 400 ₽' "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q '№65 в отчёте' "$RUNNER_TEMP/settlement-fixture.txt"
           grep -q '24.12.2026, 18:07' "$RUNNER_TEMP/settlement-fixture.txt"
           python3 -c 'import pathlib,sys; s=" ".join(pathlib.Path(sys.argv[1]).read_text().split()); expected=["К оплате: 394 ₽","Ставка 15% + 5%","Выплачено 25.12.2026, 14:32 (по учёту)","Сердце говяжье (50 г) × 2","Лёгкое говяжье (30 г) × 1"]; missing=[x for x in expected if x not in s]; assert not missing, "Missing grouped report text: "+repr(missing); assert s.count("№1 в отчёте")==1, "Duplicate role rows"; assert s.index("К оплате: 394 ₽")<s.index("Начисления за закрытый период"); assert "К отдельной выплате:" not in s' "$RUNNER_TEMP/settlement-fixture.txt"
