@@ -77,6 +77,11 @@ async function render(report){
   addPage();line('Отчёт по расчётам',{size:22,weight:true,color:'#124D38',gap:8});
   line(report.recipient,{size:15,weight:true});line(report.roles,{size:11});
   line('Сформирован: '+new Date(report.generated).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})+' (Красноярск)',{size:9,color:'#52665C'});
+  const due=report.current.find(x=>x.label==='К отдельной выплате');
+  if(!due)throw Error('missing_payable_amount');
+  room(80);doc.y+=6;
+  line('К оплате: '+fmt(due.amount),{size:24,weight:true,color:'#124D38',gap:6});
+  line('На дату формирования по всем незакрытым начислениям, не только за выбранный период. Не подтверждение перевода.',{size:9,color:'#52665C',gap:8});
   const groups=summaryGroups(report.totals);
   const components=groups.components.filter(x=>x.amount!==0);
   if(components.length||groups.total.amount!==0){
@@ -90,7 +95,7 @@ async function render(report){
   totals('Выплаты и движения авансов за период',groups.settlements);
   if(groups.settlements.some(x=>x.amount!==0))
    line('Выплаты и зачёты не входят в сумму начислений за этот период.',{size:9,color:'#52665C'});
-  totals('Текущие остатки на дату отчёта',report.current);
+  totals('Текущие остатки на дату отчёта',report.current.filter(x=>x.label!=='К отдельной выплате'&&!(x.label==='Незакрытые начисления'&&x.amount===due.amount)));
   totals('Начисления по ролям',report.sections);
   if(![...report.totals,...report.current,...report.sections].some(x=>x.amount!==0))
    line('Ненулевых итогов и остатков нет.',{size:10});

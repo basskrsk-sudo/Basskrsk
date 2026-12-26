@@ -54,9 +54,13 @@ function build(db,role,id,mode='cycle',now=new Date()){
  };
  // Product information is presentation only. Fetch missing historical items
  // in the existing bounded batches, never one query per sale or current SKU.
- const addSale=(code,day,amount,status,detail,time,products)=>{
+ const addSale=(code,day,amount,status,detail,time,products,rate,base)=>{
   add('commission',day,'Заказ '+code,amount,status,detail,time);
-  saleSources.push({row:accruals.at(-1),order_code:code,date:day,products});
+  const row=accruals.at(-1);
+  // Snapshot rates/bases are optional: do not infer them from rounded money.
+  row.sale_rate=rate!=null&&Number.isFinite(Number(rate))?Number(rate):null;
+  row.sale_base=base!=null&&Number.isFinite(Number(base))?Number(base):null;
+  saleSources.push({row,order_code:code,date:day,products});
  };
  const op=(kind,day,label,amount,status,detail)=>line(operations,kind,day,label,amount,status,detail);
  // Pending commission uses the exact same query and calculation as payout
@@ -64,7 +68,7 @@ function build(db,role,id,mode='cycle',now=new Date()){
  const unpaid=db.prepare(unpaidOrderQuery(role)).all(id).map(netOrder);
  for(const o of unpaid)if(within(o.created_at)&&isPayable(o)&&o.commission_amount>0)
   addSale(o.order_code,date(o.created_at),o.commission_amount,'Не закрыто',
-    'База '+o.total+' ₽ · ставка '+(Number(o.commission_rate)*100).toLocaleString('ru-RU')+'%',orderClock(o.created_at));
+    'База '+o.total+' ₽ · ставка '+(Number(o.commission_rate)*100).toLocaleString('ru-RU')+'%',orderClock(o.created_at),undefined,o.commission_rate,o.total);
  // Paid commission belongs to the saved payout recipient, not a mutable
  // point assignment. Never calculate an already paid amount using a new rate.
  const paidItems=db.prepare('SELECT i.order_code,i.commission_amount,i.payout_id,o.created_at,p.payout_method,r.snapshot_json FROM '+c.items+' i JOIN '+c.payouts+' p ON p.id=i.payout_id LEFT JOIN orders o ON o.id=i.order_id LEFT JOIN payout_reports r ON r.role=? AND r.payout_id=p.id WHERE p.'+c.id+'=? AND (o.created_at IS NULL OR (o.created_at>=? AND o.created_at<?)) ORDER BY i.id').all(role,id,p.from,p.until);
@@ -77,7 +81,7 @@ function build(db,role,id,mode='cycle',now=new Date()){
   if(within(when)){
    const day=date(when);
    const time=orderClock(when)||(date(x.created_at)===day?orderClock(x.created_at):'');
-   addSale(x.order_code,day,x.commission_amount,x.payout_method==='deposit'?'Зачтено авансом':'Закрыто выплатой','Реестр #'+x.payout_id+(historic?.rate!=null?' · ставка '+Number(historic.rate)*100+'%':''),time,historic?.products);
+   addSale(x.order_code,day,x.commission_amount,x.payout_method==='deposit'?'Зачтено авансом':'Закрыто выплатой','Реестр #'+x.payout_id+(historic?.rate!=null?' · ставка '+Number(historic.rate)*100+'%':''),time,historic?.products,historic?.rate,historic?.base);
   }
  }
  if(saleSources.length){
@@ -97,7 +101,17 @@ function build(db,role,id,mode='cycle',now=new Date()){
   for(const b of items){
    if(b.bonus_type==='manual_bonus')continue;
    if(!Number.isFinite(moment(b.accrued_at))){undatedBonuses++;continue;}
-   if(within(b.accrued_at))add(role==='manager'?'launch_bonus':'referral_bonus',date(b.accrued_at),role==='manager'?'Бонус запуска':'Рекомендация',b.amount,state,[b.point_name,b.reason].filter(Boolean).join(' · '));
+   if(within(b.accrued_at)){
+    add(role==='manager'?'launch_bonus':'referral_bonus',date(b.accrued_at),role==='manager'?'Бонус запуска':'Рекомендация',b.amount,state,[b.point_name,b.reason].filter(Boolean).join(' · '));
+    if(role!=='manager'&&state==='Закрыто выплатой'){
+     const row=accruals.at(-1);
+     if(Number.isFinite(moment(b.paid_at))){
+      row.bonus_paid_date=date(b.paid_at);
+      row.bonus_paid_time=orderClock(b.paid_at);
+     }
+     row.bonus_paid_by_advance=b.payout_method==='deposit';
+    }
+   }
   }
  }
  if(undatedBonuses)notes.push('Бонусы без сохранённой даты начисления: '+undatedBonuses+'. В сумму месяца не включены; датированные выплаты этих бонусов показаны в операциях.');
