@@ -9,6 +9,7 @@ const db = require('./db');
 const { sendJson } = require('./http-utils');
 const { requireAuth } = require('./routes-auth');
 const { activeFounder } = require('./business-founders');
+const {createExpenseCloudBackup,initializeExpenseCloudSchema}=require('./expense-cloud-backup.cjs');
 
 const DOCUMENT_DIR = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'expense-documents');
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -40,6 +41,11 @@ db.exec(
   ')'
 );
 db.exec('CREATE INDEX IF NOT EXISTS idx_expense_documents_expense ON expense_documents(expense_id,id)');
+initializeExpenseCloudSchema(db);
+const expenseCloudBackup=createExpenseCloudBackup({
+  database:db,directory:DOCUMENT_DIR,
+  allow:()=>require('./site-health').canInspectPersistentStorage(),
+});
 
 function idNumber(value) {
   const number = Number(value);
@@ -205,6 +211,16 @@ async function storeExpenseDocument(expenseId,body,actor,{confirmAccess=()=>true
       parsed.buffer.length,hash,actor.role,Number(actor.id));
     retained=true;
     const row=db.prepare('SELECT * FROM expense_documents WHERE id=?').get(result.lastInsertRowid);
+    // Disabled by default; local metadata and bytes are already committed.
+    // Cloud failure must never fail or duplicate the original attachment.
+    if(process.env.HM_EXPENSE_CLOUD_AUTO==='1'){
+      try{
+        await expenseCloudBackup.mirrorNew(row,parsed.buffer,()=>{
+          const live=expenseForId(expense.id);
+          return !!live&&confirmAccess(live);
+        });
+      }catch{/* Local document remains authoritative. */}
+    }
     return {document:safeDocument(row),already_exists:false};
   } catch(error) {
     // SQLite's unique constraint remains the last line of duplicate defense.
@@ -294,5 +310,5 @@ function registerExpenseDocumentRoutes(router) {
 }
 module.exports={
   registerExpenseDocumentRoutes,listExpenseDocuments,cleanupAfterDeletedExpense,
-  validateFile,storeExpenseDocument,MAX_FILE_BYTES,MAX_FILES_PER_EXPENSE,DOCUMENT_DIR,
+  validateFile,storeExpenseDocument,MAX_FILE_BYTES,MAX_FILES_PER_EXPENSE,DOCUMENT_DIR,expenseCloudBackup,
 };
