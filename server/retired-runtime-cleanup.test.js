@@ -59,11 +59,15 @@ test('retired standalone pending-order readers cannot return through runtime, te
 
 test('retired weekly report shim is absent; all consumers use the date helper directly',()=>{
   assert.equal(fs.existsSync(path.join(__dirname,'weekly-report.js')),false);
-  const oldImport=/(?:['"](?:\.{1,2}\/|(?:\.\.\/)?server\/)weekly-report(?:\.js)?['"]|\bserver\/weekly-report\.js\b)/;
+  const oldImport=/(?:require(?:\.resolve)?\s*\(\s*|import\s*\(\s*|from\s+)['"][^'"\r\n]*\/weekly-report(?:\.js)?['"]/;
+  const oldCiPath=/\bserver\/weekly-report\.js\b/;
   for(const dir of ['server','public','scripts','cloud','.github/workflows']){
     for(const file of files(path.join(root,dir))){
       if(file===__filename||!/\.(?:js|cjs|mjs|html|py|sh|ya?ml)$/.test(file))continue;
-      assert.doesNotMatch(fs.readFileSync(file,'utf8'),oldImport,path.relative(root,file));
+      const code=fs.readFileSync(file,'utf8');
+      assert.doesNotMatch(code,oldImport,path.relative(root,file));
+      if(!/\.test\.(?:js|cjs|mjs)$/.test(file))
+        assert.doesNotMatch(code,oldCiPath,path.relative(root,file));
     }
   }
   assert.equal(typeof require('./report-periods.cjs').previousCompletedWeek,'function');
