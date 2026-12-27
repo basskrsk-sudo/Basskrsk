@@ -2,6 +2,7 @@
 // Presigned read-only delivery for explicitly verified, still-published
 // salon gallery photos. No network, disk I/O, extra SQL, or arbitrary signing.
 const crypto=require('node:crypto');
+const {existingCloud}=require('./existing-cloud-storage.cjs');
 const BUCKET='hvostmarket-private-salon-media-b1ga2ubagm7oghmjb5i1';
 const HOST='storage.yandexcloud.net',TTL=120;
 const NAME=/^salon-([A-Za-z0-9_-]{1,40})-[a-f0-9]{16}\.webp$/;
@@ -69,17 +70,19 @@ function signGet(entry,c,now){
  const date=timestamp.slice(0,8),scope=date+'/ru-central1/s3/aws4_request';
  const path='/'+BUCKET+'/salon/'+entry.sha256+'/'+entry.name;
  const query=Object.entries({'X-Amz-Algorithm':'AWS4-HMAC-SHA256','X-Amz-Credential':c.id+'/'+scope,
-  'X-Amz-Date':timestamp,'X-Amz-Expires':String(TTL),'X-Amz-SignedHeaders':'host'})
+  'X-Amz-Date':timestamp,'X-Amz-Expires':String(TTL),'X-Amz-SignedHeaders':'host',
+  ...(c.sessionToken?{'X-Amz-Security-Token':c.sessionToken}:{})})
   .sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>enc(k)+'='+enc(v)).join('&');
  const canonical=['GET',path,query,'host:'+HOST,'','host','UNSIGNED-PAYLOAD'].join('\n');
  const key=hmac(hmac(hmac(hmac('AWS4'+c.secret,date),'ru-central1'),'s3'),'aws4_request');
  const signature=hmac(key,['AWS4-HMAC-SHA256',timestamp,scope,hash(canonical)].join('\n')).toString('hex');
  return 'https://'+HOST+path+'?'+query+'&X-Amz-Signature='+signature;
 }
-function createPublicSalonDelivery(manifest,{env=process.env,clock=Date.now}={}){
+function createPublicSalonDelivery(manifest,{env=process.env,clock=Date.now,shared=existingCloud}={}){
  const files=parseManifest(manifest);
  return (pointId,photos,published,registry)=>{
-  const c=env.HM_SALON_MEDIA_DELIVERY==='1'?storageCredentials(env):null;
+  const c=env.HM_SALON_MEDIA_DELIVERY==='0'?null:
+    ((env.HM_SALON_MEDIA_DELIVERY==='1'?storageCredentials(env):null)||shared.salonSigner(env));
   if(!c||published!==true||typeof pointId!=='string'||!Array.isArray(photos)||photos.length>8)return null;
   try{
    const now=clock();if(!Number.isFinite(now))return null;

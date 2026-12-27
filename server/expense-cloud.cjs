@@ -2,13 +2,14 @@
 // Private, client-side-encrypted backup objects; never sign caller URLs or
 // expose plaintext, document names, object identities, or secrets in logs.
 const crypto=require('node:crypto');
+const {existingCloud,PRIVATE_BUCKET}=require('./existing-cloud-storage.cjs');
 const BUCKET='hvostmarket-private-expenses-b1ga2ubagm7oghmjb5i1';
 const HOST='storage.yandexcloud.net',BASE='https://'+HOST+'/'+BUCKET;
 const MAX_FILE=2*1024*1024,TIMEOUT=10000;
 const MAGIC=Buffer.from('HMEC1'),IV_BYTES=12,TAG_BYTES=16,OVERHEAD=MAGIC.length+IV_BYTES+TAG_BYTES;
 const digest=x=>crypto.createHash('sha256').update(x).digest('hex');
 const hmac=(key,x)=>crypto.createHmac('sha256',key).update(x).digest();
-function config(env=process.env){
+function legacyConfig(env){
  const id=env.HM_EXPENSE_CLOUD_ACCESS_KEY_ID,secret=env.HM_EXPENSE_CLOUD_SECRET_ACCESS_KEY;
  const text=env.HM_EXPENSE_CLOUD_ENCRYPTION_KEY;
  if(env.HM_EXPENSE_CLOUD_MODE!=='mirror'||
@@ -28,6 +29,19 @@ function config(env=process.env){
    objectKey:hmac(master,'hvostmarket expense object identity v1'),
    keyTag:hmac(master,'hvostmarket expense key check v1').toString('hex').slice(0,32)};
 }
+function config(env=process.env,shared=existingCloud){
+ const legacy=legacyConfig(env);if(legacy)return legacy;
+ if(env.HM_EXPENSE_CLOUD_MODE==='off'||env.HM_EXPENSE_CLOUD_MODE==='0')return null;
+ const master=shared.expenseMaster(env);
+ if(!master)return null;
+ return {iam:true,env,bucket:PRIVATE_BUCKET,encKey:hmac(master,'hvostmarket expense encryption v1'),
+   objectKey:hmac(master,'hvostmarket expense object identity v1'),
+   keyTag:hmac(master,'hvostmarket shared private expense key v1').toString('hex').slice(0,32)};
+}
+function expenseAutoEnabled(env=process.env){return env.HM_EXPENSE_CLOUD_AUTO!=='0'&&
+  (env.HM_EXPENSE_CLOUD_AUTO==='1'||existingCloud.enabled(env));}
+function expenseDownloadEnabled(env=process.env){return env.HM_EXPENSE_CLOUD_DOWNLOAD!=='0'&&
+  (env.HM_EXPENSE_CLOUD_DOWNLOAD==='1'||existingCloud.enabled(env));}
 function validDocument(doc){
  return !!doc&&Number.isSafeInteger(doc.id)&&doc.id>0&&
    typeof doc.storage_name==='string'&&/^[a-f0-9]{32}\.[a-z0-9]{2,5}$/.test(doc.storage_name)&&
@@ -40,7 +54,8 @@ function identity(doc){
  return Buffer.from('expense-v1\0'+doc.storage_name+'\0'+doc.sha256+'\0'+String(doc.size_bytes));
 }
 function objectPath(doc,c){
- return '/'+BUCKET+'/expense/v1/'+hmac(c.objectKey,identity(doc)).toString('hex')+'.bin';
+ const bucket=c.bucket||BUCKET;if(![BUCKET,PRIVATE_BUCKET].includes(bucket))throw Error('Expense bucket');
+ return '/'+bucket+'/expense/v1/'+hmac(c.objectKey,identity(doc)).toString('hex')+'.bin';
 }
 function matches(doc,raw){return validDocument(doc)&&Buffer.isBuffer(raw)&&raw.length===doc.size_bytes&&digest(raw)===doc.sha256;}
 function seal(doc,raw,c){
@@ -64,7 +79,11 @@ function signedRequest(method,doc,c,now,body){
  if(!['GET','PUT'].includes(method)||!validDocument(doc)||
    (method==='PUT'&&(!Buffer.isBuffer(body)||body.length!==doc.size_bytes+OVERHEAD))||
    (method==='GET'&&body!==undefined))throw Error('Invalid expense storage request');
- const target=objectPath(doc,c),stamp=new Date(now).toISOString().replace(/[-:]|\.\d{3}/g,'');
+ const target=objectPath(doc,c);
+ if(c.iamToken)return {url:'https://'+HOST+target,headers:{Authorization:'Bearer '+c.iamToken,
+  ...(method==='PUT'?{'content-type':'application/octet-stream','cache-control':'private, no-store',
+   'content-md5':crypto.createHash('md5').update(body).digest('base64'),'if-none-match':'*'}:{})}};
+ const stamp=new Date(now).toISOString().replace(/[-:]|\.\d{3}/g,'');
  const date=stamp.slice(0,8),scope=date+'/ru-central1/s3/aws4_request';
  const payload=digest(method==='PUT'?body:'');
  const headers={host:HOST,'x-amz-content-sha256':payload,'x-amz-date':stamp,
@@ -102,7 +121,9 @@ async function exactEncryptedBody(response,doc){
   else await cancel(response);
  }
 }
-function createPrivateExpenseStorage({fetchImpl=globalThis.fetch,clock=Date.now}={}){
+function createPrivateExpenseStorage({fetchImpl=globalThis.fetch,clock=Date.now,shared=existingCloud}={}){
+ const bucketBase=c=>'https://'+HOST+'/'+(c.bucket||BUCKET);
+ async function auth(c){if(!c.iam)return c;const iamToken=await shared.token(c.env);return iamToken&&shared.enabled(c.env)?{...c,iamToken}:null;}
  async function denied(url,options,allowed){
   const res=await fetchImpl(url,{...options,method:'GET'});
   const ok=allowed.includes(res.status)&&!res.redirected;
@@ -125,8 +146,9 @@ function createPrivateExpenseStorage({fetchImpl=globalThis.fetch,clock=Date.now}
  async function read(doc,c,authorize,{signal}={}){
   try{
    if(!validDocument(doc)||!authorize())return null;
+   c=await auth(c);if(!c||!authorize())return null;
    const opt=options(signal);
-   if(!await denied(BASE+'?list-type=2&max-keys=1',opt,[401,403]))return null;
+   if(!await denied(bucketBase(c)+'?list-type=2&max-keys=1',opt,[401,403]))return null;
    return await readClear(doc,c,authorize,opt);
   }catch{return null;}
  }
@@ -135,10 +157,11 @@ function createPrivateExpenseStorage({fetchImpl=globalThis.fetch,clock=Date.now}
   async copy(doc,raw,c,authorize,{signal}={}){
    try{
     if(!matches(doc,raw)||!authorize())return false;
+    c=await auth(c);if(!c||!authorize())return false;
     const opt=options(signal);
     // Closed listing is necessary but not sufficient. All uploaded bytes are
     // encrypted first; public object GET must also be denied after readback.
-    if(!await denied(BASE+'?list-type=2&max-keys=1',opt,[401,403])||!authorize())return false;
+    if(!await denied(bucketBase(c)+'?list-type=2&max-keys=1',opt,[401,403])||!authorize())return false;
     const body=seal(doc,raw,c),put=signedRequest('PUT',doc,c,clock(),body);
     const response=await fetchImpl(put.url,{...opt,method:'PUT',headers:put.headers,body});
     const accepted=[200,201,412].includes(response.status)&&!response.redirected;await cancel(response);
@@ -151,4 +174,4 @@ function createPrivateExpenseStorage({fetchImpl=globalThis.fetch,clock=Date.now}
   }
  };
 }
-module.exports={BUCKET,MAX_FILE,OVERHEAD,config,validDocument,matches,objectPath,seal,unseal,signedRequest,createPrivateExpenseStorage};
+module.exports={BUCKET,MAX_FILE,OVERHEAD,config,expenseAutoEnabled,expenseDownloadEnabled,validDocument,matches,objectPath,seal,unseal,signedRequest,createPrivateExpenseStorage};

@@ -18,7 +18,8 @@ const { logManagerAction } = require('./audit-log');
 const { writeSalonPagesSnapshot } = require('./salon-page-storage');
 const {publicProductImage,initializeRuntimePublicMedia,advertisedRuntimePublicMedia}=require('./public-media-redirect.cjs');
 const {productMediaUploadEnabled,mirrorPublishedProduct}=require('./public-media-upload.cjs');
-const {publicSalonDelivery,retainCloudRegistry}=require('./salon-media-delivery.cjs');
+const {publicSalonDelivery,retainCloudRegistry,storageCredentials}=require('./salon-media-delivery.cjs');
+const {existingCloud}=require('./existing-cloud-storage.cjs');
 const {salonMirrorEnabled,mirrorSalonPhoto}=require('./salon-media-upload.cjs');
 const { geocodeAddress } = require('./geocoding');
 const { normalizePointEquipment,savePointEquipmentInTransaction } = require('./point-equipment');
@@ -63,6 +64,11 @@ function normalizeSalonPhotoUrls(value, legacyPhoto) {
 
 function registerProductRoutes(router) {
   initializeRuntimePublicMedia(db);
+  existingCloud.initialize(db);
+  async function preparePrivateSalonLinks(){
+    if(process.env.HM_SALON_MEDIA_DELIVERY!=='0'&&existingCloud.enabled(process.env)&&!storageCredentials(process.env))
+      await existingCloud.prepareSalonSigner(process.env);
+  }
   // Only after the canonical product mutation succeeds. The existing response
   // is returned unchanged even when the optional bounded mirror fails.
   function finishProductSave(req,res,status,body,productId){
@@ -957,7 +963,8 @@ function registerProductRoutes(router) {
 
   // GET /api/salon/:pointId — публичная страница точки (было — по коду
   // партнёра; теперь по id самой точки, раз страница принадлежит ей).
-  router.get('/api/salon/:pointId', (req, res, ctx) => {
+  router.get('/api/salon/:pointId', async (req, res, ctx) => {
+    await preparePrivateSalonLinks();
     const p = db.prepare(`
       SELECT id, name, addr, salon_tagline, salon_description, salon_photo_url, salon_photo_urls, salon_media_cloud_json, salon_instagram, salon_vk, salon_website
       FROM points WHERE id = ? AND active = 1 AND COALESCE(is_hub, 0) = 0 AND salon_page_published = 1
@@ -972,7 +979,8 @@ function registerProductRoutes(router) {
 
   // GET /api/salons — публичный каталог всех опубликованных страниц точек
   // (для витрины "Наши партнёры" на сайте).
-  router.get('/api/salons', (req, res) => {
+  router.get('/api/salons', async (req, res) => {
+    await preparePrivateSalonLinks();
     const rows = db.prepare(`
       SELECT id, name, addr, salon_tagline, salon_photo_url, salon_photo_urls, salon_media_cloud_json
       FROM points WHERE active = 1 AND COALESCE(is_hub, 0) = 0 AND salon_page_published = 1
@@ -998,7 +1006,8 @@ function registerProductRoutes(router) {
   // GET /api/partner-showcase-points — безопасный публичный список реально
   // работающих точек для раздела «Партнёрам». Не отдаём внутренние id
   // менеджеров, проценты и прочие служебные поля из общего /api/points.
-  router.get('/api/partner-showcase-points', (req, res) => {
+  router.get('/api/partner-showcase-points', async (req, res) => {
+    await preparePrivateSalonLinks();
     const rows = db.prepare(`
       SELECT p.id, p.name, p.addr, p.icon, p.city_id,
              p.salon_tagline, p.salon_photo_url, p.salon_photo_urls, p.salon_media_cloud_json,

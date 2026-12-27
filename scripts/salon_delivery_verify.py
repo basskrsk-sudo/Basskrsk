@@ -67,15 +67,17 @@ def known_cover(row, files):
 
 
 def signed_link_valid(link, entry, now):
-    if not isinstance(link, str) or len(link) > 2048 or any(ord(c) < 33 or ord(c) > 126 for c in link):
+    if not isinstance(link, str) or len(link) > 4096 or any(ord(c) < 33 or ord(c) > 126 for c in link):
         return False
     try:
         p = u.urlsplit(link)
         if p.scheme != "https" or p.netloc != HOST or p.fragment or p.path != object_path(entry):
             return False
-        pairs = u.parse_qsl(p.query, strict_parsing=True, keep_blank_values=True, max_num_fields=6)
+        pairs = u.parse_qsl(p.query, strict_parsing=True, keep_blank_values=True, max_num_fields=7)
         q = dict(pairs)
-        if len(pairs) != 6 or set(q) != QUERY_KEYS:
+        if len(pairs) != len(q) or set(q) not in (QUERY_KEYS, QUERY_KEYS | {'X-Amz-Security-Token'}):
+            return False
+        if 'X-Amz-Security-Token' in q and not re.fullmatch(r'[A-Za-z0-9._~+/=-]{16,1500}', q['X-Amz-Security-Token']):
             return False
         stamp = q["X-Amz-Date"]
         if not re.fullmatch(r"\d{8}T\d{6}Z", stamp):

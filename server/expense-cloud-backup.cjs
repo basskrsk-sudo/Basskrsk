@@ -3,7 +3,8 @@
 // No public endpoint, no directory walk, no timers, no deletes.
 const fs=require('node:fs/promises'),path=require('node:path');
 const {constants}=require('node:fs');
-const {MAX_FILE,config,validDocument,matches,createPrivateExpenseStorage}=require('./expense-cloud.cjs');
+const {MAX_FILE,config,expenseAutoEnabled,expenseDownloadEnabled,validDocument,matches,createPrivateExpenseStorage}=require('./expense-cloud.cjs');
+const {existingCloud}=require('./existing-cloud-storage.cjs');
 const MAX_BATCH_FILES=10,MAX_BATCH_BYTES=6*1024*1024,MAX_ATTEMPTS=20,MAX_DAY_BYTES=20*1024*1024;
 const BATCH_MS=25000,VERIFY_FILES=3;
 function initializeExpenseCloudSchema(database){
@@ -43,7 +44,7 @@ function createExpenseCloudBackup({database,directory,allow=()=>false,env=proces
     'COALESCE(SUM(CASE WHEN d.size_bytes BETWEEN 1 AND ? AND b.document_id IS NULL THEN 1 ELSE 0 END),0) AS pending,'+
     'COALESCE(SUM(CASE WHEN d.size_bytes<1 OR d.size_bytes>? THEN 1 ELSE 0 END),0) AS outsidePilot '+
     'FROM expense_documents d LEFT JOIN expense_document_cloud_backups b ON '+MATCH).get(MAX_FILE,MAX_FILE,c?.keyTag||'');
-  return {...r,configured:!!c,autoEnabled:!!c&&env.HM_EXPENSE_CLOUD_AUTO==='1'};
+  return {...r,configured:!!c,autoEnabled:!!c&&expenseAutoEnabled(env)&&(!c.iam||existingCloud.expenseKeyBackedUp(env))};
  }
  function budget(doc){refresh();return attempts<MAX_ATTEMPTS&&bytes+doc.size_bytes<=MAX_DAY_BYTES;}
  function already(doc,c){
@@ -55,6 +56,10 @@ function createExpenseCloudBackup({database,directory,allow=()=>false,env=proces
   const live=()=>!signal?.aborted&&permitted(authorize)&&same(getCurrent(doc.id),doc);
   if(!live())return 'blocked';
   if(already(doc,c))return 'already';
+  // Never replace a recovery marker from a different key or bucket.
+  const prior=database.prepare('SELECT key_tag FROM expense_document_cloud_backups WHERE document_id=?').get(doc.id);
+  if(prior&&prior.key_tag!==c.keyTag)return 'key_changed';
+  if(c.iam&&!existingCloud.expenseKeyBackedUp(env))return 'key_backup_pending';
   if(!budget(doc))return 'limited';
   try{
    if(raw===undefined)raw=await readFile(directory,doc);
@@ -123,7 +128,7 @@ function createExpenseCloudBackup({database,directory,allow=()=>false,env=proces
   finally{active=false;}
  }
  async function mirrorNew(doc,raw,authorize){
-  if(env.HM_EXPENSE_CLOUD_AUTO!=='1'||active||!permitted(authorize))return false;
+  if(!expenseAutoEnabled(env)||active||!permitted(authorize))return false;
   const c=config(env);if(!c)return false;
   active=true;
   try{return await copyOne(doc,c,authorize,{raw,signal:AbortSignal.timeout(BATCH_MS)})==='copied';}
@@ -133,7 +138,7 @@ function createExpenseCloudBackup({database,directory,allow=()=>false,env=proces
  // Only for the existing authenticated download when its local file is
  // missing. Never return bytes for unverified metadata or a different key.
  async function readVerified(doc,authorize,{signal}={}){
-  if(env.HM_EXPENSE_CLOUD_DOWNLOAD!=='1'||active||!validDocument(doc)||!permitted(authorize)||signal?.aborted)return null;
+  if(!expenseDownloadEnabled(env)||active||!validDocument(doc)||!permitted(authorize)||signal?.aborted)return null;
   const c=config(env);if(!c)return null;
   active=true;
   try{

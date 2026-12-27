@@ -6,26 +6,30 @@ const {salonMirrorEnabled}=require('./salon-media-upload.cjs');
 const {productMediaUploadEnabled}=require('./public-media-upload.cjs');
 const {config:expenseConfig}=require('./expense-cloud.cjs');
 const {runtimePublicMediaReady}=require('./public-media-redirect.cjs');
+const {existingCloud}=require('./existing-cloud-storage.cjs');
 const state=(on,ready)=>!on?'выключено':ready?'параметры настроены':'не хватает корректных параметров';
 function timestamp(value){
  const t=Date.parse(value||'');
  return Number.isFinite(t)?new Date(t).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'}):'не подтверждено';
 }
 function renderCloudStatus({env=process.env,registryReady=runtimePublicMediaReady(),backup={}}={}){
- const salonReady=!!storageCredentials(env),salonDelivery=env.HM_SALON_MEDIA_DELIVERY==='1';
+ const sharedOn=existingCloud.enabled(env),sharedConfigured=existingCloud.configured(env);
+ const salonReady=!!storageCredentials(env)||!!existingCloud.salonSigner(env),salonDelivery=env.HM_SALON_MEDIA_DELIVERY!=='0'&&(env.HM_SALON_MEDIA_DELIVERY==='1'||sharedOn);
  const productReady=productMediaUploadEnabled(env),productDelivery=env.HM_PUBLIC_MEDIA_MIRROR!=='0';
  const expenseReady=!!expenseConfig(env);
  return [
   'ХвостМаркет · облачные хранилища',
+  'Общий существующий ключ Яндекса: '+(sharedConfigured?'найден':'не подтверждён')+'. Общий режим: '+(sharedOn?'включён':'выключен')+'.',
+  ...(sharedOn?['Ключ восстановления расходов в бэкапе SQLite: '+(existingCloud.expenseKeyBackedUp(env)?'подтверждён':'ожидает следующей успешной отправки')+'.']:[]),
   '',
   'Салоны: выдача — '+state(salonDelivery,salonReady)+'.',
-  'Новые фото салонов — '+state(env.HM_SALON_MEDIA_UPLOAD==='1',salonMirrorEnabled(env))+'.',
+  'Новые фото салонов — '+state(env.HM_SALON_MEDIA_UPLOAD!=='0'&&(env.HM_SALON_MEDIA_UPLOAD==='1'||sharedOn),salonMirrorEnabled(env))+'.',
   'Товары: выдача облачных копий — '+(productDelivery?'разрешена':'выключена')+'.',
   'Реестр новых фото товаров — '+(registryReady?'загружен':'не подтверждён')+'.',
-  'Новые фото товаров — '+state(env.HM_PRODUCT_MEDIA_UPLOAD==='1',productReady&&registryReady)+'.',
-  'Расходы: закрытые копии — '+state(env.HM_EXPENSE_CLOUD_MODE==='mirror',expenseReady)+'.',
-  'Новые документы — '+state(env.HM_EXPENSE_CLOUD_AUTO==='1',expenseReady)+'.',
-  'Резервное скачивание документов — '+state(env.HM_EXPENSE_CLOUD_DOWNLOAD==='1',expenseReady)+'.',
+  'Новые фото товаров — '+state(env.HM_PRODUCT_MEDIA_UPLOAD!=='0'&&(env.HM_PRODUCT_MEDIA_UPLOAD==='1'||sharedOn),productReady&&registryReady)+'.',
+  'Расходы: закрытые копии — '+state(env.HM_EXPENSE_CLOUD_MODE==='mirror'||sharedOn,expenseReady)+'.',
+  'Новые документы — '+state(env.HM_EXPENSE_CLOUD_AUTO!=='0'&&(env.HM_EXPENSE_CLOUD_AUTO==='1'||sharedOn),expenseReady&&(!sharedOn||existingCloud.expenseKeyBackedUp(env)))+'.',
+  'Резервное скачивание документов — '+state(env.HM_EXPENSE_CLOUD_DOWNLOAD!=='0'&&(env.HM_EXPENSE_CLOUD_DOWNLOAD==='1'||sharedOn),expenseReady)+'.',
   '',
   'SQLite: резервирование на почту — '+(backup.configured?'настроено':'не настроено')+'.',
   'Последняя успешная отправка (Красноярск): '+timestamp(backup.last_success_at)+'.',
@@ -34,11 +38,12 @@ function renderCloudStatus({env=process.env,registryReady=runtimePublicMediaRead
   ...(backup.running?['Резервное копирование сейчас выполняется.']:[]),
   '',
   'Это проверка конфигурации и сохранённых замеров, не проверка доступа к Яндексу или оплаты.',
+  'После проверки лимита: /cloudstatus on — подключить старый ключ; /cloudstatus off — отключить общий режим.',
   'Документы: /expensecloud status, copy, verify. Проверка фото: GitHub audit_only.',
   'Не удаляйте локальные копии до подтверждения доставки и восстановления. Ключи и файлы не выводятся.',
  ].join('\n');
 }
-async function handleMaxOwnerCloudStatus(message,command,reply,{database,render=()=>renderCloudStatus({
+async function handleMaxOwnerCloudStatus(message,command,reply,{database,shared=existingCloud,render=()=>renderCloudStatus({
  backup:require('./backup').getBackupRuntimeStatus('cached')
 })}={}){
  const identity=maxOwnerIdentity(message,database);
@@ -46,7 +51,15 @@ async function handleMaxOwnerCloudStatus(message,command,reply,{database,render=
  const authorize=()=>mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database);
  if(!authorize())return {ok:false,denied:true};
  let result;
- try{result=/^\/cloudstatus$/i.test(command)?render():'Команда: /cloudstatus';}
+ try{
+  if(/^\/cloudstatus on$/i.test(command)){
+    const report=await shared.activate(database||require('./db'),authorize);
+    result=report.ok?'Общий режим включён без новых переменных. '+(report.salonSigner?'Временные ключи фото готовы.':'Закрытая выдача фото ещё не подтверждена; локальная сохранена.')+' Документы — после успешного бэкапа нового ключа.\n\n'+render():
+      'Общий режим не включён: '+report.reason+'. Локальные файлы сохранены.';
+  }else if(/^\/cloudstatus off$/i.test(command)){
+    result=shared.deactivate(database||require('./db'),authorize)?'Общий режим отключён. Локальные файлы сохранены.':'Отключение не подтверждено.';
+  }else result=/^\/cloudstatus$/i.test(command)?render():'Команды: /cloudstatus, /cloudstatus on, /cloudstatus off';
+ }
  catch{result='Не удалось прочитать состояние облачных настроек. Файлы не изменены.';}
  if(!authorize())return {ok:false,denied:true};
  await reply(identity.chatId,result);return {ok:true};

@@ -3,12 +3,14 @@
 // fallback bytes, public ACLs, credentials from requests or unbounded reads.
 const crypto=require('node:crypto'),fs=require('node:fs/promises');
 const {BUCKET,storageCredentials,parseManifest}=require('./salon-media-delivery.cjs');
+const {existingCloud}=require('./existing-cloud-storage.cjs');
 const HOST='storage.yandexcloud.net',BASE='https://'+HOST+'/'+BUCKET;
 const MAX_FILE=2*1024*1024,MAX_ATTEMPTS=20,MAX_BYTES=10*1024*1024,TIMEOUT=6000;
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const hmac=(key,x)=>crypto.createHmac('sha256',key).update(x).digest();
-function salonMirrorEnabled(env=process.env){
- return env.HM_SALON_MEDIA_DELIVERY==='1'&&env.HM_SALON_MEDIA_UPLOAD==='1'&&!!storageCredentials(env);
+function salonMirrorEnabled(env=process.env,shared=existingCloud){
+ if(env.HM_SALON_MEDIA_UPLOAD==='0')return false;
+ return (env.HM_SALON_MEDIA_DELIVERY==='1'&&env.HM_SALON_MEDIA_UPLOAD==='1'&&!!storageCredentials(env))||shared.enabled(env);
 }
 function validSalonWebp(raw){
  if(!Buffer.isBuffer(raw)||raw.length<20||raw.length>MAX_FILE||
@@ -55,6 +57,9 @@ function signedRequest(method,entry,c,now,raw){
  if(!['GET','PUT'].includes(method))throw Error('method');
  parseManifest({version:1,bucket:BUCKET,files:[entry]});
  if(method==='PUT'&&(!validSalonWebp(raw)||raw.length!==entry.bytes||hash(raw)!==entry.sha256))throw Error('body');
+ if(c.iamToken)return {url:'https://'+HOST+objectPath(entry),headers:{
+  Authorization:'Bearer '+c.iamToken,...(method==='PUT'?{'cache-control':'private, no-store','content-type':'image/webp','if-none-match':'*',
+       'content-md5':crypto.createHash('md5').update(raw).digest('base64')}:{})}};
  const stamp=new Date(now).toISOString().replace(/[-:]|\.\d{3}/g,''),date=stamp.slice(0,8);
  const scope=date+'/ru-central1/s3/aws4_request';
  const payload=method==='PUT'?entry.sha256:hash('');
@@ -90,11 +95,12 @@ async function verifyReadback(response,entry){
   else await cancel(response);
  }
 }
-function createSalonMediaMirror({env=process.env,clock=Date.now,fetchImpl=globalThis.fetch,readFile=readBoundedFile}={}){
+function createSalonMediaMirror({env=process.env,clock=Date.now,fetchImpl=globalThis.fetch,readFile=readBoundedFile,shared=existingCloud}={}){
  let day='',attempts=0,bytes=0,active=false;
  return async function mirror({temporary,pointId,name,authorize}={}){
-  if(!salonMirrorEnabled(env)||active||typeof authorize!=='function')return null;
-  const c=storageCredentials(env);
+  if(!salonMirrorEnabled(env,shared)||active||typeof authorize!=='function')return null;
+  let c=env.HM_SALON_MEDIA_UPLOAD==='1'?storageCredentials(env):null;
+  if(!c&&!shared.enabled(env))return null;
   active=true;
   try{
    const now=clock(),today=new Date(now).toISOString().slice(0,10);
@@ -109,6 +115,7 @@ function createSalonMediaMirror({env=process.env,clock=Date.now,fetchImpl=global
    const list=await fetchImpl(BASE+'?list-type=2&max-keys=1',{...options,method:'GET'});
    const listingDenied=[401,403].includes(list.status)&&!list.redirected;await cancel(list);
    if(!listingDenied||!authorize())return null;
+   if(!c){const iamToken=await shared.token(env);if(!iamToken||!shared.enabled(env)||!authorize())return null;c={iamToken};}
    const put=signedRequest('PUT',entry,c,clock(),raw);
    const wrote=await fetchImpl(put.url,{...options,signal:AbortSignal.timeout(TIMEOUT),method:'PUT',headers:put.headers,body:raw});
    const accepted=[200,201,412].includes(wrote.status)&&!wrote.redirected;await cancel(wrote);
