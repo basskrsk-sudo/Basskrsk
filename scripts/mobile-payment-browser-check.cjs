@@ -148,6 +148,47 @@ async function checkSeason(browserType,device){
      if(active)assert.ok(n.nonInteractive);
     }
     if(active)assert.ok(await page.locator('.hm-new-year-note').first().isVisible(),name+' visible greeting');
+    // QR buttons are rendered dynamically in production; use one inside
+    // the real app container here without running any payment code.
+    if(name==='p.html')await page.locator('#app').evaluate(el=>{
+     const b=document.createElement('button');b.className='cta';
+     b.id='hm-season-test-button';b.textContent='Оплатить';el.appendChild(b);
+    });
+    const target=name==='index.html'?'.nav-cart:not([data-hm-pending-orders]),#page-home .hero-cta > button,#checkout-next-btn,#pay-btn':
+     name==='p.html'?'#hm-season-test-button':'#payLink,#retry,#recover,#bankTab';
+    const decorations=await page.locator(target).evaluateAll(els=>els.map(el=>{
+     const p=getComputedStyle(el,'::after');
+     return {id:el.id,paint:p.backgroundImage,content:p.content,position:p.position,
+      pointer:p.pointerEvents,height:p.height,top:p.top,animation:p.animationName};
+    }));
+    assert.ok(decorations.length>=1,name+' buttons found');
+    for(const d of decorations){
+     if(active){
+      assert.ok(d.paint.includes('data:image/svg+xml'),name+' '+d.id+' lights');
+      assert.equal(d.content,'""');
+      assert.equal(d.position,'absolute');
+      assert.equal(d.pointer,'none');
+      assert.equal(d.height,'13px');
+      assert.equal(d.top,'-9px');
+      assert.equal(d.animation,'none');
+     }else{
+      assert.equal(d.paint,'none',name+' '+d.id+' lights off');
+      assert.equal(d.content,'none');
+     }
+    }
+    const button=name==='index.html'?page.locator('#page-home .hero-cta > button').first():
+     name==='p.html'?page.locator('#hm-season-test-button'):page.locator('#payLink');
+    if(name==='pay.html')await button.evaluate(el=>el.hidden=false);
+    await button.scrollIntoViewIfNeeded();
+    assert.ok(await button.evaluate(el=>{
+     const r=el.getBoundingClientRect();
+     const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+     return hit===el||el.contains(hit);
+    }),name+' button center remains clickable');
+    if(name==='pay.html'){
+     assert.equal(await page.locator('#retry').isVisible(),false);
+     assert.equal(await page.locator('#recover').isVisible(),false);
+    }
    }
   }
   console.log(device+' / '+browserType.name()+' / seasonal UI boundaries: OK');
