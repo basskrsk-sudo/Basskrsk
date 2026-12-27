@@ -5052,26 +5052,7 @@ async function bulkDeleteOrders() {
     alert(data.error || 'Не удалось выполнить очистку.');
     return;
   }
-  let msg = 'Удалено: ' + data.deleted + '. Пропущено оплаченных: ' + data.skipped_paid + '.';
-  if (data.skipped_paid > 0 && currentAdminRole === 'super') {
-    const wipeAll = confirm(
-      msg + '\n\nЕсть ещё ' + data.skipped_paid + ' оплаченных заказов — если это тоже тестовые данные, ' +
-      'можно удалить их тоже целиком (с откатом статистики клиентов, косточек и остатков). ' +
-      'НЕ используйте это на реальном сервере с настоящими заказами.\n\n' +
-      'Удалить и оплаченные тоже?'
-    );
-    if (wipeAll) {
-      const restoreStock = confirm('Заодно вернуть товар на остаток точек по этим заказам?');
-      const forceRes = await authFetch('/api/orders/bulk-delete', { method: 'POST', body: { force: true, restore_stock: restoreStock } });
-      const forceData = await forceRes.json();
-      if (!forceRes.ok) {
-        alert(forceData.error || 'Не удалось выполнить полную очистку.');
-      } else {
-        msg = 'Удалено полностью, включая оплаченные: ' + forceData.deleted + '.';
-      }
-    }
-  }
-  alert(msg);
+  alert('Удалено: ' + data.deleted + '. Оплаченные заказы сохранены: ' + data.skipped_paid + '.');
   await loadOrders();
 }
 

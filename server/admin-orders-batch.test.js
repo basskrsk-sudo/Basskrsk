@@ -16,7 +16,7 @@ const { registerOrderRoutes } = require('./routes-orders');
 const routes = new Map();
 registerOrderRoutes({
   get: (path, handler) => routes.set('GET ' + path, handler),
-  post() {}, put() {}, delete() {},
+  post: (path, handler) => routes.set('POST ' + path, handler), put() {}, delete() {},
 });
 
 function list(query = {}, token = signToken({ role:'admin', id:1, login:'admin-batch-test', adminRole:'super' })) {
@@ -268,4 +268,27 @@ test('MAX admin summary preserves the last 100 order window, exact refund rules 
     for(const id of pointIds)db.prepare('DELETE FROM points WHERE id=?').run(id);
     db.prepare('DELETE FROM admins WHERE id=?').run(adminId);
   }
+});
+
+
+test('retired bulk paid-order wipe is denied even for a super admin; unpaid cleanup still works',()=>{
+  const before=db.prepare('SELECT id,status,total FROM orders ORDER BY id').all();
+  const paid=before.filter(o=>o.status==='paid');
+  assert.ok(paid.length>0);
+  function call(body,role='super'){
+    const token=signToken({role:'admin',id:1,login:'admin-batch-test',adminRole:role});
+    const res={statusCode:0,payload:null,writeHead(code){this.statusCode=code;return this;},end(raw){this.payload=JSON.parse(raw);}};
+    routes.get('POST /api/orders/bulk-delete')({headers:{authorization:'Bearer '+token}},res,{body,query:{},params:{}});
+    return res;
+  }
+  for(const role of ['super','admin']){
+    const rejected=call({force:true,restore_stock:true},role);
+    assert.equal(rejected.statusCode,403);
+    assert.deepEqual(db.prepare('SELECT id,status,total FROM orders ORDER BY id').all(),before);
+  }
+  const normal=call({});
+  assert.equal(normal.statusCode,200);
+  assert.equal(normal.payload.skipped_paid,paid.length);
+  assert.equal(normal.payload.deleted,before.length-paid.length);
+  assert.deepEqual(db.prepare('SELECT id,status,total FROM orders ORDER BY id').all(),paid);
 });
