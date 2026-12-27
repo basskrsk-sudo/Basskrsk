@@ -15,7 +15,24 @@ const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v
 const id=(v,positive=false)=>typeof v==='string'&&/^-?[1-9]\d{0,15}$/.test(v)&&Number.isSafeInteger(Number(v))&&(!positive||Number(v)>0);
 const runId=v=>typeof v==='string'&&/^[1-9]\d{0,19}$/.test(v);
 const strong=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{32,256}$/.test(s);
+const SSL_DOMAINS=Object.freeze({main:'хвостмаркет.рф',legacy:'тайга-корм.рф'});
+const DAY=86400000;
+function validSsl(p,now){
+ return exact(p,'checks,issuedAt,reviewer,runId,version')&&p.version===2&&runId(p.runId)&&
+  Number.isSafeInteger(p.issuedAt)&&p.issuedAt>=now-TTL&&p.issuedAt<=now+30000&&
+  exact(p.reviewer,'botId,chatId,userId')&&id(p.reviewer.chatId)&&id(p.reviewer.userId,true)&&
+  id(p.reviewer.botId,true)&&p.reviewer.userId!==p.reviewer.botId&&
+  Array.isArray(p.checks)&&p.checks.length>=1&&p.checks.length<=2&&
+  new Set(p.checks.map(c=>c?.domain)).size===p.checks.length&&p.checks.every(c=>{
+   if(!exact(c,'domain,expiresAt,status')||typeof c.domain!=='string'||!Object.hasOwn(SSL_DOMAINS,c.domain))return false;
+   if(c.status==='invalid'||c.status==='unreachable')return c.expiresAt===null;
+   if(c.status!=='expiring'||typeof c.expiresAt!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(c.expiresAt))return false;
+   const until=Date.parse(c.expiresAt);
+   return Number.isFinite(until)&&new Date(until).toISOString()===c.expiresAt&&until>=p.issuedAt-TTL&&until<=p.issuedAt+30*DAY;
+  });
+}
 function valid(p,now){
+ if(p?.version===2)return validSsl(p,now);
  return exact(p,'issuedAt,reviewer,runId,sha,state,version')&&p.version===1&&runId(p.runId)&&
   typeof p.sha==='string'&&/^[a-f0-9]{40}$/.test(p.sha)&&typeof p.state==='string'&&Object.hasOwn(STATES,p.state)&&
   Number.isSafeInteger(p.issuedAt)&&p.issuedAt>=now-TTL&&p.issuedAt<=now+30000&&
@@ -39,7 +56,9 @@ async function parseRequest(req,read=readBinaryBody){
 }
 function sign(p,secret){
  if(!strong(secret))throw Error('relay_secret_unavailable');
- const key=crypto.createHmac('sha256',secret).update(DOMAIN).digest();
+ const key=crypto.createHmac('sha256',secret).update(p.version===2?'hvostmarket-ssl-notice-v2':DOMAIN).digest();
+ if(p.version===2)return crypto.createHmac('sha256',key).update(JSON.stringify([p.version,p.runId,p.issuedAt,p.checks,
+  p.reviewer.chatId,p.reviewer.userId,p.reviewer.botId])).digest('hex');
  return crypto.createHmac('sha256',key).update(JSON.stringify([p.version,p.runId,p.sha,p.state,p.issuedAt,
   p.reviewer.chatId,p.reviewer.userId,p.reviewer.botId])).digest('hex');
 }
@@ -49,6 +68,13 @@ function authorized(p,sig,env){
   crypto.timingSafeEqual(Buffer.from(sig,'hex'),Buffer.from(sign(p,secret),'hex')));
 }
 function render(p){
+ if(p.version===2)return ['⚠️ ХвостМаркет · Контроль SSL-сертификатов',
+  ...p.checks.map(c=>SSL_DOMAINS[c.domain]+': '+(c.status==='expiring'
+    ?'до окончания '+Math.max(0,Math.ceil((Date.parse(c.expiresAt)-p.issuedAt)/DAY))+' дн. ('+c.expiresAt.slice(0,10)+' UTC)'
+    :c.status==='invalid'?'TLS-сертификат не прошёл проверку':'TLS-подключение не подтверждено')),
+  'Проверьте сертификат на фактической точке входа. Старые QR-коды должны оставаться доступными.',
+  'https://github.com/basskrsk-sudo/Basskrsk/actions/runs/'+p.runId,
+  'С уважением, команда ХвостМаркет'].join('\n');
  return ['ХвостМаркет · AutoDevOps',STATES[p.state],'Коммит: '+p.sha.slice(0,12),
   'https://github.com/basskrsk-sudo/Basskrsk/actions/runs/'+p.runId,
   'Реальные платежи не проверялись.','С уважением, команда ХвостМаркет'].join('\n');

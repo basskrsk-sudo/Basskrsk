@@ -66,3 +66,25 @@ test('relay has a strict 2 KiB body limit and rejects malformed signatures befor
  a.ok(source.includes("match.routePath === '/api/max/autodevops-notice'"));
  a.ok(source.includes("require('./autodevops-max-relay.cjs').parseRequest(req)"));
 });
+
+
+test('SSL alert uses distinct signature and fixed domains; deployment relay remains compatible',async()=>{
+ const ssl={version:2,runId:'124',issuedAt:now,reviewer:p.reviewer,checks:[
+  {domain:'legacy',status:'expiring',expiresAt:new Date(now+7*86400000).toISOString()},
+  {domain:'main',status:'invalid',expiresAt:null}
+ ]};
+ let message='';
+ const f=fixture({makeTransport:()=>({deliver:async body=>{message=body.text;return true;}})});
+ for(const bad of [{...ssl,checks:[{...ssl.checks[0],domain:'other'}]},
+   {...ssl,checks:[{...ssl.checks[0],expiresAt:new Date(now+31*86400000).toISOString()}]},
+   {...ssl,checks:[{...ssl.checks[0],text:'arbitrary'}]},
+   {...ssl,checks:[ssl.checks[0],ssl.checks[0]]},{...ssl,text:'arbitrary'}]){
+   a.equal((await f.request(bad)).status,401);
+ }
+ a.equal((await f.request({...ssl,checks:[ssl.checks[1]]},sign(ssl,secret))).status,401);
+ a.equal(f.counts().claims,0);
+ a.equal((await f.request(ssl)).status,200);
+ a.match(message,/тайга-корм\.рф: до окончания 7 дн/);
+ a.match(message,/хвостмаркет\.рф: TLS-сертификат не прошёл проверку/);
+ a.equal((await f.request(ssl)).status,409);
+});

@@ -1,0 +1,63 @@
+name: HvostMarket SSL certificate monitoring
+on:
+  schedule:
+    - cron: '43 1 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ssl-certificates.yml'
+      - 'scripts/ssl-certificate-monitor.cjs'
+      - 'scripts/ssl-certificate-monitor.test.cjs'
+      - 'server/autodevops-max-relay.cjs'
+      - 'server/autodevops-max-relay.test.js'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ssl-certificates.yml'
+      - 'scripts/ssl-certificate-monitor.cjs'
+      - 'server/autodevops-max-relay.cjs'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test scripts/ssl-certificate-monitor.test.cjs scripts/autodevops-max-notice.test.cjs server/autodevops-max-relay.test.js
+      - name: Read public TLS certificates without credentials or notification
+        if: github.event_name == 'pull_request'
+        run: node scripts/ssl-certificate-monitor.cjs --probe-only
+  monitor:
+    needs: validate
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: hm-ssl-live-monitor
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check both public certificates and send threshold alerts
+        run: node scripts/ssl-certificate-monitor.cjs
+        env:
+          GH_MONITOR_TOKEN: ${{ github.token }}
+          GH_MONITOR_REPOSITORY: ${{ github.repository }}
+          RESERVE_MAIN_MAX_WEBHOOK_SECRET: ${{ secrets.RESERVE_MAIN_MAX_WEBHOOK_SECRET || secrets.MAX_WEBHOOK_SECRET }}
+          RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
+          HM_MONITOR_TELEGRAM_TOKEN: ${{ secrets.HM_MONITOR_TELEGRAM_TOKEN }}
+          HM_MONITOR_CHAT_ID: ${{ secrets.HM_MONITOR_CHAT_ID }}
