@@ -5,7 +5,7 @@ const db=require('./db');
 const {sendJson}=require('./http-utils');
 const {requireActiveAdmin}=require('./routes-auth');
 
-const SUPPORTED=new Set(['salesweek','business','businesspoints','stock',
+const SUPPORTED=new Set(['salesweek','business','businesspoints',
   'nogroomer','payouts','debts']);
 
 function reportParams(type,body){
@@ -17,12 +17,6 @@ function reportParams(type,body){
         throw Object.assign(new Error('Некорректный год'),{statusCode:400});
       params.year=year;
     }
-  }
-  if(type==='stock' && body.citySelector){
-    const code=String(body.citySelector);
-    if(!/^[a-z0-9_-]{1,40}$/i.test(code))
-      throw Object.assign(new Error('Неверный идентификатор города'),{statusCode:400});
-    params.citySelector=code;
   }
   if(type==='nogroomer'&&body.days!==undefined){
     const days=Number(body.days);

@@ -604,7 +604,6 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 .hm-report-filters .admin-field{margin:0;min-width:0;}
 .hm-report-field{display:flex;flex-direction:column;gap:.35rem;font-size:.78rem;font-weight:600;}
 .hm-report-filters [hidden]{display:none!important;}
-.hm-report-categories{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem;}
 .hm-point-tabs{display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1rem;}
 .point-tab-panel[hidden]{display:none!important;}
 #sec-dashboard .kpi-grid{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));}
@@ -757,9 +756,8 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
       <div class="card" style="margin-bottom:1rem;">
         <div class="card-title">Центр отчётности ХвостМаркета</div>
         <p style="font-size:.84rem;line-height:1.65;color:var(--muted);margin:.5rem 0 1rem;">
-          Отчёты собраны по бизнес-направлениям. Выберите тип и доступные фильтры.
-          PDF и CSV формируются только после подтверждения в личном Telegram.
-          Исторические отчёты и интерактивная аналитика открываются без генерации новых файлов.
+          Выберите отчёт или архивный аналитический экран. Формирование сводок и CSV требует подтверждения в личном Telegram.
+          Реестр точек, остатки товаров и публикации партнёрского клуба доступны в своих рабочих разделах.
         </p>
         <div class="hm-report-filters">
           <label class="admin-field"><span>Отчёт</span><select class="pm-select" id="rc-report-type" onchange="reportCenterSelect(this.value)"></select></label>
@@ -769,12 +767,6 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           <label id="rc-filter-days" class="hm-report-field" hidden>Период
             <select class="pm-select" id="rc-days"><option value="7">7 дней</option><option value="30" selected>30 дней</option><option value="90">90 дней</option></select>
           </label>
-          <label id="rc-filter-city" class="hm-report-field" hidden>Город
-            <select class="pm-select" id="rpt-city" onchange="reportCenterCityFilter()"><option value="">Все города</option></select>
-          </label>
-          <label id="rc-filter-point" class="hm-report-field" hidden>Точка
-            <select class="pm-select" id="rc-point"><option value="">Все точки</option></select>
-          </label>
         </div>
         <div id="rc-report-detail" style="font-size:.8rem;color:var(--muted);margin:.5rem 0;"></div>
         <div style="display:flex;align-items:center;gap:.9rem;flex-wrap:wrap;margin-top:1rem;">
@@ -782,8 +774,6 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           <span id="rc-result" role="status" aria-live="polite" style="font-size:.8rem;white-space:pre-line;"></span>
         </div>
       </div>
-      <h2 style="font-size:1.1rem;margin:1.2rem 0 .65rem;">Каталог отчётов</h2>
-      <div id="rc-categories" class="hm-report-categories"></div>
     </div>
 
 

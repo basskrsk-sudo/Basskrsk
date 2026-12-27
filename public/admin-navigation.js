@@ -159,7 +159,7 @@ window.addEventListener('resize', function() {
 const archivedFinanceScripts={};
 function loadDeferredFinanceScript(section){
   const config=section==='report-center'
-    ?{src:'/admin-report-center.js?v=20261224-qr-retired',ready:function(){return typeof loadReportCenter==='function';}}
+    ?{src:'/admin-report-center.js?v=20261227-compact',ready:function(){return typeof loadReportCenter==='function';}}
     :section==='week-comparison'
       ?{src:'/week-over-week.js?v=2',ready:function(){return typeof renderWeekComparison==='function';}}
       :null;
