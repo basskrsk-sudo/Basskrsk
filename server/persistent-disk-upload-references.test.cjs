@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
-const {auditUploadReferences,collectCandidates,references,canonicalName,MAX_FILES}=require('./persistent-disk-upload-references.cjs');
+const {auditUploadReferences,collectCandidates,references,canonicalName,compareDuplicates,MAX_FILES}=require('./persistent-disk-upload-references.cjs');
 const {renderUploadReferences,handleMaxOwnerDiskInventory}=require('./max-owner-disk-inventory.cjs');
 function schema(db){
  db.exec("CREATE TABLE products(img TEXT,desc TEXT,active INTEGER,archived_at TEXT);"+
@@ -84,4 +84,90 @@ test('new MAX reference command is private, separate from ordinary inventory and
  assert.equal(scans,1);assert.match(replies[0][1],/Назначение загрузок/);
  assert.equal((await handleMaxOwnerDiskInventory(message,'/diskplan refs',reply,{...opts,runRefs:async()=>{database.rows=[];return {state:'failed'};}})).denied,true);
  assert.equal(replies.length,1);
+});
+
+test('legacy partners without migrated gallery field still read all known available groups',()=>{
+ const db=new DatabaseSync(':memory:');
+ try{
+  schema(db);db.exec('ALTER TABLE partners DROP COLUMN salon_photo_urls');
+  db.prepare('INSERT INTO partners VALUES(?,?)').run('/images/uploads/legacy.jpg','');
+  const r=references(db,[photo('legacy.jpg')]);
+  assert.equal(r.complete,true);assert.equal(r.tablesRead,6);assert.equal(r.legacyGalleryFieldAbsent,true);
+  assert.deepEqual(r.items[0].refs,{legacy:1});assert.deepEqual(r.unavailableGroups,[]);
+  db.exec('DROP TABLE news');
+  const partial=references(db,[photo('legacy.jpg')]);
+  assert.equal(partial.complete,false);assert.equal(partial.tablesRead,5);assert.deepEqual(partial.unavailableGroups,['news']);
+ }finally{db.close();}
+});
+test('existing insurance snapshot adds exact and ambiguous references without changing files or disclosing data',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'hm-refs-snapshot-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const source=path.join(root,'taiga.db'),db=new DatabaseSync(source);
+ schema(db);db.close();
+ await fs.mkdir(path.join(root,'uploads'));
+ for(const name of ['old.jpg','maybe.jpg'])await fs.writeFile(path.join(root,'uploads',name),Buffer.alloc(7));
+ const value=JSON.stringify({version:1,salons:[{name:'Private salon',addr:'Private address',
+  salon_photo_url:'/images/uploads/old.jpg',salon_photo_urls:JSON.stringify(['/images/uploads/old.jpg']),
+  salon_description:'possible reference maybe.jpg'}]});
+ await fs.writeFile(path.join(root,'salon-pages-backup.json'),value);
+ const result=await auditUploadReferences(root,{source});
+ assert.equal(result.complete,true);assert.equal(result.snapshotState,'checked');
+ assert.equal(result.items.filter(x=>x.refs.snapshot===1).length,1);
+ assert.equal(result.items.filter(x=>x.refs.snapshotMention===1).length,1);
+ assert.doesNotMatch(JSON.stringify(result),/old\.jpg|maybe\.jpg|Private salon|Private address/);
+ assert.equal(await fs.readFile(path.join(root,'salon-pages-backup.json'),'utf8'),value);
+});
+test('only equal exact-size files are hashed; equal bytes not just rounded sizes; no filenames or digests leave report',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'hm-hash-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const dir=path.join(root,'uploads');await fs.mkdir(dir);
+ const contents=[Buffer.from('same'),Buffer.from('same'),Buffer.from('diff'),Buffer.from('other')];
+ const files=[];
+ for(let i=0;i<contents.length;i++){
+  const name='private-'+i+'.jpg';await fs.writeFile(path.join(dir,name),contents[i]);
+  files.push(photo(name,contents[i].length));
+ }
+ const r=await compareDuplicates(root,files,{clock:()=>0});
+ assert.equal(r.complete,true);assert.equal(r.eligible,3);assert.equal(r.checked,3);
+ assert.equal(r.bytesRead,12);assert.equal(r.redundantBytes,4);
+ assert.deepEqual(r.groups,[{indices:[1,2],bytesEach:4,distinctInodes:2}]);
+ assert.doesNotMatch(JSON.stringify(r),/private-|[a-f0-9]{64}/);
+ await fs.unlink(path.join(dir,'private-1.jpg'));await fs.link(path.join(dir,'private-0.jpg'),path.join(dir,'private-1.jpg'));
+ assert.equal((await compareDuplicates(root,files,{clock:()=>0})).groups[0].distinctInodes,1);
+ const stopped=await compareDuplicates(root,files,{allow:()=>false});
+ assert.equal(stopped.complete,false);assert.equal(stopped.checked,0);assert.equal(stopped.bytesRead,0);
+ const replaced=files.map(f=>({...f}));replaced[0].bytes=3;replaced[3].bytes=3;
+ const changed=await compareDuplicates(root,replaced,{clock:()=>0});
+ assert.equal(changed.complete,false);assert.equal(changed.groups.length,0);
+});
+test('hash mode refuses symlinks, bounds total bytes, and never opens images in ordinary refs mode',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'hm-hash-limit-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const dir=path.join(root,'uploads');await fs.mkdir(dir);
+ const files=[];
+ for(let i=0;i<5;i++){
+  const name=i+'.jpg';await fs.writeFile(path.join(dir,name),Buffer.alloc(2*1024*1024));
+  files.push(photo(name,2*1024*1024));
+ }
+ await fs.unlink(path.join(dir,'1.jpg'));await fs.symlink(path.join(dir,'0.jpg'),path.join(dir,'1.jpg'));
+ const r=await compareDuplicates(root,files,{clock:()=>0});
+ assert.equal(r.complete,false);assert.equal(r.eligible,5);assert.equal(r.checked,3);assert.equal(r.skipped,2);
+ assert.equal(r.bytesRead,6*1024*1024);assert.deepEqual(r.groups[0].indices,[1,3,4]);
+ let hashes=0;
+ const read=async()=>({items:files.map(f=>({format:f.format,bytes:f.bytes,refs:{}})),complete:true});
+ const collect=async()=>({files,visited:5,skipped:0,errors:0,limited:false,blocked:false});
+ const args={source:path.join(root,'taiga.db'),read,collect,compare:async()=>{hashes++;return r;}};
+ assert.equal((await auditUploadReferences(root,args)).duplicates,undefined);assert.equal(hashes,0);
+ assert.equal((await auditUploadReferences(root,{...args,hash:true})).duplicates.checked,3);assert.equal(hashes,1);
+});
+test('new hash command is distinct, private, and only returns group numbers',async()=>{
+ const message={recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}};
+ const database={rows:[{id:7,role:'super'}],prepare(){return {all:id=>id==='88111'?this.rows:[]};}};
+ const replies=[],reply=async(...args)=>replies.push(args);
+ const result={items:[{format:'JPEG',bytes:7,refs:{}},{format:'JPEG',bytes:7,refs:{}}],complete:true,tablesRead:6,tableLimit:6,
+  visited:2,skipped:0,errors:0,snapshotState:'checked',duplicates:{complete:true,eligible:2,checked:2,skipped:0,bytesRead:14,
+   groups:[{indices:[1,2],bytesEach:7,distinctInodes:2}],redundantBytes:7}};
+ const opts={database,run:()=>assert.fail('wrong mode'),runRefs:()=>assert.fail('wrong mode'),runHashes:async()=>({state:'ok',result})};
+ assert.equal((await handleMaxOwnerDiskInventory({...message,recipient:{chat_id:'88111',chat_type:'chat'}},'/diskplan refs hash',reply,opts)).denied,true);
+ await handleMaxOwnerDiskInventory(message,'/diskplan refs hash',reply,opts);
+ assert.match(replies[0][1],/Совпадают байт в байт: №1, №2/);
+ assert.match(replies[0][1],/Страховочная копия страниц: проверена/);
+ assert.match(replies[0][1],/Удалять/);
 });

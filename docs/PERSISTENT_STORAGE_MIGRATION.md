@@ -158,3 +158,26 @@ bytes or credentials. Unknown or partial matches are not orphan proof:
 other database fields, external links, nested files, independent
 snapshots and actual image contents are not checked. No files are
 deleted, uploaded, published or transformed, and no new scheduled jobs.
+
+## Remaining upload reference follow-up
+
+The owner returned 10 candidates / 7.09 MiB. Two WebP files (about
+0.27 MiB) are still referenced by unpublished/inactive point galleries;
+four JPEG (6.63 MiB) and four WebP (0.19 MiB) had no detected reference.
+The five-of-six group result was incomplete. A legacy installation may
+lack partners.salon_photo_urls because only the single-photo legacy
+field was migrated on old schemas. Read the available fixed columns
+and report unavailable groups without exposing raw errors. Also check
+the existing bounded salon-pages-backup.json inside the read-only worker
+after closing the SQLite transaction. No schema writes.
+
+The explicit owner-only /diskplan refs hash mode additionally compares
+SHA-256 of candidates sharing an exact byte size (not rounded MiB).
+Read no more than 8 MiB total, 2 MiB per file, in 64 KiB chunks, with
+unchanged health guard, no symlinks, pre/post file identity checks,
+2.5-second content-read budget and the existing shared scan slot.
+Return only candidate ordinals, sizes, identical groups and distinct
+inode counts. Ordinary refs mode still never reads image bytes. Equal
+content does not prove equal logical purpose; repeated logical bytes
+are not confirmed reclaimed storage. No deduplication, deletion,
+publication, cloud writes, additional storage settings or schedules.

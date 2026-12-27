@@ -107,13 +107,22 @@ function renderUploadReferences({state,result:r,readiness}){
     'Кандидаты: '+r.items.length+' · '+mib(sum)+'.',
     'Поля: товарные карточки, галереи точек, старые страницы партнёров, фото отзывов и тексты новостей/описаний.',
     'Прочитано групп полей: '+r.tablesRead+' из '+r.tableLimit+'. Записей каталога файлов: '+r.visited+'.',
+    ...(r.legacyGalleryFieldAbsent?['Старое поле массива галереи партнёра отсутствует в этой версии базы; проверено доступное основное фото.']:[]),
+    ...(r.unavailableGroups?.length?['Недоступные группы: '+r.unavailableGroups.map(k=>({products:'товары',points:'точки',partners:'партнёры',product_reviews:'отзывы',guest_product_reviews:'гостевые отзывы',news:'новости'}[k]||'другая группа')).join(', ')+'.']:[]),
+    ...(r.snapshotState?['Страховочная копия страниц: '+({checked:'проверена',absent:'не найдена',partial:'частично проверена',unconfirmed:'не подтверждена'}[r.snapshotState]||'не подтверждена')+'.']:[]),
     ...(r.complete?[]:['Неполный замер: достигнут лимит, часть записей недоступна или проверка поля не завершена.']),
     ...r.items.map((f,i)=>(i+1)+'. '+f.format+' · '+mib(f.bytes)+' — '+(Object.keys(f.refs).length?
       Object.entries(f.refs).map(([k,n])=>(UPLOAD_REF_LABELS[k]||'другая ссылка')+' ('+n+')').join('; '):
       'Назначение не установлено по проверенным полям.')),
     'Без найденных совпадений: '+unknown.length+' · '+mib(unknown.reduce((n,x)=>n+x.bytes,0))+'.',
-    'Имена, ссылки, текст записей и содержимое фото не выводятся. Размер и расширение — метаданные.',
-    'Отсутствие совпадений не доказывает, что файл не используется: внешние ссылки, другие поля, вложенные папки и страховочные копии не исследованы.',
+    ...(r.duplicates?[
+      'Контрольные суммы: проверено '+r.duplicates.checked+' из '+r.duplicates.eligible+' файлов с одинаковым точным размером; прочитано '+mib(r.duplicates.bytesRead)+'.',
+      ...(r.duplicates.complete?[]:['Сверка неполная: защитный допуск, лимит, время или изменение файла.']),
+      ...r.duplicates.groups.map(g=>'Совпадают байт в байт: '+g.indices.map(n=>'№'+n).join(', ')+' · каждый '+mib(g.bytesEach)+'. Различных inode: '+g.distinctInodes+'.'),
+      ...(r.duplicates.groups.length?['Повторяющийся логический объём: '+mib(r.duplicates.redundantBytes)+'. Не равно освобождаемым блокам. Имена и ссылки могут использоваться независимо.']:['В проверенных группах полных совпадений нет.']),
+    ]:[]),
+    'Имена, ссылки, текст записей, контрольные суммы и содержимое фото не выводятся. Размер и расширение — метаданные.',
+    'Отсутствие совпадений не доказывает, что файл не используется: внешние ссылки, другие поля, вложенные папки и другие резервные копии не исследованы.',
     'Удалять или публиковать файлы по этому замеру нельзя. Ничего не отправлено в облако.',
   ].join('\n');
 }
@@ -131,14 +140,17 @@ const canStart=()=>!scanActive&&allow();
 const runner=createInventoryRunner({allow:canStart,describeBlock:readInspectionStatus,scan:()=>withScanSlot(()=>inspectPersistentDisk(root(),{canContinue:allow}))});
 const refsRunner=createInventoryRunner({allow:canStart,describeBlock:readInspectionStatus,timeoutMs:5000,
  scan:()=>withScanSlot(()=>auditUploadReferences(root(),{source:path.resolve(require('./db').DB_PATH),allow}))});
-async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,runRefs=refsRunner,status=readInspectionStatus}={}){
+const hashesRunner=createInventoryRunner({allow:canStart,describeBlock:readInspectionStatus,timeoutMs:8000,
+ scan:()=>withScanSlot(()=>auditUploadReferences(root(),{source:path.resolve(require('./db').DB_PATH),allow,hash:true}))});
+async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,runRefs=refsRunner,runHashes=hashesRunner,status=readInspectionStatus}={}){
   const identity=maxOwnerIdentity(message,database);
   if(!identity)return {ok:false,denied:true};
-  const text=/^\/diskplan refs$/i.test(command)?renderUploadReferences(await runRefs()):
+  const text=/^\/diskplan refs hash$/i.test(command)?renderUploadReferences(await runHashes()):
+    /^\/diskplan refs$/i.test(command)?renderUploadReferences(await runRefs()):
     /^\/diskplan$/i.test(command)?renderInventory(await run()):
     /^\/diskplan status$/i.test(command)?'ХвостМаркет · допуск к инвентаризации\n'+renderReadiness(status()):
       /^\/diskplan qr$/i.test(command)?'QR-аналитика на Amvera отключена. Статистика — только в Яндекс Метрике.':
-      'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan status — причина допуска без замера.';
+      'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan refs hash — сверка совпадающих размеров, /diskplan status — причина допуска без замера.';
   if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return {ok:false,denied:true};
   await reply(identity.chatId,text);
   return {ok:true};
