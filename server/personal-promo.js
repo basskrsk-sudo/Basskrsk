@@ -45,18 +45,25 @@ function assertPersonalPromoSelection(db,validation,phone){
     error.statusCode=409;error.code='PERSONAL_PROMO_CHANGED';throw error;
   }
 }
+function normalizeManualFullName(value){
+  if(value===undefined||value===null)return value;
+  if(typeof value!=='string'||value.length>300)throw new Error('Укажите ФИО длиной до 120 символов');
+  const name=value.trim().replace(/\s+/g,' ');
+  if(name.length>120||/[\u0000-\u001f\u007f]/.test(name))throw new Error('Укажите ФИО длиной до 120 символов');
+  return name||null;
+}
 function listPersonalPromos(db){
   // Merge manual and live automatic eligibility into one super-admin list.
   // An owner who is also a groomer has exactly one entry per normalized number.
-  const entries=new Map(db.prepare('SELECT phone,active,updated_at,updated_by FROM personal_promos').all()
-    .map(row=>[row.phone,{...row,manual_active:!!row.active,automatic:false,full_name:null}]));
+  const entries=new Map(db.prepare('SELECT phone,active,updated_at,updated_by,manual_full_name FROM personal_promos').all()
+    .map(row=>[row.phone,{...row,manual_active:!!row.active,manual_registered:true,automatic:false,full_name:row.manual_full_name||null}]));
   const namesByPhone=new Map();
   for(const table of PARTNER_TABLES){
     for(const row of db.prepare('SELECT phone,full_name,created_at FROM '+table+' WHERE active=1 ORDER BY id').all()){
       const phone=registeredPhone(row.phone);if(!phone)continue;
       const previous=entries.get(phone);
       if(previous){previous.active=1;previous.automatic=true;}
-      else entries.set(phone,{phone,active:1,automatic:true,manual_active:false,updated_at:row.created_at,updated_by:null,full_name:null});
+      else entries.set(phone,{phone,active:1,automatic:true,manual_active:false,manual_registered:false,manual_full_name:null,updated_at:row.created_at,updated_by:null,full_name:null});
       // Names come only from active registration cards. A shared phone may
       // represent several people; preserve distinct names instead of guessing.
       const name=String(row.full_name||'').trim().replace(/\s+/g,' ');
@@ -72,7 +79,8 @@ function listPersonalPromos(db){
   return [...entries.values()].sort((a,b)=>b.active-a.active||
     String(b.updated_at||'').localeCompare(String(a.updated_at||''))||a.phone.localeCompare(b.phone));
 }
-function activatePersonalPhone(db,phone,adminId){
+function activatePersonalPhone(db,phone,adminId,fullName){
+  const name=normalizeManualFullName(fullName);
   const key=phoneKey(phone);if(!key)throw new Error('Укажите российский мобильный номер');
   // Legacy NOT NULL secret_hash column remains for schema compatibility only.
   // Never create a credential or return it to the caller.
@@ -80,7 +88,18 @@ function activatePersonalPhone(db,phone,adminId){
     "ON CONFLICT(phone) DO UPDATE SET active=1,updated_by=excluded.updated_by,updated_at=datetime('now') WHERE personal_promos.active=0")
     .run(key,'0'.repeat(64),adminId);
   if(result.changes)db.prepare("INSERT INTO personal_promo_events(phone,action,admin_id) VALUES(?,'issue',?)").run(key,adminId);
+  if(name!==undefined)saveManualFullName(db,key,adminId,name);
   return {phone:key,active:1,discount_percent:DISCOUNT};
+}
+function saveManualFullName(db,phone,adminId,fullName){
+  const key=phoneKey(phone);if(!key)throw new Error('Укажите российский мобильный номер');
+  const name=normalizeManualFullName(fullName);
+  if(name===undefined)throw new Error('Укажите ФИО или пустую строку');
+  const existing=db.prepare('SELECT active FROM personal_promos WHERE phone=?').get(key);
+  if(!existing)return null;
+  db.prepare("UPDATE personal_promos SET manual_full_name=?,updated_by=?,updated_at=datetime('now') WHERE phone=? AND manual_full_name IS NOT ?")
+    .run(name,adminId,key,name);
+  return {phone:key,active:existing.active,manual_full_name:name};
 }
 function revokePersonalPromo(db,phone,adminId){
   const key=phoneKey(phone);if(!key)throw new Error('Укажите российский мобильный номер');
@@ -89,4 +108,4 @@ function revokePersonalPromo(db,phone,adminId){
   const automatic=hasAutomaticPartnerPhone(db,key);
   return {phone:key,active:automatic?1:0,automatic};
 }
-module.exports={MARKER,DISCOUNT,phoneKey,isPersonalPromoCode,validatePersonalPhone,selectCheckoutPromo,assertPersonalPromoSelection,listPersonalPromos,activatePersonalPhone,revokePersonalPromo};
+module.exports={MARKER,DISCOUNT,phoneKey,isPersonalPromoCode,validatePersonalPhone,selectCheckoutPromo,assertPersonalPromoSelection,listPersonalPromos,normalizeManualFullName,activatePersonalPhone,saveManualFullName,revokePersonalPromo};

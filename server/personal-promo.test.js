@@ -60,18 +60,21 @@ test('management API requires an active super-admin; checkout lookup returns onl
   assert.equal(invoke('GET',url,null,ordinary).status,403);
   assert.equal(invoke('GET',url,null).status,401);
   assert.equal(invoke('PUT',url,{action:'activate',phone}).status,401);
-  const issued=invoke('PUT',url,{action:'activate',phone},superToken);
+  const issued=invoke('PUT',url,{action:'activate',phone,full_name:'Ручное Имя'},superToken);
   assert.equal(issued.status,200);assert.equal(Object.hasOwn(issued.body,'code'),false);
   db.prepare('INSERT INTO salon_owners(login,password_hash,full_name,phone,active) VALUES(?,?,?,?,1)').run('named-private-owner','hash','Тестовое ФИО',phone);
   const named=invoke('GET',url,null,superToken).body.promos.find(row=>row.phone===phone);
   assert.equal(named.full_name,'Тестовое ФИО');
   assert.equal(named.automatic,true);assert.equal(named.manual_active,true);
+  assert.equal(named.manual_full_name,'Ручное Имя');
   const checked=invoke('POST','/api/personal-promo/validate',{phone});
   assert.equal(checked.body.valid,true);assert.equal(checked.body.personal,true);assert.equal(checked.body.promo_code,null);
   assert.equal(JSON.stringify(checked.body).includes(phone),false);
   assert.equal(checked.body.partner_name,null);
   assert.equal(Object.hasOwn(checked.body,'full_name'),false);
   assert.equal(JSON.stringify(checked.body).includes('Тестовое ФИО'),false);
+  assert.equal(JSON.stringify(checked.body).includes('Ручное Имя'),false);
+  assert.equal(Object.hasOwn(checked.body,'manual_full_name'),false);
   assert.match(checked.body.notice,/Для своих.*15%/);
   const unlisted=invoke('POST','/api/personal-promo/validate',{phone:'79997001129'});
   assert.deepEqual(unlisted.body,{valid:false,discount_percent:0});
@@ -80,6 +83,27 @@ test('management API requires an active super-admin; checkout lookup returns onl
   assert.equal(obsolete.body.error,'Промокод не подходит для этой покупки.');
   assert.doesNotMatch(JSON.stringify(obsolete.body),/для своих|SVOI15/i);
   assert.equal(JSON.stringify(invoke('GET',url,null,superToken).body).includes('secret_hash'),false);
+  const manualPhone='79997001208';
+  const getManual=()=>invoke('GET',url,null,superToken).body.promos.find(row=>row.phone===manualPhone);
+  assert.equal(invoke('PUT',url,{action:'save_name',phone:manualPhone,full_name:'Новый'},ordinary).status,403);
+  assert.equal(invoke('PUT',url,{action:'save_name',phone:manualPhone,full_name:'Новый'},superToken).status,404);
+  assert.equal(invoke('PUT',url,{action:'activate',phone:manualPhone,full_name:42},superToken).status,400);
+  assert.equal(invoke('PUT',url,{action:'activate',phone:manualPhone,full_name:'а'.repeat(121)},superToken).status,400);
+  assert.equal(invoke('PUT',url,{action:'activate',phone:manualPhone,full_name:'  Иван   Иванов  '},superToken).status,200);
+  assert.equal(getManual().full_name,'Иван Иванов');
+  assert.equal(getManual().manual_full_name,'Иван Иванов');
+  assert.equal(invoke('PUT',url,{action:'activate',phone:manualPhone},superToken).status,200);
+  assert.equal(getManual().full_name,'Иван Иванов','old client must not erase saved name');
+  assert.equal(invoke('PUT',url,{action:'revoke',phone:manualPhone},superToken).status,200);
+  assert.equal(invoke('PUT',url,{action:'save_name',phone:manualPhone,full_name:'Пётр Иванов'},superToken).status,200);
+  assert.equal(getManual().full_name,'Пётр Иванов');
+  assert.equal(getManual().active,0,'renaming never activates a disabled grant');
+  assert.equal(promo.validatePersonalPhone(db,manualPhone).valid,false);
+  assert.equal(invoke('PUT',url,{action:'save_name',phone:manualPhone},superToken).status,400);
+  assert.equal(invoke('PUT',url,{action:'save_name',phone:manualPhone,full_name:''},superToken).status,200);
+  assert.equal(getManual().full_name,null);
+  assert.equal(getManual().active,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM personal_promo_events WHERE phone=?').get(manualPhone).n,2,'name edits do not create issue/revoke events');
   db.prepare('UPDATE admins SET active=0 WHERE id=?').run(superId);
   assert.equal(invoke('PUT',url,{action:'revoke',phone},superToken).status,403);
 });
@@ -128,20 +152,38 @@ test('shared admin panel renders names above the phone and keeps manual-only row
   function node(){
     return {style:{},children:[],textContent:'',value:'',append(child){this.children.push(child);},replaceChildren(){this.children=[];}};
   }
-  const fields=Object.fromEntries(['friendsBack','friendsStatus','friendsControls','friendsPhone','friendsAdd','friendsRemove','friendsRefresh','friendsRows'].map(id=>[id,node()]));
+  const fields=Object.fromEntries(['friendsBack','friendsStatus','friendsControls','friendsPhone','friendsName','friendsAdd','friendsSaveName','friendsRemove','friendsRefresh','friendsRows'].map(id=>[id,node()]));
   const section={querySelector:s=>fields[s.slice(1)]};
   const root={firstElementChild:section},window={};
   const source=fs.readFileSync(path.join(__dirname,'../public/personal-promo-admin.js'),'utf8');
   vm.runInNewContext(source,{window,document:{createElement:()=>node()}});
-  await window.HvostPersonalDiscountAdmin.open({root,isValid:()=>true,onBack(){},request:async()=>({promos:[
-    {phone:'79997001201',active:1,automatic:true,manual_active:true,full_name:'Иван Иванов'},
-    {phone:'79997001202',active:1,automatic:false,manual_active:true,full_name:null},
-  ]})});
-  const [partner,manual]=fields.friendsRows.children;
+  const calls=[];
+  await window.HvostPersonalDiscountAdmin.open({root,isValid:()=>true,onBack(){},request:async(method,body)=>{
+    calls.push({method,body});
+    if(method==='PUT')return {active:0};
+    return {promos:[
+      {phone:'79997001201',active:1,automatic:true,manual_active:true,full_name:'Иван Иванов',manual_full_name:'Ручная подпись'},
+      {phone:'79997001202',active:0,automatic:false,manual_active:false,manual_registered:true,full_name:'Анна Петрова',manual_full_name:'Анна Петрова'},
+      {phone:'79997001203',active:1,automatic:false,manual_active:true,full_name:null,manual_full_name:null},
+    ]};
+  }});
+  const [partner,manual,unnamed]=fields.friendsRows.children;
   assert.equal(partner.children[0].textContent,'Иван Иванов');
   assert.equal(partner.children[1].textContent,'+79997001201 · Активна · Партнёр (авто) · Вручную');
-  assert.equal(manual.children[0].textContent,'+79997001202');
-  assert.equal(manual.children[1].textContent,'Активна · Вручную');
+  assert.equal(partner.children[2].textContent,'Ручное ФИО: Ручная подпись');
+  assert.equal(manual.children[0].textContent,'Анна Петрова');
+  assert.equal(manual.children[1].textContent,'+79997001202 · Отключена');
+  assert.equal(unnamed.children[0].textContent,'+79997001203');
+  assert.equal(unnamed.children[1].textContent,'Активна · Вручную');
   partner.onclick();assert.equal(fields.friendsPhone.value,'+79997001201');
+  assert.equal(fields.friendsName.value,'Ручная подпись');
   manual.onclick();assert.equal(fields.friendsPhone.value,'+79997001202');
+  assert.equal(fields.friendsName.value,'Анна Петрова');
+  fields.friendsName.value='Анна Сидорова';fields.friendsName.oninput();
+  await fields.friendsSaveName.onclick();
+  assert.equal(JSON.stringify(calls.find(c=>c.method==='PUT').body),JSON.stringify({phone:'+79997001202',action:'save_name',full_name:'Анна Сидорова'}));
+  fields.friendsPhone.value='+79997001209';fields.friendsPhone.oninput();
+  assert.equal(fields.friendsName.value,'');
+  await fields.friendsAdd.onclick();
+  assert.equal(JSON.stringify(calls.filter(c=>c.method==='PUT').at(-1).body),JSON.stringify({phone:'+79997001209',action:'activate'}));
 });
