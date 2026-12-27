@@ -82,7 +82,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_salon_media_stage.py'
           python3 -m unittest discover -s scripts -p 'test_salon_delivery_verify.py'
           node --test server/existing-cloud-storage.test.cjs server/expense-cloud.test.cjs server/expense-documents.test.js server/max-owner-cloud-status.test.cjs
-          node --test server/public-media-redirect.test.cjs server/public-media-upload.test.cjs server/salon-media-delivery.test.cjs server/salon-media-upload.test.cjs server/persistent-disk-inventory.test.cjs server/product-catalog.test.js
+          node --test server/public-media-redirect.test.cjs server/public-media-upload.test.cjs server/salon-media-delivery.test.cjs server/salon-media-upload.test.cjs server/persistent-disk-inventory.test.cjs server/persistent-disk-upload-references.test.cjs server/product-catalog.test.js
 
   public-media-audit:
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && !inputs.settlement_pdf_deploy && !inputs.salon_media_stage && github.run_attempt == 1

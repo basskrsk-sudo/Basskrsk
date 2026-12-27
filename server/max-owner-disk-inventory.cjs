@@ -2,6 +2,7 @@
 const path=require('node:path');
 const {maxOwnerIdentity,mayReadMaxOwnerReport}=require('./report-access');
 const {inspectPersistentDisk,createInventoryRunner,OTHER_UPLOAD_TYPES}=require('./persistent-disk-inventory.cjs');
+const {auditUploadReferences,LABELS:UPLOAD_REF_LABELS}=require('./persistent-disk-upload-references.cjs');
 const labels={
   database:'Основная SQLite',journal:'Журналы SQLite (не удалять)',
   restore_pending:'Файлы текущего восстановления (не трогать)',
@@ -91,19 +92,55 @@ function renderInventory({state,result:r,readiness}){
     'Ничего не удалено и не отправлено в облако. SQLite, её журналы и ожидающее восстановление не переносить.',
   ].join('\n');
 }
+function renderUploadReferences({state,result:r,readiness}){
+  if(state==='blocked')return 'Сопоставление загрузок пока недоступно.\n'+renderReadiness(readiness);
+  if(state==='busy')return 'Замер уже выполняется.';
+  if(state==='cooldown')return 'Повторный замер ограничен: не чаще одного раза за 10 минут.';
+  if(state==='timeout')return 'Сопоставление остановлено по таймауту. Файлы не изменены.';
+  if(state==='failed'||!r)return 'Не удалось подтвердить ссылки на загрузки. Файлы не изменены.';
+  if(r.blocked)return 'Защитный допуск закрылся во время сопоставления. Файлы не изменены.';
+  const sum=r.items.reduce((n,x)=>n+x.bytes,0),unknown=r.items.filter(x=>!Object.keys(x.refs).length);
+  return [
+    'ХвостМаркет · Назначение загрузок /data/uploads',
+    ...(state==='cached'?['Сохранённый результат (без нового замера).']:[]),
+    'Проверяем JPEG и WebP, отсутствующие по имени в двух исходных облачных манифестах. Только верхний уровень uploads.',
+    'Кандидаты: '+r.items.length+' · '+mib(sum)+'.',
+    'Поля: товарные карточки, галереи точек, старые страницы партнёров, фото отзывов и тексты новостей/описаний.',
+    'Прочитано групп полей: '+r.tablesRead+' из '+r.tableLimit+'. Записей каталога файлов: '+r.visited+'.',
+    ...(r.complete?[]:['Неполный замер: достигнут лимит, часть записей недоступна или проверка поля не завершена.']),
+    ...r.items.map((f,i)=>(i+1)+'. '+f.format+' · '+mib(f.bytes)+' — '+(Object.keys(f.refs).length?
+      Object.entries(f.refs).map(([k,n])=>(UPLOAD_REF_LABELS[k]||'другая ссылка')+' ('+n+')').join('; '):
+      'Назначение не установлено по проверенным полям.')),
+    'Без найденных совпадений: '+unknown.length+' · '+mib(unknown.reduce((n,x)=>n+x.bytes,0))+'.',
+    'Имена, ссылки, текст записей и содержимое фото не выводятся. Размер и расширение — метаданные.',
+    'Отсутствие совпадений не доказывает, что файл не используется: внешние ссылки, другие поля, вложенные папки и страховочные копии не исследованы.',
+    'Удалять или публиковать файлы по этому замеру нельзя. Ничего не отправлено в облако.',
+  ].join('\n');
+}
+
 function allow(){return require('./site-health').canInspectPersistentStorage();}
 function readInspectionStatus(){return require('./site-health').persistentStorageInspectionStatus();}
-const runner=createInventoryRunner({allow,describeBlock:readInspectionStatus,scan:()=>inspectPersistentDisk(
-  path.resolve(process.env.DATA_DIR||path.join(__dirname,'..','data')),{canContinue:allow})});
-async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,status=readInspectionStatus}={}){
+const root=()=>path.resolve(process.env.DATA_DIR||path.join(__dirname,'..','data'));
+let scanActive=false;
+async function withScanSlot(job){
+  if(scanActive)throw Error('Disk inventory busy');
+  scanActive=true;
+  try{return await job();}finally{scanActive=false;}
+}
+const canStart=()=>!scanActive&&allow();
+const runner=createInventoryRunner({allow:canStart,describeBlock:readInspectionStatus,scan:()=>withScanSlot(()=>inspectPersistentDisk(root(),{canContinue:allow}))});
+const refsRunner=createInventoryRunner({allow:canStart,describeBlock:readInspectionStatus,timeoutMs:5000,
+ scan:()=>withScanSlot(()=>auditUploadReferences(root(),{source:path.resolve(require('./db').DB_PATH),allow}))});
+async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,runRefs=refsRunner,status=readInspectionStatus}={}){
   const identity=maxOwnerIdentity(message,database);
   if(!identity)return {ok:false,denied:true};
-  const text=/^\/diskplan$/i.test(command)?renderInventory(await run()):
+  const text=/^\/diskplan refs$/i.test(command)?renderUploadReferences(await runRefs()):
+    /^\/diskplan$/i.test(command)?renderInventory(await run()):
     /^\/diskplan status$/i.test(command)?'ХвостМаркет · допуск к инвентаризации\n'+renderReadiness(status()):
       /^\/diskplan qr$/i.test(command)?'QR-аналитика на Amvera отключена. Статистика — только в Яндекс Метрике.':
-      'Команды: /diskplan — замер, /diskplan status — причина допуска без замера.';
+      'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan status — причина допуска без замера.';
   if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return {ok:false,denied:true};
   await reply(identity.chatId,text);
   return {ok:true};
 }
-module.exports={handleMaxOwnerDiskInventory,renderInventory,renderReadiness};
+module.exports={handleMaxOwnerDiskInventory,renderInventory,renderReadiness,renderUploadReferences};
