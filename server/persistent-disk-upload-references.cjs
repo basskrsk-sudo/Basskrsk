@@ -1,6 +1,6 @@
 'use strict';
-// On-demand reference inventory only. Never read image contents, change DB
-// records, upload, publish or delete. A missing match is NOT an orphan proof.
+// On-demand reference inventory. Only explicit hash mode reads bounded image
+// bytes for duplicate comparison. Never change DB, upload, publish or delete.
 const fs=require('node:fs/promises'),path=require('node:path');
 const {performance}=require('node:perf_hooks');
 const {Worker,isMainThread,workerData,parentPort}=require('node:worker_threads');
@@ -12,7 +12,8 @@ const LABELS=Object.freeze({
  productActive:'активная карточка товара',productOther:'неактивный/архивный товар',
  salonPublished:'опубликованная галерея салона',salonOther:'неопубликованная/неактивная галерея',
  legacy:'старая карточка партнёра',reviewMention:'совпадение имени в отзыве (другая папка)',
- textMention:'упоминание в тексте',ambiguous:'неоднозначная ссылка'
+ textMention:'упоминание в тексте',ambiguous:'неоднозначная ссылка',
+ snapshot:'ссылка в страховочной копии салонов',snapshotMention:'упоминание в страховочной копии'
 });
 function validName(name){
  return typeof name==='string'&&name.length>0&&name.length<=255&&name===path.basename(name)&&
@@ -82,7 +83,7 @@ const SOURCES=[
   fields:[['img','url'],['desc','text']]},
  {table:'points',kind:"CASE WHEN active=1 AND is_hub=0 AND salon_page_published=1 THEN 'salonPublished' ELSE 'salonOther' END",
   fields:[['salon_photo_url','url'],['salon_photo_urls','array'],['salon_description','text']]},
- {table:'partners',kind:"'legacy'",fields:[['salon_photo_url','url'],['salon_photo_urls','array'],['salon_description','text']]},
+ {table:'partners',kind:"'legacy'",fields:[['salon_photo_url','url'],['salon_photo_urls','array'],['salon_description','text']],optional:['salon_photo_urls']},
  {table:'product_reviews',kind:"'reviewMention'",fields:[['photos_json','review']]},
  {table:'guest_product_reviews',kind:"'reviewMention'",fields:[['photos_json','review']]},
  {table:'news',kind:"'textMention'",fields:[['body','text']]}
@@ -94,11 +95,20 @@ function references(database,files){
  const indices=new Map(files.map((f,i)=>[f.name,i]));
  const incomplete=new Set();
  const contains=(s,name)=>s.includes(name)||s.includes(encodeURIComponent(name));
- let tablesRead=0;
+ let tablesRead=0,legacyGalleryFieldAbsent=false;
+ const unavailableGroups=[];
  for(const source of SOURCES){
-  const projections=source.fields.map(([field],i)=>'CASE WHEN length("'+field+'")<='+MAX_FIELD+' THEN "'+field+'" END AS v'+i+
-     ', CASE WHEN length("'+field+'")>'+MAX_FIELD+' THEN 1 ELSE 0 END AS cut'+i);
   try{
+   // Long-lived installations may have only the original single photo
+   // column on legacy partner pages. Do not lose that entire group.
+   let fields=source.fields;
+   if(source.optional){
+    const cols=new Set(database.prepare('PRAGMA table_info("'+source.table+'")').all().map(c=>c.name));
+    fields=fields.filter(([name])=>cols.has(name)||!source.optional.includes(name));
+    legacyGalleryFieldAbsent=!cols.has('salon_photo_urls');
+   }
+   const projections=fields.map(([field],i)=>'CASE WHEN length("'+field+'")<='+MAX_FIELD+' THEN "'+field+'" END AS v'+i+
+     ', CASE WHEN length("'+field+'")>'+MAX_FIELD+' THEN 1 ELSE 0 END AS cut'+i);
    const sql='SELECT '+source.kind+' AS kind,'+projections.join(',')+' FROM "'+source.table+'" LIMIT '+(MAX_ROWS+1);
    let count=0;
    for(const row of database.prepare(sql).iterate()){
@@ -106,9 +116,9 @@ function references(database,files){
     if(!Object.hasOwn(LABELS,row.kind)){incomplete.add(source.table);continue;}
     const seen=new Set();
     function hit(index,kind){seen.add(index+':'+kind);}
-    for(let i=0;i<source.fields.length;i++){
+    for(let i=0;i<fields.length;i++){
      if(row['cut'+i])incomplete.add(source.table);
-     const value=row['v'+i],mode=source.fields[i][1];
+     const value=row['v'+i],mode=fields[i][1];
      if(value==null||value==='')continue;
      if(typeof value!=='string'){incomplete.add(source.table);continue;}
      let exact=new Set();
@@ -135,39 +145,164 @@ function references(database,files){
     }
    }
    tablesRead++;
-  }catch{incomplete.add(source.table);}
+  }catch{incomplete.add(source.table);unavailableGroups.push(source.table);}
  }
- return {items,tablesRead,tableLimit:SOURCES.length,complete:incomplete.size===0,incompleteTables:incomplete.size};
+ return {items,tablesRead,tableLimit:SOURCES.length,complete:incomplete.size===0,incompleteTables:incomplete.size,
+  unavailableGroups,legacyGalleryFieldAbsent};
 }
-function readDatabase(source,files){
+// Read the one existing salon insurance JSON, not other files or backups.
+// Keep all row contents inside the worker. Only reference counts escape.
+function inspectSnapshot(root,files,report){
+ const fs=require('node:fs'),{constants}=fs;
+ const max=256*1024;
+ let fd;
+ try{
+  fd=fs.openSync(path.join(root,'salon-pages-backup.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  const a=fs.fstatSync(fd);
+  if(!a.isFile()||a.size<2||a.size>max)throw Error('Snapshot limit');
+  const raw=Buffer.alloc(a.size+1);let n=0;
+  while(n<raw.length){const got=fs.readSync(fd,raw,n,raw.length-n,n);if(!got)break;n+=got;}
+  const b=fs.fstatSync(fd),current=fs.lstatSync(path.join(root,'salon-pages-backup.json'));
+  if(n!==a.size||!sameFile(a,b)||!sameFile(a,current))throw Error('Snapshot changed');
+  const data=JSON.parse(raw.subarray(0,n).toString('utf8'));
+  if(data?.version!==1||!Array.isArray(data.salons)||data.salons.length>MAX_ROWS)throw Error('Snapshot format');
+  const counts=files.map(()=>0),ambiguous=files.map(()=>0);
+  let partial=false;
+  for(const row of data.salons){
+   if(!row||typeof row!=='object'||Array.isArray(row)){partial=true;continue;}
+   const refs=[],mentions=[];
+   if(row.salon_photo_url!=null){
+    if(typeof row.salon_photo_url==='string'&&row.salon_photo_url.length<=MAX_FIELD)refs.push(row.salon_photo_url);
+    else partial=true;
+   }
+   if(row.salon_photo_urls!=null){
+    try{
+     if(typeof row.salon_photo_urls!=='string'||row.salon_photo_urls.length>MAX_FIELD)throw Error('Gallery limit');
+     const values=JSON.parse(row.salon_photo_urls);
+     if(!Array.isArray(values)||values.length>64||values.some(v=>typeof v!=='string'))throw Error('Gallery format');
+     refs.push(...values);
+    }catch{partial=true;}
+   }
+   if(row.salon_description!=null){
+    if(typeof row.salon_description==='string'&&row.salon_description.length<=MAX_FIELD)mentions.push(row.salon_description);
+    else partial=true;
+   }
+   const exact=new Set(refs.map(canonicalName).filter(Boolean));
+   for(let i=0;i<files.length;i++){
+    const name=files[i].name;
+    if(exact.has(name))counts[i]++;
+    if([...refs.filter(ref=>canonicalName(ref)!==name),...mentions].some(s=>s.includes(name)||s.includes(encodeURIComponent(name))))ambiguous[i]++;
+   }
+  }
+  for(let i=0;i<files.length;i++){
+   if(counts[i])report.items[i].refs.snapshot=counts[i];
+   if(ambiguous[i])report.items[i].refs.snapshotMention=ambiguous[i];
+  }
+  return partial?'partial':'checked';
+ }catch(error){return error.code==='ENOENT'&&fd===undefined?'absent':'unconfirmed';}
+ finally{if(fd!==undefined)fs.closeSync(fd);}
+}
+function sameFile(a,b){
+ return !!a&&!!b&&a.isFile()&&b.isFile()&&!b.isSymbolicLink()&&a.dev===b.dev&&a.ino===b.ino&&
+  a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
+}
+// Explicit opt-in byte audit only, for candidate groups with the same exact
+// size. No decoding, EXIF extraction, network or file mutation. Hashes and
+// inode identities stay internal; report only ordinal groups and byte counts.
+async function compareDuplicates(root,files,{allow=()=>true,clock=()=>performance.now(),io=fs}={}){
+ const {constants}=require('node:fs'),{createHash}=require('node:crypto');
+ const MAX_ONE=2*1024*1024,MAX_TOTAL=8*1024*1024,MAX_MS=2500;
+ const result={complete:true,eligible:0,checked:0,bytesRead:0,groups:[],redundantBytes:0,skipped:0};
+ const start=clock(),groups=new Map(),bySize=new Map();
+ let reserved=0;
+ const proceed=()=>allow()&&clock()-start<MAX_MS;
+ for(let i=0;i<files.length;i++){
+  const f=files[i];
+  if(!validName(f.name)||!Number.isSafeInteger(f.bytes)||f.bytes<0)throw Error('Invalid candidate metadata');
+  if(!bySize.has(f.bytes))bySize.set(f.bytes,[]);
+  bySize.get(f.bytes).push(i);
+ }
+ const candidates=files.map((_,i)=>i).filter(i=>bySize.get(files[i].bytes).length>1);
+ result.eligible=candidates.length;
+ const directory=path.join(root,'uploads');
+ for(const i of candidates){
+  const f=files[i];
+  if(!proceed()||f.bytes===0||f.bytes>MAX_ONE||reserved+f.bytes>MAX_TOTAL){
+   result.complete=false;result.skipped++;continue;
+  }
+  reserved+=f.bytes;
+  let handle;
+  try{
+   const st=await io.lstat(directory);
+   if(!st.isDirectory()||st.isSymbolicLink()||!proceed())throw Error('Unsafe directory');
+   const file=path.join(directory,f.name);
+   handle=await io.open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+   const before=await handle.stat();
+   if(!before.isFile()||before.size!==f.bytes)throw Error('Changed size');
+   const hash=createHash('sha256'),buf=Buffer.allocUnsafe(Math.min(64*1024,f.bytes));
+   let n=0;
+   while(n<f.bytes){
+    if(!proceed())throw Error('Audit blocked');
+    const {bytesRead}=await handle.read(buf,0,Math.min(buf.length,f.bytes-n),n);
+    if(bytesRead<=0)throw Error('Short read');
+    n+=bytesRead;result.bytesRead+=bytesRead;
+    hash.update(buf.subarray(0,bytesRead));
+   }
+   const after=await handle.stat(),current=await io.lstat(file);
+   if(!proceed()||!sameFile(before,after)||!sameFile(before,current))throw Error('File changed');
+   const key=f.bytes+':'+hash.digest('hex');
+   if(!groups.has(key))groups.set(key,{indices:[],bytesEach:f.bytes,inodes:new Set()});
+   const group=groups.get(key);
+   group.indices.push(i+1);group.inodes.add(String(before.dev)+':'+String(before.ino));
+   result.checked++;
+  }catch{result.complete=false;result.skipped++;}
+  finally{if(handle)try{await handle.close();}catch{result.complete=false;}}
+ }
+ for(const g of groups.values()){
+  if(g.indices.length<2)continue;
+  result.groups.push({indices:g.indices,bytesEach:g.bytesEach,distinctInodes:g.inodes.size});
+  result.redundantBytes+=(g.indices.length-1)*g.bytesEach;
+ }
+ return result;
+}
+
+function readDatabase(source,files,root){
  const {DatabaseSync}=require('node:sqlite');
  const db=new DatabaseSync(source,{readOnly:true});
  try{
   db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=100; BEGIN');
-  return references(db,files);
+  const report=references(db,files);
+  // Finish the read-only transaction before reading the independent JSON.
+  return report;
  }finally{try{db.exec('ROLLBACK');}finally{db.close();}}
 }
 if(!isMainThread&&workerData?.kind==='upload-reference-audit'){
- try{parentPort.postMessage({ok:true,result:readDatabase(workerData.source,workerData.files)});}
- catch{parentPort.postMessage({ok:false});}
+ try{
+  const result=readDatabase(workerData.source,workerData.files);
+  result.snapshotState=inspectSnapshot(workerData.root,workerData.files,result);
+  if(['partial','unconfirmed'].includes(result.snapshotState))result.complete=false;
+  parentPort.postMessage({ok:true,result});
+ }catch{parentPort.postMessage({ok:false});}
 }
-function workerRead(source,files){
- const worker=new Worker(__filename,{workerData:{kind:'upload-reference-audit',source,files},
+function workerRead(source,files,root){
+ const worker=new Worker(__filename,{workerData:{kind:'upload-reference-audit',source,files,root},
   resourceLimits:{maxOldGenerationSizeMb:32},execArgv:['--disable-warning=ExperimentalWarning']});
  return waitForWorkerResult(worker,{timeoutMs:3500,
   decode:m=>{if(!m?.ok||!m.result||!Array.isArray(m.result.items))throw Error('Reference read unconfirmed');return m.result;},
   timeoutError:()=>Error('Reference read deadline'),exitError:()=>Error('Reference worker failed'),
   errorMessage:()=>Error('Reference worker failed')});
 }
-async function auditUploadReferences(root,{source,allow=()=>true,collect=collectCandidates,read=workerRead}={}){
+async function auditUploadReferences(root,{source,allow=()=>true,collect=collectCandidates,read=workerRead,hash=false,compare=compareDuplicates}={}){
  const meta=await collect(root,{allow});
  const {visited,skipped,errors,limited,blocked}=meta;
  const base={visited,skipped,errors,limited,blocked,readOnly:true};
  if(blocked||!allow())return {...base,blocked:true,complete:false,items:[]};
  if(!meta.files.length)return {...base,complete:!limited&&!skipped&&!errors,items:[],tablesRead:0,tableLimit:SOURCES.length,incompleteTables:0};
  if(!path.isAbsolute(source))throw Error('Invalid database source');
- const result=await read(source,meta.files);
+ const result=await read(source,meta.files,root);
  if(!allow())return {...base,blocked:true,complete:false,items:[]};
- return {...base,...result,complete:result.complete&&!limited&&!skipped&&!errors};
+ const duplicates=hash?await compare(root,meta.files,{allow}):undefined;
+ return {...base,...result,complete:result.complete&&!limited&&!skipped&&!errors,
+  ...(duplicates?{duplicates}:{})};
 }
-module.exports={auditUploadReferences,collectCandidates,references,canonicalName,readDatabase,LABELS,MAX_FILES};
+module.exports={auditUploadReferences,collectCandidates,references,canonicalName,readDatabase,compareDuplicates,LABELS,MAX_FILES};

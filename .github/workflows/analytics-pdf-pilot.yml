@@ -14,6 +14,7 @@ on:
       - 'scripts/test_salon_delivery_verify.py'
       - 'scripts/reserve_rollout_preflight.py'
       - 'server/persistent-disk-inventory*.cjs'
+      - 'server/persistent-disk-upload-references*.cjs'
       - 'server/max-owner-disk-inventory.cjs'
       - 'server/public-media-*'
       - 'server/salon-media-*'
