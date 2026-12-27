@@ -24,6 +24,11 @@ META = META_ROOT + "/" + BUCKET + "?view=VIEW_FULL"
 ORIGIN = "https://xn--80adktilqfjfx.xn--p1ai"
 HEALTH = ORIGIN + "/api/health"
 CATALOG = ORIGIN + "/api/products/public-media"
+SALONS = ORIGIN + "/api/salons"
+SALON_DETAIL = ORIGIN + "/api/salon/"
+POINT_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+MAX_SALON_DETAILS = 12
+SALON_HEALTH_GROUP = 4
 BASE = "https://storage.yandexcloud.net/" + BUCKET
 LIST = BASE + "?list-type=2&max-keys=1"
 NAME = re.compile(r"product-[a-f0-9]{16}\.webp")
@@ -75,7 +80,8 @@ def object_url(name, digest):
 def transport(method, url, token=None, body=None, headers=None, limit=MAX_FILE):
     # Credentials may be sent only to our exact dedicated object prefix;
     # never forward them to Amvera or any redirect/other bucket.
-    source = url in (HEALTH, CATALOG) or (
+    source = url in (HEALTH, CATALOG, SALONS) or (
+        url.startswith(SALON_DETAIL) and POINT_ID.fullmatch(url.removeprefix(SALON_DETAIL))) or (
         url.startswith(ORIGIN + "/images/uploads/") and
         NAME.fullmatch(url.removeprefix(ORIGIN + "/images/uploads/")))
     obj = url.startswith(BASE + "/product/") and re.fullmatch(
@@ -215,6 +221,97 @@ def audit_public_media(call, reviewed):
                      "verifiedPublicImages": 0, "redirectsActivated": False,
                      "sourceDeletion": False, "billingVerified": False, "readOnly": True})
     return progress
+
+def audit_published_salons(call):
+    """Count references only on active published galleries; never fetch image bytes."""
+    check_source_health(call)
+    status, _, raw = call("GET", SALONS, limit=512 * 1024)
+    require(status == 200, "Public salon inventory unavailable")
+    catalog = json.loads(raw)
+    require(isinstance(catalog, dict) and isinstance(catalog.get("salons"), list)
+            and len(catalog["salons"]) <= 1000, "Invalid public salon inventory")
+    rows = catalog["salons"]
+    seen = set()
+    nonempty = []
+    reported_refs = 0
+    for row in rows:
+        require(isinstance(row, dict) and isinstance(row.get("id"), str)
+                and 0 < len(row["id"]) <= 100 and row["id"] not in seen
+                and type(row.get("photo_count")) is int and 0 <= row["photo_count"] <= 8,
+                "Invalid public salon gallery summary")
+        seen.add(row["id"])
+        reported_refs += row["photo_count"]
+        if row["photo_count"]:
+            nonempty.append(row)
+    result = {
+        "publishedSalons": len(rows),
+        "salonsWithPhotos": len(nonempty),
+        "reportedGalleryReferences": reported_refs,
+        "confirmedNonemptySalons": 0,
+        "unconfirmedNonemptySalons": 0,
+        "notAuditedDueToLimit": max(0, len(nonempty) - MAX_SALON_DETAILS),
+        "confirmedGalleryReferences": 0,
+        "localSalonWebpUnique": 0,
+        "localSalonOriginalUnique": 0,
+        "otherLocalReferences": 0,
+        "externalReferences": 0,
+        "unclassifiedReferences": 0,
+        "imageDownloads": 0,
+        "readOnly": True,
+    }
+    webp, originals = set(), set()
+    for i, row in enumerate(nonempty[:MAX_SALON_DETAILS]):
+        if i and i % SALON_HEALTH_GROUP == 0:
+            check_source_health(call)
+        point_id = row["id"]
+        if not POINT_ID.fullmatch(point_id):
+            result["unconfirmedNonemptySalons"] += 1
+            continue
+        status, _, raw = call("GET", SALON_DETAIL + point_id, limit=64 * 1024)
+        # A page may be unpublished between the two reads. Never access a
+        # private route or treat a disappeared/changed gallery as confirmed.
+        require(status in (200, 404), "Public salon gallery unavailable")
+        detail = json.loads(raw) if status == 200 else {}
+        salon = detail.get("salon") if isinstance(detail, dict) else None
+        photos = salon.get("salon_photo_urls") if isinstance(salon, dict) else None
+        if not (isinstance(salon, dict) and salon.get("id") == point_id
+                and isinstance(photos, list) and len(photos) == row["photo_count"]
+                and all(isinstance(p, str) and p for p in photos)
+                and len(set(photos)) == len(photos)
+                and photos[0] == row.get("salon_photo_url")):
+            result["unconfirmedNonemptySalons"] += 1
+            continue
+        result["confirmedNonemptySalons"] += 1
+        result["confirmedGalleryReferences"] += len(photos)
+        own_name = re.compile(r"salon-" + re.escape(point_id[:40])
+                              + r"-[a-f0-9]{16}\.(webp|jpg|jpeg|png)")
+        for photo in photos:
+            local_prefix = next((p for p in LOCAL_PREFIXES if photo.startswith(p)), None)
+            if local_prefix:
+                name = photo[len(local_prefix):]
+                match = own_name.fullmatch(name)
+                if match:
+                    (webp if match.group(1) == "webp" else originals).add(name)
+                else:
+                    result["otherLocalReferences"] += 1
+            elif photo.startswith(("https://", "http://")):
+                result["externalReferences"] += 1
+            else:
+                result["unclassifiedReferences"] += 1
+    result["localSalonWebpUnique"] = len(webp)
+    result["localSalonOriginalUnique"] = len(originals)
+    result["complete"] = (result["confirmedNonemptySalons"] == len(nonempty))
+    result["status"] = "complete" if result["complete"] else "partial"
+    return result
+
+def safe_audit_published_salons(call):
+    # Keep the independent product audit result if the salon audit is blocked.
+    # Do not log response content, paths, point names or identifiers.
+    try:
+        return audit_published_salons(call)
+    except (TrialError, ValueError):
+        return {"status": "unavailable", "complete": False, "readOnly": True,
+                "imageDownloads": 0, "reason": "public_source_unavailable_or_invalid"}
 
 def merge_verified_manifest(reviewed, delta):
     old_names, _ = reviewed_manifest(reviewed)
@@ -399,6 +496,7 @@ def main():
     output_dir = Path(os.environ["RUNNER_TEMP"])
     if audit_only:
         progress = audit_public_media(transport, reviewed)
+        progress["salonInventory"] = safe_audit_published_salons(transport)
         progress["baseManifestSha256"] = base_digest
         (output_dir / "public-media-audit.json").write_text(json.dumps(progress, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(progress), flush=True)

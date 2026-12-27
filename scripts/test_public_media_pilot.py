@@ -7,6 +7,7 @@ from public_media_pilot import (
     BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, MAX_FILE, MAX_BATCH_BYTES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
     approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket, preflight_existing_bucket, reviewed_manifest,
     reviewed_catalog_counts, verify_reviewed_objects, approved_audit, audit_public_media, merge_verified_manifest,
+    SALONS, SALON_DETAIL, audit_published_salons, safe_audit_published_salons, transport,
 )
 NAMES = ["product-" + str(i)*16 + ".webp" for i in range(1, 7)]
 IMAGE = b"RIFF" + (8).to_bytes(4, "little") + b"WEBPdata"
@@ -111,6 +112,92 @@ class Tests(unittest.TestCase):
         self.assertTrue(r["readOnly"])
         self.assertFalse(r["sourceDeletion"])
         self.assertFalse(r["billingVerified"])
+
+    def test_salon_audit_counts_public_references_without_downloading_photos(self):
+        own_webp = "/images/uploads/salon-point-a-" + "a"*16 + ".webp"
+        own_jpg = "/images/uploads/salon-point-a-" + "b"*16 + ".jpg"
+        other = "/images/uploads/salon-point-b-" + "c"*16 + ".webp"
+        photos = [own_webp, own_jpg, other, "https://external.test/photo.webp"]
+        rows = [{"id": "point-a", "photo_count": len(photos), "salon_photo_url": photos[0],
+                 "name": "private-in-audit-output"},
+                {"id": "empty", "photo_count": 0, "salon_photo_url": None}]
+        healthy = {"status": "ok", "checks": {"database": "ok", "storage": "ok"},
+                   "sqlite_probe_timed_out": False, "storage_probe_timed_out": False,
+                   "sqlite_probe_age_ms": 100, "storage_probe_age_ms": 100,
+                   "probe_sqlite_ms": 10, "probe_storage_ms": 10}
+        calls = []
+        def read(method, url, **kw):
+            self.assertEqual(method, "GET")
+            self.assertTrue(set(kw).issubset({"limit"}))
+            calls.append(url)
+            if url == HEALTH:
+                payload = healthy
+            elif url == SALONS:
+                payload = {"salons": rows}
+            else:
+                self.assertEqual(url, SALON_DETAIL + "point-a")
+                payload = {"salon": {"id": "point-a", "salon_photo_urls": photos}}
+            return 200, {}, json.dumps(payload).encode()
+        result = audit_published_salons(read)
+        self.assertEqual(calls, [HEALTH, SALONS, SALON_DETAIL + "point-a"])
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["publishedSalons"], 2)
+        self.assertEqual(result["confirmedGalleryReferences"], 4)
+        self.assertEqual(result["localSalonWebpUnique"], 1)
+        self.assertEqual(result["localSalonOriginalUnique"], 1)
+        self.assertEqual(result["otherLocalReferences"], 1)
+        self.assertEqual(result["externalReferences"], 1)
+        self.assertEqual(result["imageDownloads"], 0)
+        self.assertNotIn("private-in-audit-output", json.dumps(result))
+        self.assertNotIn(own_webp, json.dumps(result))
+        calls.clear()
+        with patch("public_media_pilot.MAX_SALON_DETAILS", 0):
+            partial = audit_published_salons(read)
+        self.assertEqual(calls, [HEALTH, SALONS])
+        self.assertFalse(partial["complete"])
+        self.assertEqual(partial["notAuditedDueToLimit"], 1)
+
+    def test_salon_audit_never_follows_unsafe_ids_or_unpublished_pages(self):
+        calls = []
+        def read(method, url, **kw):
+            calls.append(url)
+            if url == HEALTH:
+                payload = {"status": "ok", "checks": {"database": "ok", "storage": "ok"},
+                           "sqlite_probe_timed_out": False, "storage_probe_timed_out": False,
+                           "sqlite_probe_age_ms": 100, "storage_probe_age_ms": 100,
+                           "probe_sqlite_ms": 10, "probe_storage_ms": 10}
+            elif url == SALONS:
+                payload = {"salons": [{"id": "../admin", "photo_count": 1},
+                                      {"id": "gone", "photo_count": 1},
+                                      {"id": "changed", "photo_count": 1,
+                                       "salon_photo_url": "/images/uploads/old.webp"}]}
+            elif url == SALON_DETAIL + "gone":
+                return 404, {}, b""
+            else:
+                self.assertEqual(url, SALON_DETAIL + "changed")
+                payload = {"salon": {"id": "changed", "salon_photo_urls": ["/images/uploads/new.webp"]}}
+            return 200, {}, json.dumps(payload).encode()
+        result = audit_published_salons(read)
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["unconfirmedNonemptySalons"], 3)
+        self.assertEqual(result["confirmedGalleryReferences"], 0)
+        self.assertEqual(calls, [HEALTH, SALONS, SALON_DETAIL + "gone", SALON_DETAIL + "changed"])
+        calls.clear()
+        with patch("public_media_pilot.SALON_HEALTH_GROUP", 2):
+            def blocked(method, url, **kw):
+                if url == HEALTH and calls:
+                    calls.append(url)
+                    return 503, {}, b""
+                return read(method, url, **kw)
+            self.assertEqual(safe_audit_published_salons(blocked)["status"], "unavailable")
+        self.assertEqual(calls, [HEALTH, SALONS, SALON_DETAIL + "gone", HEALTH])
+        for method, url, token, body in (
+                ("GET", SALON_DETAIL + "../admin", None, None),
+                ("GET", SALON_DETAIL + "point?secret=1", None, None),
+                ("GET", SALON_DETAIL + "point", "token", None),
+                ("PUT", SALON_DETAIL + "point", "token", b"data")):
+            with self.assertRaisesRegex(TrialError, "Unexpected public-media transport"):
+                transport(method, url, token, body)
 
     def test_complete_candidate_retains_every_reviewed_entry_and_rejects_replacement(self):
         item = lambda n: {"name": n, "sha256": hashlib.sha256(IMAGE).hexdigest(), "bytes": len(IMAGE)}

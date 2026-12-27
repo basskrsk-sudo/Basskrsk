@@ -36,7 +36,7 @@ on:
         type: boolean
         default: false
       audit_only:
-        description: 'Read-only public-media inventory; verify existing copies and count candidates, no IAM or uploads'
+        description: 'Read-only product-media verification and published salon gallery inventory; no IAM or uploads'
         type: boolean
         default: false
       media_pilot:
@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Audit existing public copies without cloud credentials or writes
+      - name: Audit existing public copies and published gallery references without credentials or writes
         env:
           HM_PUBLIC_MEDIA_AUDIT_CONFIRMED: ${{ inputs.audit_only }}
           HM_PUBLIC_MEDIA_CONFIRMED: 'false'
