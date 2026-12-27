@@ -2249,21 +2249,6 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
       </div>
     </div>
 
-    <div id="manager-contract-modal" style="display:none;position:fixed;inset:0;background:rgba(28,58,47,.5);align-items:center;justify-content:center;z-index:100;">
-      <div style="background:#fff;border-radius:12px;padding:1.5rem;width:100%;max-width:640px;max-height:85vh;display:flex;flex-direction:column;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.8rem;">
-          <h3 style="margin:0;">Договор с менеджером</h3>
-          <button onclick="closeManagerContractModal()" style="background:none;border:none;font-size:1.3rem;cursor:pointer;color:var(--muted);">×</button>
-        </div>
-        <div id="manager-contract-missing-note" style="display:none;background:#FFF4E5;color:#7A4A00;font-size:.78rem;padding:.6rem .8rem;border-radius:6px;margin-bottom:.8rem;"></div>
-        <div id="manager-contract-body" style="overflow-y:auto;flex:1;font-size:.85rem;line-height:1.6;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:1rem 1.2rem;"></div>
-        <div style="display:flex;gap:.6rem;margin-top:1rem;">
-          <button class="row-btn" style="flex:1;" onclick="closeManagerContractModal()">Закрыть</button>
-          <button class="row-btn" style="flex:1;background:var(--forest,#1C3A2F);color:#fff;" onclick="printManagerContract()">Печать / PDF</button>
-        </div>
-      </div>
-    </div>
-
     <!-- ══ SINGLE POINT ══ -->
     <div id="sec-point" style="display:none;">
 
@@ -7082,8 +7067,7 @@ function getNetworkActions(role,id) {
     return [
       {label:'Редактировать данные',disabled:!!a.archived_at,run:()=>openManagerPhonesModal(a.id)},
       {label:'Точки менеджера / бонусы',run:()=>filterMgrPoints(a.mgr_code)},
-      {label:'Договор',run:()=>openManagerContractModal(a.id)},
-      {label:'✓ Выплатить 7%',disabled:Number(a.commission_unpaid||0)<=0,run:()=>openPayoutApproval('manager_commission',a.id)},
+      {label:'✓ Погасить старые начисления (7%)',disabled:Number(a.commission_unpaid||0)<=0,run:()=>openPayoutApproval('manager_commission',a.id)},
       {label:'Сбросить пароль',disabled:!!a.archived_at,run:()=>resetPersonPassword('managers',a.id,a.full_name)},
       ...(a.archived_at?[{label:'Восстановить из архива',run:()=>restoreManager(a.id,a.full_name)}]:
         [{label:'Удалить из списка (в архив)',danger:true,run:()=>deleteManager(a.id,a.full_name)}]),
@@ -7748,114 +7732,6 @@ async function saveManagerForm() {
   closeManagerModal();
   alert('Менеджер создан. Код: ' + data.mgr_code + '\nСообщите ему логин и пароль лично — они больше нигде не отображаются.');
   await renderManagers();
-}
-
-// ── ДОГОВОР С МЕНЕДЖЕРОМ (генерация текста для печати/подписания) ──────
-// Шаблон гражданско-правового договора оказания услуг — без трудовой лексики,
-// с оплатой по фактическому результату, без привязки к зарплатным датам ТК РФ.
-// Это ПРОЕКТ для доработки с юристом, не готовый к использованию документ.
-const MGR_LEGAL_LABELS = { npd: 'самозанятый (НПД)', ip: 'ИП', ooo: 'ООО' };
-
-function fillMgrField(v) {
-  return v ? v : '____________________';
-}
-
-function buildManagerContractHtml(mgr) {
-  const legalStatus = MGR_LEGAL_LABELS[mgr.legal_form] || null;
-  const delegationClause = mgr.legal_form === 'npd'
-    ? 'Менеджер оказывает услуги лично, в соответствии с применяемым им режимом налога на профессиональный доход.'
-    : 'Менеджер вправе оказывать услуги лично либо с привлечением своих работников.';
-  const today = new Date().toLocaleDateString('ru-RU');
-  return `
-    <p style="color:#888;font-size:.75rem;font-style:italic;margin-bottom:1rem;">Проект. Шаблон для доработки с юристом — не готовый к использованию документ.</p>
-    <h2 style="text-align:center;font-size:1.05rem;">ДОГОВОР ОКАЗАНИЯ УСЛУГ № ______</h2>
-    <p style="text-align:center;"><strong>по привлечению партнёров и координации точек продаж</strong></p>
-    <p>г. Красноярск &nbsp;&nbsp;&nbsp;&nbsp; ${today}</p>
-    <p style="font-size:.75rem;color:#777;">Код менеджера: ${mgr.mgr_code}</p>
-    <p>ИП Соколов В.П., действующий на основании свидетельства о государственной регистрации в качестве индивидуального предпринимателя, именуемый в дальнейшем «Компания», с одной стороны, и</p>
-    <p>${fillMgrField(mgr.full_name)} (${fillMgrField(legalStatus)}), ИНН ${fillMgrField(mgr.inn)}, телефон ${fillMgrField(mgr.phone)}, именуемый(-ая) в дальнейшем «Менеджер», с другой стороны, совместно именуемые «Стороны», заключили настоящий Договор о нижеследующем:</p>
-
-    <h3>1. ТЕРМИНЫ И ОПРЕДЕЛЕНИЯ</h3>
-    <p>1.1. Точка — грумминг-салон, ветеринарная клиника, кинологический центр или иное место продаж, привлечённое либо курируемое Менеджером в интересах Компании.</p>
-    <p>1.2. Услуги — услуги по привлечению новых Точек, приёму Товара со склада Компании и его развозу по Точкам, а также координации взаимодействия Точек с Компанией.</p>
-    <p>1.3. Отчётный период — календарный месяц.</p>
-
-    <h3>2. ПРЕДМЕТ ДОГОВОРА</h3>
-    <p>2.1. Менеджер оказывает Компании Услуги, указанные в п. 1.2, а Компания оплачивает их в порядке раздела 5 настоящего Договора.</p>
-    <p>2.2. Услуги оказываются на основании гражданско-правового договора; настоящий Договор не регулируется нормами трудового законодательства Российской Федерации и не устанавливает трудовых отношений между Сторонами.</p>
-
-    <h3>3. ПРАВА И ОБЯЗАННОСТИ КОМПАНИИ</h3>
-    <p>3.1. Предоставить Менеджеру доступ к сведениям о продажах курируемых им Точек (личный кабинет).</p>
-    <p>3.2. Обеспечивать наличие Товара на складе для передачи Менеджеру в целях снабжения Точек.</p>
-    <p>3.3. Выплачивать Менеджеру вознаграждение в порядке раздела 5 настоящего Договора.</p>
-
-    <h3>4. ПРАВА И ОБЯЗАННОСТИ МЕНЕДЖЕРА</h3>
-    <p>4.1. Привлекать новые Точки и представлять интересы Компании при переговорах с их владельцами.</p>
-    <p>4.2. Осуществлять приём Товара со склада Компании и его развоз по Точкам.</p>
-    <p>4.3. Координировать взаимодействие курируемых Точек с Компанией, включая своевременное информирование об остатках.</p>
-    <p>4.4. Самостоятельно исчислять и уплачивать налоги со своего вознаграждения.</p>
-    <p>4.5. Менеджер осуществляет деятельность самостоятельно и на свой риск, не подчиняется правилам внутреннего трудового распорядка Компании, самостоятельно определяет время и порядок оказания Услуг и вправе оказывать аналогичные услуги другим лицам. ${delegationClause}</p>
-
-    <h3>5. ВОЗНАГРАЖДЕНИЕ И ПОРЯДОК РАСЧЁТОВ</h3>
-    <p>5.1. За оказанные Услуги Менеджер получает вознаграждение в размере 7% от розничной выручки всех привлечённых и/или курируемых Точек, реализованной в Отчётном периоде.</p>
-    <p>5.2. Дополнительно Менеджеру начисляется разовый бонус за запуск новой Точки после достижения ею 2 000 (двух тысяч) рублей оплаченной выручки за вычетом возвратов: 2 000 ₽, если пригласивший партнёр не закреплён, либо 1 000 ₽, если приглашение новой Точки официально закреплено за другим партнёром Компании. В последнем случае ещё 1 000 ₽ начисляется пригласившему партнёру (грумеру, владельцу или рекомендателю без стойки) после 1 000 ₽ оплаченной выручки приглашённой точки за вычетом возвратов. Ранее подтверждённые фактические выплаты настоящим положением автоматически не пересчитываются.</p>
-    <p>5.3. Выплата вознаграждения производится безналичным путём на реквизиты Менеджера не позднее 10 (десяти) рабочих дней по окончании Отчётного периода, на основании данных о продажах курируемых Точек за такой период.</p>
-    <p>5.4. Вознаграждение включает все причитающиеся с Менеджера налоги. Компания не является налоговым агентом Менеджера.</p>
-
-    <h3>6. КОНФИДЕНЦИАЛЬНОСТЬ</h3>
-    <p>6.1. Условия сотрудничества, ставки вознаграждения и данные о продажах являются конфиденциальными и не подлежат разглашению третьим лицам.</p>
-    <p>6.2. Обязательства по конфиденциальности действуют в течение 3 лет после прекращения Договора.</p>
-
-    <h3>7. СРОК ДЕЙСТВИЯ, ИЗМЕНЕНИЕ И РАСТОРЖЕНИЕ</h3>
-    <p>7.1. Договор вступает в силу с даты подписания и действует бессрочно.</p>
-    <p>7.2. Любая из Сторон вправе расторгнуть Договор, уведомив другую Сторону не менее чем за 30 дней.</p>
-
-    <h3>8. ОТВЕТСТВЕННОСТЬ СТОРОН И ФОРС-МАЖОР</h3>
-    <p>8.1. Стороны несут ответственность в соответствии с законодательством Российской Федерации.</p>
-    <p>8.2. Стороны освобождаются от ответственности при обстоятельствах непреодолимой силы.</p>
-
-    <h3>9. ЗАКЛЮЧИТЕЛЬНЫЕ ПОЛОЖЕНИЯ</h3>
-    <p>9.1. Изменения к Договору действительны при письменном согласии Сторон, в том числе посредством электронного документооборота.</p>
-    <p>9.2. Споры разрешаются путём переговоров, а при недостижении согласия — в суде по месту нахождения Компании (г. Красноярск).</p>
-
-    <h3>10. РЕКВИЗИТЫ И ПОДПИСИ СТОРОН</h3>
-    <table style="width:100%;border-collapse:collapse;margin-top:.8rem;">
-      <tr>
-        <td style="vertical-align:top;width:50%;padding-right:1rem;"><strong>КОМПАНИЯ</strong><br>ИП Соколов В.П.<br>г. Красноярск<br><br>_________________ / Соколов В.П.<br><em>(подпись)</em></td>
-        <td style="vertical-align:top;width:50%;"><strong>МЕНЕДЖЕР</strong><br>${fillMgrField(mgr.full_name)}<br>Статус: ${fillMgrField(legalStatus)}<br>ИНН: ${fillMgrField(mgr.inn)}<br>Телефон: ${fillMgrField(mgr.phone)}<br>Реквизиты: ${fillMgrField(mgr.bank_details)}<br><br>_________________ / ${fillMgrField(mgr.full_name)}<br><em>(подпись)</em></td>
-      </tr>
-    </table>
-  `;
-}
-
-function openManagerContractModal(id) {
-  const mgr = lastMgrData.find(function(a) { return a.id === id; });
-  if (!mgr) return;
-  const noteEl = document.getElementById('manager-contract-missing-note');
-  if (!mgr.legal_form || !mgr.inn) {
-    noteEl.style.display = 'block';
-    noteEl.textContent = '⚠ У этого менеджера не указан статус (самозанятый/ИП/ООО) и/или ИНН — в договоре останутся пустые строки для заполнения от руки. Рекомендуем донести эти данные позже через карточку менеджера.';
-  } else {
-    noteEl.style.display = 'none';
-  }
-  document.getElementById('manager-contract-body').innerHTML = buildManagerContractHtml(mgr);
-  document.getElementById('manager-contract-modal').style.display = 'flex';
-}
-
-function closeManagerContractModal() {
-  document.getElementById('manager-contract-modal').style.display = 'none';
-}
-
-function printManagerContract() {
-  const w = window.open('', '_blank');
-  w.document.write(
-    '<html><head><title>Договор с менеджером</title><meta charset="utf-8">' +
-    '<style>body{font-family:Arial,sans-serif;font-size:13px;line-height:1.6;padding:2rem;color:#222;} h2,h3{margin-top:1.1rem;} table{width:100%;border-collapse:collapse;}</style>' +
-    '</head><body>' + document.getElementById('manager-contract-body').innerHTML + '</body></html>'
-  );
-  w.document.close();
-  w.focus();
-  w.print();
 }
 
 // ── НОВОСТИ ────────────────────────────────────────────────────────
