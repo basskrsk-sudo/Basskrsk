@@ -13,7 +13,7 @@ function harness(code,result){
       request={url,options};return {ok:true,json:async()=>result};
     }};
   vm.runInNewContext(html.slice(start,end+2)+'\nthis.validatePromo=validateQrPromo;',context);
-  return {context,getRequest:()=>request};
+  return {context,fields,getRequest:()=>request};
 }
 test('QR regular promo quote includes the actual pickup point',async()=>{
   const h=harness('hv20-007',{valid:true,discount_percent:20,promo_code:'HV20-007'});
@@ -29,9 +29,11 @@ test('QR phone alone activates personal discount without submitting a promo code
   assert.equal(JSON.parse(h.getRequest().options.body).code,'');
   assert.equal(h.context.QR_PROMO_CODE,'');assert.equal(h.context.QR_PROMO_PERCENT,15);
   assert.equal(h.context.QR_PROMO_VALID,true);
+  assert.match(h.fields.qrPromoMsg.textContent,/Для своих.*15%/);
 });
 test('QR unlisted phone without a promo keeps checkout available',async()=>{
   const h=harness('',{valid:false,discount_percent:0});
   assert.equal(await h.context.validatePromo(false),true);
   assert.equal(h.context.QR_PROMO_VALID,false);
+  assert.equal(h.fields.qrPromoMsg.textContent,'');
 });
