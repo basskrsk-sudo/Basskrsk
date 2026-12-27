@@ -84,7 +84,10 @@ test('explicit bounded copy records only verified rows, larger docs stay local, 
   const r=await f.backup.copyBatch(()=>true);
   assert.equal(r.state,'ok');assert.equal(r.copied,1);assert.equal(r.inventory.verified,1);assert.equal(r.inventory.pending,0);
   assert.equal((await f.backup.copyBatch(()=>true)).copied,0);assert.equal(localReads,1);
-  assert.deepEqual(await f.backup.verifyBatch(()=>true),{state:'ok',checked:1,verified:1,failed:0});
+  const restored=await f.backup.verifyBatch(()=>true);
+  assert.equal(restored.state,'ok');assert.equal(restored.checked,1);assert.equal(restored.verified,1);assert.equal(restored.failed,0);
+  assert.equal(restored.inventory.restored,1);assert.equal(restored.inventory.restorePending,0);
+  assert.equal((await f.backup.verifyBatch(()=>true)).checked,0);
   assert.equal(localReads,1);
   f.database.exec('DELETE FROM expense_documents WHERE id=1');
   assert.equal(f.database.prepare('SELECT count(*) n FROM expense_document_cloud_backups').get().n,0);
@@ -168,4 +171,41 @@ test('fallback refuses bytes if rights change during the cloud request',async()=
   assert.equal((await f.backup.copyBatch(()=>true)).copied,1);
   assert.equal(await f.backup.readVerified(doc,()=>allowed),null);
  }finally{f.database.close();}
+});
+
+test('independent restore verification advances across batches and retains progress after restart',async()=>{
+ const seen=[];
+ const f=fixture({cloud:{storage:{verify:async(doc,c,authorize)=>{
+  assert.equal(authorize(),true);seen.push(doc.id);return true;
+ }}}});
+ try{
+  f.database.exec('DELETE FROM expense_documents');
+  for(let id=1;id<=7;id++){
+   const name=id.toString(16).padStart(32,'0')+'.pdf';
+   f.database.prepare('INSERT INTO expense_documents VALUES(?,?,?,?)').run(id,name,doc.sha256,doc.size_bytes);
+   f.database.prepare('INSERT INTO expense_document_cloud_backups(document_id,storage_name,sha256,size_bytes,key_tag,verified_at) VALUES(?,?,?,?,?,?)')
+    .run(id,name,doc.sha256,doc.size_bytes,c.keyTag,new Date(clock()).toISOString());
+  }
+  assert.equal(f.backup.status(()=>true).restorePending,7);
+  const a=await f.backup.verifyBatch(()=>true);
+  assert.equal(a.verified,3);assert.equal(a.inventory.restorePending,4);
+  const restarted=createExpenseCloudBackup({database:f.database,directory:'/tmp/unused',env,clock,allow:()=>true,
+    storage:{verify:async(doc,c,authorize)=>{assert.equal(authorize(),true);seen.push(doc.id);return true;}}});
+  const b=await restarted.verifyBatch(()=>true),d=await restarted.verifyBatch(()=>true);
+  assert.equal(b.verified,3);assert.equal(d.verified,1);
+  assert.equal(d.inventory.restored,7);assert.equal(d.inventory.restorePending,0);
+  assert.equal((await restarted.verifyBatch(()=>true)).checked,0);
+  assert.deepEqual(seen,[1,2,3,4,5,6,7]);
+ }finally{f.database.close();}
+});
+test('existing copy markers survive nullable restore-progress schema migration',()=>{
+ const database=new DatabaseSync(':memory:');
+ try{
+  database.exec('CREATE TABLE expense_documents(id INTEGER PRIMARY KEY,storage_name TEXT,sha256 TEXT,size_bytes INTEGER);'+
+   'CREATE TABLE expense_document_cloud_backups(document_id INTEGER PRIMARY KEY,storage_name TEXT NOT NULL,sha256 TEXT NOT NULL,size_bytes INTEGER NOT NULL,key_tag TEXT NOT NULL,verified_at TEXT NOT NULL)');
+  database.prepare('INSERT INTO expense_document_cloud_backups VALUES(?,?,?,?,?,?)').run(doc.id,doc.storage_name,doc.sha256,doc.size_bytes,c.keyTag,'2026-12-27');
+  initializeExpenseCloudSchema(database);initializeExpenseCloudSchema(database);
+  const row=database.prepare('SELECT * FROM expense_document_cloud_backups').get();
+  assert.equal(row.key_tag,c.keyTag);assert.equal(row.restored_at,null);assert.equal(row.sha256,doc.sha256);
+ }finally{database.close();}
 });

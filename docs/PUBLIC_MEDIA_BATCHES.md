@@ -293,3 +293,23 @@ static manifest redirect recognizes this exact retry and allows the local
 file response rather than sending the browser back to the same failed
 cloud object. Normal URLs, all other query strings and existing cloud
 delivery stay unchanged. Local copies are deliberately retained.
+
+## Partial health-gated audit and progressive recovery checks
+
+The gallery audit retains exact success and remaining counts even when the
+source-health gate closes mid-run. It permits one repeat of the same readiness
+check after five seconds in CI, with unchanged latency, freshness and timeout
+requirements. If the gate still fails, stop reading galleries and report a
+fixed non-sensitive reason. Never treat a partial/blocked audit as complete.
+
+Expense copy confirmation and the later independent recovery check are distinct
+markers. /expensecloud verify now processes the next up to three previously
+copied but not yet independently restored documents; the nullable restore
+timestamp is stored against the exact document identity and current key.
+Existing copy markers are preserved, and replacement resets the restore
+marker. Repeated commands advance through the set rather than always reading
+the first three. Reports show total restored/remaining and distinguish waiting
+for the existing SQLite backup from missing configuration. The markers prove
+past verification only, not current availability, and do not authorize any
+deletion. No new timers, storage writes from the audit, account settings or
+manual backup required.

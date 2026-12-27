@@ -6,6 +6,8 @@ const stateText={
  busy:'Операция уже выполняется.',
  disabled:'Облачное копирование выключено или не настроены необходимые ключи.',
  limited:'Достигнут лимит партии или процесса.',
+ key_backup_pending:'Ключ восстановления ожидает успешной отправки штатного бэкапа SQLite. Новых ключей и параметров не требуется.',
+ key_changed:'Обнаружена копия с другим ключом восстановления. Не заменяем её автоматически.',
  cloud_unconfirmed:'Облачная запись или восстановление не подтверждены. Проверьте права, конфигурацию и лимит бакета.',
  unconfirmed:'Не удалось подтвердить результат операции.',
 };
@@ -13,6 +15,9 @@ function inventory(r){
  return [
   'Документы: '+r.total+' · '+mib(r.bytes)+'.',
   'Проверенные копии с текущим ключом: '+r.verified+' · '+mib(r.verifiedBytes)+'.',
+  ...(Number.isSafeInteger(r.restored)&&Number.isSafeInteger(r.restorePending)?[
+   'Отдельно проверено восстановление: '+r.restored+'. Осталось проверить: '+r.restorePending+'.']:[]),
+  ...(r.keyBackupPending?['Ключ восстановления ожидает штатного бэкапа SQLite.']:[]),
   'Ожидают копирования в пилоте: '+r.pending+'.',
   'За пределами лимита 2 МиБ на файл: '+r.outsidePilot+'.',
   'Облачный режим: '+(r.configured?'настроен':'не настроен')+'. Автокопирование: '+(r.autoEnabled?'включено':'выключено')+'.',
@@ -28,6 +33,7 @@ function render(command,r){
  }else if(command==='verify'&&Number.isSafeInteger(r.checked)){
   lines.push('Восстановлено и проверено в памяти: '+r.verified+' из '+r.checked+'. Ошибок: '+r.failed+'.',
     'Локальные байты не читались; файлы в чат не отправлялись.');
+  if(r.inventory)lines.push(inventory(r.inventory));
  }
  if(r.state!=='ok')lines.push(stateText[r.state]||stateText.unconfirmed);
  lines.push('Ничего не удалено. Документы и ключи в MAX не передаются. Перед /expensecloud copy проверьте свободный лимит Яндекса.');

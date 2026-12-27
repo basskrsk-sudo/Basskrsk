@@ -16,7 +16,9 @@ function renderCloudStatus({env=process.env,registryReady=runtimePublicMediaRead
  const sharedOn=existingCloud.enabled(env),sharedConfigured=existingCloud.configured(env);
  const salonReady=!!storageCredentials(env)||!!existingCloud.salonSigner(env),salonDelivery=env.HM_SALON_MEDIA_DELIVERY!=='0'&&(env.HM_SALON_MEDIA_DELIVERY==='1'||sharedOn);
  const productReady=productMediaUploadEnabled(env),productDelivery=env.HM_PUBLIC_MEDIA_MIRROR!=='0';
- const expenseReady=!!expenseConfig(env);
+ const expense=expenseConfig(env),expenseReady=!!expense;
+ const expenseKeyPending=!!expense?.iam&&!existingCloud.expenseKeyBackedUp(env);
+ const expenseAutoOn=env.HM_EXPENSE_CLOUD_AUTO!=='0'&&(env.HM_EXPENSE_CLOUD_AUTO==='1'||sharedOn);
  return [
   'ХвостМаркет · облачные хранилища',
   'Общий существующий ключ Яндекса: '+(sharedConfigured?'найден':'не подтверждён')+'. Общий режим: '+(sharedOn?'включён':'выключен')+'.',
@@ -28,7 +30,7 @@ function renderCloudStatus({env=process.env,registryReady=runtimePublicMediaRead
   'Реестр новых фото товаров — '+(registryReady?'загружен':'не подтверждён')+'.',
   'Новые фото товаров — '+state(env.HM_PRODUCT_MEDIA_UPLOAD!=='0'&&(env.HM_PRODUCT_MEDIA_UPLOAD==='1'||sharedOn),productReady&&registryReady)+'.',
   'Расходы: закрытые копии — '+state(env.HM_EXPENSE_CLOUD_MODE==='mirror'||sharedOn,expenseReady)+'.',
-  'Новые документы — '+state(env.HM_EXPENSE_CLOUD_AUTO!=='0'&&(env.HM_EXPENSE_CLOUD_AUTO==='1'||sharedOn),expenseReady&&(!sharedOn||existingCloud.expenseKeyBackedUp(env)))+'.',
+  'Новые документы — '+(expenseAutoOn&&expenseReady&&expenseKeyPending?'ожидают штатного бэкапа ключа восстановления':state(expenseAutoOn,expenseReady))+'.',
   'Резервное скачивание документов — '+state(env.HM_EXPENSE_CLOUD_DOWNLOAD!=='0'&&(env.HM_EXPENSE_CLOUD_DOWNLOAD==='1'||sharedOn),expenseReady)+'.',
   '',
   'SQLite: резервирование на почту — '+(backup.configured?'настроено':'не настроено')+'.',
