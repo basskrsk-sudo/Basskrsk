@@ -16,7 +16,17 @@ function open(options){
     for(var row of data.promos){
       if(!/^79\d{9}$/.test(row.phone))continue;
       var b=document.createElement('button');b.type='button';b.className='work-secondary';
-      b.textContent='+'+row.phone+(row.active?' · Активна':' · Отключена')+(row.automatic?' · Партнёр (авто)':'')+(row.manual_active?' · Вручную':'');
+      b.style.display='flex';b.style.flexDirection='column';b.style.alignItems='flex-start';
+      b.style.textAlign='left';b.style.gap='3px';b.style.marginTop='6px';
+      b.style.whiteSpace='normal';b.style.overflowWrap='anywhere';
+      var name=String(row.full_name||'').trim(),heading=document.createElement('span');
+      heading.style.fontWeight='700';
+      heading.textContent=name||('+'+row.phone);
+      b.append(heading);
+      var detail=document.createElement('span');
+      detail.style.fontSize='.8em';detail.style.fontWeight='500';detail.style.lineHeight='1.4';
+      detail.textContent=(name?'+'+row.phone+' · ':'')+(row.active?'Активна':'Отключена')+(row.automatic?' · Партнёр (авто)':'')+(row.manual_active?' · Вручную':'');
+      b.append(detail);
       b.onclick=function(phone){return function(){if(current())el('friendsPhone').value='+'+phone;};}(row.phone);
       rows.append(b);
     }

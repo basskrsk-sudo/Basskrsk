@@ -28,6 +28,7 @@ test('automatic 15% eligibility uses only the normalized phone, is reusable and 
   assert.equal(db.prepare('SELECT count(*) n FROM first_purchase_promo_claims').get().n,0);
   assert.equal(db.prepare('SELECT count(*) n FROM first_purchase_point_promo_claims').get().n,0);
   assert.equal(Object.hasOwn(promo.listPersonalPromos(db)[0],'secret_hash'),false);
+  assert.equal(promo.listPersonalPromos(db).find(r=>r.phone===first.phone).full_name,null);
   promo.activatePersonalPhone(db,number,1);
   assert.equal(db.prepare('SELECT count(*) n FROM personal_promo_events WHERE phone=?').get(first.phone).n,1);
   promo.revokePersonalPromo(db,number,1);
@@ -57,12 +58,20 @@ test('management API requires an active super-admin; checkout lookup returns onl
   const url='/api/admin/personal-promos',phone='79997001124';
   assert.equal(invoke('PUT',url,{action:'activate',phone},ordinary).status,403);
   assert.equal(invoke('GET',url,null,ordinary).status,403);
+  assert.equal(invoke('GET',url,null).status,401);
   assert.equal(invoke('PUT',url,{action:'activate',phone}).status,401);
   const issued=invoke('PUT',url,{action:'activate',phone},superToken);
   assert.equal(issued.status,200);assert.equal(Object.hasOwn(issued.body,'code'),false);
+  db.prepare('INSERT INTO salon_owners(login,password_hash,full_name,phone,active) VALUES(?,?,?,?,1)').run('named-private-owner','hash','Тестовое ФИО',phone);
+  const named=invoke('GET',url,null,superToken).body.promos.find(row=>row.phone===phone);
+  assert.equal(named.full_name,'Тестовое ФИО');
+  assert.equal(named.automatic,true);assert.equal(named.manual_active,true);
   const checked=invoke('POST','/api/personal-promo/validate',{phone});
   assert.equal(checked.body.valid,true);assert.equal(checked.body.personal,true);assert.equal(checked.body.promo_code,null);
   assert.equal(JSON.stringify(checked.body).includes(phone),false);
+  assert.equal(checked.body.partner_name,null);
+  assert.equal(Object.hasOwn(checked.body,'full_name'),false);
+  assert.equal(JSON.stringify(checked.body).includes('Тестовое ФИО'),false);
   assert.match(checked.body.notice,/Для своих.*15%/);
   const unlisted=invoke('POST','/api/personal-promo/validate',{phone:'79997001129'});
   assert.deepEqual(unlisted.body,{valid:false,discount_percent:0});
@@ -87,6 +96,10 @@ test('registration and profile changes supply one live automatic discount for ac
   assert.equal(promo.listPersonalPromos(db).filter(row=>row.phone===number).length,1);
   assert.equal(promo.listPersonalPromos(db).find(row=>row.phone===number).automatic,true);
   assert.equal(promo.listPersonalPromos(db).find(row=>row.phone===number).manual_active,false);
+  assert.equal(promo.listPersonalPromos(db).find(row=>row.phone===number).full_name,'Groomer / Owner');
+  assert.equal(promo.listPersonalPromos(db).find(row=>row.phone===referrer).full_name,'Referrer');
+  db.prepare('UPDATE salon_owners SET full_name=? WHERE id=?').run('  groomer  ',owner);
+  assert.equal(promo.listPersonalPromos(db).find(row=>row.phone===number).full_name,'Groomer');
   assert.equal(promo.revokePersonalPromo(db,number,1).active,1);
   db.prepare('UPDATE partners SET phone=? WHERE id=?').run(next,groomer);
   assert.equal(promo.validatePersonalPhone(db,number).valid,true,'owner still active on old phone');
@@ -108,4 +121,27 @@ test('MAX and web admin use the same guarded registry and do not display a code'
   assert.match(web,/\/api\/admin\/personal-promos/);assert.match(max,/action==='personal-discounts'&&isMaxMiniApp&&adminRegisterAuthorized\(\)&&currentUser.role==='super'/);
   assert.match(max,/\/api\/admin\/personal-promos/);assert.match(panel,/change\('activate'\)/);
   assert.doesNotMatch(panel,/randomBytes|Скопировать код|Выдать код/);
+});
+
+test('shared admin panel renders names above the phone and keeps manual-only rows selectable',async()=>{
+  const vm=require('node:vm');
+  function node(){
+    return {style:{},children:[],textContent:'',value:'',append(child){this.children.push(child);},replaceChildren(){this.children=[];}};
+  }
+  const fields=Object.fromEntries(['friendsBack','friendsStatus','friendsControls','friendsPhone','friendsAdd','friendsRemove','friendsRefresh','friendsRows'].map(id=>[id,node()]));
+  const section={querySelector:s=>fields[s.slice(1)]};
+  const root={firstElementChild:section},window={};
+  const source=fs.readFileSync(path.join(__dirname,'../public/personal-promo-admin.js'),'utf8');
+  vm.runInNewContext(source,{window,document:{createElement:()=>node()}});
+  await window.HvostPersonalDiscountAdmin.open({root,isValid:()=>true,onBack(){},request:async()=>({promos:[
+    {phone:'79997001201',active:1,automatic:true,manual_active:true,full_name:'Иван Иванов'},
+    {phone:'79997001202',active:1,automatic:false,manual_active:true,full_name:null},
+  ]})});
+  const [partner,manual]=fields.friendsRows.children;
+  assert.equal(partner.children[0].textContent,'Иван Иванов');
+  assert.equal(partner.children[1].textContent,'+79997001201 · Активна · Партнёр (авто) · Вручную');
+  assert.equal(manual.children[0].textContent,'+79997001202');
+  assert.equal(manual.children[1].textContent,'Активна · Вручную');
+  partner.onclick();assert.equal(fields.friendsPhone.value,'+79997001201');
+  manual.onclick();assert.equal(fields.friendsPhone.value,'+79997001202');
 });

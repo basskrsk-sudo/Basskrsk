@@ -49,15 +49,26 @@ function listPersonalPromos(db){
   // Merge manual and live automatic eligibility into one super-admin list.
   // An owner who is also a groomer has exactly one entry per normalized number.
   const entries=new Map(db.prepare('SELECT phone,active,updated_at,updated_by FROM personal_promos').all()
-    .map(row=>[row.phone,{...row,manual_active:!!row.active,automatic:false}]));
+    .map(row=>[row.phone,{...row,manual_active:!!row.active,automatic:false,full_name:null}]));
+  const namesByPhone=new Map();
   for(const table of PARTNER_TABLES){
-    for(const row of db.prepare('SELECT phone,created_at FROM '+table+' WHERE active=1').all()){
+    for(const row of db.prepare('SELECT phone,full_name,created_at FROM '+table+' WHERE active=1 ORDER BY id').all()){
       const phone=registeredPhone(row.phone);if(!phone)continue;
       const previous=entries.get(phone);
       if(previous){previous.active=1;previous.automatic=true;}
-      else entries.set(phone,{phone,active:1,automatic:true,manual_active:false,updated_at:row.created_at,updated_by:null});
+      else entries.set(phone,{phone,active:1,automatic:true,manual_active:false,updated_at:row.created_at,updated_by:null,full_name:null});
+      // Names come only from active registration cards. A shared phone may
+      // represent several people; preserve distinct names instead of guessing.
+      const name=String(row.full_name||'').trim().replace(/\s+/g,' ');
+      if(name){
+        let names=namesByPhone.get(phone);
+        if(!names){names=new Map();namesByPhone.set(phone,names);}
+        const key=name.toLocaleLowerCase('ru');
+        if(!names.has(key))names.set(key,name);
+      }
     }
   }
+  for(const [phone,names] of namesByPhone)entries.get(phone).full_name=[...names.values()].join(' / ');
   return [...entries.values()].sort((a,b)=>b.active-a.active||
     String(b.updated_at||'').localeCompare(String(a.updated_at||''))||a.phone.localeCompare(b.phone));
 }
