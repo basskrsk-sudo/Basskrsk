@@ -705,7 +705,7 @@ function showPhoneStep(useBasket) {
     + '<div style="background:#E9F4EC;color:#143d35;border-radius:10px;padding:10px 12px;margin-bottom:14px;font-size:13px;line-height:1.45">🐾 Оплата онлайн — после подтверждения можно сразу забрать товар с полки</div>'
     + (CTX.point ? '<br>Забрать: ' + esc(CTX.point.name) + (CTX.point.addr ? ', ' + esc(CTX.point.addr) : '') : '') + '</p>'
     + '<label for="phone">Номер телефона</label>'
-    + '<input type="tel" id="phone" inputmode="tel" autocomplete="tel" placeholder="+7 (900) 000-00-00" value="' + esc(restored?.customerPhone || knownPhone()) + '" oninput="invalidateQrPromo();checkQrSelfOrder()" onblur="checkQrSelfOrder();validateQrPromo(false)">'
+    + '<input type="tel" id="phone" inputmode="tel" autocomplete="tel" placeholder="+7 (900) 000-00-00" value="' + esc(restored?.customerPhone || knownPhone()) + '" oninput="invalidateQrPromo()" onblur="validateQrPromo(false)">'
     + '<p class="small muted" id="qrBonesNote" style="margin-top:6px">Свяжем заказ с вашим номером и начислим косточки-бонусы.</p>'
     + '<label for="qrPromo">Промокод (если есть)</label>'
     + '<div style="display:flex;gap:8px;margin-bottom:4px"><input id="qrPromo" value="' + esc(restored?.promoCode || window.HvostFirstPurchasePromo.codeFromLink(new URLSearchParams(location.search).get('promo'))) + '" placeholder="Введите промокод" oninput="this.value=this.value.toUpperCase();invalidateQrPromo()" style="margin-bottom:0;flex:1;min-width:0"><button type="button" class="variant" onclick="validateQrPromo(true)" style="white-space:nowrap">Применить</button></div>'
@@ -730,7 +730,6 @@ function showPhoneStep(useBasket) {
   }
   var inp = document.getElementById('phone');
   inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length);
-  checkQrSelfOrder();
   if(normPhone(inp.value))void validateQrPromo(false);
 }
 
@@ -791,30 +790,6 @@ async function validateQrPromo(showEmptyError) {
   }
 }
 
-async function checkQrSelfOrder() {
-  var input = document.getElementById('phone');
-  var note = document.getElementById('qrBonesNote');
-  if (!input || !note) return false;
-  var phone = normPhone(input.value);
-  if (!phone || !CTX.pointId) {
-    QR_SELF_ORDER = false;
-    note.textContent = 'Свяжем заказ с вашим номером и начислим косточки-бонусы.';
-    return false;
-  }
-  try {
-    var response = await fetchQrPrecheck('/api/points/' + encodeURIComponent(CTX.pointId) + '/is-self-order?phone=' + encodeURIComponent(phone));
-    var result = await response.json();
-    QR_SELF_ORDER = !!result.isSelfOrder;
-  } catch (e) {
-    QR_SELF_ORDER = false;
-  }
-  note.textContent = QR_SELF_ORDER
-    ? '🐾 Самозаказ: при скидке на первую покупку комиссия не начисляется, без промокода — по вашему тарифу. Косточки не списываются и не начисляются.'
-    : 'Свяжем заказ с вашим номером и начислим косточки-бонусы.';
-  note.style.color = QR_SELF_ORDER ? '#7A4A00' : '';
-  return QR_SELF_ORDER;
-}
-
 function showErr(msg) { var e = document.getElementById('err'); if(e){e.textContent = msg; e.style.display = 'block';} }
 
 /* ── Экран 3: оплата ── */
@@ -847,8 +822,6 @@ async function startPayment() {
     showErr('Скидка обновилась. Проверьте новую сумму и нажмите «Оплатить» ещё раз.');
     return;
   }
-  // The server independently detects groomer self-orders. Do not block
-  // checkout on an extra advisory network request.
   rememberPhone(phone);
   if(QR_CHECKOUT_REVISION && window.HvostQrCart.get(CTX.pointId).revision!==QR_CHECKOUT_REVISION){await openQrCart('Корзина изменилась. Проверьте состав перед оплатой.');return;}
   var lines=qrCheckoutLines(), v=lines[0];

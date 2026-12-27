@@ -811,6 +811,27 @@ test('concurrent idempotent provider replies reuse a durable payment even while 
 });
 
 
+test('registered partner phone receives automatic personal discount with ordinary advisor selection',async()=>{
+  const p=await point('stress-partner-personal-discount');
+  const selected={...orderBody(p,'+79880000000'),promoCode:null};
+  const independent={...orderBody(p,'+79880000000'),promoCode:null,partnerId:null,advisorSelection:'self'};
+  for(const body of [selected,independent]){
+    const created=await post(body);
+    assert.equal(created.status,201,JSON.stringify(created.body));
+    const row=order(body);
+    assert.equal(row.total,680);
+    assert.equal(row.discount,120);
+    assert.equal(row.promo_code,'SVOI15');
+    assert.equal(row.commission_rate,0);
+    assert.equal(row.is_partner_self_order,0);
+    assert.equal(row.partner_id,body.partnerId);
+    assert.equal(promoCount(body),0);
+    providerStatus(body.orderId,'succeeded');
+    await hook(body);
+    await untilResponse(()=>poll(body),r=>r.status===200&&r.body.paid===true);
+    assert.equal(order(body).status,'paid');
+  }
+});
 test('explicit self-selection uses the same YooKassa flow and survives confirmed cancellation/retry',async()=>{
   const p=await point('stress-explicit-self-selection');
   const selected={...orderBody(p),amount:250,promoCode:null,cartItems:[{variantId:1,qty:1}]};

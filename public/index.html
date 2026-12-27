@@ -2544,7 +2544,7 @@
         <h2>Покупка за минуту</h2>
         <img class="mascot-checkout" src="/images/mascot/checkout-v2-clean.webp" alt="" width="600" height="383" loading="lazy" decoding="async">
       </div>
-      <div class="form-group"><label>Телефон *</label><input type="tel" id="oPhone" placeholder="+7 (900) 000-00-00" oninput="formatPhone(this); scheduleCheckoutTelegramOffer(); onFirstPurchasePromoContextChange();" onblur="liveValidatePhone(this); checkLoyaltyByPhone(); checkSelfOrderWarning(); showCheckoutTelegramOffer(); validateFirstPurchasePromo();" autocomplete="new-password"></div>
+      <div class="form-group"><label>Телефон *</label><input type="tel" id="oPhone" placeholder="+7 (900) 000-00-00" oninput="formatPhone(this); scheduleCheckoutTelegramOffer(); onFirstPurchasePromoContextChange();" onblur="liveValidatePhone(this); checkLoyaltyByPhone(); showCheckoutTelegramOffer(); validateFirstPurchasePromo();" autocomplete="new-password"></div>
       <div id="loyalty-msg" style="font-size:.82rem;margin:-.6rem 0 1rem;min-height:1.1em;color:#2D7D46;"></div>
       <div class="form-group">
         <label id="first-purchase-promo-label">Промокод (если есть)</label>
@@ -2594,9 +2594,6 @@
             <option value="self">Выбрал всё сам</option>
           </select>
           <div class="checkout-advisor-hint" id="oGroomerLinkHint"></div>
-        </div>
-        <div id="oSelfOrderBanner" style="display:none;background:#FFF4E5;border-radius:8px;padding:.7rem .9rem;margin-bottom:.9rem;font-size:.82rem;color:#7A4A00;line-height:1.5;">
-          🐾 Самозаказ грумера: со скидкой на первую покупку комиссия не начисляется, без промокода — по вашему тарифу. Косточки не списываются и не начисляются.
         </div>
         <div id="pickup-instant-note" style="background:#FDF3DC;border-radius:var(--radius);padding:.9rem 1rem;margin-bottom:1.2rem;font-size:.85rem;color:var(--deep);line-height:1.6;">
           ✅ Товар уже находится в минимаркете. После оплаты заберите его самостоятельно — обращаться к сотруднику не обязательно.
@@ -3028,7 +3025,6 @@ async function readCheckoutJson(url, { allowErrorResponse = false, controller = 
 }
 const loyaltyReadSlot = createCheckoutReadSlot(30000);
 const referralReadSlot = createCheckoutReadSlot(30000);
-const selfOrderReadSlot = createCheckoutReadSlot(5000);
 let catalogGroomerState = null;
 let checkoutFormEpoch = 0;
 let checkoutStepRun = null;
@@ -3036,7 +3032,6 @@ let catalogConfirmedCheckout = null;
 function clearCheckoutReadSlots() {
   loyaltyReadSlot.clear();
   referralReadSlot.clear();
-  selfOrderReadSlot.clear();
   catalogGroomerState?.controller?.abort();
   catalogGroomerState = null;
   checkoutFormEpoch++;
@@ -3054,11 +3049,6 @@ function checkoutReferralKey() {
   const code = (document.getElementById('oReferralCode')?.value || '').trim().toUpperCase();
   const digits = checkoutPhoneDigits();
   return code && digits.length >= 10 ? code + ':' + digits : '';
-}
-function checkoutSelfOrderKey() {
-  const point = document.getElementById('oPickupSelect')?.value || '';
-  const digits = checkoutPhoneDigits();
-  return point && point !== 'other' && digits.length >= 10 ? JSON.stringify([point, digits]) : '';
 }
 
 let loyaltyPercent = 0; // % кэшбэка постоянного клиента/ДР питомца — начисляется косточками ПОСЛЕ оплаты, сумму заказа не уменьшает
@@ -4074,7 +4064,7 @@ function updateDeliveryFeeNote() {
 let customerBonesBalance = 0;
 let useBones = false;
 let bonesToUse = 0;
-let isCurrentOrderSelfOrder = false; // обновляется в checkSelfOrderWarning()
+let isCurrentOrderSelfOrder = false; // only historical payment returns
 
 // Максимум, который можно списать СЕЙЧАС — ступенчато по сумме заказа: чем
 // больше корзина, тем больше можно списать косточками. До 300₽ — 10%,
@@ -4087,7 +4077,6 @@ function getMaxBonesShareClient(amountBeforeBones) {
   return 0.10;
 }
 function getMaxUsableBones() {
-  if (isCurrentOrderSelfOrder) return 0;
   if (!customerBonesBalance) return 0;
   const subtotal = getCartSubtotal();
   const afterDiscount = subtotal - getFirstPurchasePromoDiscount(subtotal);
@@ -4104,13 +4093,6 @@ function renderBonesBlock() {
   const box = document.getElementById('bones-block');
   if (!wrap || !box) return;
 
-  if (isCurrentOrderSelfOrder) {
-    wrap.style.display = 'block';
-    useBones = false;
-    bonesToUse = 0;
-    box.innerHTML = '<div style="background:#FFF4E5;border:1px solid #F0DDB8;border-radius:6px;padding:.65rem .8rem;font-size:.82rem;color:#7A4A00;">🐾 При самозаказе косточки не списываются и не начисляются.</div>';
-    return;
-  }
   if (!customerBonesBalance || customerBonesBalance <= 0) {
     wrap.style.display = 'none';
     useBones = false;
@@ -5668,6 +5650,7 @@ async function connectCheckoutTelegram() {
 
 async function openModal() {
   lastPaidCheckoutPhone = '';
+  isCurrentOrderSelfOrder = false;
   document.getElementById('checkoutModal').classList.add('open');
   trackGoal('checkout_started', {
     scenario: 'catalog', source: checkoutOrigin, point_id: currentCatalogPointFilter || '',
@@ -5810,7 +5793,6 @@ function onPickupSelectChange() {
   setCheckoutStepError('');
   onFirstPurchasePromoContextChange();
   checkPointGroomers(sel.value);
-  checkSelfOrderWarning();
 }
 
 // Клиент обязательно указывает, кто посоветовал товар, либо явно выбирает
@@ -5917,41 +5899,6 @@ function getGroomerPartnerId() {
   return sel && /^\d+$/.test(sel.value) ? parseInt(sel.value, 10) : null;
 }
 
-// Предупреждает грумера ДО оплаты, что он оформляет заказ сам себе —
-// вознаграждение идёт по тарифу, а косточки отключаются. Нужны
-// оба значения — точка и телефон, поэтому вызывается и при смене точки,
-// и при вводе телефона; если чего-то не хватает, просто прячет баннер.
-async function checkSelfOrderWarning(force = false) {
-  const banner = document.getElementById('oSelfOrderBanner');
-  if (!banner) return;
-  const key = checkoutSelfOrderKey();
-  if (!key) {
-    selfOrderReadSlot.clear();
-    banner.style.display = 'none';
-    if (isCurrentOrderSelfOrder) { isCurrentOrderSelfOrder = false; renderBonesBlock(); }
-    return;
-  }
-  const [pointId, phoneDigits] = JSON.parse(key);
-  const entry = selfOrderReadSlot.read(key, () => readCheckoutJson(
-    '/api/points/' + encodeURIComponent(pointId) + '/is-self-order?phone=' + encodeURIComponent(phoneDigits)), force);
-  const stillCurrent = () => selfOrderReadSlot.isCurrent(entry) && checkoutSelfOrderKey() === key;
-  try {
-    const data = await entry.promise;
-    if (!stillCurrent()) return;
-    const selfOrder = !!data.isSelfOrder;
-    banner.style.display = selfOrder ? 'block' : 'none';
-    if (isCurrentOrderSelfOrder !== selfOrder) {
-      isCurrentOrderSelfOrder = selfOrder;
-      renderBonesBlock();
-    }
-  } catch (e) {
-    if (!stillCurrent()) return;
-    selfOrderReadSlot.clear();
-    banner.style.display = 'none';
-    if (isCurrentOrderSelfOrder) { isCurrentOrderSelfOrder = false; renderBonesBlock(); }
-  }
-}
-
 function syncPickupHiddenField() {
   const sel        = document.getElementById('oPickupSelect');
   const otherInput = document.getElementById('oPickupOther');
@@ -6013,7 +5960,7 @@ function catalogPaymentContextKey() {
   return JSON.stringify([checkoutInputKey(), getCurrentCity(),
     ...['oName','oLname','oPickup','oComment','oReferralCode'].map(id => document.getElementById(id)?.value || ''),
     firstPurchasePromoValid, firstPurchasePromoPersonal, firstPurchasePromoPercent, referralCodeValid,
-    isCurrentOrderSelfOrder, useBones, bonesToUse]);
+    useBones, bonesToUse]);
 }
 function catalogConfirmationCurrent(confirmation) {
   return !!confirmation && catalogConfirmedCheckout === confirmation &&
@@ -6115,8 +6062,6 @@ async function goToPaymentImpl(run) {
   syncPickupHiddenField();
   await checkLoyaltyByPhone(); // на случай если onblur не сработал (автозаполнение и т.п.)
   if (!stillCurrent()) { changed(); return; }
-  await checkSelfOrderWarning(); // сервер всё равно перепроверит, но итог на экране должен быть точным
-  if (!stillCurrent()) { changed(); return; }
   const subtotal = getCartSubtotal();
   const promoDiscount = getFirstPurchasePromoDiscount(subtotal);
   const afterDiscount = subtotal - promoDiscount;
@@ -6134,11 +6079,11 @@ async function goToPaymentImpl(run) {
   document.getElementById('order-summary-modal').innerHTML = `
     <div style="margin-bottom:.75rem;font-weight:600;color:var(--deep);">Состав заказа</div>
     ${cart.map(i=>`<div style="display:flex;justify-content:space-between;"><span>${i.icon} ${i.name} (${i.weight}) × ${i.qty}</span><span style="font-weight:600;">${i.price*i.qty} ₽</span></div>`).join('')}
-    ${!isCurrentOrderSelfOrder && referralCodeValid ? `
+    ${referralCodeValid ? `
     <div style="display:flex;justify-content:space-between;color:#7A4A00;">
       <span>🎁 Код друга (${referralReferrerName}) — после оплаты</span><span>+${referralBonesAwarded} 🦴</span>
     </div>` : ''}
-    ${!isCurrentOrderSelfOrder && cashbackBones > 0 ? `
+    ${cashbackBones > 0 ? `
     <div style="display:flex;justify-content:space-between;color:#7A4A00;">
       <span>${isPetBirthdayCheckout ? '🎂 Кэшбэк ко дню рождения питомца' : '🎉 Кэшбэк постоянного клиента'} (${loyaltyPercent}%) — после оплаты</span><span>+${cashbackBones} 🦴</span>
     </div>` : ''}
@@ -6157,7 +6102,6 @@ async function goToPaymentImpl(run) {
     <div style="font-size:.8rem;color:#775000;margin-top:8px;padding:8px;background:#FFF8E6;border-radius:8px;">
       ℹ️ ${escapeHtml(firstPurchasePromoOffer()?.notice(firstPurchasePromoPersonal ? 'SVOI15' : document.getElementById('oFirstPurchasePromo')?.value) || '')}
     </div>` : ''}
-    ${isCurrentOrderSelfOrder ? '<div style="color:#7A4A00;">🐾 Самозаказ: при скидке на первую покупку комиссия не начисляется, без промокода — по тарифу; косточки отключены.</div>' : ''}
     <div style="border-top:1px solid var(--border);margin-top:.75rem;padding-top:.75rem;display:flex;justify-content:space-between;font-weight:700;font-size:1rem;">
       <span>Итого</span><span style="color:var(--amber);">${total} ₽</span>
     </div>
@@ -6412,8 +6356,6 @@ async function launchYooKassaPaymentImpl() {
   const phone   = document.getElementById('oPhone').value.trim();
   const email   = document.getElementById('oEmail').value.trim();
   rememberPhone(phone);
-  await checkSelfOrderWarning(true); // Fresh read before payment; server validates again.
-  if (!requireCatalogConfirmation(confirmation)) return;
   const promoInput = document.getElementById('oFirstPurchasePromo');
   const percentBeforeValidation = firstPurchasePromoPercent;
   const promoOk = !promoInput || await validateFirstPurchasePromo();
@@ -6431,7 +6373,6 @@ async function launchYooKassaPaymentImpl() {
     if (note) note.textContent = 'Условия скидки изменились. Проверьте сумму и подтвердите оформление повторно.';
     return;
   }
-  if (isCurrentOrderSelfOrder) { useBones = false; bonesToUse = 0; }
   const isDelivery = fulfillmentType === 'home_delivery';
   const deliveryAddress = document.getElementById('oDeliveryAddress').value.trim();
   const pickup  = isDelivery ? ('🚚 Доставка на дом — ' + deliveryAddress) : document.getElementById('oPickup').value;

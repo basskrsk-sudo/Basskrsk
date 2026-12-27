@@ -14,9 +14,20 @@ function phoneKey(value){
   return /^[78]9\d{9}$/.test(d)?'7'+d.slice(1):'';
 }
 function isPersonalPromoCode(value){return typeof value==='string'&&/^SVOI15(?:-|$)/i.test(value.trim());}
+// Active groomers (including referral-only partners) and salon owners are
+// automatic members. Use their live registration records as the source of
+// truth, not a second copy: existing partners, every signup path, phone edits
+// and deactivations stay in sync without migrations, timers or extra writes.
+const PARTNER_TABLES=['partners','salon_owners'];
+function registeredPhone(value){return phoneKey(String(value||'').replace(/\D/g,''));}
+function hasAutomaticPartnerPhone(db,key){
+  return !!key&&PARTNER_TABLES.some(table=>db.prepare(
+    'SELECT phone FROM '+table+' WHERE phone_last10=? AND active=1'
+  ).all(key.slice(1)).some(row=>registeredPhone(row.phone)===key));
+}
 function validatePersonalPhone(db,phone){
   const key=phoneKey(phone);
-  if(!key||!db.prepare('SELECT 1 FROM personal_promos WHERE phone=? AND active=1').get(key))return {valid:false,error:INVALID};
+  if(!key||(!db.prepare('SELECT 1 FROM personal_promos WHERE phone=? AND active=1').get(key)&&!hasAutomaticPartnerPhone(db,key)))return {valid:false,error:INVALID};
   return {valid:true,personal:true,promoCode:MARKER,discountPercent:DISCOUNT,notice:NOTICE,
     normalizedPhone:key,partnerId:null,partnerName:null,pointId:null,pointName:null};
 }
@@ -35,7 +46,20 @@ function assertPersonalPromoSelection(db,validation,phone){
   }
 }
 function listPersonalPromos(db){
-  return db.prepare('SELECT phone,active,updated_at,updated_by FROM personal_promos ORDER BY active DESC,updated_at DESC,phone LIMIT 1000').all();
+  // Merge manual and live automatic eligibility into one super-admin list.
+  // An owner who is also a groomer has exactly one entry per normalized number.
+  const entries=new Map(db.prepare('SELECT phone,active,updated_at,updated_by FROM personal_promos').all()
+    .map(row=>[row.phone,{...row,manual_active:!!row.active,automatic:false}]));
+  for(const table of PARTNER_TABLES){
+    for(const row of db.prepare('SELECT phone,created_at FROM '+table+' WHERE active=1').all()){
+      const phone=registeredPhone(row.phone);if(!phone)continue;
+      const previous=entries.get(phone);
+      if(previous){previous.active=1;previous.automatic=true;}
+      else entries.set(phone,{phone,active:1,automatic:true,manual_active:false,updated_at:row.created_at,updated_by:null});
+    }
+  }
+  return [...entries.values()].sort((a,b)=>b.active-a.active||
+    String(b.updated_at||'').localeCompare(String(a.updated_at||''))||a.phone.localeCompare(b.phone));
 }
 function activatePersonalPhone(db,phone,adminId){
   const key=phoneKey(phone);if(!key)throw new Error('Укажите российский мобильный номер');
@@ -51,6 +75,7 @@ function revokePersonalPromo(db,phone,adminId){
   const key=phoneKey(phone);if(!key)throw new Error('Укажите российский мобильный номер');
   const result=db.prepare("UPDATE personal_promos SET active=0,updated_by=?,updated_at=datetime('now') WHERE phone=? AND active=1").run(adminId,key);
   if(result.changes)db.prepare("INSERT INTO personal_promo_events(phone,action,admin_id) VALUES(?,'revoke',?)").run(key,adminId);
-  return {phone:key,active:0};
+  const automatic=hasAutomaticPartnerPhone(db,key);
+  return {phone:key,active:automatic?1:0,automatic};
 }
 module.exports={MARKER,DISCOUNT,phoneKey,isPersonalPromoCode,validatePersonalPhone,selectCheckoutPromo,assertPersonalPromoSelection,listPersonalPromos,activatePersonalPhone,revokePersonalPromo};

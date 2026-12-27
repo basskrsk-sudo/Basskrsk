@@ -3,7 +3,7 @@
 function open(options){
   var root=options.root,request=options.request,busy=false;
   if(!options.isValid())return;
-  root.innerHTML='<section class="work-surface"><button type="button" class="work-back" id="friendsBack">← Назад</button><h2>🐾 Для своих −15%</h2><p class="work-note">Добавьте номер: скидка будет применяться автоматически при каждой покупке. Грумеру комиссия не начисляется, ставка владельца сохраняется.</p><p id="friendsStatus" role="status" aria-live="polite">Проверяем права доступа…</p><div id="friendsControls" hidden><label class="work-register-label" for="friendsPhone">Мобильный телефон</label><input id="friendsPhone" class="work-register-input" type="tel" inputmode="tel" autocomplete="off" maxlength="30" placeholder="+7 999 123-45-67"><button type="button" class="work-primary" id="friendsAdd">Добавить / включить скидку</button><button type="button" class="work-secondary" id="friendsRemove">Отключить скидку</button><h3>Привязанные номера</h3><button type="button" class="work-secondary" id="friendsRefresh">↻ Обновить список</button><div id="friendsRows"></div></div></section>';
+  root.innerHTML='<section class="work-surface"><button type="button" class="work-back" id="friendsBack">← Назад</button><h2>🐾 Для своих −15%</h2><p class="work-note">Действующие грумеры, владельцы и рекомендатели подключаются автоматически при регистрации. Дополнительные номера можно добавить вручную. Грумеру комиссия не начисляется, ставка владельца сохраняется.</p><p id="friendsStatus" role="status" aria-live="polite">Проверяем права доступа…</p><div id="friendsControls" hidden><label class="work-register-label" for="friendsPhone">Мобильный телефон</label><input id="friendsPhone" class="work-register-input" type="tel" inputmode="tel" autocomplete="off" maxlength="30" placeholder="+7 999 123-45-67"><button type="button" class="work-primary" id="friendsAdd">Добавить / включить скидку</button><button type="button" class="work-secondary" id="friendsRemove">Отключить ручную скидку</button><h3>Привязанные номера</h3><button type="button" class="work-secondary" id="friendsRefresh">↻ Обновить список</button><div id="friendsRows"></div></div></section>';
   var section=root.firstElementChild,el=id=>section.querySelector('#'+id);
   function current(){return options.isValid()&&root.firstElementChild===section;}
   function status(s){if(current())el('friendsStatus').textContent=s;}
@@ -16,7 +16,7 @@ function open(options){
     for(var row of data.promos){
       if(!/^79\d{9}$/.test(row.phone))continue;
       var b=document.createElement('button');b.type='button';b.className='work-secondary';
-      b.textContent='+'+row.phone+(row.active?' · Активна':' · Отключена');
+      b.textContent='+'+row.phone+(row.active?' · Активна':' · Отключена')+(row.automatic?' · Партнёр (авто)':'')+(row.manual_active?' · Вручную':'');
       b.onclick=function(phone){return function(){if(current())el('friendsPhone').value='+'+phone;};}(row.phone);
       rows.append(b);
     }
@@ -26,7 +26,7 @@ function open(options){
     if(!current()||busy)return;var phone=el('friendsPhone').value.trim();
     if(!phone){status('Введите номер телефона.');return;}
     setBusy(true);
-    try{await request('PUT',{phone,action});if(!current())return;await load();status(action==='activate'?'Номер добавлен. Скидка активна.':'Скидка отключена.');}catch(e){error(e);}finally{setBusy(false);}
+    try{var result=await request('PUT',{phone,action});if(!current())return;await load();status(action==='activate'?'Номер добавлен. Скидка активна.':result.active?'Ручная привязка отключена. Для действующего партнёра скидка остаётся активной автоматически.':'Скидка отключена.');}catch(e){error(e);}finally{setBusy(false);}
   }
   el('friendsBack').onclick=()=>{if(current())options.onBack();};
   el('friendsAdd').onclick=()=>change('activate');el('friendsRemove').onclick=()=>change('revoke');

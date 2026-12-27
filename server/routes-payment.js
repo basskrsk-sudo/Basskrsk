@@ -71,10 +71,6 @@ function releaseFailedOrderAndAlert(orderId, reason) {
 }
 
 
-// Самозаказ определяется сервером по телефону активного грумера выбранной
-// точки. С действительным промокодом первой покупки комиссия равна 0;
-// без него применяется обычная ставка. Косточки всегда отключены.
-
 function paymentReturnUrl(req, orderCode, requestedPath) {
   const configuredBase = String(process.env.PUBLIC_URL || '').trim().replace(/\/$/, '');
   // Быстрая покупка по товарному QR должна вернуться на тот же товар и ту же
@@ -95,50 +91,21 @@ function paymentReturnUrl(req, orderCode, requestedPath) {
   return `${protocol}://${safeHost}${safePath}?payment_return=${encodeURIComponent(orderCode)}`;
 }
 
-function phonesMatchLast10(a, b) {
-  const da = String(a || '').replace(/\D/g, '').slice(-10);
-  const db_ = String(b || '').replace(/\D/g, '').slice(-10);
-  return da.length === 10 && da === db_;
-}
-
-// Возвращает { rate, isSelfOrder } — ставку комиссии, которую нужно
-// зафиксировать на ЭТОМ заказе, и признак самозаказа (для уведомления/лога).
-// Смотрим на партнёра, который реально обслуживал заказ (partnerId, если
-// клиент его выбрал — актуально для точек с несколькими грумерами), а если
-// не выбирали — на единственного активного грумера точки.
-function resolveOrderCommission(pointId, partnerId, customerPhone, advisorSelection, firstPurchasePromoApplied = false) {
+// Commission follows the actual checkout attribution, never the buyer's phone.
+// Personal discount independently freezes a zero groomer commission below.
+function resolveOrderCommission(pointId, partnerId, advisorSelection) {
   let partner = null;
   if (partnerId) {
-    partner = db.prepare('SELECT phone, commission_rate FROM partners WHERE id = ?').get(partnerId);
+    partner = db.prepare('SELECT commission_rate FROM partners WHERE id = ?').get(partnerId);
   } else if (advisorSelection === 'self') {
-    // Клиент явно указал, что выбрал товар самостоятельно: не приписываем
-    // рекомендацию единственному сотруднику точки и фиксируем 0%, чтобы в
-    // истории это не смешивалось со старыми заказами без атрибуции.
-    return { rate: 0, isSelfOrder: false };
+    return 0;
   } else if (pointId) {
     const pointPartners = db.prepare(
-      'SELECT phone, commission_rate FROM partners WHERE point_id = ? AND active = 1 LIMIT 2'
+      'SELECT commission_rate FROM partners WHERE point_id = ? AND active = 1 LIMIT 2'
     ).all(pointId);
-    // Без выбора клиента ставку можно однозначно связать с партнёром только
-    // когда он на точке один. При нескольких не выбираем первого случайно.
     partner = pointPartners.length === 1 ? pointPartners[0] : null;
   }
-  if (!partner) return { rate: null, isSelfOrder: false };
-  const isSelfOrder = phonesMatchLast10(partner.phone, customerPhone);
-  return { rate: isSelfOrder && firstPurchasePromoApplied ? 0 : partner.commission_rate, isSelfOrder };
-}
-
-const selfOrderingPartnerQuery = db.prepare(`
-  SELECT id, point_id, full_name, phone, commission_rate
-  FROM partners
-  WHERE point_id = ? AND active = 1 AND phone_last10 = ?
-  ORDER BY id LIMIT 1
-`);
-function findSelfOrderingPartner(pointId, customerPhone) {
-  if (!pointId) return null;
-  const phone = String(customerPhone || '').replace(/\D/g, '').slice(-10);
-  if (phone.length !== 10) return null;
-  return selfOrderingPartnerQuery.get(pointId, phone) || null;
+  return partner ? partner.commission_rate : null;
 }
 
 // Определяет, чей уровень нужно проверить после этого заказа: если клиент
@@ -658,13 +625,10 @@ function registerPaymentRoutes(router) {
       if (!point) return sendJson(res, 400, { error: 'Выбранная точка не найдена или временно не работает', code: 'POINT_UNAVAILABLE' });
       authoritativePickupPoint = point.name + (point.addr ? ' — ' + point.addr : '');
     }
-    const selfOrderingPartner = authoritativeFulfillment === 'pickup'
-      ? findSelfOrderingPartner(pointId, customerPhone)
-      : null;
     let attribution;
     try {
       attribution = resolveCheckoutGroomer({
-        pointId, partnerId, advisorSelection, selfOrderingPartner,
+        pointId, partnerId, advisorSelection,
         fulfillmentType: authoritativeFulfillment,
       });
     } catch (error) {
@@ -680,16 +644,11 @@ function registerPaymentRoutes(router) {
         ' (' + attribution.source + ')');
     }
 
-    // Телефон имеет приоритет над выбором в форме: самозаказ автоматически
-    // привязывается к самому грумеру. Валидный промокод первой покупки
-    // сохраняет скидку, но обнуляет только комиссию грумера.
-    const { rate: normalCommissionRate, isSelfOrder } = resolveOrderCommission(
-      pointId, authoritativePartnerId, customerPhone, advisorSelection, !!promoValidation?.valid
-    );
+    const normalCommissionRate = resolveOrderCommission(pointId, authoritativePartnerId, advisorSelection);
     const orderCommissionRate = promoValidation?.personal ? 0 : normalCommissionRate;
-    if (isSelfOrder) {
-      console.log(`[create-payment] Заказ ${orderId}: самозаказ грумера — вознаграждение ${Math.round(orderCommissionRate * 100)}%, косточки отключены`);
-    }
+    // Keep the historical column and paid/pending order handling intact. All
+    // newly created orders use the ordinary checkout, never self-order mode.
+    const isSelfOrder = false;
 
     // ── КОСТОЧКИ ─────────────────────────────────────────────────────────
     // Списывать баланс можно только для авторизованного клиента, и только
@@ -701,12 +660,6 @@ function registerPaymentRoutes(router) {
     let bonesToDeduct = 0;
     let bonesCustomerId = null;
     const requestedBones = typeof bonesUsed === 'number' ? Math.round(bonesUsed) : 0;
-    if (isSelfOrder && requestedBones > 0) {
-      return sendJson(res, 400, {
-        error: 'При самозаказе грумера косточки списать нельзя',
-        code: 'SELF_ORDER_BONES_FORBIDDEN',
-      });
-    }
     if (requestedBones > 0) {
       const authPayload = tryAuth(['customer'])(req);
       if (!authPayload) {
@@ -718,10 +671,10 @@ function registerPaymentRoutes(router) {
         return sendJson(res, 400, { error: 'Косточками можно оплатить заказ только на свой номер телефона' });
       }
       const amountBeforeBones = goodsAfterPromo + authoritativeDeliveryFee;
-      const maxUsable = computeMaxUsableBones(bonesCustomer.bones_balance, amountBeforeBones, isSelfOrder);
+      const maxUsable = computeMaxUsableBones(bonesCustomer.bones_balance, amountBeforeBones, false);
       if (requestedBones > maxUsable) {
         const actualSharePercent = Math.round(getMaxBonesShare(amountBeforeBones) * 100);
-        console.error(`[create-payment] Заказ ${orderId}: запрошено ${requestedBones} косточек, максимум разрешено ${maxUsable} (баланс ${bonesCustomer.bones_balance}, к оплате до списания ${amountBeforeBones} ₽, лимит ${actualSharePercent}% для этой суммы${isSelfOrder ? ' — самозаказ' : ''}) — заказ отклонён`);
+        console.error(`[create-payment] Заказ ${orderId}: запрошено ${requestedBones} косточек, максимум разрешено ${maxUsable} (баланс ${bonesCustomer.bones_balance}, к оплате до списания ${amountBeforeBones} ₽, лимит ${actualSharePercent}% для этой суммы) — заказ отклонён`);
         return sendJson(res, 400, { error: `Косточками нельзя списать больше допустимого (максимум ${actualSharePercent}% от суммы этого заказа, или на балансе недостаточно косточек). Обновите страницу и попробуйте снова.` });
       }
       bonesToDeduct = requestedBones;
@@ -1088,4 +1041,4 @@ function registerPaymentRoutes(router) {
   });
 }
 
-module.exports = { registerPaymentRoutes, findSelfOrderingPartner, resolveOrderCommission,getHostedPaymentSeed };
+module.exports = { registerPaymentRoutes, resolveOrderCommission,getHostedPaymentSeed };
