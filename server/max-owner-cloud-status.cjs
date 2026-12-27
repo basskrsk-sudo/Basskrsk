@@ -59,7 +59,7 @@ async function handleMaxOwnerCloudStatus(message,command,reply,{database,shared=
     result=report.ok?'Общий режим включён без новых переменных. '+(report.salonSigner?'Временные ключи фото готовы.':'Закрытая выдача фото ещё не подтверждена; локальная сохранена.')+' Документы — после успешного бэкапа нового ключа.\n\n'+render():
       'Общий режим не включён: '+report.reason+'. Локальные файлы сохранены.';
   }else if(/^\/cloudstatus off$/i.test(command)){
-    result=shared.deactivate(database||require('./db'),authorize)?'Общий режим отключён. Локальные файлы сохранены.':'Отключение не подтверждено.';
+    result=shared.deactivate(database||require('./db'),authorize)?'Общий режим отключён. Локальные файлы сохранены.':'Отключение не подтверждено. Если есть подготовленные или освобождённые документы, сначала верните их через /expensecloud restore.';
   }else result=/^\/cloudstatus$/i.test(command)?render():'Команды: /cloudstatus, /cloudstatus on, /cloudstatus off';
  }
  catch{result='Не удалось прочитать состояние облачных настроек. Файлы не изменены.';}
