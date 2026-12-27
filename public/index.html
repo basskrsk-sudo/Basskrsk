@@ -7320,7 +7320,21 @@ async function showSalonPage(code) {
   }
 }
 
+// Signed cloud URLs are only for display. Keep the stable local URL for
+// one fallback attempt if a cloud URL expires or cannot be loaded.
+function salonPhotoAttrs(local,delivery) {
+  const valid=typeof delivery==='string' && /^https:\/\/storage\.yandexcloud\.net\/hvostmarket-private-salon-media-b1ga2ubagm7oghmjb5i1\/salon\/[a-f0-9]{64}\/salon-[A-Za-z0-9_-]{1,40}-[a-f0-9]{16}\.webp\?X-Amz-Algorithm=AWS4-HMAC-SHA256&/.test(delivery);
+  return 'src="'+escapeHtml(valid?delivery:local)+'" referrerpolicy="no-referrer"'+(valid?' data-salon-fallback="'+escapeHtml(local)+'"':'');
+}
+function salonPhotoRetryLocal(image) {
+  const local=image.dataset.salonFallback;
+  if(!local)return false;
+  delete image.dataset.salonFallback;
+  image.src=local;
+  return true;
+}
 let currentSalonGalleryPhotos = [];
+let currentSalonGalleryDeliveryPhotos = [];
 let currentSalonGalleryIndex = 0;
 
 function renderSalonGallery(index) {
@@ -7336,11 +7350,11 @@ function renderSalonGallery(index) {
        <button type="button" onclick="renderSalonGallery(currentSalonGalleryIndex+1)" aria-label="Следующее фото" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:38px;height:38px;border:0;border-radius:50%;background:rgba(10,74,56,.88);color:#fff;font-size:1.25rem;cursor:pointer;">›</button>`
     : '';
   const thumbnails = currentSalonGalleryPhotos.length > 1
-    ? `<div style="display:flex;gap:8px;padding:10px;overflow-x:auto;background:#fff;">${currentSalonGalleryPhotos.map((url, photoIndex) => `<button type="button" onclick="renderSalonGallery(${photoIndex})" aria-label="Открыть фото ${photoIndex + 1}" style="flex:0 0 66px;height:58px;padding:0;border:${photoIndex === currentSalonGalleryIndex ? '3px solid var(--forest)' : '1px solid var(--border)'};border-radius:7px;overflow:hidden;background:#F5F1EA;cursor:pointer;"><img src="${escapeHtml(url)}" alt="" style="width:100%;height:100%;object-fit:contain;"></button>`).join('')}</div>`
+    ? `<div style="display:flex;gap:8px;padding:10px;overflow-x:auto;background:#fff;">${currentSalonGalleryPhotos.map((url, photoIndex) => `<button type="button" onclick="renderSalonGallery(${photoIndex})" aria-label="Открыть фото ${photoIndex + 1}" style="flex:0 0 66px;height:58px;padding:0;border:${photoIndex === currentSalonGalleryIndex ? '3px solid var(--forest)' : '1px solid var(--border)'};border-radius:7px;overflow:hidden;background:#F5F1EA;cursor:pointer;"><img ${salonPhotoAttrs(url,currentSalonGalleryDeliveryPhotos[photoIndex])} alt="" style="width:100%;height:100%;object-fit:contain;" onerror="if(!salonPhotoRetryLocal(this))this.style.display='none'"></button>`).join('')}</div>`
     : '';
   photoEl.style.textAlign = 'center';
   photoEl.innerHTML = `<div class="salon-gallery-stage">
-      <img class="salon-photo-contain" src="${escapeHtml(active)}" alt="Фотография салона" onerror="this.style.display='none'">
+      <img class="salon-photo-contain" ${salonPhotoAttrs(active,currentSalonGalleryDeliveryPhotos[currentSalonGalleryIndex])} alt="Фотография салона" onerror="if(!salonPhotoRetryLocal(this))this.style.display='none'">
       ${arrows}
       <span style="position:absolute;right:12px;bottom:10px;background:rgba(10,74,56,.85);color:#fff;border-radius:12px;padding:3px 9px;font-size:.72rem;">${currentSalonGalleryIndex + 1} / ${currentSalonGalleryPhotos.length}</span>
     </div>${thumbnails}`;
@@ -7353,6 +7367,7 @@ function renderSalonPage(s) {
   currentSalonGalleryPhotos = Array.isArray(s.salon_photo_urls)
     ? s.salon_photo_urls.filter(Boolean)
     : (s.salon_photo_url ? [s.salon_photo_url] : []);
+  currentSalonGalleryDeliveryPhotos = Array.isArray(s.salon_photo_delivery_urls)&&s.salon_photo_delivery_urls.length===currentSalonGalleryPhotos.length?s.salon_photo_delivery_urls:[];
   renderSalonGallery(0);
   document.getElementById('salon-name').textContent = s.name || '';
   document.getElementById('salon-tagline').textContent = s.salon_tagline || '';
@@ -7383,7 +7398,7 @@ async function renderSalonsDirectory() {
     emptyEl.style.display = 'none';
     grid.innerHTML = salons.map((s) => `
       <div class="product-card" role="link" tabindex="0" data-salon-directory-id="${escapeHtml(s.id)}" style="cursor:pointer;">
-        <div class="product-thumb">${s.salon_photo_url ? `<div class="salon-directory-photo"><img class="salon-photo-backdrop" src="${escapeHtml(s.salon_photo_url)}" alt="" aria-hidden="true"><img class="salon-photo-contain" src="${escapeHtml(s.salon_photo_url)}" alt="${escapeHtml(s.name)}" loading="lazy" onerror="this.parentElement.outerHTML='<span>🏠</span>'"></div>` : '<span>🏠</span>'}</div>
+        <div class="product-thumb">${s.salon_photo_url ? `<div class="salon-directory-photo"><img class="salon-photo-backdrop" ${salonPhotoAttrs(s.salon_photo_url,s.salon_photo_delivery_url)} alt="" aria-hidden="true" onerror="if(!salonPhotoRetryLocal(this))this.style.display='none'"><img class="salon-photo-contain" ${salonPhotoAttrs(s.salon_photo_url,s.salon_photo_delivery_url)} alt="${escapeHtml(s.name)}" loading="lazy" onerror="if(!salonPhotoRetryLocal(this))this.parentElement.outerHTML='<span>🏠</span>'"></div>` : '<span>🏠</span>'}</div>
         <div class="product-body">
           <h3>${escapeHtml(s.name)}</h3>
           <div class="weight">${escapeHtml(s.salon_tagline || s.addr || '')}</div>
@@ -7447,7 +7462,7 @@ async function renderPartnerWorkingPoints() {
     grid.innerHTML = points.map((point) => {
       const placeholder = `<div class="partner-point-placeholder"${point.photo ? ' style="display:none;"' : ''}><span>${escapeHtml(point.icon || '📍')}</span><strong>Минимаркет</strong></div>`;
       const photo = point.photo
-        ? `<img class="salon-photo-backdrop" src="${escapeHtml(point.photo)}" alt="" aria-hidden="true"><img class="salon-photo-contain" src="${escapeHtml(point.photo)}" alt="${escapeHtml(point.name)}" loading="lazy" onerror="this.style.display='none';this.previousElementSibling.style.display='none';this.nextElementSibling.style.display='block';">${placeholder}`
+        ? `<img class="salon-photo-backdrop" ${salonPhotoAttrs(point.photo,point.photo_delivery)} alt="" aria-hidden="true" onerror="if(!salonPhotoRetryLocal(this))this.style.display='none'"><img class="salon-photo-contain" ${salonPhotoAttrs(point.photo,point.photo_delivery)} alt="${escapeHtml(point.name)}" loading="lazy" onerror="if(!salonPhotoRetryLocal(this)){this.style.display='none';this.previousElementSibling.style.display='none';this.nextElementSibling.style.display='block';}">${placeholder}`
         : placeholder;
       const salonButton = point.salon_page_published
         ? `<button class="btn-outline" type="button" data-point-action="salon" data-point-id="${escapeHtml(point.id)}">Подробнее и все фото${point.photo_count ? ` (${point.photo_count})` : ''}</button>`

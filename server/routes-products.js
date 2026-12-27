@@ -17,6 +17,7 @@ const { sendTelegram } = require('./telegram');
 const { logManagerAction } = require('./audit-log');
 const { writeSalonPagesSnapshot } = require('./salon-page-storage');
 const {publicProductImage}=require('./public-media-redirect.cjs');
+const {publicSalonDelivery}=require('./salon-media-delivery.cjs');
 const { geocodeAddress } = require('./geocoding');
 const { normalizePointEquipment,savePointEquipmentInTransaction } = require('./point-equipment');
 
@@ -921,6 +922,8 @@ function registerProductRoutes(router) {
     `).get(ctx.params.pointId);
     if (!p) return sendJson(res, 404, { error: 'Страница салона не найдена' });
     p.salon_photo_urls = normalizeSalonPhotoUrls(p.salon_photo_urls, p.salon_photo_url);
+    const delivery=publicSalonDelivery(p.id,p.salon_photo_urls,true);
+    if(delivery){p.salon_photo_delivery_urls=delivery;res.setHeader('Cache-Control','private, no-store');}
     sendJson(res, 200, { salon: p });
   });
 
@@ -934,15 +937,18 @@ function registerProductRoutes(router) {
     `).all();
     const salons = rows.map((salon) => {
       const photos = normalizeSalonPhotoUrls(salon.salon_photo_urls, salon.salon_photo_url);
+      const delivery=publicSalonDelivery(salon.id,photos.slice(0,1),true);
       return {
         id: salon.id,
         name: salon.name,
         addr: salon.addr,
         salon_tagline: salon.salon_tagline,
         salon_photo_url: photos[0] || null,
+        ...(delivery?{salon_photo_delivery_url:delivery[0]}:{}),
         photo_count: photos.length,
       };
     });
+    if(salons.some(s=>s.salon_photo_delivery_url))res.setHeader('Cache-Control','private, no-store');
     sendJson(res, 200, { salons });
   });
 
@@ -961,6 +967,7 @@ function registerProductRoutes(router) {
     `).all();
     const points = rows.map((point) => {
       const photos = normalizeSalonPhotoUrls(point.salon_photo_urls, point.salon_photo_url);
+      const delivery=publicSalonDelivery(point.id,photos.slice(0,1),!!point.salon_page_published);
       return {
         id: point.id,
         name: point.name,
@@ -970,10 +977,12 @@ function registerProductRoutes(router) {
         city_name: point.city_name,
         tagline: point.salon_tagline,
         photo: photos[0] || null,
+        ...(delivery?{photo_delivery:delivery[0]}:{}),
         photo_count: photos.length,
         salon_page_published: !!point.salon_page_published,
       };
     });
+    if(points.some(p=>p.photo_delivery))res.setHeader('Cache-Control','private, no-store');
     sendJson(res, 200, { points });
   });
 
