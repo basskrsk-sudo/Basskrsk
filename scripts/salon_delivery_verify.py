@@ -1,7 +1,7 @@
 """Verify live private salon photo delivery without any cloud credentials/writes.
 
-Only the public salon directory and up to three immutable, previously verified
-cover objects may be read. Never print a signed URL, raw HTTP response or key.
+Only public salon galleries and bounded, content-addressed signed photo
+objects may be read. Never print a signed URL, raw HTTP response or key.
 """
 import datetime as dt
 import hashlib
@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse as u
 import urllib.request as req
@@ -211,20 +212,53 @@ def entry_for_link(point, local, link, reviewed, now):
 
 
 def verify_galleries(manifest, *, source=transport, read=object_read,
-                     clock=lambda: dt.datetime.now(dt.timezone.utc)):
+                     clock=lambda: dt.datetime.now(dt.timezone.utc), pause=time.sleep):
     report = {"status": "unconfirmed", "publishedSalons": 0, "galleryReferences": 0,
               "galleriesRead": 0, "advertisedPhotos": 0, "verifiedReviewedPhotos": 0,
               "verifiedRuntimePhotos": 0, "verifiedBytes": 0, "missingLinks": 0,
               "invalidLinks": 0, "failedPhotos": 0, "limited": False,
-              "missingReviewedPhotos": 0, "readOnly": True, "cloudWrites": 0,
+              "missingReviewedPhotos": None, "remainingPhotos": None,
+              "healthRetries": 0, "healthBlockReason": None, "phase": "manifest",
+              "readOnly": True, "cloudWrites": 0,
               "sourceDeletion": False, "uploadsVerified": False}
     checked_names = set()
+    verified_names = set()
     seen_points = set()
     attempted = 0
     reserved_bytes = 0
+    reviewed = None
+    directory_known = False
+
+    def health_gate():
+        report["phase"] = "source_health"
+        while True:
+            try:
+                check_source_health(source)
+                return True
+            except Exception as error:
+                # Only a single repeat of the existing readiness gate in the
+                # CI runner, never a retry of an image request or a weaker
+                # latency/age threshold. Do not log arbitrary exception text.
+                if report["healthRetries"] == 0:
+                    report["healthRetries"] = 1
+                    pause(5)
+                    continue
+                reasons = {
+                    "Amvera readiness is degraded; do not copy": "readiness_degraded",
+                    "Amvera storage is not verified healthy": "storage_unhealthy",
+                    "Readiness result is stale": "probe_stale",
+                    "Amvera storage is slow": "probe_slow",
+                }
+                report["healthBlockReason"] = (reasons.get(str(error), "health_unconfirmed")
+                                               if isinstance(error, TrialError) else "health_unconfirmed")
+                return False
+
     try:
         reviewed = reviewed_files(manifest)
-        check_source_health(source)
+        if not health_gate():
+            report["status"] = "source_health_blocked"
+            return report
+        report["phase"] = "directory"
         status, _, raw = source("GET", SALONS, limit=512 * 1024)
         require(status == 200, "Salon directory unavailable")
         data = json.loads(raw)
@@ -241,11 +275,14 @@ def verify_galleries(manifest, *, source=transport, read=object_read,
             report["galleryReferences"] += row["photo_count"]
             if row["photo_count"]:
                 galleries.append(row)
+        directory_known = True
         if len(galleries) > MAX_GALLERY_DETAILS:
             report["limited"] = True
         for index, row in enumerate(galleries[:MAX_GALLERY_DETAILS]):
-            if index and index % 4 == 0:
-                check_source_health(source)
+            if index and index % 4 == 0 and not health_gate():
+                report["status"] = "source_health_blocked"
+                return report
+            report["phase"] = "gallery_detail"
             point = row["id"]
             code, headers, raw = source("GET", SALON_DETAIL + point, limit=64 * 1024)
             if code != 200:
@@ -282,6 +319,7 @@ def verify_galleries(manifest, *, source=transport, read=object_read,
                 attempted += 1
                 reserved_bytes += entry["bytes"]
                 try:
+                    report["phase"] = "object_read"
                     code, _, _ = read("HEAD", BASE + object_path(entry), entry, clock())
                     require(code in (401, 403, 404), "Anonymous object access not denied")
                     code, hdr, body = read("GET", link, entry, clock())
@@ -292,11 +330,13 @@ def verify_galleries(manifest, *, source=transport, read=object_read,
                             and hashlib.sha256(body).hexdigest() == entry["sha256"],
                             "Gallery object verification failed")
                     report["verifiedRuntimePhotos" if runtime else "verifiedReviewedPhotos"] += 1
+                    verified_names.add(entry["name"])
                     report["verifiedBytes"] += len(body)
                 except Exception:
                     report["failedPhotos"] += 1
-        report["missingReviewedPhotos"] = len(reviewed) - len(set(reviewed).intersection(checked_names))
+        report["missingReviewedPhotos"] = len(reviewed) - len(set(reviewed).intersection(verified_names))
         verified = report["verifiedReviewedPhotos"] + report["verifiedRuntimePhotos"]
+        report["phase"] = "finished"
         if report["invalidLinks"] or report["failedPhotos"]:
             report["status"] = "unconfirmed"
         elif not report["advertisedPhotos"]:
@@ -308,6 +348,11 @@ def verify_galleries(manifest, *, source=transport, read=object_read,
             report["status"] = "partial"
     except Exception:
         report["status"] = "source_or_manifest_unavailable"
+    finally:
+        if reviewed is not None:
+            report["missingReviewedPhotos"] = len(reviewed) - len(set(reviewed).intersection(verified_names))
+        if directory_known:
+            report["remainingPhotos"] = max(0, report["galleryReferences"] - len(verified_names))
     return report
 
 
@@ -326,6 +371,9 @@ def main():
             summary.write("Previously reviewed photos verified: " + str(report.get("verifiedReviewedPhotos", 0)) +
                           "; new runtime photo objects verified: " + str(report.get("verifiedRuntimePhotos", 0)) +
                           ". Runtime upload route not independently tested. No cloud writes.\n")
+            if report.get("healthBlockReason"):
+                summary.write("Stopped by unchanged source-health gate: " + report["healthBlockReason"] +
+                              ". Remaining current photos: " + str(report.get("remainingPhotos")) + ".\n")
     # Not yet configured is an expected rollout state, not a payment outage.
     return 0 if report["status"] in ("verified_all", "partial", "not_advertised") else 1
 

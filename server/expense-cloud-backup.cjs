@@ -11,7 +11,11 @@ function initializeExpenseCloudSchema(database){
  database.exec("CREATE TABLE IF NOT EXISTS expense_document_cloud_backups ("+
   "document_id INTEGER PRIMARY KEY REFERENCES expense_documents(id) ON DELETE CASCADE,"+
   "storage_name TEXT NOT NULL,sha256 TEXT NOT NULL,size_bytes INTEGER NOT NULL,"+
-  "key_tag TEXT NOT NULL,verified_at TEXT NOT NULL)");
+  "key_tag TEXT NOT NULL,verified_at TEXT NOT NULL,restored_at TEXT)");
+ // Existing verified copy markers remain valid; independent restore progress
+ // is separate, nullable, and survives process restarts.
+ if(!database.prepare('PRAGMA table_info(expense_document_cloud_backups)').all().some(c=>c.name==='restored_at'))
+  database.exec('ALTER TABLE expense_document_cloud_backups ADD COLUMN restored_at TEXT');
 }
 const MATCH="b.document_id=d.id AND b.storage_name=d.storage_name AND b.sha256=d.sha256 AND b.size_bytes=d.size_bytes AND b.key_tag=?";
 const COLS="d.id,d.storage_name,d.sha256,d.size_bytes";
@@ -41,10 +45,13 @@ function createExpenseCloudBackup({database,directory,allow=()=>false,env=proces
   const r=database.prepare('SELECT COUNT(*) AS total,COALESCE(SUM(d.size_bytes),0) AS bytes,'+
     'COALESCE(SUM(CASE WHEN b.document_id IS NOT NULL THEN 1 ELSE 0 END),0) AS verified,'+
     'COALESCE(SUM(CASE WHEN b.document_id IS NOT NULL THEN d.size_bytes ELSE 0 END),0) AS verifiedBytes,'+
+    'COALESCE(SUM(CASE WHEN b.document_id IS NOT NULL AND b.restored_at IS NOT NULL THEN 1 ELSE 0 END),0) AS restored,'+
+    'COALESCE(SUM(CASE WHEN b.document_id IS NOT NULL AND b.restored_at IS NULL THEN 1 ELSE 0 END),0) AS restorePending,'+
     'COALESCE(SUM(CASE WHEN d.size_bytes BETWEEN 1 AND ? AND b.document_id IS NULL THEN 1 ELSE 0 END),0) AS pending,'+
     'COALESCE(SUM(CASE WHEN d.size_bytes<1 OR d.size_bytes>? THEN 1 ELSE 0 END),0) AS outsidePilot '+
     'FROM expense_documents d LEFT JOIN expense_document_cloud_backups b ON '+MATCH).get(MAX_FILE,MAX_FILE,c?.keyTag||'');
-  return {...r,configured:!!c,autoEnabled:!!c&&expenseAutoEnabled(env)&&(!c.iam||existingCloud.expenseKeyBackedUp(env))};
+  const keyBackupPending=!!c?.iam&&!existingCloud.expenseKeyBackedUp(env);
+  return {...r,configured:!!c,keyBackupPending,autoEnabled:!!c&&expenseAutoEnabled(env)&&!keyBackupPending};
  }
  function budget(doc){refresh();return attempts<MAX_ATTEMPTS&&bytes+doc.size_bytes<=MAX_DAY_BYTES;}
  function already(doc,c){
@@ -72,7 +79,7 @@ function createExpenseCloudBackup({database,directory,allow=()=>false,env=proces
   if(!live())return 'blocked';
   // No transaction spans local or cloud I/O. Only mark an unchanged row.
   database.prepare('INSERT INTO expense_document_cloud_backups(document_id,storage_name,sha256,size_bytes,key_tag,verified_at) VALUES(?,?,?,?,?,?) '+
-   'ON CONFLICT(document_id) DO UPDATE SET storage_name=excluded.storage_name,sha256=excluded.sha256,size_bytes=excluded.size_bytes,key_tag=excluded.key_tag,verified_at=excluded.verified_at')
+   'ON CONFLICT(document_id) DO UPDATE SET storage_name=excluded.storage_name,sha256=excluded.sha256,size_bytes=excluded.size_bytes,key_tag=excluded.key_tag,verified_at=excluded.verified_at,restored_at=NULL')
    .run(doc.id,doc.storage_name,doc.sha256,doc.size_bytes,c.keyTag,new Date(clock()).toISOString());
   return 'copied';
  }
@@ -115,14 +122,21 @@ function createExpenseCloudBackup({database,directory,allow=()=>false,env=proces
   const signal=AbortSignal.timeout(BATCH_MS);
   try{
    const rows=database.prepare('SELECT '+COLS+' FROM expense_documents d JOIN expense_document_cloud_backups b ON '+MATCH+
-    ' ORDER BY d.id LIMIT '+VERIFY_FILES).all(c.keyTag);
+    ' WHERE b.restored_at IS NULL ORDER BY d.id LIMIT '+VERIFY_FILES).all(c.keyTag);
    for(const doc of rows){
     const live=()=>!signal.aborted&&permitted(authorize)&&same(getCurrent(doc.id),doc);
     if(!live()){result.state='blocked';break;}
     result.checked++;
-    if(await storage.verify(doc,c,live,{signal}))result.verified++;
-    else{result.failed++;result.state='cloud_unconfirmed';break;}
+    if(!await storage.verify(doc,c,live,{signal})){
+     result.failed++;result.state='cloud_unconfirmed';break;
+    }
+    if(!live()||!already(doc,c)){result.state='blocked';break;}
+    const changed=database.prepare('UPDATE expense_document_cloud_backups SET restored_at=? WHERE document_id=? AND storage_name=? AND sha256=? AND size_bytes=? AND key_tag=? AND restored_at IS NULL')
+     .run(new Date(clock()).toISOString(),doc.id,doc.storage_name,doc.sha256,doc.size_bytes,c.keyTag);
+    if(Number(changed.changes)!==1){result.state='unconfirmed';break;}
+    result.verified++;
    }
+   if(permitted(authorize))result.inventory=totals(c);
    return result;
   }catch{return {...result,state:'unconfirmed'};}
   finally{active=false;}

@@ -177,5 +177,58 @@ class GalleryDeliveryTests(unittest.TestCase):
         self.assertEqual(result["missingLinks"], 2)
         self.assertEqual(calls, [])
 
+class HealthProgressTests(unittest.TestCase):
+    def run_audit(self, recover):
+        import base64
+        raw = base64.b64decode("UklGRjYAAABXRUJQVlA4ICoAAACwAQCdASoCAAIAAQAeJaACdLoABQIAAP7Lt//PzP90/zv16/Fb6gZpAAA=")
+        digest = hashlib.sha256(raw).hexdigest()
+        entries = [{"name": "salon-point-" + str(i) + "-" + "a"*16 + ".webp",
+                    "sha256": digest, "bytes": len(raw)} for i in range(5)]
+        details, rows, calls, pauses = {}, [], [], []
+        for i, e in enumerate(entries):
+            row = {"id": "point-" + str(i), "salon_photo_url": "/images/uploads/" + e["name"], "photo_count": 1}
+            rows.append(row)
+            details[SALON_DETAIL + row["id"]] = {**row, "salon_photo_urls": [row["salon_photo_url"]],
+                                                "salon_photo_delivery_urls": [link(e)]}
+        checks = 0
+        def source(method, target, **kw):
+            nonlocal checks
+            assert method == "GET"
+            if target == HEALTH:
+                checks += 1
+                if checks == 2 or (checks > 2 and not recover):
+                    return 503, {}, b""
+                return fixture()[3](method, target, **kw)
+            calls.append(target)
+            data = {"salons": rows} if target == SALONS else {"salon": details[target]}
+            return 200, {"cache-control": "private, no-store"}, json.dumps(data).encode()
+        def read(method, url, e, now):
+            if method == "HEAD":
+                return 403, {}, b""
+            return 200, {"content-type": "image/webp"}, raw
+        report = verify_galleries({"version": 1, "bucket": BUCKET, "files": entries},
+                                  source=source, read=read, clock=lambda: NOW, pause=pauses.append)
+        return report, checks, calls, pauses
+
+    def test_unhealthy_source_stops_with_accurate_partial_progress(self):
+        report, checks, calls, pauses = self.run_audit(False)
+        self.assertEqual(report["status"], "source_health_blocked")
+        self.assertEqual(report["verifiedReviewedPhotos"], 4)
+        self.assertEqual(report["missingReviewedPhotos"], 1)
+        self.assertEqual(report["remainingPhotos"], 1)
+        self.assertEqual(report["healthBlockReason"], "readiness_degraded")
+        self.assertEqual(checks, 3)
+        self.assertEqual(pauses, [5])
+        self.assertNotIn(SALON_DETAIL + "point-4", calls)
+
+    def test_single_successful_recheck_continues_without_weakening_gate(self):
+        report, checks, calls, pauses = self.run_audit(True)
+        self.assertEqual(report["status"], "verified_all")
+        self.assertEqual(report["verifiedReviewedPhotos"], 5)
+        self.assertEqual(report["remainingPhotos"], 0)
+        self.assertEqual(checks, 3)
+        self.assertEqual(pauses, [5])
+        self.assertIn(SALON_DETAIL + "point-4", calls)
+
 if __name__ == "__main__":
     unittest.main()
