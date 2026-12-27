@@ -67,4 +67,4 @@ async function renderSettlementPdf(report,{env=process.env,fetchImpl=globalThis.
   return pdf;
  }catch(e){if(e.publicMessage)throw e;throw fail('Яндекс не подтвердил формирование PDF. Локальная генерация отключена.');}
 }
-module.exports={renderSettlementPdf,connection,boundedJson,FUNCTION_ID,SA,TAG};
+module.exports={renderSettlementPdf,connection,jwt,boundedJson,FUNCTION_ID,SA,TAG};

@@ -23,6 +23,7 @@ on:
       - 'server/public-media-*'
       - 'server/salon-media-*'
       - 'server/expense-cloud*.cjs'
+      - 'server/existing-cloud-storage*.cjs'
       - 'server/expense-documents*.js'
       - 'server/max-owner-expense-cloud.cjs'
       - 'server/max-owner-cloud-status*.cjs'
@@ -85,7 +86,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_public_media_pilot.py'
           python3 -m unittest discover -s scripts -p 'test_salon_media_stage.py'
           python3 -m unittest discover -s scripts -p 'test_salon_delivery_verify.py'
-          node --test server/expense-cloud.test.cjs server/expense-documents.test.js server/max-owner-cloud-status.test.cjs
+          node --test server/existing-cloud-storage.test.cjs server/expense-cloud.test.cjs server/expense-documents.test.js server/max-owner-cloud-status.test.cjs
           node --test server/public-media-redirect.test.cjs server/public-media-upload.test.cjs server/salon-media-delivery.test.cjs server/salon-media-upload.test.cjs server/persistent-disk-inventory.test.cjs server/product-catalog.test.js
 
   public-media-audit:

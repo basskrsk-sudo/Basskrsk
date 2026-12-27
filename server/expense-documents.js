@@ -10,6 +10,7 @@ const { sendJson } = require('./http-utils');
 const { requireAuth, tryAuth } = require('./routes-auth');
 const { activeFounder } = require('./business-founders');
 const {createExpenseCloudBackup,initializeExpenseCloudSchema}=require('./expense-cloud-backup.cjs');
+const {expenseAutoEnabled,expenseDownloadEnabled}=require('./expense-cloud.cjs');
 
 const DOCUMENT_DIR = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'expense-documents');
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -213,7 +214,7 @@ async function storeExpenseDocument(expenseId,body,actor,{confirmAccess=()=>true
     const row=db.prepare('SELECT * FROM expense_documents WHERE id=?').get(result.lastInsertRowid);
     // Disabled by default; local metadata and bytes are already committed.
     // Cloud failure must never fail or duplicate the original attachment.
-    if(process.env.HM_EXPENSE_CLOUD_AUTO==='1'){
+    if(expenseAutoEnabled()){
       try{
         await expenseCloudBackup.mirrorNew(row,parsed.buffer,()=>{
           const live=expenseForId(expense.id);
@@ -281,7 +282,7 @@ function registerExpenseDocumentRoutes(router) {
     let stat,cloudBytes=null;
     try{stat=await fs.promises.lstat(filePath);}
     catch(error){
-      if(error.code!=='ENOENT'||process.env.HM_EXPENSE_CLOUD_DOWNLOAD!=='1')return sendJson(res,404,{error:'Файл не найден в хранилище'});
+      if(error.code!=='ENOENT'||!expenseDownloadEnabled())return sendJson(res,404,{error:'Файл не найден в хранилище'});
       // The cloud contains encrypted backups, not browser URLs. Recheck
       // the original session, role, owner and exact record at every await.
       const controller=new AbortController();

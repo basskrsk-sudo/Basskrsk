@@ -238,3 +238,38 @@ independent recovery of the encryption key before considering source removal.
 The existing nightly SQLite backup already uses a single worker snapshot,
 temporary workspace, streamed SMTP and cleanup. It is not replaced or
 duplicated: moving its email transport alone does not free persistent disk.
+
+## Simplified shared mode (owner request supersedes three-account setup)
+
+Reuse the existing authorized PDF service-account key in
+HM_SETTLEMENT_PDF_SA_KEY_B64 or HM_OWNER_PDF_SA_KEY_B64. The app obtains
+short-lived IAM tokens on demand, never sends them to browsers, and caches
+them only in memory. Keep the two existing buckets: public product photos
+and private salon media. Encrypted expenses use a distinct expense/v1/
+prefix in the existing private salon bucket. No new bucket or static key.
+Grant the existing service account aje57ev86nf6p6fihdh3 storage.uploader
+on these two buckets only, if not already granted; never widen the folder
+or reserve-payment permissions. Existing explicit legacy configurations
+remain supported. Existing verified markers cannot be overwritten by a
+different encryption key. Do not change any anonymous permissions.
+
+After confirming billing headroom, use /cloudstatus on in the linked
+super-admin dialog. It checks bucket identity/size/privacy, authenticated
+and anonymous listing, then persists only the activation flag. Failed
+preflight leaves the previous configuration untouched. No Amvera restart
+is required for this command. /cloudstatus off rolls back the shared mode.
+Explicit legacy off flags still take precedence. An independent random
+32-byte expense key is generated in a dedicated private SQLite table, not
+in generic site settings, messenger, logs or Object Storage. It is included
+in the existing emailed database backup. No encrypted copy is written until
+the next successful backup after key creation is confirmed; preserve those
+database backups as the recovery material. Existing explicitly configured
+expense storage remains usable and is not silently relocated.
+
+For private salon direct links, try a short-lived ephemeral key for the
+existing identity scoped to read-only salon/*, only on demand, with a
+bounded failure cooldown. No account-wide key administration grant is
+performed by the app. If the provider refuses issuance, the photos remain
+local for delivery; private backups still use IAM and the bucket stays
+closed. Check the actual signed delivery using audit_only. No background
+worker, new payment behavior, public expense access or source deletion.
