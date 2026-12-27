@@ -313,3 +313,23 @@ for the existing SQLite backup from missing configuration. The markers prove
 past verification only, not current availability, and do not authorize any
 deletion. No new timers, storage writes from the audit, account settings or
 manual backup required.
+
+## Sequence the automatic read-only gallery audit after release confirmation
+
+Runs 52130608445 and 52132151539 overlapped application rollout; the
+unchanged readiness gate stopped the gallery audit. The latter confirmed
+23/29 objects with no object-integrity failures; release 52132151528
+subsequently confirmed the new deployed fingerprint and readiness. Do
+not relax the gate or infer that untested objects are lost.
+
+The automatic gallery audit now uses a separate read-only workflow
+triggered only by a successful main-branch Amvera release confirmation
+for the same current revision. It uses no secrets or OIDC token and
+checks the released commit for relevant salon media/audit changes
+(normal squash merges). Unrelated releases and stale or PR results skip
+the live audit. The audit keeps the existing concurrency group, limits,
+integrity checks and source-health gate. The manual audit_only route
+remains; its isolated read-only salon job can be retried, as can the new
+read-only workflow. All cloud-writing dispatch guards remain unchanged.
+No changes to production code, deployment readiness, payments,
+database, storage configuration, or automatic deletion.
