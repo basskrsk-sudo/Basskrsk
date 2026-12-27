@@ -67,6 +67,7 @@ async function run(browserType,device,scenario){
    if(u.pathname==='/api/order-payment-status/'+code&&request.method()==='GET'){
      statusCalls++;return missing?reply(route,{error:'missing'},404):reply(route,status());
    }
+   if(u.pathname==='/images/mascot/purchase-success-v2.webp')return route.fulfill({contentType:'image/webp',path:path.join(root,'images/mascot/purchase-success-v2.webp')});
    if(u.pathname==='/favicon.ico')return route.fulfill({status:204,body:''});
    unexpected.push(u.pathname);return route.abort();
   });
@@ -82,6 +83,7 @@ async function run(browserType,device,scenario){
    await page.waitForURL(origin+orderPath);
    await page.locator('#payLink').waitFor({state:'visible'});
    assert.equal(await page.locator('#payLink').getAttribute('href'),bank);
+   assert.equal(await page.locator('#hm-paid-mascot').getAttribute('hidden'),'');
    await page.locator('#payLink').click();
    await page.waitForURL(bank);
    assert.equal(await page.locator('h1').innerText(),'Synthetic provider only');
@@ -89,6 +91,7 @@ async function run(browserType,device,scenario){
    await page.goto(origin+orderPath);
    await page.locator('#result').waitFor({state:'visible'});
    assert.equal(await page.locator('#payLink').isVisible(),false);
+   assert.equal(await page.locator('#hm-paid-mascot').getAttribute('hidden'),null);
    assert.equal(createCalls.length,1);
    assert.ok(statusCalls>=2);
   }else{
@@ -195,6 +198,37 @@ async function checkSeason(browserType,device){
     if(name==='pay.html'){
      assert.equal(await page.locator('#retry').isVisible(),false);
      assert.equal(await page.locator('#recover').isVisible(),false);
+    }
+    // Test the seasonal hat on the actual logo and success artwork, including
+    // QR-rendered markup and the standalone payment result's hidden state.
+    if(name==='index.html'){
+     await page.locator('#page-home').evaluate(el=>el.classList.remove('active'));
+     await page.locator('#page-success').evaluate(el=>el.classList.add('active'));
+    }else if(name==='p.html'){
+     const markup=source(name).match(/<span class="hm-success-mascot"><img class="mascot-success"[^>]+><\/span>/);
+     assert.ok(markup,'real QR success mascot markup');
+     await page.locator('#app').evaluate((el,html)=>{el.innerHTML='<div class="panel success">'+html+'</div>';},markup[0]);
+    }else{
+     assert.equal(await page.locator('#hm-paid-mascot').isVisible(),false);
+     await page.locator('#hm-paid-mascot').evaluate(el=>el.hidden=false);
+     assert.equal(await page.locator('#hm-paid-mascot').isVisible(),active);
+    }
+    const hats=await page.locator(name==='index.html'?'.nav-logo-mark,.hm-success-mascot':'.hm-success-mascot').evaluateAll(els=>els.map(el=>{
+     const p=getComputedStyle(el,'::after');
+     return {paint:p.backgroundImage,content:p.content,pointer:p.pointerEvents,position:p.position};
+    }));
+    assert.equal(hats.length,name==='index.html'?2:1);
+    for(const hat of hats){
+     if(active){
+      assert.ok(hat.paint.includes('data:image/svg+xml'),name+' Santa hat');
+      assert.ok(decodeURIComponent(hat.paint).includes('#e8383d'),name+' red hat');
+      assert.equal(hat.content,'""');
+      assert.equal(hat.pointer,'none');
+      assert.equal(hat.position,'absolute');
+     }else{
+      assert.equal(hat.paint,'none',name+' no hat outside season');
+      assert.equal(hat.content,'none');
+     }
     }
    }
   }

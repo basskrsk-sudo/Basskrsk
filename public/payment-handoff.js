@@ -129,6 +129,7 @@
       if(retryTarget){retryMode='canceled';el('retry').textContent=retryCreated?'Продолжить повторную оплату':'Повторить оплату';show('retry',true);show('dismissOrder',data.retry_created===false&&window.HvostAndroidPayment.canDiscard?.(code));}
       else window.HvostAndroidPayment.clear(code);
       showDirect(false);show('emergencyLink',!data.paid&&!retryTarget&&data.emergency_allowed===true);show('emergencyHelp',!data.paid&&!retryTarget);
+      show('hm-paid-mascot',data.paid===true);
       el('title').textContent=data.paid?'✅ Оплата подтверждена':'Платёж отменён';
       el('message').textContent=data.paid?'Оплата проверена на сервере. Откройте заказ, чтобы увидеть результат.':retryTarget?'Этот платёж не состоялся. Можно повторить оплату сохранённого заказа.':'Этот платёж не состоялся. Можно вернуться к покупке.';
       if(path&&!retryCreated){el('result').href=path;show('result',true);}
