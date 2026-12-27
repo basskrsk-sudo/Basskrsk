@@ -7,7 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const db = require('./db');
 const { sendJson } = require('./http-utils');
-const { requireAuth } = require('./routes-auth');
+const { requireAuth, tryAuth } = require('./routes-auth');
 const { activeFounder } = require('./business-founders');
 const {createExpenseCloudBackup,initializeExpenseCloudSchema}=require('./expense-cloud-backup.cjs');
 
@@ -274,21 +274,47 @@ function registerExpenseDocumentRoutes(router) {
     const payload=checkAccess(req,res,ctx,doc?{investor_name:doc.investor_name}:null);
     if(!payload)return;
     if(!doc)return sendJson(res,404,{error:'Файл не найден'});
+    if(!/^[a-f0-9]{32}\.[a-z0-9]{2,5}$/.test(doc.storage_name)||doc.storage_name.includes('\n'))return sendJson(res,404,{error:'Файл не найден'});
     const filePath=path.join(DOCUMENT_DIR,doc.storage_name);
-    let stat;
-    try{stat=await fs.promises.stat(filePath);}catch(_) {return sendJson(res,404,{error:'Файл не найден в хранилище'});}
-    if(!stat.isFile())return sendJson(res,404,{error:'Файл не найден'});
-    // Access may have changed while the asynchronous stat was pending.
-    const current=db.prepare('SELECT d.storage_name,e.investor_name FROM expense_documents d JOIN expenses e ON e.id=d.expense_id WHERE d.id=?').get(doc.id);
-    if(!current||current.storage_name!==doc.storage_name)return sendJson(res,404,{error:'Файл не найден'});
+    const currentDocument=()=>db.prepare('SELECT d.storage_name,d.sha256,d.size_bytes,e.investor_name FROM expense_documents d JOIN expenses e ON e.id=d.expense_id WHERE d.id=?').get(doc.id);
+    const sameDocument=current=>!!current&&current.storage_name===doc.storage_name&&current.sha256===doc.sha256&&current.size_bytes===doc.size_bytes;
+    let stat,cloudBytes=null;
+    try{stat=await fs.promises.lstat(filePath);}
+    catch(error){
+      if(error.code!=='ENOENT'||process.env.HM_EXPENSE_CLOUD_DOWNLOAD!=='1')return sendJson(res,404,{error:'Файл не найден в хранилище'});
+      // The cloud contains encrypted backups, not browser URLs. Recheck
+      // the original session, role, owner and exact record at every await.
+      const controller=new AbortController();
+      const onClose=()=>controller.abort();
+      res.once('close',onClose);
+      const authorize=()=>{
+        if(res.destroyed||controller.signal.aborted)return false;
+        const live=tryAuth(['admin','founder'])(req);
+        if(!live||live.role!==payload.role||Number(live.id)!==Number(payload.id))return false;
+        const current=currentDocument();
+        if(!sameDocument(current))return false;
+        if(live.role==='admin')return !!db.prepare('SELECT id FROM admins WHERE id=? AND active=1').get(live.id);
+        const founder=activeFounder(live.id);
+        return !!founder&&current.investor_name===founder.full_name;
+      };
+      try{cloudBytes=await expenseCloudBackup.readVerified(doc,authorize,{signal:controller.signal});}
+      catch{/* Never expose provider failures, object keys or secrets. */}
+      finally{res.removeListener('close',onClose);}
+      if(res.destroyed)return;
+      if(!cloudBytes)return sendJson(res,404,{error:'Файл не найден в хранилище'});
+    }
+    if(!cloudBytes&&!stat?.isFile())return sendJson(res,404,{error:'Файл не найден'});
+    const current=currentDocument();
+    if(!sameDocument(current))return sendJson(res,404,{error:'Файл не найден'});
     if(!checkAccess(req,res,ctx,current))return;
     const fallback='evidence-'+doc.id+path.extname(doc.filename).toLowerCase();
     res.writeHead(200,{
       'Content-Type':'application/octet-stream',
       'Content-Disposition':'attachment; filename="'+fallback+'"; filename*=UTF-8\'\''+encodeURIComponent(doc.filename),
-      'Content-Length':stat.size,'Cache-Control':'private, no-store',
+      'Content-Length':cloudBytes?cloudBytes.length:stat.size,'Cache-Control':'private, no-store',
       'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",
     });
+    if(cloudBytes){res.end(cloudBytes);return;}
     fs.createReadStream(filePath).on('error',()=>res.destroy()).pipe(res);
   });
   router.delete('/api/expense-documents/:id',async(req,res,ctx)=>{

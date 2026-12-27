@@ -111,6 +111,7 @@ function initializeRuntimePublicMedia(connection){
   try{runtime=createRuntimeRegistry(require('./public-media-manifest.json'),connection);return true;}
   catch{runtime=null;console.warn('[public-media] runtime registry unavailable; local copies retained');return false;}
 }
+function runtimePublicMediaReady(){return process.env.HM_PUBLIC_MEDIA_MIRROR!=='0'&&!!runtime;}
 function runtimePublicMediaCanAdd(name,bytes=0){
   return process.env.HM_PUBLIC_MEDIA_MIRROR!=='0'&&!!runtime?.canAdd(name,bytes);
 }
@@ -169,4 +170,4 @@ async function downloadVerifiedPublicMedia(item,{fetchImpl=fetch}={}){
 }
 module.exports={redirect,createPublicMediaRedirect,parseManifest,BUCKET,createPublicMediaLookup,
   lookupPublicMedia,publicProductImage,publicMediaInventoryReference,downloadVerifiedPublicMedia,
-  createRuntimeRegistry,initializeRuntimePublicMedia,runtimePublicMediaCanAdd,saveRuntimePublicMedia,advertisedRuntimePublicMedia};
+  createRuntimeRegistry,initializeRuntimePublicMedia,runtimePublicMediaReady,runtimePublicMediaCanAdd,saveRuntimePublicMedia,advertisedRuntimePublicMedia};

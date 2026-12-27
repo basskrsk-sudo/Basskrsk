@@ -11,6 +11,7 @@ const env={HM_EXPENSE_CLOUD_MODE:'mirror',HM_EXPENSE_CLOUD_ACCESS_KEY_ID:'TESTAC
 const c=config(env),clock=()=>Date.parse('2026-12-27T12:00:00Z');
 test('encrypted evidence is opaque, randomized, authenticated and tied to the exact original bytes',()=>{
  assert.ok(c);assert.equal(config({...env,HM_EXPENSE_CLOUD_MODE:'off'}),null);
+ assert.deepEqual(config({...env,HM_EXPENSE_CLOUD_ENCRYPTION_KEY:Buffer.alloc(32,7).toString('hex')}),c);
  assert.equal(config({...env,HM_EXPENSE_CLOUD_ENCRYPTION_KEY:'bad'}),null);
  const a=seal(doc,raw,c),b=seal(doc,raw,c);
  assert.equal(a.length,raw.length+OVERHEAD);assert.notDeepEqual(a,b);assert.equal(a.includes(raw),false);
@@ -132,4 +133,39 @@ test('MAX command restricted to active uniquely linked super-admin dialog, reche
   assert.equal((await handleMaxOwnerExpenseCloud(message('12345'),'/expensecloud verify',reply,{database,backup})).denied,true);
   assert.deepEqual(calls,['copy','verify']);assert.equal(replies.length,2);
  }finally{database.close();}
+});
+
+test('cloud fallback requires explicit opt-in, current verified record and correct encryption key',async()=>{
+ const enabled={...env,HM_EXPENSE_CLOUD_DOWNLOAD:'1'};
+ const f=fixture({enabled});
+ try{
+  assert.equal(await f.backup.readVerified(doc,()=>true),null);
+  assert.equal(f.cloud.calls.length,0);
+  assert.equal((await f.backup.copyBatch(()=>true)).copied,1);
+  const before=f.cloud.calls.length;
+  assert.equal(await f.backup.readVerified(doc,()=>false),null);
+  assert.equal(await f.backup.readVerified({...doc,size_bytes:doc.size_bytes+1},()=>true),null);
+  enabled.HM_EXPENSE_CLOUD_DOWNLOAD='0';
+  assert.equal(await f.backup.readVerified(doc,()=>true),null);
+  enabled.HM_EXPENSE_CLOUD_DOWNLOAD='1';
+  enabled.HM_EXPENSE_CLOUD_ENCRYPTION_KEY=Buffer.alloc(32,8).toString('hex');
+  assert.equal(await f.backup.readVerified(doc,()=>true),null);
+  assert.equal(f.cloud.calls.length,before);
+  enabled.HM_EXPENSE_CLOUD_ENCRYPTION_KEY=env.HM_EXPENSE_CLOUD_ENCRYPTION_KEY;
+  assert.deepEqual(await f.backup.readVerified(doc,()=>true),raw);
+  assert.deepEqual(f.cloud.calls.slice(before).map(x=>[x.method,x.auth]),[['GET',false],['GET',true],['GET',false]]);
+  f.database.exec('DELETE FROM expense_documents WHERE id=1');
+  assert.equal(await f.backup.readVerified(doc,()=>true),null);
+ }finally{f.database.close();}
+});
+test('fallback refuses bytes if rights change during the cloud request',async()=>{
+ const cloud=fakeCloud();
+ let allowed=true;
+ const f=fixture({enabled:{...env,HM_EXPENSE_CLOUD_DOWNLOAD:'1'},cloud:{
+  ...cloud,storage:{...cloud.storage,read:async()=>{allowed=false;return raw;}}
+ }});
+ try{
+  assert.equal((await f.backup.copyBatch(()=>true)).copied,1);
+  assert.equal(await f.backup.readVerified(doc,()=>allowed),null);
+ }finally{f.database.close();}
 });

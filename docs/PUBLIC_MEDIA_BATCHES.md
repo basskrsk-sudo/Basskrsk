@@ -192,3 +192,49 @@ cloud source files are deleted by this feature; after a user deletes a
 document in the app, its encrypted backup may remain as a retained recovery
 copy. Review retention and orphan cleanup separately before removing local
 copies or implementing cloud-only reads.
+
+## Unified activation and recovery
+
+Do not replace an already configured working key. Check total billing-account
+usage before enabling write pilots; size caps do not cap request/egress costs.
+Use three separate narrowly scoped service accounts (salons, public products,
+private expenses), storage.uploader on the corresponding bucket only. Keep the
+existing public product and private salon buckets and their access settings.
+Create only the private expenses bucket described above. For the expense
+encryption key, a locally generated cryptographically random 32-byte value may
+also be represented by 64 hexadecimal characters; both encodings give the same
+encrypted object identities. Store a secure offline recovery copy.
+
+One configuration restart after all code releases are verified. Add secrets
+in Amvera only; do not put them in the repository or messenger. Configuration:
+
+* Salons: HM_SALON_MEDIA_S3_ACCESS_KEY_ID / HM_SALON_MEDIA_S3_SECRET_ACCESS_KEY
+  (secrets); HM_SALON_MEDIA_DELIVERY=1; HM_SALON_MEDIA_UPLOAD=1.
+* Products: HM_PRODUCT_MEDIA_S3_ACCESS_KEY_ID / HM_PRODUCT_MEDIA_S3_SECRET_ACCESS_KEY
+  (secrets); HM_PRODUCT_MEDIA_UPLOAD=1. Preserve existing
+  HM_PUBLIC_MEDIA_MIRROR (must not be 0 for cloud delivery).
+* Expenses: HM_EXPENSE_CLOUD_ACCESS_KEY_ID / HM_EXPENSE_CLOUD_SECRET_ACCESS_KEY /
+  HM_EXPENSE_CLOUD_ENCRYPTION_KEY (secrets); HM_EXPENSE_CLOUD_MODE=mirror;
+  HM_EXPENSE_CLOUD_AUTO=1; HM_EXPENSE_CLOUD_DOWNLOAD=1.
+
+In the private linked super-admin MAX dialog, /cloudstatus reports only flag
+and credential-format readiness, product registry readiness and existing cached
+SQLite backup timings. It performs no new storage probe, network call, or
+backup. It never proves IAM, billing capacity or live cloud writes. Next use
+the existing GitHub audit_only workflow for salon/public product delivery;
+verify one real normal upload of each photo type. /expensecloud status, copy
+and verify continue to work in bounded batches.
+
+The existing authenticated document download now has an optional cloud
+fallback only for ENOENT, an exact verified document row and the original
+key. It decrypts a bounded file (<=2 MiB), confirms the digest and private
+access, rechecks session/owner/current metadata, and sends bytes as the same
+private attachment. No public links, new local files or new endpoint.
+Ordinary local downloads remain preferred. Missing verification markers,
+wrong keys, permission changes and cloud failures do not expose bytes.
+No automatic local cleanup is included. Verify a real private restore and
+independent recovery of the encryption key before considering source removal.
+
+The existing nightly SQLite backup already uses a single worker snapshot,
+temporary workspace, streamed SMTP and cleanup. It is not replaced or
+duplicated: moving its email transport alone does not free persistent disk.

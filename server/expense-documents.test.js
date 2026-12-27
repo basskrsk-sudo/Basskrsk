@@ -133,3 +133,37 @@ test('slow persistent upload does not block HTTP turns or publish after access i
     fs.promises.open=original;
   }
 });
+
+test('authenticated download prefers local file and permits only explicitly enabled verified cloud fallback',async()=>{
+ const id=Number(db.prepare('INSERT INTO expenses(expense_date,category,amount,investor_name,city_id) VALUES(?,?,?,?,?)')
+   .run('2026-11-04','Cloud fallback test',123,'Лакомых Алексей','krsk').lastInsertRowid);
+ const saved=await request('POST','/api/expenses/'+id+'/documents',founder,{filename:'cloud.pdf',data_base64:pdf.toString('base64')});
+ assert.equal(saved.status,201);
+ const docId=saved.body.document.id,route='/api/expense-documents/'+docId+'/download';
+ const row=db.prepare('SELECT * FROM expense_documents WHERE id=?').get(docId);
+ const service=require('./expense-documents').expenseCloudBackup,original=service.readVerified;
+ const old=process.env.HM_EXPENSE_CLOUD_DOWNLOAD;
+ let calls=0;
+ service.readVerified=async(doc,authorize)=>{
+  calls++;assert.equal(doc.id,docId);assert.equal(authorize(),true);return pdf;
+ };
+ try{
+  process.env.HM_EXPENSE_CLOUD_DOWNLOAD='1';
+  assert.deepEqual((await request('GET',route,founder)).bytes,pdf);assert.equal(calls,0);
+  fs.unlinkSync(path.join(DOCUMENT_DIR,row.storage_name)); // Test workspace only.
+  process.env.HM_EXPENSE_CLOUD_DOWNLOAD='0';
+  assert.equal((await request('GET',route,founder)).status,404);assert.equal(calls,0);
+  process.env.HM_EXPENSE_CLOUD_DOWNLOAD='1';
+  assert.equal((await request('GET',route,signToken({role:'founder',id:2}))).status,404);
+  assert.equal((await request('GET',route,signToken({role:'owner',id:1}))).status,401);
+  assert.equal(calls,0);
+  const restored=await request('GET',route,founder);
+  assert.equal(restored.status,200);assert.deepEqual(restored.bytes,pdf);
+  assert.equal(restored.headers['Cache-Control'],'private, no-store');
+  assert.equal(restored.headers['Content-Length'],pdf.length);assert.equal(calls,1);
+  assert.equal(fs.existsSync(path.join(DOCUMENT_DIR,row.storage_name)),false);
+ }finally{
+  service.readVerified=original;
+  if(old===undefined)delete process.env.HM_EXPENSE_CLOUD_DOWNLOAD;else process.env.HM_EXPENSE_CLOUD_DOWNLOAD=old;
+ }
+});

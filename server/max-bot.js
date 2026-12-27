@@ -323,6 +323,7 @@ function buildMaxHelp(chatId) {
   if(hasOwnerTools)lines.push('', '/deposit ID — состояние депозита; /deposit ID on или off — режим точки.');
   if(hasOwnerTools)lines.push('', '/payouts — выплаты по точкам; /debts — вся задолженность. Следующая страница: /payouts 2 или /debts 2.');
   if(hasOwnerTools)lines.push('', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.');
+  if(hasOwnerTools)lines.push('', '/cloudstatus — настройки всех облачных хранилищ и последний известный бэкап SQLite.');
   if(hasOwnerTools)lines.push('', '/expensecloud status — состояние закрытых копий документов расходов.', '/expensecloud copy — копирование небольшой партии после проверки свободного лимита.', '/expensecloud verify — проверка восстановления из облака без выдачи файлов в чат.');
   const buttons = [];
   buttons.push([{ type: 'callback', text: '🆘 Написать в поддержку', payload: 'support:start' }]);
@@ -607,6 +608,10 @@ async function processUpdate(update) {
   }
   if(/^\/(?:payouts|debts)(?:\s|$)/i.test(cleaned)){
     await require('./max-payout-report').handle(update.message,cleaned,sendMaxMessage);
+    return;
+  }
+  if(/^\/cloudstatus(?:\s|$)/i.test(cleaned)){
+    await require('./max-owner-cloud-status.cjs').handleMaxOwnerCloudStatus(update.message,cleaned,sendMaxMessage);
     return;
   }
   if(/^\/expensecloud(?:\s|$)/i.test(cleaned)){
