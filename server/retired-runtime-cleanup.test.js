@@ -55,3 +55,56 @@ test('retired standalone pending-order readers cannot return through runtime, te
   assert.match(shared,/ACTIVE_RESERVATION_DEADLINE_SQL/);
   assert.match(shared,/PENDING_ALERT_ROWS_SQL/);
 });
+
+
+test('retired weekly report shim is absent; all consumers use the date helper directly',()=>{
+  assert.equal(fs.existsSync(path.join(__dirname,'weekly-report.js')),false);
+  const oldImport=/(?:['"](?:\.{1,2}\/|(?:\.\.\/)?server\/)weekly-report(?:\.js)?['"]|\bserver\/weekly-report\.js\b)/;
+  for(const dir of ['server','public','scripts','cloud','.github/workflows']){
+    for(const file of files(path.join(root,dir))){
+      if(file===__filename||!/\.(?:js|cjs|mjs|html|py|sh|ya?ml)$/.test(file))continue;
+      assert.doesNotMatch(fs.readFileSync(file,'utf8'),oldImport,path.relative(root,file));
+    }
+  }
+  assert.equal(typeof require('./report-periods.cjs').previousCompletedWeek,'function');
+  assert.match(fs.readFileSync(path.join(__dirname,'week-over-week.js'),'utf8'),/require\('\.\/report-periods\.cjs'\)/);
+  assert.match(fs.readFileSync(path.join(__dirname,'payout-period-preview.js'),'utf8'),/acquirePdfSlot/);
+});
+
+test('legacy keeper registration is retired without touching accounts or removing reconciliation access',()=>{
+  const vm=require('node:vm');
+  const handlers=new Map(),reads=[];
+  const keeper={id:9,full_name:'Existing keeper',city_id:'krsk',active:1,password_hash:'not public'};
+  const db={prepare(sql){
+    reads.push(sql);
+    assert.match(sql,/^SELECT/);
+    return {get:()=>keeper,all:()=>[keeper]};
+  }};
+  const mod={exports:{}};
+  const source=fs.readFileSync(path.join(__dirname,'routes-warehouse-keepers.js'),'utf8');
+  const deps={
+    './db':db,
+    './auth':{hashPassword:()=>{throw Error('must not hash a new account password');}},
+    './http-utils':{sendJson(res,status,data){res.status=status;res.data=data;}},
+    './routes-auth':{requireAuth:roles=>(req,res)=>roles.includes(req.role)?{id:9}:(res.status=401,null)}
+  };
+  vm.runInNewContext(source,{module:mod,exports:mod.exports,require:name=>Object.hasOwn(deps,name)?deps[name]:require(name)});
+  const router={};
+  for(const method of ['get','post','put'])router[method]=(route,fn)=>handlers.set(method+' '+route,fn);
+  mod.exports.registerWarehouseKeeperRoutes(router);
+  function call(method,route,role){
+    const res={};
+    handlers.get(method+' '+route)({role},res,{body:{login:'test',password:'test'},query:{},params:{}});
+    return res;
+  }
+  assert.equal(call('post','/api/warehouse-keepers','manager').status,401);
+  assert.equal(call('post','/api/warehouse-keepers','admin').status,410);
+  assert.deepEqual(reads,[]);
+  assert.equal(call('get','/api/warehouse-keepers','admin').data.keepers[0].id,9);
+  const self=call('get','/api/warehouse-keepers/me','warehouse');
+  assert.equal(self.status,200);
+  assert.equal(self.data.keeper.id,9);
+  assert.equal(Object.hasOwn(self.data.keeper,'password_hash'),false);
+  assert.equal(typeof handlers.get('put /api/warehouse-keepers/:id'),'function');
+  assert.equal(typeof handlers.get('post /api/warehouse-keepers/:id/reset-password'),'function');
+});
