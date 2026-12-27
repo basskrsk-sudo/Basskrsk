@@ -83,7 +83,7 @@ async function publishImage(source,destination,log){
 let activeUploads=0;
 async function storeUploadedImage(buffer,{
   extension,destination,resize,quality,fallbackDestination=null,
-  stripMetadata=false,maxOutputBytes=null,mirrorConverted=null,
+  stripMetadata=false,maxOutputBytes=null,mirrorConverted=null,stripLocalMetadata=false,
   persistentRoot=process.env.DATA_DIR||path.join(__dirname,'..','data'),
   tempRoot=os.tmpdir(),convert=convertImage,remoteConvert=null,log=console.warn
 }){
@@ -120,7 +120,7 @@ async function storeUploadedImage(buffer,{
     else await fs.writeFile(source,buffer,{flag:'wx',mode:0o600});
     let selected=output,storedPath=destination,conversionError=null;
     try{
-      if(!remote)await convert([source,'-auto-orient',...((stripMetadata||typeof mirrorConverted==='function')?['-strip']:[]),
+      if(!remote)await convert([source,'-auto-orient',...((stripMetadata||stripLocalMetadata||typeof mirrorConverted==='function')?['-strip']:[]),
         '-resize',resize,'-quality',quality,output]);
     }catch(error){
       // Only a conversion failure may choose the validated original.

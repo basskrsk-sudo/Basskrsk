@@ -68,11 +68,67 @@ function createPublicMediaRedirect(manifest,options){
     res.end();return true;
   };
 }
-let redirect=()=>false,lookupPublicMedia=()=>null;
+// Runtime entries are a separate bounded registry. Keep the existing static
+// redirect unchanged so a runtime image's local fallback never redirects
+// back to the cloud. The registry is loaded once, not on buyer requests.
+function createRuntimeRegistry(staticManifest,connection){
+  const fixed=parseManifest(staticManifest);
+  const initial=connection.prepare('SELECT name,sha256,bytes FROM public_product_media ORDER BY name LIMIT 301').all();
+  const combined=parseManifest({...staticManifest,files:[...staticManifest.files,...initial.filter(x=>{
+    const f=fixed.get(x.name);
+    if(f&&(f.sha256!==x.sha256||f.bytes!==x.bytes))throw Error('Runtime/static conflict');
+    return !f;
+  })]});
+  const entries=new Map([...combined].filter(([name])=>!fixed.has(name)));
+  let total=[...combined.values()].reduce((n,x)=>n+x.bytes,0);
+  return {
+    lookup(ref){
+      if(typeof ref!=='string')return null;
+      const prefix=PREFIXES.find(p=>ref.startsWith(p));if(!prefix)return null;
+      const name=ref.slice(prefix.length);
+      return validName(name)?entries.get(name)||null:null;
+    },
+    canAdd(name,bytes=0){
+      return validName(name)&&!fixed.has(name)&&!entries.has(name)&&
+        entries.size+fixed.size<300&&Number.isSafeInteger(bytes)&&bytes>=0&&bytes<=MAX_FILE&&total+bytes<=MAX_BUCKET;
+    },
+    save(entry){
+      if(!validEntry(entry)||!this.canAdd(entry.name,entry.bytes))return false;
+      const change=connection.prepare('INSERT OR IGNORE INTO public_product_media(name,sha256,bytes) VALUES(?,?,?)')
+        .run(entry.name,entry.sha256,entry.bytes);
+      if(Number(change.changes)!==1)return false;
+      entries.set(entry.name,Object.freeze({...entry,url:objectUrl(entry)}));total+=entry.bytes;return true;
+    },
+    advertised(products){
+      const urls=new Set(products.map(p=>p.img));
+      return [...entries.values()].filter(e=>urls.has(e.url)).map(({name,sha256,bytes})=>({name,sha256,bytes}));
+    }
+  };
+}
+let runtime=null;
+function initializeRuntimePublicMedia(connection){
+  if(process.env.HM_PUBLIC_MEDIA_MIRROR==='0')return false;
+  try{runtime=createRuntimeRegistry(require('./public-media-manifest.json'),connection);return true;}
+  catch{runtime=null;console.warn('[public-media] runtime registry unavailable; local copies retained');return false;}
+}
+function runtimePublicMediaCanAdd(name,bytes=0){
+  return process.env.HM_PUBLIC_MEDIA_MIRROR!=='0'&&!!runtime?.canAdd(name,bytes);
+}
+function saveRuntimePublicMedia(entry){
+  if(process.env.HM_PUBLIC_MEDIA_MIRROR==='0'||!runtime)return false;
+  try{return runtime.save(entry);}catch{return false;}
+}
+function advertisedRuntimePublicMedia(products){
+  return process.env.HM_PUBLIC_MEDIA_MIRROR!=='0'&&runtime?runtime.advertised(products):[];
+}
+let redirect=()=>false,lookupStaticPublicMedia=()=>null;
+function lookupPublicMedia(ref){
+  return lookupStaticPublicMedia(ref)||(process.env.HM_PUBLIC_MEDIA_MIRROR!=='0'?runtime?.lookup(ref):null)||null;
+}
 try{
   const manifest=require('./public-media-manifest.json'),options={enabled:process.env.HM_PUBLIC_MEDIA_MIRROR!=='0'};
   redirect=createPublicMediaRedirect(manifest,options);
-  lookupPublicMedia=createPublicMediaLookup(manifest,options);
+  lookupStaticPublicMedia=createPublicMediaLookup(manifest,options);
 }catch{console.warn('[public-media] invalid manifest; using local assets');}
 function publicProductImage(ref,lookup=lookupPublicMedia){
   return lookup(ref)?.url||ref;
@@ -112,4 +168,5 @@ async function downloadVerifiedPublicMedia(item,{fetchImpl=fetch}={}){
   }
 }
 module.exports={redirect,createPublicMediaRedirect,parseManifest,BUCKET,createPublicMediaLookup,
-  lookupPublicMedia,publicProductImage,publicMediaInventoryReference,downloadVerifiedPublicMedia};
+  lookupPublicMedia,publicProductImage,publicMediaInventoryReference,downloadVerifiedPublicMedia,
+  createRuntimeRegistry,initializeRuntimePublicMedia,runtimePublicMediaCanAdd,saveRuntimePublicMedia,advertisedRuntimePublicMedia};

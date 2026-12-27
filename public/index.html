@@ -2859,8 +2859,8 @@ function renderHeroProductExamples() {
       img.alt = product.name;
       img.loading = 'eager';
       img.addEventListener('error', function () {
-        thumb.textContent = product.icon || '🐾';
-      }, { once: true });
+        if(!productPhotoRetryLocal(img))thumb.textContent = product.icon || '🐾';
+      });
       thumb.appendChild(img);
     } else {
       thumb.textContent = product.icon || '🐾';
@@ -4624,9 +4624,17 @@ function onCatalogPointFilterChange() {
 // Показывает настоящее фото, если оно задано в поле img, иначе — эмодзи-иконку
 // как раньше. Как только пришлёте фото, просто добавьте img:'путь/к/файлу.jpg'
 // нужному товару в массиве products/wishlistItems — переключится автоматически.
+function productPhotoRetryLocal(image) {
+  if(image.dataset.hmLocalRetry)return false;
+  const match=/^https:\/\/storage\.yandexcloud\.net\/hvostmarket-public-media-b1ga2ubagm7oghmjb5i1\/product\/[a-f0-9]{64}\/(product-[a-f0-9]{16}\.webp)$/.exec(image.getAttribute('src')||'');
+  if(!match)return false;
+  image.dataset.hmLocalRetry='1';
+  image.src='/images/uploads/'+match[1];
+  return true;
+}
 function thumbHtml(p) {
   return p.img
-    ? `<img src="${p.img}" alt="${p.name}" loading="lazy" onerror="this.outerHTML='<span>${p.icon}</span>'">`
+    ? `<img src="${p.img}" alt="${p.name}" loading="lazy" onerror="if(!productPhotoRetryLocal(this))this.outerHTML='<span>${p.icon}</span>'">`
     : `<span>${p.icon}</span>`;
 }
 
@@ -6288,7 +6296,7 @@ function renderSuccessProducts(items) {
   if (!Array.isArray(items) || !items.length) { container.innerHTML = ''; return; }
   container.innerHTML = items.map(function(item) {
     const visual = item.img
-      ? '<img src="' + escapeHtml(item.img) + '" alt="' + escapeHtml(item.name) + '">'
+      ? '<img src="' + escapeHtml(item.img) + '" alt="' + escapeHtml(item.name) + '" onerror="productPhotoRetryLocal(this)">'
       : escapeHtml(item.icon || '🛍️');
     return '<div class="success-product-item">' +
       '<div class="success-product-image">' + visual + '</div>' +

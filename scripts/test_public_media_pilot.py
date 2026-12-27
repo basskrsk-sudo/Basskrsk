@@ -7,6 +7,7 @@ from public_media_pilot import (
     BUCKET, FOLDER, MAX_BUCKET, MAX_FILES, MAX_FILE, MAX_BATCH_BYTES, TAGS, BASE, META, META_ROOT, HEALTH, CATALOG, LIST,
     approved, candidate_names, collect, copy_images, object_url, source_url, verify_bucket, preflight_existing_bucket, reviewed_manifest,
     reviewed_catalog_counts, verify_reviewed_objects, approved_audit, audit_public_media, merge_verified_manifest,
+    combined_reviewed_entries,
     SALONS, SALON_DETAIL, audit_published_salons, safe_audit_published_salons, transport,
 )
 NAMES = ["product-" + str(i)*16 + ".webp" for i in range(1, 7)]
@@ -304,6 +305,19 @@ class Tests(unittest.TestCase):
             copy_images([(n, large) for n in names[:6]], "test-token", cloud.api, cloud.call)
         self.assertFalse(cloud.api_calls)
         self.assertFalse(cloud.calls)
+
+    def test_runtime_media_must_be_exact_current_catalog_object(self):
+        digest = hashlib.sha256(IMAGE).hexdigest()
+        entry = {"name": NAMES[0], "sha256": digest, "bytes": len(IMAGE)}
+        catalog = {"products": [{"img": object_url(NAMES[0], digest)}], "runtimeFiles": [entry]}
+        self.assertEqual(combined_reviewed_entries(catalog, []), [entry])
+        self.assertEqual(combined_reviewed_entries(catalog, [entry]), [entry])
+        with self.assertRaises(TrialError):
+            combined_reviewed_entries({**catalog, "products": []}, [])
+        with self.assertRaises(TrialError):
+            combined_reviewed_entries(catalog, [{**entry, "bytes": len(IMAGE) + 1}])
+        with self.assertRaises(TrialError):
+            combined_reviewed_entries({**catalog, "runtimeFiles": [{**entry, "sha256": "x"}]}, [])
 
     def test_audit_counts_and_verifies_only_exact_cloud_objects(self):
         digest = hashlib.sha256(IMAGE).hexdigest()

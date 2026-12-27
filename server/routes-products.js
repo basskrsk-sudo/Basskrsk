@@ -16,7 +16,8 @@ const { createSalesCountCache } = require('./product-sales-cache');
 const { sendTelegram } = require('./telegram');
 const { logManagerAction } = require('./audit-log');
 const { writeSalonPagesSnapshot } = require('./salon-page-storage');
-const {publicProductImage}=require('./public-media-redirect.cjs');
+const {publicProductImage,initializeRuntimePublicMedia,advertisedRuntimePublicMedia}=require('./public-media-redirect.cjs');
+const {productMediaUploadEnabled,mirrorPublishedProduct}=require('./public-media-upload.cjs');
 const {publicSalonDelivery,retainCloudRegistry}=require('./salon-media-delivery.cjs');
 const {salonMirrorEnabled,mirrorSalonPhoto}=require('./salon-media-upload.cjs');
 const { geocodeAddress } = require('./geocoding');
@@ -61,6 +62,20 @@ function normalizeSalonPhotoUrls(value, legacyPhoto) {
 }
 
 function registerProductRoutes(router) {
+  initializeRuntimePublicMedia(db);
+  // Only after the canonical product mutation succeeds. The existing response
+  // is returned unchanged even when the optional bounded mirror fails.
+  function finishProductSave(req,res,status,body,productId){
+    if(!productMediaUploadEnabled())return sendJson(res,status,body);
+    const authorize=()=>{
+      const actor=tryAuth(['admin','warehouse'])(req);
+      if(!actor)return false;
+      const table=actor.role==='admin'?'admins':'warehouse_keepers';
+      return !!db.prepare('SELECT id FROM '+table+' WHERE id=? AND active=1').get(actor.id);
+    };
+    return mirrorPublishedProduct({db,uploadsDir:UPLOADS_DIR,productId,authorize})
+      .catch(()=>false).then(()=>sendJson(res,status,body));
+  }
   // Payment-critical QR preview: compact indexed reads, no global catalog or reviews.
   router.get('/api/qr-preview/:pointId/:product', (req, res, ctx) => {
     const preview = loadQrPreview(db, ctx.params.pointId, ctx.params.product);
@@ -125,7 +140,7 @@ function registerProductRoutes(router) {
       // Decode/resize outside /data; persist only the finished image.
       await storeUploadedImage(buffer,{extension:srcExt,destination:finalPath,
         resize:'800x800>',quality:'85',persistentRoot:DATA_DIR,
-        remoteConvert:require('./cloud-product-image.cjs').convertProductImage});
+        stripLocalMetadata:productMediaUploadEnabled(),remoteConvert:require('./cloud-product-image.cjs').convertProductImage});
     } catch (e) {
       // Настоящая причина сбоя ImageMagick (stderr) гораздо информативнее общей
       // фразы — например, "no decode delegate for this image format" означает,
@@ -154,7 +169,8 @@ function registerProductRoutes(router) {
     const products=buildPublicMediaInventory();
     res.setHeader('Cache-Control','no-store');
     if(!products)return sendJson(res,503,{error:'Список изображений превышает безопасный лимит'});
-    return sendJson(res,200,{products});
+    const runtimeFiles=advertisedRuntimePublicMedia(products);
+    return sendJson(res,200,{products,...(runtimeFiles.length?{runtimeFiles}:{})});
   });
 
   // GET /api/products/directory — lightweight active product/variant directory.
@@ -1066,7 +1082,7 @@ function registerProductRoutes(router) {
     if (product.archived_at) return sendJson(res, 409, { error: 'Сначала восстановите товар из архива' });
     db.prepare('UPDATE product_variants SET active = ? WHERE id = ? AND product_id = ?')
       .run(active ? 1 : 0, variant_id, ctx.params.id);
-    sendJson(res, 200, { ok: true });
+    return finishProductSave(req,res,200,{ok:true},ctx.params.id);
   });
 
   // POST /api/products — админ или кладовщик добавляет новый товар (с вариантами)
@@ -1097,7 +1113,7 @@ function registerProductRoutes(router) {
           .run(vInfo.lastInsertRowid, pt.id);
       }
     });
-    sendJson(res, 201, { ok: true, id: productId });
+    return finishProductSave(req,res,201,{ok:true,id:productId},productId);
   });
 
   // PUT /api/products/:id — админ редактирует товар (название/категория/активность и т.п.)
@@ -1126,7 +1142,7 @@ function registerProductRoutes(router) {
       img !== undefined ? img : existing.img,
       ctx.params.id
     );
-    sendJson(res, 200, { ok: true });
+    return finishProductSave(req,res,200,{ok:true},ctx.params.id);
   });
 
   // Архивация обратима: не меняем ни остатки, ни варианты, ни старые заказы.
@@ -1147,7 +1163,7 @@ function registerProductRoutes(router) {
     if (!item) return sendJson(res,404,{error:'Товар не найден'});
     if (!item.archived_at) return sendJson(res,409,{error:'Товар уже в основном каталоге'});
     db.prepare('UPDATE products SET archived_at=NULL, active=COALESCE(archived_prev_active,0), archived_prev_active=NULL WHERE id=?').run(item.id);
-    sendJson(res,200,{ok:true,archived:false});
+    return finishProductSave(req,res,200,{ok:true,archived:false},item.id);
   });
 
   // Старый маршрут поддерживает прежние интерфейсы, но удаление заменено архивацией.

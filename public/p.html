@@ -527,6 +527,14 @@ async function boot() {
 }
 
 /* ── Экран 1: карточка товара ── */
+function productPhotoRetryLocal(image) {
+  if(image.dataset.hmLocalRetry)return false;
+  const match=/^https:\/\/storage\.yandexcloud\.net\/hvostmarket-public-media-b1ga2ubagm7oghmjb5i1\/product\/[a-f0-9]{64}\/(product-[a-f0-9]{16}\.webp)$/.exec(image.getAttribute('src')||'');
+  if(!match)return false;
+  image.dataset.hmLocalRetry='1';
+  image.src='/images/uploads/'+match[1];
+  return true;
+}
 function renderCard(message) {
   var pr = CTX.product, v = CTX.selVariant;
   if(!pr||!v){openQrCart();return;}
@@ -538,7 +546,7 @@ function renderCard(message) {
   comp = comp.slice(0, 4);
 
   var html = (basket.items.length?qrCartBar(basket):'')+'<div class="hero"><div class="' + (pr.img ? 'hero-img-wrap' : 'hero-icon') + '">';
-  html += pr.img ? '<img class="hero-img" src="' + esc(pr.img) + '" alt="' + esc(pr.name) + '">' : esc(pr.icon || '🦴');
+  html += pr.img ? '<img class="hero-img" src="' + esc(pr.img) + '" alt="' + esc(pr.name) + '" onerror="productPhotoRetryLocal(this)">' : esc(pr.icon || '🦴');
   html += '</div><div class="hero-body">';
   if (pr.badge) html += '<div class="badge">' + esc(pr.badge) + '</div>';
   html += '<h1>' + esc(pr.name) + '</h1>';
