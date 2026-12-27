@@ -52,3 +52,27 @@ review of controlled delivery, revocation and rollback; private staging alone
 is not a completed migration or a billing guarantee. No product/reserve bucket
 changes. If any quota, privacy, integrity or readiness check fails, stop and
 inspect; never enable public access or rerun blindly.
+
+## Verified private salon stage and opt-in delivery (27 December 2026)
+
+Manual run 52103311412 / #105 verified 29 files, 3,250,964 bytes, 9 published
+salons; artifact 17973907283, ZIP SHA-256
+76e259e1ef9ae477c9ce329c44ffeb68292b47142d94f777a810fc2e4e1bb2a6.
+The reviewed exact object identities are retained in server/salon-media-manifest.json.
+Only public website responses may include optional 120-second signed GET URLs
+for the exact owning point and currently selected published gallery photos.
+No extra DB reads, cloud proxy, timers or writes; canonical URLs and staff
+previews stay local. The browser retries the original local URL once on cloud
+error/expiry. Signed URLs never enter SQLite; responses with them are no-store.
+Previously issued links can remain usable for up to 120 seconds after removal.
+Local access behavior is unchanged.
+
+Delivery is disabled unless HM_SALON_MEDIA_DELIVERY=1 and a dedicated static S3
+key pair is present in HM_SALON_MEDIA_S3_ACCESS_KEY_ID and
+HM_SALON_MEDIA_S3_SECRET_ACCESS_KEY. Use a separate service account scoped to
+this private bucket with storage.viewer; never create a static key for the
+shared GitHub OIDC account or the PDF/payment accounts. Enter keys only in
+Amvera secrets. Verify a signed GET and unsigned denial, then live website
+rendering and fallback; do not activate without provider headroom. Set the flag
+to 0 and reload the configuration to roll back. New uploads remain local until
+a separate verified write-path implementation. No source deletion.
