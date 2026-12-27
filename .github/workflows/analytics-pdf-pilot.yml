@@ -8,6 +8,8 @@ on:
       - 'scripts/cloud_media_auth.py'
       - 'scripts/public_media_pilot.py'
       - 'scripts/test_public_media_pilot.py'
+      - 'scripts/salon_media_stage.py'
+      - 'scripts/test_salon_media_stage.py'
       - 'scripts/reserve_rollout_preflight.py'
       - 'server/persistent-disk-inventory*.cjs'
       - 'server/max-owner-disk-inventory.cjs'
@@ -43,13 +45,17 @@ on:
         description: 'I verified free-tier headroom and stable Amvera; audit up to 40 previous photos (10 MiB) and copy up to 20 new photos (10 MiB)'
         type: boolean
         default: false
+      salon_media_stage:
+        description: 'I verified free-tier headroom; privately stage up to 30 published salon WebP photos (10 MiB), keep originals'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   media-verify:
-    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && !inputs.settlement_pdf_deploy && (inputs.media_pilot != inputs.audit_only) && github.run_attempt == 1)
+    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && !inputs.settlement_pdf_deploy && ((!inputs.salon_media_stage && (inputs.media_pilot != inputs.audit_only)) || (inputs.salon_media_stage && !inputs.media_pilot && !inputs.audit_only)) && github.run_attempt == 1)
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -64,10 +70,11 @@ jobs:
       - name: Test public media and inventory without cloud calls
         run: |
           python3 -m unittest discover -s scripts -p 'test_public_media_pilot.py'
+          python3 -m unittest discover -s scripts -p 'test_salon_media_stage.py'
           node --test server/public-media-redirect.test.cjs server/persistent-disk-inventory.test.cjs server/product-catalog.test.js
 
   public-media-audit:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && !inputs.settlement_pdf_deploy && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && !inputs.settlement_pdf_deploy && !inputs.salon_media_stage && github.run_attempt == 1
     needs: media-verify
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -93,7 +100,7 @@ jobs:
           if-no-files-found: error
 
   public-media-pilot:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.audit_only && !inputs.settlement_pdf_deploy && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.audit_only && !inputs.settlement_pdf_deploy && !inputs.salon_media_stage && github.run_attempt == 1
     needs: media-verify
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -132,8 +139,37 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  salon-media-stage:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.salon_media_stage && !inputs.audit_only && !inputs.media_pilot && !inputs.settlement_pdf_deploy && github.run_attempt == 1
+    needs: media-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: hm-analytics-pdf-cloud-operation
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Stage and verify private copies of published salon photos only
+        env:
+          HM_SALON_MEDIA_STAGE_CONFIRMED: ${{ inputs.salon_media_stage }}
+          HM_PUBLIC_MEDIA_CONFIRMED: ${{ inputs.media_pilot }}
+          HM_PUBLIC_MEDIA_AUDIT_CONFIRMED: ${{ inputs.audit_only }}
+          HM_SETTLEMENT_PDF_DEPLOY_CONFIRMED: ${{ inputs.settlement_pdf_deploy }}
+        run: python3 scripts/salon_media_stage.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-private-salon-stage
+          path: ${{ runner.temp }}/salon-media-stage.json
+          retention-days: 7
+          if-no-files-found: error
+
   settlement-pdf-verify:
-    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && inputs.settlement_pdf_deploy && !inputs.audit_only && !inputs.media_pilot && github.run_attempt == 1)
+    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && inputs.settlement_pdf_deploy && !inputs.audit_only && !inputs.media_pilot && !inputs.salon_media_stage && github.run_attempt == 1)
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -185,7 +221,7 @@ jobs:
           if-no-files-found: error
 
   settlement-pdf-deploy:
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.settlement_pdf_deploy && !inputs.audit_only && !inputs.media_pilot && github.run_attempt == 1
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.settlement_pdf_deploy && !inputs.audit_only && !inputs.media_pilot && !inputs.salon_media_stage && github.run_attempt == 1
     needs: settlement-pdf-verify
     runs-on: ubuntu-latest
     timeout-minutes: 8

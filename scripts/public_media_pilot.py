@@ -222,7 +222,7 @@ def audit_public_media(call, reviewed):
                      "sourceDeletion": False, "billingVerified": False, "readOnly": True})
     return progress
 
-def audit_published_salons(call):
+def audit_published_salons(call, *, collect_webp=None):
     """Count references only on active published galleries; never fetch image bytes."""
     check_source_health(call)
     status, _, raw = call("GET", SALONS, limit=512 * 1024)
@@ -292,6 +292,8 @@ def audit_published_salons(call):
                 match = own_name.fullmatch(name)
                 if match:
                     (webp if match.group(1) == "webp" else originals).add(name)
+                    if match.group(1) == "webp" and collect_webp is not None:
+                        collect_webp.add(name)
                 else:
                     result["otherLocalReferences"] += 1
             elif photo.startswith(("https://", "http://")):
