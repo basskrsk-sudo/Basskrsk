@@ -152,6 +152,10 @@ function renderCompaction(r){
   not_compacted:'Уплотнение не выполнено: файловая система не поддерживает операцию, изменились файлы или закрылась защита.',
   not_restored:'Восстановление не выполнено: изменились файлы, права или защитный допуск.',
   busy:'Уже выполняется замер или архивирование.',
+  references_changed:'Не подтверждено отсутствие ссылок в известных полях и страховочной копии. Удаление остановлено.',
+  recovery_unconfirmed:'Не подтверждено восстановление тестовой копии на реальной файловой системе. Исходники сохранены.',
+  code_mismatch:'Код не соответствует проверенному архиву. Удаление запрещено.',
+  not_removed:'Удаление не выполнено: изменилась локальная копия или защитный допуск.',
   partial:'Операция остановлена. Повторять можно только после проверки состояния; архив сохранён.'};
  const lines=['ХвостМаркет · закрытый архив четырёх одинаковых JPEG'];
  if(r.archiveVerified||r.state==='verified')lines.push('Зашифрованный архив восстановлен в памяти и проверен; анонимный доступ закрыт.');
@@ -163,16 +167,24 @@ function renderCompaction(r){
   lines.push('Доступные имена ссылаются на один inode; при записи на месте менялись бы все имена. Текущие загрузки публикуются заменой файла.');
  }
  if(Number.isSafeInteger(r.restored))lines.push('Восстановлено независимых файлов: '+r.restored+'. Изменившиеся файлы не перезаписываем.');
+ if(r.state==='archived')lines.push('Локальные файлы не изменены. Архив привязан к четырём конкретным именам и содержимому.',
+  'После проверки, что это ранее просмотренное фото «Тайга», для удаления именно этих четырёх копий: /diskplan archive remove '+r.code);
+ if(Number.isSafeInteger(r.removed)){
+  lines.push('Удалено архивных JPEG: '+r.removed+' из 4. Ранее отсутствовали: '+r.alreadyAbsent+'.',
+    'Логический объём удалённых файлов: '+mib(r.logicalRemovedBytes)+'.');
+  if(r.state==='removed'||r.state==='already_removed')lines.push('Все четыре архивных пути отсутствуют. Архив остаётся закрытым.');
+  if(r.allocatedBefore!==null&&r.allocatedAfter!==null)lines.push('Блоки проверенных файлов до/после: '+mib(r.allocatedBefore)+' / '+mib(r.allocatedAfter)+'. Это не счётчик квоты Amvera.');
+ }
  if(r.state==='already')lines.push('Повторная операция не требуется: текущее состояние уже соответствует запросу.');
  else if(reasons[r.state])lines.push(reasons[r.state]);
- lines.push('Нет автоматического удаления или публикации. Архив остаётся закрытым. /diskplan compact verify — проверить архив; /diskplan compact restore — восстановить независимые копии.');
+ lines.push('Только явные команды владельца. Архив остаётся закрытым. /diskplan compact verify — проверить архив; /diskplan compact restore — восстановить независимые копии.');
  return lines.join('\n');
 }
-async function runCompaction(action,authorize){
+async function runCompaction(action,authorize,code){
  if(scanActive)return {state:'busy'};
  if(!allow()||!authorize())return {state:'blocked'};
  return withScanSlot(()=>require('./persistent-disk-duplicate-archive.cjs').runDuplicateArchive(root(),{
-  action,source:path.resolve(require('./db').DB_PATH),allow,authorize}));
+  action,code,source:path.resolve(require('./db').DB_PATH),allow,authorize}));
 }
 
 async function runPreview(identity,authorize){
@@ -196,13 +208,15 @@ async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=r
    return {ok:false};
   }
   const action=/^\/diskplan compact(?:\s+(verify|restore))?$/i.exec(command);
-  const text=action?renderCompaction(await compact(action[1]?.toLowerCase()||'compact',authorize)):
+  const archive=/^\/diskplan archive(?:\s+remove\s+([a-f0-9]{24}))?$/i.exec(command);
+  const text=archive?renderCompaction(await compact(archive[1]?'remove':'archive',authorize,archive[1]?.toLowerCase())):
+    action?renderCompaction(await compact(action[1]?.toLowerCase()||'compact',authorize)):
     /^\/diskplan refs hash$/i.test(command)?renderUploadReferences(await runHashes()):
     /^\/diskplan refs$/i.test(command)?renderUploadReferences(await runRefs()):
     /^\/diskplan$/i.test(command)?renderInventory(await run()):
     /^\/diskplan status$/i.test(command)?'ХвостМаркет · допуск к инвентаризации\n'+renderReadiness(status()):
       /^\/diskplan qr$/i.test(command)?'QR-аналитика на Amvera отключена. Статистика — только в Яндекс Метрике.':
-      'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan refs hash — сверка совпадающих размеров, /diskplan compact — закрытый архив и уплотнение четырёх JPEG, /diskplan photo — получить один исходный JPEG в личный MAX, /diskplan status — причина допуска без замера.';
+      'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan refs hash — сверка совпадающих размеров, /diskplan archive — закрытый архив без изменения файлов, затем удаление по коду архива; /diskplan compact — уплотнение, /diskplan photo — получить один исходный JPEG в личный MAX, /diskplan status — причина допуска без замера.';
   if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return {ok:false,denied:true};
   await reply(identity.chatId,text);
   return {ok:true};

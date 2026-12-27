@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
-const {archiveConfig,pack,unpack,createArchiveStore,selectGroup,linkCopies,restoreCopies,runDuplicateArchive}=require('./persistent-disk-duplicate-archive.cjs');
+const {archiveConfig,pack,unpack,createArchiveStore,selectGroup,linkCopies,restoreCopies,purgeArchivedCopies,runDuplicateArchive}=require('./persistent-disk-duplicate-archive.cjs');
 const raw=Buffer.concat([Buffer.from([255,216,255]),Buffer.alloc(8000,7)]);
 const digest=crypto.createHash('sha256').update(raw).digest('hex'),master=Buffer.alloc(32,42),live=()=>true;
 async function fixture(t){
@@ -106,4 +106,69 @@ test('restore can recreate an absent archived path without replacing different f
  const r=await restoreCopies(f.root,g.archive,live);
  assert.equal(r.state,'ok');assert.equal(r.restored,1);
  assert.deepEqual(await fs.readFile(path.join(f.dir,'one.jpg')),raw);
+});
+
+test('archive-only command leaves all files, returns identity-bound code; remove verifies cloud and proves actual local recovery',async t=>{
+ const f=await fixture(t),c=cloud(),options={source:'unused',authorize:live,allow:live,store:c.store,select:f.select,
+  purge:(root,source,archive,allow)=>purgeArchivedCopies(root,source,archive,allow,{read:f.options.read})};
+ const stage=await runDuplicateArchive(f.root,{...options,action:'archive'});
+ assert.equal(stage.state,'archived');assert.equal(stage.archiveVerified,true);assert.match(stage.code,/^[a-f0-9]{24}$/);
+ assert.equal(new Set((await stats(f)).map(s=>s.ino)).size,4);
+ const wrong=await runDuplicateArchive(f.root,{...options,action:'remove',code:'0'.repeat(24)});
+ assert.equal(wrong.state,'code_mismatch');assert.equal((await stats(f)).length,4);
+ const remove=await runDuplicateArchive(f.root,{...options,action:'remove',code:stage.code});
+ assert.equal(remove.state,'removed');assert.equal(remove.archiveVerified,true);assert.equal(remove.removed,4);
+ assert.equal(remove.logicalRemovedBytes,4*raw.length);
+ assert.deepEqual(await fs.readdir(f.dir),[]);
+ assert.equal((await runDuplicateArchive(f.root,{...options,action:'remove',code:stage.code})).state,'already_removed');
+ const recovered=await runDuplicateArchive(f.root,{...options,action:'restore'});
+ assert.equal(recovered.state,'ok');assert.equal(recovered.restored,4);
+ for(const name of f.names)assert.deepEqual(await fs.readFile(path.join(f.dir,name)),raw);
+ assert.equal(new Set((await stats(f)).map(s=>s.ino)).size,4);
+});
+test('removal fails closed on changed references, failed recovery probe or changed content',async t=>{
+ const f=await fixture(t),g=await f.select(f.root,'unused',live);
+ const read=f.options.read;
+ for(const options of [
+  {read:async()=>({complete:true,tablesRead:6,snapshotState:'checked',items:[{refs:{salonOther:1}},{refs:{}},{refs:{}},{refs:{}}]}),prove:()=>assert.fail('must not probe')},
+  {read,prove:async()=>false},
+ ]){
+  const r=await purgeArchivedCopies(f.root,'unused',g.archive,live,options);
+  assert.equal(r.removed,0);assert.equal((await stats(f)).length,4);
+ }
+ await fs.writeFile(path.join(f.dir,f.names[2]),Buffer.alloc(raw.length,2));
+ const changed=await purgeArchivedCopies(f.root,'unused',g.archive,live,{read,prove:()=>assert.fail('must not probe')});
+ assert.equal(changed.removed,0);assert.equal(changed.state,'conflict');
+ assert.equal((await stats(f)).length,4);
+});
+test('partial removal can resume only by the same archive; unrelated files survive',async t=>{
+ const f=await fixture(t),g=await f.select(f.root,'unused',live),read=f.options.read;
+ await fs.writeFile(path.join(f.dir,'unrelated.jpg'),raw);
+ let removed=0;
+ const partial=await purgeArchivedCopies(f.root,'unused',g.archive,live,{read,prove:async()=>true,
+  io:{...fs,unlink:async p=>{if(removed++)throw Error('I/O');return fs.unlink(p);}}});
+ assert.equal(partial.state,'partial');assert.equal(partial.removed,1);
+ const resumed=await purgeArchivedCopies(f.root,'unused',g.archive,live,{read,prove:async()=>true});
+ assert.equal(resumed.state,'removed');assert.equal(resumed.removed,3);assert.equal(resumed.alreadyAbsent,1);
+ assert.deepEqual(await fs.readdir(f.dir),['unrelated.jpg']);
+});
+test('new removal command is owner-only and requires exact archive code',async()=>{
+ const {handleMaxOwnerDiskInventory}=require('./max-owner-disk-inventory.cjs');
+ const message={recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}};
+ const database={rows:[{id:7,role:'super'}],prepare(){return {all:id=>id==='88111'?this.rows:[]};}};
+ const replies=[],reply=async(...args)=>replies.push(args),calls=[];
+ const code='a'.repeat(24);
+ const compact=async(action,authorize,provided)=>{assert.equal(authorize(),true);calls.push([action,provided]);return {state:'archived',code,archiveVerified:true};};
+ const options={database,compact};
+ assert.equal((await handleMaxOwnerDiskInventory({...message,recipient:{chat_id:'88111',chat_type:'chat'}},'/diskplan archive remove '+code,reply,options)).denied,true);
+ await handleMaxOwnerDiskInventory(message,'/diskplan archive',reply,options);
+ assert.deepEqual(calls,[['archive',undefined]]);
+ assert.match(replies[0][1],new RegExp('/diskplan archive remove '+code));
+ await handleMaxOwnerDiskInventory(message,'/diskplan archive remove',reply,options);
+ assert.equal(calls.length,1);
+ await handleMaxOwnerDiskInventory(message,'/diskplan archive remove '+code,reply,options);
+ assert.deepEqual(calls[1],['remove',code]);
+ database.rows=[];
+ assert.equal((await handleMaxOwnerDiskInventory(message,'/diskplan archive remove '+code,reply,options)).denied,true);
+ assert.equal(calls.length,2);
 });
