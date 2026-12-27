@@ -401,12 +401,12 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label">Историческая комиссия за период</div>
+          <div class="kpi-label">Почасовая оплата к выплате</div>
           <div class="kpi-value" style="color:var(--amber)" id="h-residual">—</div>
           <div class="kpi-delta delta-up" id="h-residual-d"></div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Бонусы к выплате</div>
+          <div class="kpi-label">Старые начисления к выплате</div>
           <div class="kpi-value" id="h-bonus">—</div>
           <div class="kpi-delta" id="h-bonus-d"></div>
         </div>
@@ -424,8 +424,9 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 
       <div class="grid-2">
         <div class="card">
-          <div class="card-title">Историческая комиссия по дням</div>
-          <div style="position:relative;height:180px;"><canvas id="chartHomeRes"></canvas></div>
+          <div class="card-title">Оплата работы</div>
+          <p style="font-size:.85rem;color:var(--muted);line-height:1.6;">250 ₽ за фактически отработанный час. Старые комиссии и премии за запуск учитываются отдельно до полного расчёта.</p>
+          <button type="button" class="btn-primary" onclick="showSec('earnings')">Мои начисления</button>
         </div>
         <div class="card">
           <div class="card-title">Оборот по точкам <span>топ-5</span></div>
@@ -531,7 +532,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
       </div>
 
       <div class="card">
-        <div class="card-title">Начисления по точкам <span id="earn-hist-count"></span></div>
+        <div class="card-title">Детализация начислений <span id="earn-hist-count"></span></div>
         <table class="tbl">
           <thead>
             <tr>
@@ -550,7 +551,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
         <div class="recruit-title">Мой код для регистрации партнёров</div>
         <div style="font-size:1rem;font-weight:600;color:var(--purple);margin-bottom:.2rem;">Давайте код грумеру — он вводит его при регистрации</div>
         <div class="recruit-link-wrap">
-          <span class="recruit-link" id="recruit-code-display">MGR-2025-001</span>
+          <span class="recruit-link" id="recruit-code-display">—</span>
           <button class="copy-btn" onclick="copyCode()">Скопировать</button>
         </div>
         <div style="font-size:.78rem;color:var(--purple);opacity:.7;">Также можете поделиться ссылкой: <span id="recruit-link-display">хвостмаркет.рф/taiga-register.html?mgr=MGR-2025-001</span></div>
@@ -662,82 +663,16 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
         <button class="btn-primary" onclick="submitNewOwner()">Зарегистрировать владельца</button>
       </div>
 
-      <!-- Points to recruit tracking -->
       <div class="card">
-        <div class="card-title">Воронка привлечения <span>текущий месяц</span></div>
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:.75rem;margin-bottom:1rem;">
-          <div style="text-align:center;padding:.9rem;background:var(--cream);border-radius:8px;">
-            <div style="font-size:1.4rem;font-weight:700;color:var(--text);" id="funnel-contact">12</div>
-            <div style="font-size:.72rem;color:var(--muted);margin-top:.2rem;">Контактов</div>
-          </div>
-          <div style="text-align:center;padding:.9rem;background:var(--cream);border-radius:8px;">
-            <div style="font-size:1.4rem;font-weight:700;color:var(--amber);" id="funnel-meet">7</div>
-            <div style="font-size:.72rem;color:var(--muted);margin-top:.2rem;">Встреч</div>
-          </div>
-          <div style="text-align:center;padding:.9rem;background:var(--cream);border-radius:8px;">
-            <div style="font-size:1.4rem;font-weight:700;color:var(--purple);" id="funnel-reg">3</div>
-            <div style="font-size:.72rem;color:var(--muted);margin-top:.2rem;">Регистраций</div>
-          </div>
-          <div style="text-align:center;padding:.9rem;background:var(--green-bg);border-radius:8px;">
-            <div style="font-size:1.4rem;font-weight:700;color:var(--green);" id="funnel-active">2</div>
-            <div style="font-size:.72rem;color:var(--muted);margin-top:.2rem;">Активных</div>
-          </div>
-        </div>
-        <div style="font-size:.78rem;color:var(--muted);line-height:1.7;">
-          Конверсия контакт → активная точка: <strong style="color:var(--text);">17%</strong> · Цель на месяц: +3 активных точки
-        </div>
+        <div class="card-title">Развитие сети</div>
+        <p style="font-size:.83rem;color:var(--muted);line-height:1.6;">Фактические результаты переговоров и подключения салонов — в разделе прозвона. План сети на 2027 год — 10 новых точек в месяц; это общая цель сети, а не индивидуальная норма менеджера.</p>
+        <button type="button" class="btn-primary" onclick="showSec('leads')">Открыть переговоры</button>
       </div>
     </div>
 
     <!-- CRM PROZVON: exactly the same backend as in the admin cabinet. -->
     <div class="page-sec" id="sec-leads"><div id="manager-leads-panel"></div></div>
     <div class="page-sec" id="sec-network-map"><div id="manager-network-map"></div></div>
-
-    <!-- ══ CALCULATOR ══ -->
-    <div class="page-sec" id="sec-calculator">
-      <div class="card" style="max-width:520px;">
-        <div class="card-title">Ориентировочный расчёт дохода</div>
-        <p style="font-size:.85rem;color:var(--muted);margin-bottom:1.2rem;line-height:1.6;">
-          Если вы совмещаете несколько ролей на одной точке (например, сами держите стойку как партнёр и одновременно привели её как менеджер) — доход считается по каждой роли отдельно и складывается. Расчёт приблизительный, не гарантирует точную сумму.
-        </p>
-
-        <div class="field">
-          <label>Ожидаемая выручка точки в месяц, ₽</label>
-          <input type="number" id="calc-revenue" placeholder="например, 50000" oninput="renderCalculator()">
-        </div>
-
-        <div class="field" style="display:flex;align-items:center;gap:.6rem;">
-          <input type="checkbox" id="calc-is-manager" checked onchange="renderCalculator()" style="width:auto;">
-          <label style="margin:0;">Я менеджер этой точки</label>
-        </div>
-        <div class="field" id="calc-mgr-tier-wrap">
-          <label>Тариф менеджера</label>
-          <div style="padding:.6rem;background:var(--cream,#F7F3EC);border-radius:8px;font-size:.9rem;">250 ₽/ч — за фактически отработанное время</div>
-        </div>
-        <div class="field" id="calc-mgr-points-wrap">
-          <label>Планируемые рабочие часы за месяц</label>
-          <input type="number" id="calc-mgr-points" placeholder="40" value="40" min="0" step="0.25" oninput="renderCalculator()">
-        </div>
-
-        <div class="field" style="display:flex;align-items:center;gap:.6rem;">
-          <input type="checkbox" id="calc-is-partner" onchange="renderCalculator()" style="width:auto;">
-          <label style="margin:0;">Я также партнёр (грумер) на этой точке</label>
-        </div>
-        <div class="field" id="calc-partner-tier-wrap" style="display:none;">
-          <label>Ваш тариф партнёра</label>
-          <select id="calc-partner-tier" onchange="renderCalculator()" style="width:100%;padding:.6rem;border:1.5px solid var(--border);border-radius:8px;font-family:'Inter',sans-serif;">
-            <option value="0.15">Партнёр — 15%</option>
-            <option value="0.18">Старший партнёр — 18%</option>
-            <option value="0.20">Эксперт — 20%</option>
-          </select>
-        </div>
-
-        
-        
-
-        <div id="calc-result" style="background:var(--cream,#F7F3EC);border-radius:10px;padding:1.2rem 1.4rem;margin-top:1rem;"></div>
-      </div>
-    </div>
 
     <!-- ══ QR-КОДЫ ══ -->
     <div class="page-sec" id="sec-qr">
@@ -1425,10 +1360,13 @@ document.getElementById('l-login').addEventListener('keydown',e=>{if(e.key==='En
 document.getElementById('l-pass').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
 
 // ── NAV ──────────────────────────────────────────────────────────────
-const SECS={home:'Главная',points:'Мои точки',orders:'Заказы',stock:'Остатки на точках',partners:'Партнёры на точках',restock:'Пополнение',earnings:'Доход',recruit:'Привлечение точек',leads:'Прозвон партнёров','network-map':'Карта развития партнёрской сети',calculator:'Калькулятор дохода',qr:'QR-коды для точек',profile:'Профиль'};
-const MANAGER_SECTION_GROUPS={home:'home',points:'points',orders:'points',stock:'points',partners:'points',restock:'points',qr:'points',earnings:'income',calculator:'income',recruit:'growth',leads:'leads','network-map':'map',profile:'profile'};
-HvostCabinetNavigation.init({sidebarId:'manager-sidebar',overlayId:'manager-sidebar-overlay',tabsId:'manager-context-tabs',initialSection:'home',sectionGroups:MANAGER_SECTION_GROUPS,tabs:{points:[['points','Точки'],['orders','Заказы'],['stock','Остатки'],['partners','Партнёры'],['restock','Пополнение'],['qr','QR-коды']],income:[['earnings','Начисления'],['calculator','Калькулятор']],growth:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],leads:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],map:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']]}});
+const SECS={home:'Главная',points:'Мои точки',orders:'Заказы',stock:'Остатки на точках',partners:'Партнёры на точках',restock:'Пополнение',earnings:'Доход',recruit:'Привлечение точек',leads:'Прозвон партнёров','network-map':'Карта развития партнёрской сети',qr:'QR-коды для точек',profile:'Профиль'};
+const MANAGER_SECTION_GROUPS={home:'home',points:'points',orders:'points',stock:'points',partners:'points',restock:'points',qr:'points',earnings:'income',recruit:'growth',leads:'leads','network-map':'map',profile:'profile'};
+HvostCabinetNavigation.init({sidebarId:'manager-sidebar',overlayId:'manager-sidebar-overlay',tabsId:'manager-context-tabs',initialSection:'home',sectionGroups:MANAGER_SECTION_GROUPS,tabs:{points:[['points','Точки'],['orders','Заказы'],['stock','Остатки'],['partners','Партнёры'],['restock','Пополнение'],['qr','QR-коды']],income:[['earnings','Начисления']],growth:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],leads:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],map:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']]}});
 function showSec(id){
+  // Cached links to retired calculator screens safely open the real income ledger.
+  if(id==='calculator')id='earnings';
+  if(!Object.hasOwn(SECS,id))id='home';
   if(id!=='network-map')window.HvostManagerNetworkMap?.close();
   currentSec=id;
   document.querySelectorAll('.page-sec').forEach(s=>s.classList.remove('active'));
@@ -1452,7 +1390,6 @@ function renderSec(id){
     document.getElementById('manager-network-map'), { token:getMgrToken,
       onOpenLead:function(id){ showSec('leads'); var panel=document.getElementById('manager-leads-panel');
         if(panel && window.HvostManagerLeads) window.HvostManagerLeads.mount(panel,{token:getMgrToken}).open(id); } });
-  if(id==='calculator') renderCalculator();
   if(id==='qr') qrInitSection();
 }
 function destroyChart(id){if(charts[id]){charts[id].destroy();delete charts[id];}}
@@ -2005,36 +1942,6 @@ function qrCopyURL(url) {
   setTimeout(() => document.body.removeChild(toast), 2000);
 }
 
-// ── КАЛЬКУЛЯТОР ДОХОДА (учитывает совмещение ролей на одной точке) ────
-function pluralRu(n, one, few, many) {
-  const mod10 = n % 10, mod100 = n % 100;
-  if (mod100 >= 11 && mod100 <= 14) return many;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return few;
-  return many;
-}
-
-function renderCalculator() {
-  const revenue = Math.max(0,parseFloat(document.getElementById('calc-revenue').value) || 0);
-  const isPartner = document.getElementById('calc-is-partner').checked;
-  const isManager = document.getElementById('calc-is-manager').checked;
-  const partnerRate = parseFloat(document.getElementById('calc-partner-tier').value) || 0;
-  const hours = Math.max(0,parseFloat(document.getElementById('calc-mgr-points').value) || 0);
-  document.getElementById('calc-partner-tier-wrap').style.display = isPartner ? 'block' : 'none';
-  document.getElementById('calc-mgr-tier-wrap').style.display = isManager ? 'block' : 'none';
-  document.getElementById('calc-mgr-points-wrap').style.display = isManager ? 'block' : 'none';
-  const partnerIncome = isPartner ? revenue * partnerRate : 0;
-  const mgrIncome = isManager ? hours * 250 : 0;
-  const fmt = n => n.toLocaleString('ru-RU',{maximumFractionDigits:2});
-  const line = (label,value) => '<div style="display:flex;justify-content:space-between;margin-bottom:.4rem;"><span>'+label+'</span><strong>'+fmt(value)+' ₽</strong></div>';
-  document.getElementById('calc-result').innerHTML =
-    '<div style="font-size:.8rem;color:var(--muted);margin-bottom:.7rem;">Плановый расчёт в месяц</div>'+
-    (isManager ? line('Менеджер ('+fmt(hours)+' ч × 250 ₽)',mgrIncome) : '')+
-    (isPartner ? line('Партнёр ('+Math.round(partnerRate*100)+'%)',partnerIncome) : '')+
-    '<div style="border-top:1px solid var(--border);padding-top:.6rem;">'+line('Итого',partnerIncome+mgrIncome)+'</div>'+
-    '<p style="color:var(--muted);font-size:.8rem;">Расчёт не создаёт начисление. Оплата менеджера определяется фактическими часами; процент с продаж и премия за запуск не начисляются.</p>';
-}
-
 // Заявки покупателей, относящиеся только к точкам данного менеджера.
 async function renderManagerCustomerRestock() {
   const el = document.getElementById('manager-customer-restock');
@@ -2243,41 +2150,25 @@ async function renderHome(){
 
   const money = value => Number(value || 0).toLocaleString('ru-RU') + ' ₽';
   const unavailable = overview ? null : '—';
-  const residual = overview ? overview.period_residual : null;
-  const bonus = overview ? overview.launch_bonus_unpaid : null;
   const payout = overview ? overview.total_unpaid : null;
-
-  document.getElementById('h-residual').textContent = unavailable || money(residual);
-  const change = overview ? overview.period_change_percent : null;
-  document.getElementById('h-residual-d').textContent = change === null
-    ? 'Нет базы для сравнения с предыдущими ' + days + ' днями'
-    : (change > 0 ? '↑ +' : change < 0 ? '↓ ' : '') +
-      change.toLocaleString('ru-RU') + '% к предыдущим ' + days + ' дням';
-  document.getElementById('h-bonus').textContent = unavailable || money(bonus);
-  document.getElementById('h-bonus-d').textContent = overview
-    ? overview.paid_launch_bonus_count + ' бонусов уже выплачено'
+  const hourly = overview ? Number(overview.hourly_unpaid||0) : 0;
+  const legacy = overview ? Number(overview.commission_unpaid||0)+Number(overview.launch_bonus_unpaid||0) : 0;
+  document.getElementById('h-residual').textContent = unavailable || money(hourly);
+  document.getElementById('h-residual-d').textContent = overview
+    ? (Number(overview.hourly_unpaid_minutes||0)/60).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ч к оплате'
     : 'Данные временно недоступны';
+  document.getElementById('h-bonus').textContent = unavailable || money(legacy);
+  document.getElementById('h-bonus-d').textContent = overview ? 'Исторические комиссии и премии' : 'Данные временно недоступны';
   document.getElementById('h-active').textContent = MY_LIVE_POINTS.length +
     ' из ' + MY_LIVE_POINTS.length;
   document.getElementById('h-active-d').textContent = 'Действующие закреплённые точки';
   document.getElementById('h-payout').textContent = unavailable || money(payout);
   document.getElementById('h-payout-d').textContent =
-    'Невыплаченная комиссия + бонусы · ' +
+    'Часы + прежние обязательства · ' +
     PayoutSchedule.shortLabel().toLowerCase();
 
-  const labels = overview ? overview.labels : [];
-  const earn = overview ? overview.earn : [];
-  destroyChart('hRes');
-  charts['hRes'] = new Chart(document.getElementById('chartHomeRes'), { type:'line',
-    data:{labels,datasets:[{label:'Начислено',data:earn,borderColor:'#534AB7',
-      backgroundColor:'rgba(83,74,183,.08)',borderWidth:2,fill:true,tension:.4,
-      pointRadius:days<=7?4:2,pointBackgroundColor:'#534AB7'}]},
-    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},
-      scales:{x:{ticks:{font:{size:10},maxRotation:45,autoSkip:days>14},grid:{display:false}},
-              y:{ticks:{font:{size:10},callback:v=>v+'₽'},grid:{color:'rgba(0,0,0,.04)'}}}}});
-
   const summaryPoints = overview ? overview.period_points : [];
-  const sorted = summaryPoints.slice(0, 5);
+  const sorted = [...summaryPoints].sort((a,b)=>Number(b.revenue||0)-Number(a.revenue||0)).slice(0,5);
   destroyChart('hPts');
   charts['hPts'] = new Chart(document.getElementById('chartHomePts'), {type:'bar',
     data:{labels:sorted.map(p=>p.point_name),
@@ -2287,15 +2178,15 @@ async function renderHome(){
               y:{ticks:{font:{size:10}},grid:{display:false}}}}});
 
   document.getElementById('h-pts-count').textContent = MY_LIVE_POINTS.length + ' точек';
-  const incomeByPoint = new Map(summaryPoints.map(p=>[p.point_id,p.commission]));
+  const revenueByPoint = new Map(summaryPoints.map(p=>[p.point_id,p.revenue]));
   document.getElementById('h-pts-list').innerHTML = MY_LIVE_POINTS.map(p=>
     '<div style="display:flex;align-items:center;gap:.75rem;padding:.6rem 0;border-bottom:1px solid #F5F0E8;">' +
       '<div style="width:8px;height:8px;border-radius:50%;background:var(--green);flex-shrink:0;"></div>' +
       '<div style="flex:1;"><div style="font-size:.82rem;font-weight:500;">' + managerHtml(p.name) + '</div>' +
         '<div style="font-size:.72rem;color:var(--muted);">' + managerHtml(p.addr) + '</div></div>' +
       '<div style="text-align:right;"><div style="font-size:.82rem;font-weight:600;color:var(--amber);">' +
-        (overview ? money(incomeByPoint.get(p.pointId) || 0) : '—') + '</div>' +
-        '<div style="font-size:.7rem;color:var(--green);">За ' + days + ' дней</div></div>' +
+        (overview ? money(revenueByPoint.get(p.pointId) || 0) : '—') + '</div>' +
+        '<div style="font-size:.7rem;color:var(--green);">Оборот за ' + days + ' дней</div></div>' +
     '</div>').join('');
 }
 
@@ -2440,6 +2331,7 @@ async function renderEarnings() {
   const money = value => Number(value || 0).toLocaleString('ru-RU') + ' ₽';
   const commissionUnpaid = overview ? overview.commission_unpaid : 0;
   const launchUnpaid = overview ? overview.launch_bonus_unpaid : 0;
+  const hourlyUnpaid = overview ? Number(overview.hourly_unpaid||0) : 0;
   document.getElementById('earn-payout').textContent =
     overview ? money(overview.total_unpaid) : '—';
   document.getElementById('earn-period-label').textContent = '· за всё время до выплаты';
@@ -2450,24 +2342,27 @@ async function renderEarnings() {
   destroyChart('earnBreak');
   charts['earnBreak'] = new Chart(document.getElementById('chartEarnBreak'),{
     type:'doughnut',
-    data:{labels:['Комиссия к выплате','Бонусы к выплате'],
-      datasets:[{data:[commissionUnpaid, launchUnpaid],
-        backgroundColor:['#534AB7','#D4872A'],borderWidth:2,borderColor:'#fff'}]},
+    data:{labels:['Оплата часов','Прежние комиссии','Прежние бонусы'],
+      datasets:[{data:[hourlyUnpaid, commissionUnpaid, launchUnpaid],
+        backgroundColor:['#2D5A3F','#534AB7','#D4872A'],borderWidth:2,borderColor:'#fff'}]},
     options:{responsive:true,maintainAspectRatio:false,cutout:'60%',
       plugins:{legend:{position:'bottom',labels:{font:{size:11},padding:12}}}}
   });
 
   const items = overview ? overview.period_points : [];
-  const rows = items.map(p=>
+  const rows = items.filter(p=>Number(p.commission||0)>0).map(p=>
     '<tr><td>За ' + days + ' дн.</td>' +
-      '<td><span class="pill pill-purple">Residual</span></td>' +
+      '<td><span class="pill pill-purple">Прежняя комиссия</span></td>' +
       '<td>' + managerHtml(p.point_name) + '</td>' +
       '<td class="r">' + money(p.revenue) + '</td>' +
       '<td class="r" style="font-weight:600;color:var(--amber)">' + money(p.commission) + '</td>' +
       '<td><span class="pill pill-green">За период</span></td></tr>'
   );
+  if (overview && hourlyUnpaid > 0) rows.unshift(
+    '<tr><td>—</td><td>Оплата часов</td><td>'+ (Number(overview.hourly_unpaid_minutes||0)/60).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ч</td><td class="r">—</td><td class="r">'+money(hourlyUnpaid)+'</td><td>К выплате</td></tr>'
+  );
   if (overview && launchUnpaid > 0) rows.push(
-    '<tr><td>—</td><td><span class="pill pill-purple">Бонусы запуска</span></td>' +
+    '<tr><td>—</td><td><span class="pill pill-purple">Прежние бонусы запуска</span></td>' +
     '<td>Все невыплаченные бонусы</td><td class="r">—</td>' +
     '<td class="r">' + money(launchUnpaid) + '</td>' +
     '<td><span class="pill pill-green">К выплате</span></td></tr>'

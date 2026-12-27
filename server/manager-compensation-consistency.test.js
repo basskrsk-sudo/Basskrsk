@@ -240,3 +240,32 @@ test('hourly transition stops new sales commissions while preserving old debt an
   assert.equal(recent.period_residual,0);
   assert.equal(db.prepare('SELECT commission_amount FROM manager_commission_payout_items WHERE order_id=?').get(paidOrder).commission_amount,42);
 });
+
+
+test('retired income calculators, demo funnel and obsolete contract cannot be opened; current and historical amounts remain visible',()=>{
+ const read=name=>fs.readFileSync(path.join(__dirname,'../public',name),'utf8');
+ const groomer=read('taiga-groomer.html'),manager=read('taiga-manager.html'),admin=read('taiga-admin.html');
+ for(const html of [groomer,manager,admin]){
+  for(const [,body] of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)){
+   if(body.trim())assert.doesNotThrow(()=>new vm.Script(body));
+  }
+ }
+ for(const html of [groomer,manager]){
+  assert.doesNotMatch(html,/id="sec-calculator"|function renderCalculator\(|calc-revenue|Калькулятор дохода/);
+  assert.match(html,/if\(id==='calculator'\)id='earnings'/);
+  assert.match(html,/id="sec-earnings"/);
+ }
+ assert.doesNotMatch(groomer,/7% — с любой курируемой точки|Менеджеру начисляется 1 000 ₽ после 2 000 ₽/);
+ assert.match(groomer,/Бонус 1 000 ₽/);
+ assert.doesNotMatch(manager,/funnel-(?:contact|meet|reg|active)|17%<\/strong>|Цель на месяц: \+3/);
+ assert.match(manager,/10 новых точек в месяц; это общая цель сети/);
+ assert.match(manager,/overview\.hourly_unpaid/);
+ assert.match(manager,/overview\.commission_unpaid/);
+ assert.match(manager,/overview\.launch_bonus_unpaid/);
+ assert.match(manager,/data:\[hourlyUnpaid, commissionUnpaid, launchUnpaid\]/);
+ assert.match(manager,/revenueByPoint/);
+ assert.doesNotMatch(admin,/manager-contract-modal|buildManagerContractHtml|openManagerContractModal|получает вознаграждение в размере 7%/);
+ assert.match(admin,/Погасить прежнюю комиссию/);
+ assert.match(admin,/openPayoutApproval\('manager_commission',a.id\)/);
+ assert.match(admin,/manager_launch_bonus:/);
+});
