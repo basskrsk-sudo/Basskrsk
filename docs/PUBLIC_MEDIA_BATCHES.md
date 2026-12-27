@@ -34,3 +34,21 @@ make salon images eligible for the existing product bucket. Salon originals,
 review photos, unpublished media, documents and backups are excluded from copying. Cloud conversion and removal of local
 duplicates require separate validated batches, and actual cloud billing is
 not inferred from these checks.
+
+## Private salon gallery staging
+
+The 2026-12-27 audit (run 52097043216) verified 29 local WebP gallery
+references across 9 published salons. Next, after confirming the actual
+remaining free allowance, select only `salon_media_stage` on main. The job
+rechecks all published galleries, caps the complete batch at 30 unique files,
+2 MiB per file and 10 MiB total, and checks Amvera health between groups.
+Only matching salon-owned WebP names are fetched, no redirects or originals.
+The separately capped private STANDARD bucket may be created only in this
+explicit manual run, after all input files and inherited access are checked.
+Each object is immutable/content-addressed, checked by authenticated readback
+and an anonymous access denial. No public links, database changes, runtime
+proxy or removal of any source files. Keep the aggregate manifest for a later
+review of controlled delivery, revocation and rollback; private staging alone
+is not a completed migration or a billing guarantee. No product/reserve bucket
+changes. If any quota, privacy, integrity or readiness check fails, stop and
+inspect; never enable public access or rerun blindly.

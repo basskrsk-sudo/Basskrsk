@@ -60,8 +60,9 @@ def run_identity(env, *, confirmation="HM_PUBLIC_MEDIA_CONFIRMED"):
     require(re.fullmatch(r"[1-9][0-9]{0,19}",run) is not None,"Unexpected run ID")
     return "hm-public-media-"+run
 
-def auth(env):
-    run_identity(env)
+def auth(env, *, confirmation="HM_PUBLIC_MEDIA_CONFIRMED"):
+    require(confirmation in ("HM_PUBLIC_MEDIA_CONFIRMED", "HM_SALON_MEDIA_STAGE_CONFIRMED"), "Unexpected cloud confirmation")
+    run_identity(env, confirmation=confirmation)
     url=env["ACTIONS_ID_TOKEN_REQUEST_URL"]
     jwt=request(url+("&" if "?" in url else "?")+u.urlencode({"audience":AUDIENCE}),
                 env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],label="GitHub OIDC")["value"]
