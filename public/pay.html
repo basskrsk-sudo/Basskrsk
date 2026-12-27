@@ -13,10 +13,26 @@
 .payment-expired-hint{margin:-5px 0 12px;color:#8b480b;font-size:14px;font-weight:700;line-height:1.45;text-align:center}
 .checkout-vpn-notice{background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 6px;margin:12px 0;font-size:clamp(11px,calc(4.1vw - 2.5px),16px);font-weight:750;line-height:1.4;text-align:center;letter-spacing:-.2px}.checkout-vpn-notice span{display:block}
 </style>
+<style id="hm-new-year-style">
+  .hm-new-year-note{display:none}
+  html.hm-new-year .hm-new-year-note{display:block;color:#0a4a38;background:linear-gradient(100deg,#e7f2e9,#fff4d7);border:1px solid #d5e5d6;border-radius:10px;padding:5px 9px;margin:0 0 8px;font-size:12px;font-weight:700;line-height:1.4;text-align:center;overflow-wrap:anywhere;pointer-events:none}
+  .hm-new-year-note span{color:#8b5a16}
+  html.hm-new-year #page-home .hm-new-year-note{display:block;width:fit-content;max-width:100%;margin:0 auto 12px;border-radius:999px}
+  html.hm-new-year body>nav:not(.mobile-bottom-nav){box-shadow:inset 0 -2px 0 #f6c45a}
+</style>
+<script id="hm-new-year-season">
+  // 27 December 2026 through 8 January 2027, Krasnoyarsk (UTC+7).
+  (function(){
+    var now=Date.now();
+    if(now>=Date.UTC(2026,11,26,17)&&now<Date.UTC(2027,0,8,17))
+      document.documentElement.classList.add('hm-new-year');
+  })();
+</script>
 </head>
 <body>
 <main>
   <div class="brand">🐾 ХвостМаркет</div>
+  <div class="hm-new-year-note"><span aria-hidden="true">❄</span> С Новым годом! 🐾 <span aria-hidden="true">✦</span></div>
   <section class="panel" aria-live="polite">
     <h1 id="title">Проверяем заказ…</h1>
     <p id="orderNumber" class="small"></p>

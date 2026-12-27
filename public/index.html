@@ -1156,6 +1156,21 @@
   function trackGoal(){}
   function trackGoalOnce(){}
 </script>
+<style id="hm-new-year-style">
+  .hm-new-year-note{display:none}
+  html.hm-new-year .hm-new-year-note{display:block;color:#0a4a38;background:linear-gradient(100deg,#e7f2e9,#fff4d7);border:1px solid #d5e5d6;border-radius:10px;padding:5px 9px;margin:0 0 8px;font-size:12px;font-weight:700;line-height:1.4;text-align:center;overflow-wrap:anywhere;pointer-events:none}
+  .hm-new-year-note span{color:#8b5a16}
+  html.hm-new-year #page-home .hm-new-year-note{display:block;width:fit-content;max-width:100%;margin:0 auto 12px;border-radius:999px}
+  html.hm-new-year body>nav:not(.mobile-bottom-nav){box-shadow:inset 0 -2px 0 #f6c45a}
+</style>
+<script id="hm-new-year-season">
+  // 27 December 2026 through 8 January 2027, Krasnoyarsk (UTC+7).
+  (function(){
+    var now=Date.now();
+    if(now>=Date.UTC(2026,11,26,17)&&now<Date.UTC(2027,0,8,17))
+      document.documentElement.classList.add('hm-new-year');
+  })();
+</script>
 </head>
 <body>
 
@@ -1205,6 +1220,7 @@
   <section class="hero">
     <div class="hero-inner">
       <div class="hero-copy">
+        <div class="hm-new-year-note"><span aria-hidden="true">❄</span> С Новым годом! Радости вам и вашим хвостикам! <span aria-hidden="true">✦</span></div>
         <h1>Товары для питомцев уже <em>рядом</em></h1>
         <p>Выберите ближайший минимаркет, оплатите товар онлайн и заберите его сразу — без доставки и ожидания курьера.</p>
         <div class="hero-cta">
@@ -2495,6 +2511,8 @@
       <div style="flex:1;height:2px;background:var(--border);border-radius:2px;"><div id="step-line" style="height:100%;width:0%;background:var(--deep);border-radius:2px;transition:width .4s;"></div></div>
       <div id="step-dot-2" style="width:28px;height:28px;border-radius:50%;background:var(--border);color:var(--muted);display:flex;align-items:center;justify-content:center;font-size:.8rem;font-weight:700;flex-shrink:0;transition:.3s;">2</div>
     </div>
+
+    <div class="hm-new-year-note"><span aria-hidden="true">❄</span> С Новым годом! 🐾 <span aria-hidden="true">✦</span></div>
 
     <!-- ШАГ 1: контакты + точка -->
     <div id="modal-step-1">
