@@ -1,0 +1,48 @@
+name: Salon delivery after confirmed release
+on:
+  workflow_run:
+    workflows: ['Amvera release confirmation']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  audit:
+    # Only a successfully confirmed current main push from our repository.
+    # No pull-request artifacts, secrets, or cloud-write token are used.
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    permissions:
+      contents: read
+    concurrency:
+      group: hm-salon-delivery-audit
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check whether the released squash commit affects gallery delivery
+        id: scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            echo 'audit=false' >> "$GITHUB_OUTPUT"
+            echo 'No parent available; use the existing manual read-only audit.'
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD^ HEAD)"
+          if grep -Eq '^scripts/(test_)?salon_delivery_verify\.py$|^scripts/public_media_pilot\.py$|^server/(salon-media-[^/]+|existing-cloud-storage[^/]*|routes-products\.js)$|^public/index\.html$|^\.github/workflows/(salon-delivery-after-release|amvera-release-confirmation|analytics-pdf-pilot)\.yml$' <<< "$changed"; then
+            echo 'audit=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'audit=false' >> "$GITHUB_OUTPUT"
+            echo 'No relevant gallery changes in the released commit.'
+          fi
+      - name: Verify published gallery photos after deployment is ready
+        if: steps.scope.outputs.audit == 'true'
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_salon_delivery_verify.py'
+          python3 scripts/salon_delivery_verify.py

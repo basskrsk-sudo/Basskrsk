@@ -2,11 +2,6 @@
 name: Public media and disk inventory
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'scripts/salon_delivery_verify.py'
-      - 'scripts/test_salon_delivery_verify.py'
   pull_request:
     paths:
       - '.github/workflows/analytics-pdf-pilot.yml'
@@ -116,9 +111,10 @@ jobs:
           if-no-files-found: error
 
   salon-delivery-audit:
-    # One automatic read-only check on merge of the audit scripts, or the
-    # existing manual audit_only mode. Never inherit a cloud write token.
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && !inputs.settlement_pdf_deploy && !inputs.salon_media_stage))
+    # The automatic audit is now separate and follows confirmed Amvera
+    # deployment. Only this read-only job can be retried; cloud write jobs
+    # retain their original explicit dispatch and first-attempt guards.
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && !inputs.settlement_pdf_deploy && !inputs.salon_media_stage
     runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:

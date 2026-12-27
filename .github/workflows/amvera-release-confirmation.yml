@@ -18,6 +18,9 @@ on:
       - 'scripts/verify-amvera-release.cjs'
       - 'scripts/autodevops-max-notice.cjs'
       - 'scripts/reserve-club-max-ingress.cjs'
+      - 'scripts/salon_delivery_verify.py'
+      - 'scripts/test_salon_delivery_verify.py'
+      - '.github/workflows/salon-delivery-after-release.yml'
       - '.github/workflows/amvera-release-confirmation.yml'
   pull_request:
     branches: [main]
