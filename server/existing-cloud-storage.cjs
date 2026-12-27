@@ -155,6 +155,9 @@ function createExistingCloud({env=process.env,fetchImpl=(...a)=>globalThis.fetch
  }
  function deactivate(db,authorize){
   try{if(activating||!authorize())return false;
+   // A backed-up plan may already have removed local evidence.
+   const cols=db.prepare('PRAGMA table_info(expense_document_cloud_backups)').all();
+   if(cols.some(c=>c.name==='local_state')&&db.prepare('SELECT 1 FROM expense_document_cloud_backups WHERE local_state IS NOT NULL LIMIT 1').get())return false;
    db.prepare('INSERT INTO site_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime(\'now\')').run(SETTING,'0');
    active=false;signer=null;return true;
   }catch{return false;}

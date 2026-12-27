@@ -66,3 +66,15 @@ test('permission failure does not enable writes; ephemeral denial preserves clos
   const n=f.calls.length;assert.equal(await f.service.prepareSalonSigner(env),null);assert.equal(f.calls.length,n);
  }finally{f.db.close();}
 });
+
+test('shared mode cannot be disabled while a document release plan or released copy exists',async()=>{
+ const f=fixture();try{
+  assert.equal((await f.service.activate(f.db,()=>true)).ok,true);
+  f.db.exec("CREATE TABLE expense_document_cloud_backups(local_state TEXT);INSERT INTO expense_document_cloud_backups VALUES('planned')");
+  assert.equal(f.service.deactivate(f.db,()=>true),false);assert.equal(f.service.enabled(env),true);
+  f.db.exec("UPDATE expense_document_cloud_backups SET local_state='released'");
+  assert.equal(f.service.deactivate(f.db,()=>true),false);
+  f.db.exec("UPDATE expense_document_cloud_backups SET local_state=NULL");
+  assert.equal(f.service.deactivate(f.db,()=>true),true);
+ }finally{f.db.close();}
+});

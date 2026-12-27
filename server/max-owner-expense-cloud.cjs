@@ -10,6 +10,10 @@ const stateText={
  key_changed:'Обнаружена копия с другим ключом восстановления. Не заменяем её автоматически.',
  cloud_unconfirmed:'Облачная запись или восстановление не подтверждены. Проверьте права, конфигурацию и лимит бакета.',
  unconfirmed:'Не удалось подтвердить результат операции.',
+ release_disabled:'Освобождение возможно только при включённом общем облачном режиме, сохранённом ключе и резервном скачивании.',
+ restore_pending:'Сначала подтвердите копирование и независимое восстановление всех текущих документов.',
+ plan_backup_pending:'План сохранён. Нужна успешная отправка SQLite на почту, начатая после подготовки плана в текущем процессе. Локальные копии ещё не удалены этой попыткой.',
+ local_unconfirmed:'Локальный файл изменился либо восстановление не подтверждено. Не перезаписываем и не удаляем сомнительные файлы.',
 };
 function inventory(r){
  return [
@@ -18,6 +22,8 @@ function inventory(r){
   ...(Number.isSafeInteger(r.restored)&&Number.isSafeInteger(r.restorePending)?[
    'Отдельно проверено восстановление: '+r.restored+'. Осталось проверить: '+r.restorePending+'.']:[]),
   ...(r.keyBackupPending?['Ключ восстановления ожидает штатного бэкапа SQLite.']:[]),
+  ...(Number.isSafeInteger(r.planned)&&Number.isSafeInteger(r.released)?[
+   'Подготовлено к освобождению: '+r.planned+'. Локальные копии освобождены: '+r.released+'.']:[]),
   'Ожидают копирования в пилоте: '+r.pending+'.',
   'За пределами лимита 2 МиБ на файл: '+r.outsidePilot+'.',
   'Облачный режим: '+(r.configured?'настроен':'не настроен')+'. Автокопирование: '+(r.autoEnabled?'включено':'выключено')+'.',
@@ -35,8 +41,19 @@ function render(command,r){
     'Локальные байты не читались; файлы в чат не отправлялись.');
   if(r.inventory)lines.push(inventory(r.inventory));
  }
- if(r.state!=='ok')lines.push(stateText[r.state]||stateText.unconfirmed);
- lines.push('Ничего не удалено. Документы и ключи в MAX не передаются. Перед /expensecloud copy проверьте свободный лимит Яндекса.');
+ if(command==='prepare'){
+  if(Number.isSafeInteger(r.planned))lines.push('Подготовлено документов: '+r.planned+'.');
+  if(r.state==='planned'||r.state==='plan_existing')lines.push('План сохранён без удаления. Отправьте свежий бэкап SQLite на почту из админки. Затем /expensecloud release.');
+  if(r.inventory)lines.push(inventory(r.inventory));
+ }else if(command==='release'||command==='restore'){
+  if(command==='release'&&Number.isSafeInteger(r.removed))lines.push('Освобождено локальных копий: '+r.removed+' · '+mib(r.bytes)+'. Ранее отсутствовали: '+r.alreadyAbsent+'.');
+  if(command==='restore'&&Number.isSafeInteger(r.restoredLocal))lines.push('Восстановлено локальных копий: '+r.restoredLocal+' · '+mib(r.bytes)+'. Уже были на месте: '+r.alreadyLocal+'.');
+  if(r.inventory)lines.push(inventory(r.inventory));
+  lines.push('Записи расходов и документы в SQLite не удаляются. Откат: /expensecloud restore.');
+ }
+ if(!['ok','planned','plan_existing'].includes(r.state))lines.push(stateText[r.state]||stateText.unconfirmed);
+ lines.push(command==='release'?'Облачные оригиналы сохранены. Документы и ключи в MAX не передаются. При недоступности Яндекса скачивание облачных документов временно ограничено.':
+  'Локальные файлы не удалены этой командой. Документы и ключи в MAX не передаются. Перед /expensecloud copy проверьте свободный лимит Яндекса.');
  return lines.join('\n');
 }
 async function handleMaxOwnerExpenseCloud(message,command,reply,{database,backup}={}){
@@ -44,13 +61,16 @@ async function handleMaxOwnerExpenseCloud(message,command,reply,{database,backup
  if(!identity)return {ok:false,denied:true};
  const authorize=()=>mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database);
  if(!authorize())return {ok:false,denied:true};
- const action=/^\/expensecloud(?:\s+(status|copy|verify))?$/i.exec(command)?.[1]?.toLowerCase();
+ const action=/^\/expensecloud(?:\s+(status|copy|verify|prepare|release|restore))?$/i.exec(command)?.[1]?.toLowerCase();
  let text;
- if(!action)text='Команды: /expensecloud status — состояние; /expensecloud copy — копировать партию; /expensecloud verify — проверить восстановление. Только после проверки свободного лимита.';
+ if(!action)text='Команды: /expensecloud status — состояние; /expensecloud copy — копировать партию; /expensecloud verify — проверить восстановление; /expensecloud prepare — подготовить план; /expensecloud release — освободить после бэкапа плана; /expensecloud restore — вернуть локальные копии. Копирование только после проверки свободного лимита.';
  else{
   const service=backup||require('./expense-documents').expenseCloudBackup;
   let result;
-  try{result=action==='status'?service.status(authorize):await (action==='copy'?service.copyBatch(authorize):service.verifyBatch(authorize));}
+  try{
+   const method={status:'status',copy:'copyBatch',verify:'verifyBatch',prepare:'prepareRelease',release:'releaseBatch',restore:'restoreLocalBatch'}[action];
+   result=await service[method](authorize);
+  }
   catch{result={state:'unconfirmed'};}
   text=render(action,result);
  }

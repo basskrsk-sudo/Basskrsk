@@ -279,10 +279,17 @@ function registerExpenseDocumentRoutes(router) {
     const filePath=path.join(DOCUMENT_DIR,doc.storage_name);
     const currentDocument=()=>db.prepare('SELECT d.storage_name,d.sha256,d.size_bytes,e.investor_name FROM expense_documents d JOIN expenses e ON e.id=d.expense_id WHERE d.id=?').get(doc.id);
     const sameDocument=current=>!!current&&current.storage_name===doc.storage_name&&current.sha256===doc.sha256&&current.size_bytes===doc.size_bytes;
-    let stat,cloudBytes=null;
-    try{stat=await fs.promises.lstat(filePath);}
-    catch(error){
-      if(error.code!=='ENOENT'||!expenseDownloadEnabled())return sendJson(res,404,{error:'Файл не найден в хранилище'});
+    let stat,cloudBytes=null,handle=null;
+    const unavailable=()=>expenseCloudBackup.localReleasePending(doc)?
+      sendJson(res,503,{error:'Документ временно недоступен. Повторите скачивание после восстановления связи с закрытым хранилищем.'}):
+      sendJson(res,404,{error:'Файл не найден в хранилище'});
+    try{
+    try{
+      handle=await fs.promises.open(filePath,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+      stat=await handle.stat();
+    }catch(error){
+      if(handle){await handle.close().catch(()=>{});handle=null;}
+      if(error.code!=='ENOENT'||!expenseDownloadEnabled())return unavailable();
       // The cloud contains encrypted backups, not browser URLs. Recheck
       // the original session, role, owner and exact record at every await.
       const controller=new AbortController();
@@ -302,7 +309,7 @@ function registerExpenseDocumentRoutes(router) {
       catch{/* Never expose provider failures, object keys or secrets. */}
       finally{res.removeListener('close',onClose);}
       if(res.destroyed)return;
-      if(!cloudBytes)return sendJson(res,404,{error:'Файл не найден в хранилище'});
+      if(!cloudBytes)return unavailable();
     }
     if(!cloudBytes&&!stat?.isFile())return sendJson(res,404,{error:'Файл не найден'});
     const current=currentDocument();
@@ -316,7 +323,12 @@ function registerExpenseDocumentRoutes(router) {
       'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",
     });
     if(cloudBytes){res.end(cloudBytes);return;}
-    fs.createReadStream(filePath).on('error',()=>res.destroy()).pipe(res);
+    // Opening before stat keeps the already-authorized file descriptor
+    // valid even if an explicit release unlinks the pathname concurrently.
+    const stream=handle.createReadStream({autoClose:true});handle=null;
+    res.once('close',()=>stream.destroy());
+    stream.on('error',()=>res.destroy()).pipe(res);
+    }finally{if(handle)await handle.close().catch(()=>{});}
   });
   router.delete('/api/expense-documents/:id',async(req,res,ctx)=>{
     const id=idNumber(ctx.params.id);

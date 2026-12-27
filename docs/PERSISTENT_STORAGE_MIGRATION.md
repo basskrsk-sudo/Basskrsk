@@ -255,3 +255,36 @@ Existing /diskplan compact restore recreates missing originals from the
 verified archive without overwriting changed content. No cloud deletion,
 new account, bucket, credentials or background job. Actual production
 operation must be initiated by the linked owner through MAX.
+
+## Explicit release of verified expense evidence
+
+Owner reported all 17 documents (2.07 MiB) independently restored from the
+encrypted private bucket, zero failures. The previous database snapshot
+precedes the copy/restore records. Never remove the local originals on the
+basis of that snapshot alone.
+
+/expensecloud prepare records a bounded (20 documents / 6 MiB) release plan
+only for the current independently verified identities and existing shared
+backed-up key. No filesystem mutation. Send a new normal SQLite email backup
+after the plan. /expensecloud release requires the current process's actual
+successful backup start after each plan timestamp, not merely a later mail
+success time. If restarted without start proof, make a fresh backup.
+Process at most 10 files / 6 MiB / 25 seconds per explicit operation,
+reread and authenticate cloud bytes, compare local bytes and file identity,
+recheck access and health before unlink, mark completed only after absence.
+An interrupted planned row remains recoverable and retryable. The backed-up
+plan already carries the exact verified object metadata. Documents and
+expense records remain in SQLite. No cloud deletion or automatic local
+eviction; new uploads keep local originals until separately planned.
+
+Existing authenticated downloads retain ownership/role checks and use
+encrypted cloud fallback only on missing local files. Open local file
+descriptor before reading, so explicit unlink cannot break the opened
+stream. Known released/planned files report temporary 503 if fallback
+unavailable. The same health/admission protection and single active cloud
+slot remain; cloud-only downloads depend on Yandex and application health.
+/expensecloud restore returns exact original bytes to private local storage
+using exclusive creation, never overwriting changed bytes, and clears the
+plan marker only after confirmation. Block shared mode deactivation while
+any release plan or released document remains. No new credentials, accounts,
+buckets, timers or changes to payment.

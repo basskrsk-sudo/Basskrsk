@@ -206,6 +206,6 @@ test('existing copy markers survive nullable restore-progress schema migration',
   database.prepare('INSERT INTO expense_document_cloud_backups VALUES(?,?,?,?,?,?)').run(doc.id,doc.storage_name,doc.sha256,doc.size_bytes,c.keyTag,'2026-12-27');
   initializeExpenseCloudSchema(database);initializeExpenseCloudSchema(database);
   const row=database.prepare('SELECT * FROM expense_document_cloud_backups').get();
-  assert.equal(row.key_tag,c.keyTag);assert.equal(row.restored_at,null);assert.equal(row.sha256,doc.sha256);
+  assert.equal(row.key_tag,c.keyTag);assert.equal(row.restored_at,null);assert.equal(row.local_state,null);assert.equal(row.local_plan_at,null);assert.equal(row.sha256,doc.sha256);
  }finally{database.close();}
 });

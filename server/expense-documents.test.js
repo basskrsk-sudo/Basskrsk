@@ -167,3 +167,27 @@ test('authenticated download prefers local file and permits only explicitly enab
   if(old===undefined)delete process.env.HM_EXPENSE_CLOUD_DOWNLOAD;else process.env.HM_EXPENSE_CLOUD_DOWNLOAD=old;
  }
 });
+
+test('planned cloud-only evidence reports temporary 503 if recovery is unavailable, not a lost record',async()=>{
+ const id=Number(db.prepare('INSERT INTO expenses(expense_date,category,amount,investor_name,city_id) VALUES(?,?,?,?,?)')
+   .run('2026-11-04','Cloud-only temporary failure',125,'Лакомых Алексей','krsk').lastInsertRowid);
+ const saved=await request('POST','/api/expenses/'+id+'/documents',founder,{filename:'cloud-only.pdf',data_base64:pdf.toString('base64')});
+ assert.equal(saved.status,201);
+ const docId=saved.body.document.id,row=db.prepare('SELECT * FROM expense_documents WHERE id=?').get(docId);
+ const service=require('./expense-documents').expenseCloudBackup,original=service.readVerified;
+ const old=process.env.HM_EXPENSE_CLOUD_DOWNLOAD;
+ try{
+  process.env.HM_EXPENSE_CLOUD_DOWNLOAD='1';
+  db.prepare('INSERT INTO expense_document_cloud_backups(document_id,storage_name,sha256,size_bytes,key_tag,verified_at,restored_at,local_state,local_plan_at) VALUES(?,?,?,?,?,?,?,?,?)')
+   .run(docId,row.storage_name,row.sha256,row.size_bytes,'test-key','2026-12-27','2026-12-27','released','2026-12-27');
+  fs.unlinkSync(path.join(DOCUMENT_DIR,row.storage_name)); // Test workspace only.
+  service.readVerified=async()=>null;
+  assert.equal((await request('GET','/api/expense-documents/'+docId+'/download',founder)).status,503);
+  assert.equal((await request('GET','/api/expenses/'+id+'/documents',founder)).body.documents.length,1);
+  service.readVerified=async()=>pdf;
+  assert.deepEqual((await request('GET','/api/expense-documents/'+docId+'/download',founder)).bytes,pdf);
+ }finally{
+  service.readVerified=original;
+  if(old===undefined)delete process.env.HM_EXPENSE_CLOUD_DOWNLOAD;else process.env.HM_EXPENSE_CLOUD_DOWNLOAD=old;
+ }
+});
