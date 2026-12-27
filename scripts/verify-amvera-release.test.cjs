@@ -13,14 +13,29 @@ test('fingerprint detects actual runtime bytes and ignores build-excluded files'
  try{
   for(const name of INPUTS)put(['server','public'].includes(name)?name+'/main.js':name,'same');
   const first=fingerprint(root);a.match(first,/^[a-f0-9]{64}$/);
-  put('server/check.test.js','ignored');put('public/docs/#U1234.pdf','ignored');
+  for(const extension of ['js','cjs','mjs'])put('server/check.test.'+extension,'ignored');
+  put('public/docs/#U1234.pdf','ignored');
   a.equal(fingerprint(root),first);
+  for(const extension of ['cjs','mjs']){
+   put('server/runtime.'+extension,'live');a.notEqual(fingerprint(root),first);
+   fs.unlinkSync(path.join(root,'server/runtime.'+extension));a.equal(fingerprint(root),first);
+  }
   put('server/main.js','changed');a.notEqual(fingerprint(root),first);
   put('server/main.js','same');put('public/main.js','changed');a.notEqual(fingerprint(root),first);
   put('runtime-release.json',JSON.stringify({version:1,fingerprint:first}));
   a.equal(readFingerprint(root),first);
   put('runtime-release.json','bad');a.equal(readFingerprint(root),null);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('Docker exclusion rules and release fingerprint agree for all server test extensions',()=>{
+ const rules=fs.readFileSync(path.join(__dirname,'..','.dockerignore'),'utf8').split(/\r?\n/);
+ const {excluded}=require('./release-fingerprint.cjs');
+ for(const extension of ['js','cjs','mjs']){
+  a.ok(rules.includes('server/*.test.'+extension));
+  a.equal(excluded('server/check.test.'+extension),true);
+  a.equal(excluded('server/runtime.'+extension),false);
+  a.equal(excluded('public/check.test.'+extension),false);
+ }
 });
 test('old healthy build never triggers readiness check',async()=>{
  const paths=[];const s=await verify(expected,{wait:async()=>{},read:async route=>{paths.push(route);return live(old);}});

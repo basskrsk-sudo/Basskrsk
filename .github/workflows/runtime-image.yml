@@ -60,6 +60,7 @@ jobs:
             test ! -e /tmp/hm-install-runtime-apks.sh
             test ! -e /app/vendor
             test ! -e /app/data/taiga.db
+            test -z "$(find /app/server -maxdepth 1 -type f \( -name "*.test.js" -o -name "*.test.cjs" -o -name "*.test.mjs" \) -print)"
             test -s /app/build-info.json
             test -s /app/runtime-release.json
             node -e "const {DatabaseSync}=require(\"node:sqlite\"); const d=new DatabaseSync(\":memory:\"); if(d.prepare(\"SELECT 1 n\").get().n!==1) process.exit(1); d.close()"
