@@ -273,3 +273,23 @@ performed by the app. If the provider refuses issuance, the photos remain
 local for delivery; private backups still use IAM and the bucket stays
 closed. Check the actual signed delivery using audit_only. No background
 worker, new payment behavior, public expense access or source deletion.
+
+## Full gallery check and actual local product fallback
+
+The existing audit_only workflow (and its automatic read-only push audit)
+now checks published gallery detail responses, up to 12 galleries / 40
+objects / 10 MiB reserved response bytes. It verifies all referenced
+reviewed photos when within limits, and separately checks new content-
+addressed runtime photo links for the exact owning published point,
+short-lived signature fields, denied anonymous access, WebP and SHA-256.
+It does not compare the original local bytes of new runtime objects,
+prove the upload route independently, or authorize source deletion.
+No tokens, signed URLs, filenames or raw photos are emitted in logs.
+No new cloud account, configuration or storage operation is needed.
+
+Both storefront and QR retry a failed cloud product image once via
+its existing canonical path with the exact query ?local=1. The original
+static manifest redirect recognizes this exact retry and allows the local
+file response rather than sending the browser back to the same failed
+cloud object. Normal URLs, all other query strings and existing cloud
+delivery stay unchanged. Local copies are deliberately retained.

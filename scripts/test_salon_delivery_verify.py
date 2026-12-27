@@ -4,8 +4,9 @@ import json
 import unittest
 import urllib.parse as u
 from salon_delivery_verify import (BASE, BUCKET, MAX_SAMPLES, object_path,
-                                   signed_link_valid, verify)
-from public_media_pilot import HEALTH, SALONS
+                                   signed_link_valid, verify, verify_galleries,
+                                   MAX_GALLERY_FILES, MAX_GALLERY_DETAILS)
+from public_media_pilot import HEALTH, SALONS, SALON_DETAIL
 
 NOW = dt.datetime(2026, 12, 27, 12, 0, 0, tzinfo=dt.timezone.utc)
 RAW = b"RIFF" + (8).to_bytes(4, "little") + b"WEBPdata"
@@ -109,6 +110,72 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(result["status"], "source_or_manifest_unavailable")
         self.assertNotIn("must never", json.dumps(result))
 
+
+class GalleryDeliveryTests(unittest.TestCase):
+    def fixture_gallery(self, count=3, *, runtime=False):
+        # A real, small static WebP, not a synthetic RIFF header.
+        import base64
+        raw = base64.b64decode("UklGRjYAAABXRUJQVlA4ICoAAACwAQCdASoCAAIAAQAeJaACdLoABQIAAP7Lt//PzP90/zv16/Fb6gZpAAA=")
+        digest = hashlib.sha256(raw).hexdigest()
+        entries = [{"name": "salon-point-0-" + f"{i:016x}" + ".webp",
+                    "sha256": digest, "bytes": len(raw)} for i in range(count)]
+        photos = ["/images/uploads/" + e["name"] for e in entries]
+        row = {"id": "point-0", "salon_photo_url": photos[0], "photo_count": count}
+        detail = {**row, "salon_photo_urls": photos, "salon_photo_delivery_urls": [link(e) for e in entries]}
+        calls = []
+        def source(method, target, **kw):
+            if target == HEALTH:
+                return fixture()[3](method, target, **kw)
+            assert method == "GET"
+            if target == SALONS:
+                data = {"salons": [row]}
+            elif target == SALON_DETAIL + "point-0":
+                data = {"salon": detail}
+            else:
+                raise AssertionError("Unexpected source")
+            return 200, {"cache-control": "private, no-store"}, json.dumps(data).encode()
+        def read(method, url, e, now):
+            calls.append(method)
+            if method == "HEAD":
+                self.assertEqual(url, BASE + object_path(e))
+                return 403, {}, b""
+            self.assertTrue(signed_link_valid(url, e, now))
+            return 200, {"content-type": "image/webp"}, raw
+        manifest = {"version": 1, "bucket": BUCKET, "files": entries[:-1] if runtime else entries}
+        return manifest, detail, source, read, calls
+
+    def test_entire_gallery_and_new_runtime_object(self):
+        manifest, detail, source, read, calls = self.fixture_gallery(5, runtime=True)
+        result = verify_galleries(manifest, source=source, read=read, clock=lambda: NOW)
+        self.assertEqual(result["status"], "verified_all")
+        self.assertEqual(result["verifiedReviewedPhotos"], 4)
+        self.assertEqual(result["verifiedRuntimePhotos"], 1)
+        self.assertEqual(calls, ["HEAD", "GET"] * 5)
+        self.assertFalse(result["uploadsVerified"])
+        self.assertNotIn("X-Amz-", json.dumps(result))
+
+    def test_missing_and_foreign_links_never_download(self):
+        manifest, detail, source, read, calls = self.fixture_gallery(3)
+        detail["salon_photo_delivery_urls"][0] = None
+        detail["salon_photo_delivery_urls"][1] = detail["salon_photo_delivery_urls"][1].replace(BASE, "https://evil.invalid")
+        result = verify_galleries(manifest, source=source, read=read, clock=lambda: NOW)
+        self.assertEqual(result["status"], "unconfirmed")
+        self.assertEqual(result["missingLinks"], 1)
+        self.assertEqual(result["invalidLinks"], 1)
+        self.assertEqual(calls, ["HEAD", "GET"])
+
+    def test_bad_bytes_or_public_read_not_verified(self):
+        manifest, detail, source, read, calls = self.fixture_gallery(2)
+        def exposed(method, *args):
+            return 200, {}, b""
+        self.assertEqual(verify_galleries(manifest, source=source, read=exposed, clock=lambda: NOW)["failedPhotos"], 2)
+
+    def test_gallery_count_mismatch_not_confirmed(self):
+        manifest, detail, source, read, calls = self.fixture_gallery(2)
+        detail["salon_photo_urls"].pop()
+        result = verify_galleries(manifest, source=source, read=read, clock=lambda: NOW)
+        self.assertEqual(result["missingLinks"], 2)
+        self.assertEqual(calls, [])
 
 if __name__ == "__main__":
     unittest.main()

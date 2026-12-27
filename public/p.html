@@ -532,7 +532,7 @@ function productPhotoRetryLocal(image) {
   const match=/^https:\/\/storage\.yandexcloud\.net\/hvostmarket-public-media-b1ga2ubagm7oghmjb5i1\/product\/[a-f0-9]{64}\/(product-[a-f0-9]{16}\.webp)$/.exec(image.getAttribute('src')||'');
   if(!match)return false;
   image.dataset.hmLocalRetry='1';
-  image.src='/images/uploads/'+match[1];
+  image.src='/images/uploads/'+match[1]+'?local=1';
   return true;
 }
 function renderCard(message) {

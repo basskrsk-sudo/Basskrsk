@@ -93,3 +93,17 @@ test('bot cloud download requires exact host, no redirects, bounded bytes and di
     [raw,{'Content-Type':'image/webp','Content-Length':'9999999'}]])
     await assert.rejects(downloadVerifiedPublicMedia(item,{fetchImpl:async()=>new Response(body,{headers})}));
 });
+
+test('cloud failure fallback explicitly bypasses old static redirect only for the exact local image',()=>{
+  const send=createPublicMediaRedirect(manifest),p='/images/uploads/'+name;
+  for(const method of ['GET','HEAD']){
+    const local=response();
+    assert.equal(send({method,url:p+'?local=1'},local,p),false);
+    assert.equal(local.ended,false);
+    for(const url of [p,p+'?local=0',p+'?local=1&x=1',p+'?local=1&local=1']){
+      const res=response();
+      assert.equal(send({method,url},res,p),true);
+      assert.equal(res.status,302);
+    }
+  }
+});

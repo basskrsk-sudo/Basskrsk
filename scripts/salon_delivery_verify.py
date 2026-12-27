@@ -15,7 +15,8 @@ import urllib.request as req
 from pathlib import Path
 from cloud_media_auth import TrialError, require
 from public_media_pilot import (FOLDER, SALONS, LOCAL_PREFIXES, MAX_FILE,
-                                NoRedirect, check_source_health, transport)
+                                NoRedirect, check_source_health, transport,
+                                SALON_DETAIL, POINT_ID, valid_webp)
 
 BUCKET = "hvostmarket-private-salon-media-" + FOLDER
 HOST = "storage.yandexcloud.net"
@@ -173,22 +174,160 @@ def verify(manifest, *, source=transport, read=object_read,
     return report
 
 
+
+# One bounded gallery-wide check, no extra runtime endpoint or credential.
+MAX_GALLERY_DETAILS = 12
+MAX_GALLERY_FILES = 40
+MAX_GALLERY_BYTES = 10 * 1024 * 1024
+
+
+def entry_for_link(point, local, link, reviewed, now):
+    if not isinstance(local, str) or not isinstance(link, str):
+        return None, False
+    prefix = next((p for p in LOCAL_PREFIXES if local.startswith(p)), None)
+    if prefix is None:
+        return None, False
+    name = local[len(prefix):]
+    m = NAME.fullmatch(name)
+    if not m or m.group(1) != point:
+        return None, False
+    entry = reviewed.get(name)
+    if entry is not None:
+        return (entry, False) if signed_link_valid(link, entry, now) else (None, False)
+    # New photos may not be in the original manifest. Only the exact
+    # published point's own canonical local reference and a validated
+    # signed content-addressed URL may be inspected. This checks delivery
+    # and the object hash, not the original local bytes/length independently.
+    try:
+        p = u.urlsplit(link)
+        pattern = "/" + re.escape(BUCKET) + r"/salon/([a-f0-9]{64})/" + re.escape(name)
+        match = re.fullmatch(pattern, p.path)
+        if not match:
+            return None, False
+        candidate = {"name": name, "sha256": match.group(1), "bytes": MAX_FILE}
+        return (candidate, True) if signed_link_valid(link, candidate, now) else (None, False)
+    except (ValueError, TypeError):
+        return None, False
+
+
+def verify_galleries(manifest, *, source=transport, read=object_read,
+                     clock=lambda: dt.datetime.now(dt.timezone.utc)):
+    report = {"status": "unconfirmed", "publishedSalons": 0, "galleryReferences": 0,
+              "galleriesRead": 0, "advertisedPhotos": 0, "verifiedReviewedPhotos": 0,
+              "verifiedRuntimePhotos": 0, "verifiedBytes": 0, "missingLinks": 0,
+              "invalidLinks": 0, "failedPhotos": 0, "limited": False,
+              "missingReviewedPhotos": 0, "readOnly": True, "cloudWrites": 0,
+              "sourceDeletion": False, "uploadsVerified": False}
+    checked_names = set()
+    seen_points = set()
+    attempted = 0
+    reserved_bytes = 0
+    try:
+        reviewed = reviewed_files(manifest)
+        check_source_health(source)
+        status, _, raw = source("GET", SALONS, limit=512 * 1024)
+        require(status == 200, "Salon directory unavailable")
+        data = json.loads(raw)
+        rows = data.get("salons") if isinstance(data, dict) else None
+        require(isinstance(rows, list) and len(rows) <= 1000, "Invalid salon directory")
+        report["publishedSalons"] = len(rows)
+        galleries = []
+        for row in rows:
+            require(isinstance(row, dict) and isinstance(row.get("id"), str)
+                    and POINT_ID.fullmatch(row["id"]) and row["id"] not in seen_points
+                    and type(row.get("photo_count")) is int and 0 <= row["photo_count"] <= 8,
+                    "Invalid published gallery summary")
+            seen_points.add(row["id"])
+            report["galleryReferences"] += row["photo_count"]
+            if row["photo_count"]:
+                galleries.append(row)
+        if len(galleries) > MAX_GALLERY_DETAILS:
+            report["limited"] = True
+        for index, row in enumerate(galleries[:MAX_GALLERY_DETAILS]):
+            if index and index % 4 == 0:
+                check_source_health(source)
+            point = row["id"]
+            code, headers, raw = source("GET", SALON_DETAIL + point, limit=64 * 1024)
+            if code != 200:
+                report["missingLinks"] += row["photo_count"]
+                continue
+            data = json.loads(raw)
+            salon = data.get("salon") if isinstance(data, dict) else None
+            photos = salon.get("salon_photo_urls") if isinstance(salon, dict) else None
+            links = salon.get("salon_photo_delivery_urls") if isinstance(salon, dict) else None
+            if not (isinstance(salon, dict) and salon.get("id") == point
+                    and isinstance(photos, list) and len(photos) == row["photo_count"]
+                    and all(isinstance(p, str) and p for p in photos)
+                    and len(set(photos)) == len(photos) and photos[0] == row.get("salon_photo_url")):
+                report["missingLinks"] += row["photo_count"]
+                continue
+            report["galleriesRead"] += 1
+            if not isinstance(links, list) or len(links) != len(photos):
+                report["missingLinks"] += len(photos)
+                continue
+            no_store = "no-store" in {x.strip().lower() for x in headers.get("cache-control", "").split(",")}
+            for local, link in zip(photos, links):
+                if not link:
+                    report["missingLinks"] += 1
+                    continue
+                report["advertisedPhotos"] += 1
+                entry, runtime = entry_for_link(point, local, link, reviewed, clock())
+                if not no_store or not entry or entry["name"] in checked_names:
+                    report["invalidLinks"] += 1
+                    continue
+                if attempted >= MAX_GALLERY_FILES or reserved_bytes + entry["bytes"] > MAX_GALLERY_BYTES:
+                    report["limited"] = True
+                    continue
+                checked_names.add(entry["name"])
+                attempted += 1
+                reserved_bytes += entry["bytes"]
+                try:
+                    code, _, _ = read("HEAD", BASE + object_path(entry), entry, clock())
+                    require(code in (401, 403, 404), "Anonymous object access not denied")
+                    code, hdr, body = read("GET", link, entry, clock())
+                    require(code == 200 and hdr.get("content-type", "").split(";")[0].strip().lower() == "image/webp"
+                            and 12 <= len(body) <= entry["bytes"]
+                            and (runtime or len(body) == entry["bytes"])
+                            and valid_webp(body)
+                            and hashlib.sha256(body).hexdigest() == entry["sha256"],
+                            "Gallery object verification failed")
+                    report["verifiedRuntimePhotos" if runtime else "verifiedReviewedPhotos"] += 1
+                    report["verifiedBytes"] += len(body)
+                except Exception:
+                    report["failedPhotos"] += 1
+        report["missingReviewedPhotos"] = len(reviewed) - len(set(reviewed).intersection(checked_names))
+        verified = report["verifiedReviewedPhotos"] + report["verifiedRuntimePhotos"]
+        if report["invalidLinks"] or report["failedPhotos"]:
+            report["status"] = "unconfirmed"
+        elif not report["advertisedPhotos"]:
+            report["status"] = "not_advertised"
+        elif (verified == report["galleryReferences"] and not report["limited"]
+              and not report["missingLinks"] and not report["missingReviewedPhotos"]):
+            report["status"] = "verified_all"
+        else:
+            report["status"] = "partial"
+    except Exception:
+        report["status"] = "source_or_manifest_unavailable"
+    return report
+
+
 def main():
     try:
         path = Path(__file__).resolve().parents[1] / "server" / "salon-media-manifest.json"
-        report = verify(json.loads(path.read_text(encoding="utf-8")))
+        report = verify_galleries(json.loads(path.read_text(encoding="utf-8")))
     except Exception:
         report = {"status": "source_or_manifest_unavailable", "readOnly": True,
                   "uploadsVerified": False, "cloudWrites": 0}
     print(json.dumps(report), flush=True)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-            summary.write("## Private salon delivery (read-only sample)\n\n")
+            summary.write("## Private salon delivery (bounded gallery-wide audit)\n\n")
             summary.write("Status: **" + report["status"] + "**. ")
-            summary.write("Verified covers: " + str(report.get("verifiedCovers", 0)) +
-                          ". Runtime uploads not tested. No cloud writes.\n")
+            summary.write("Previously reviewed photos verified: " + str(report.get("verifiedReviewedPhotos", 0)) +
+                          "; new runtime photo objects verified: " + str(report.get("verifiedRuntimePhotos", 0)) +
+                          ". Runtime upload route not independently tested. No cloud writes.\n")
     # Not yet configured is an expected rollout state, not a payment outage.
-    return 0 if report["status"] in ("verified_sample", "not_advertised", "no_reviewed_samples") else 1
+    return 0 if report["status"] in ("verified_all", "partial", "not_advertised") else 1
 
 
 if __name__ == "__main__":

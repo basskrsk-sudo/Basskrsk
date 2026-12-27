@@ -120,7 +120,7 @@ jobs:
     # existing manual audit_only mode. Never inherit a cloud write token.
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && !inputs.settlement_pdf_deploy && !inputs.salon_media_stage))
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
     permissions:
       contents: read
     concurrency:
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check signed salon delivery without logging URLs or changing production
+      - name: Check up to 40 signed gallery photos without logging URLs or changing production
         run: |
           python3 -m unittest discover -s scripts -p 'test_salon_delivery_verify.py'
           python3 scripts/salon_delivery_verify.py
