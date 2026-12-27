@@ -76,11 +76,18 @@ function productById(id) {
 function currentDraft(chatId) {
   const id = String(chatId);
   const draft = db.prepare(
-    "SELECT * FROM new_product_bot_drafts WHERE chat_id=? " +
-    "AND updated_at >= datetime('now','-45 minutes')"
+    "SELECT *, updated_at >= datetime('now','-45 minutes') AS draft_fresh " +
+    "FROM new_product_bot_drafts WHERE chat_id=?"
   ).get(id);
-  if (!draft) db.prepare('DELETE FROM new_product_bot_drafts WHERE chat_id=?').run(id);
-  return draft || null;
+  // Ordinary private messages have no broadcast draft. Avoid a pointless
+  // DELETE (and acquiring SQLite's writer lock) in the shared bot path.
+  if (!draft) return null;
+  if (!draft.draft_fresh) {
+    db.prepare('DELETE FROM new_product_bot_drafts WHERE chat_id=?').run(id);
+    return null;
+  }
+  const {draft_fresh,...active}=draft;
+  return active;
 }
 function patchDraft(chatId, patch) {
   const fields = Object.keys(patch);
@@ -696,8 +703,13 @@ function recoverInterruptedDeliveries(database=db) {
 function startBroadcastWorker() {
   if (workerStarted) return;
   recoverInterruptedDeliveries();
+  // Only unfinished campaigns require a startup scan. A campaign with no
+  // pending deliveries may still need finalization after an interrupted send.
+  const unfinished=db.prepare(
+    "SELECT 1 FROM new_product_campaigns WHERE state IN ('queued','running') LIMIT 1"
+  ).get();
   workerStarted = true;
-  wakeBroadcastWorker();
+  if(unfinished)wakeBroadcastWorker();
 }
 function stopBroadcastWorker() {
   workerStarted = false;
