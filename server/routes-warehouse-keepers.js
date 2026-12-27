@@ -1,4 +1,4 @@
-// routes-warehouse-keepers.js — создание и управление аккаунтами кладовщиков.
+// Legacy warehouse accounts remain available for stock reconciliation only.
 'use strict';
 
 const db = require('./db');
@@ -13,26 +13,12 @@ function safeKeeper(k) {
 }
 
 function registerWarehouseKeeperRoutes(router) {
-  // POST /api/warehouse-keepers — админ создаёт аккаунт кладовщика
+  // New point supplies are recorded directly by managers. Reject creation
+  // from older clients while preserving access to existing warehouse accounts.
   router.post('/api/warehouse-keepers', (req, res, ctx) => {
     const payload = requireAuth(['admin'])(req, res, ctx);
     if (!payload) return;
-    const { full_name, phone, login, password, city_id } = ctx.body || {};
-    if (!full_name || !phone || !login || !password) {
-      return sendJson(res, 400, { error: 'Заполните ФИО, телефон, логин и пароль' });
-    }
-    const existingLogin = db.prepare('SELECT id FROM warehouse_keepers WHERE login = ?').get(login);
-    if (existingLogin) return sendJson(res, 409, { error: 'Такой логин уже занят' });
-    const cityId = city_id || 'krsk';
-    if (!db.prepare('SELECT id FROM cities WHERE id = ?').get(cityId)) {
-      return sendJson(res, 400, { error: 'Неизвестный город: ' + cityId });
-    }
-
-    const info = db.prepare(`
-      INSERT INTO warehouse_keepers (login, password_hash, full_name, phone, city_id, active)
-      VALUES (?, ?, ?, ?, ?, 1)
-    `).run(login, hashPassword(password), full_name, phone, cityId);
-    sendJson(res, 201, { ok: true, id: info.lastInsertRowid });
+    return sendJson(res, 410, { error: 'Создание новых кладовщиков отключено. Используйте прямое пополнение точек менеджерами.' });
   });
 
   // GET /api/warehouse-keepers — список для админки, можно отфильтровать по городу (?city=krsk)

@@ -29,9 +29,9 @@ test('manually authored company news and customer payments still exist',()=>{
   assert.match(read('server/db.js'),/CREATE TABLE IF NOT EXISTS news/);
 });
 test('retired GD and BSC do not load or generate documents',()=>{
-  const code=read('server/weekly-report.js');
-  assert.match(code,/require\('\.\/report-periods\.cjs'\)/);
-  assert.doesNotMatch(code,/weekly_report_build|weekly_bsc_build|createWeeklyReport|renderWeeklyPdf/);
+  assert.equal(fs.existsSync(path.join(root,'server/weekly-report.js')),false);
+  const code=read('server/report-periods.cjs');
+  assert.doesNotMatch(code,/weekly_report_build|weekly_bsc_build|createWeeklyReport|renderWeeklyPdf|require\(['"]\.\/db['"]\)/);
   assert.equal(fs.existsSync(path.join(root,'server/bsc.js')),false);
   assert.equal(fs.existsSync(path.join(root,'server/weekly-report-pdf-worker.js')),false);
   assert.match(read('server/week-over-week.js'),/require\('\.\/report-periods\.cjs'\)/);

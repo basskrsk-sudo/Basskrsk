@@ -164,7 +164,8 @@ test('public registration, checkout, counters and archive administration are gua
   assert.match(routes,/if \(active && Number\(existing\.is_hub\) !== 0\)/);
   assert.match(server('routes-payment.js'),/FROM points WHERE id = \? AND active = 1 AND COALESCE\(is_hub, 0\) = 0/);
   assert.match(server('routes-orders.js'),/COUNT\(\*\) AS count FROM points WHERE active = 1 AND COALESCE\(is_hub, 0\) = 0/);
-  assert.doesNotMatch(server('weekly-report.js'),/FROM points|createWeeklyReport/,'retired GD must not read the business database');
+  assert.equal(fs.existsSync(path.resolve(__dirname,'weekly-report.js')),false,'retired GD must remain absent');
+  assert.doesNotMatch(server('report-periods.cjs'),/FROM points|createWeeklyReport|require\(['"]\.\/db['"]\)/,'date helper must not read the business database');
   assert.match(server('db.js'),/runStartupBackfillOnce\('archive_legacy_demo_points_v1'/);
   const admin=read('taiga-admin.html');
   assert.match(admin,/adminAllPoints\.length - legacyDemoCount/);
