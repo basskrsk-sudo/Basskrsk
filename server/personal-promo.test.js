@@ -74,6 +74,33 @@ test('management API requires an active super-admin; checkout lookup returns onl
   db.prepare('UPDATE admins SET active=0 WHERE id=?').run(superId);
   assert.equal(invoke('PUT',url,{action:'revoke',phone},superToken).status,403);
 });
+test('registration and profile changes supply one live automatic discount for active groomers, owners and referrers',()=>{
+  const number='79997001201',next='79997001202',referrer='79997001203';
+  const insert=db.prepare("INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_name,active,partner_type) VALUES(?,?,?,?,?,?,?,?)");
+  const groomer=Number(insert.run('AUTO-G','auto-g','hash','Groomer','8 (999) 700-12-01','Test',1,'groomer').lastInsertRowid);
+  const owner=Number(db.prepare("INSERT INTO salon_owners(login,password_hash,full_name,phone,active) VALUES(?,?,?,?,1)")
+    .run('auto-owner','hash','Owner','+79997001201').lastInsertRowid);
+  insert.run('AUTO-R','auto-r','hash','Referrer',referrer,'Referral',1,'referrer');
+  assert.equal(promo.validatePersonalPhone(db,number).discountPercent,15);
+  assert.equal(promo.validatePersonalPhone(db,referrer).valid,true);
+  assert.equal(promo.selectCheckoutPromo(db,'HV15',number,'personal-promo-point',validateFirstPurchasePromo).personal,true);
+  assert.equal(promo.listPersonalPromos(db).filter(row=>row.phone===number).length,1);
+  assert.equal(promo.listPersonalPromos(db).find(row=>row.phone===number).automatic,true);
+  assert.equal(promo.listPersonalPromos(db).find(row=>row.phone===number).manual_active,false);
+  assert.equal(promo.revokePersonalPromo(db,number,1).active,1);
+  db.prepare('UPDATE partners SET phone=? WHERE id=?').run(next,groomer);
+  assert.equal(promo.validatePersonalPhone(db,number).valid,true,'owner still active on old phone');
+  assert.equal(promo.validatePersonalPhone(db,next).valid,true);
+  db.prepare('UPDATE salon_owners SET active=0 WHERE id=?').run(owner);
+  assert.equal(promo.validatePersonalPhone(db,number).valid,false);
+  promo.activatePersonalPhone(db,next,1);
+  db.prepare('UPDATE partners SET active=0 WHERE id=?').run(groomer);
+  assert.equal(promo.validatePersonalPhone(db,next).valid,true,'independent manual grant survives deactivation');
+  assert.equal(promo.revokePersonalPromo(db,next,1).active,0);
+  assert.equal(promo.validatePersonalPhone(db,next).valid,false);
+  db.prepare('UPDATE partners SET active=1 WHERE id=?').run(groomer);
+  assert.equal(promo.validatePersonalPhone(db,next).valid,true,'reactivation restores automatic membership');
+});
 test('MAX and web admin use the same guarded registry and do not display a code',()=>{
   const web=fs.readFileSync(path.join(__dirname,'../public/personal-promo-admin.html'),'utf8');
   const max=fs.readFileSync(path.join(__dirname,'../public/miniapp-work.js'),'utf8');

@@ -3,7 +3,7 @@
 
 const db = require('./db');
 const referralProgram = require('./referral-program');
-const {readPublicGroomerChoices,hasActiveGroomerPhone}=require('./groomer-choices');
+const {readPublicGroomerChoices}=require('./groomer-choices');
 const crypto = require('node:crypto');
 const { hashPassword } = require('./auth');
 const { parsePayoutMethod } = require('./payout-methods');
@@ -47,7 +47,7 @@ function safePartner(p) {
 function registerPartnerRoutes(router) {
   // Explicit registration for an independent referral-only partner. They use
   // the existing 'partner' identity and GR- code (same referral ledger), but
-  // never receive a physical point, display format, sales commission or promo.
+  // never receive a physical point, display format, sales commission or a public first-purchase code.
   // Public forms and managers cannot create this status.
   router.post('/api/admin/referral-partners', (req,res,ctx)=>{
     const admin=requireActiveAdmin(req,res,ctx);
@@ -105,13 +105,10 @@ function registerPartnerRoutes(router) {
     sendJson(res,200,readPublicGroomerChoices(db,ctx.params.pointId));
   });
 
-  // GET /api/points/:pointId/is-self-order?phone=... — публичный, для
-  // предупреждения В ЧЕКАУТЕ: вознаграждение будет по тарифу, но косточки
-  // недоступны. Намеренно отдаём только true/false, а не сам телефон
-  // партнёра — иначе с этого эндпоинта можно было бы вытягивать чужие
-  // номера подбором точек.
+  // Compatibility for cached pre-release checkout pages: the self-order mode
+  // is retired, and no partner phone lookup or special attribution is needed.
   router.get('/api/points/:pointId/is-self-order', (req, res, ctx) => {
-    sendJson(res,200,{isSelfOrder:hasActiveGroomerPhone(db,ctx.params.pointId,ctx.query.phone)});
+    sendJson(res,200,{isSelfOrder:false});
   });
 
   // Shared validation and insertion for public, manager and admin signup.

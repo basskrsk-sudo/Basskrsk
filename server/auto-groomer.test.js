@@ -140,8 +140,8 @@ test('checkout owner is default with multiple groomers, but manual selection ove
   assert.equal(manual.source,'selected');
   const selfOrder=resolveCheckoutGroomer({...base,partnerId:another,
     selfOrderingPartner:{id:ownerGroomer,full_name:'Владелец-грумер'}});
-  assert.equal(selfOrder.id,ownerGroomer);
-  assert.equal(selfOrder.source,'self_order');
+  assert.equal(selfOrder.id,another);
+  assert.equal(selfOrder.source,'selected','obsolete buyer-phone hints cannot override manual selection');
 });
 
 test('checkout does not randomly attribute when owner is unknown or a manual ID is invalid', () => {

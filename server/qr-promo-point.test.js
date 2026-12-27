@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 function harness(code,result){
   const html=fs.readFileSync(path.join(__dirname,'..','public','p.html'),'utf8');
   const start=html.indexOf('async function validateQrPromo(showEmptyError) {');
-  const end=html.indexOf('\n}\n\nasync function checkQrSelfOrder()',start);
+  const end=html.indexOf('\n}\n\nfunction showErr(',start);
   assert.ok(start>=0&&end>start);
   const fields={qrPromo:{value:code},phone:{value:'9001234567'},qrPromoMsg:{textContent:'',style:{}}};
   let request;

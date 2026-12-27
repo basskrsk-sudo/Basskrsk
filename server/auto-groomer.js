@@ -31,14 +31,9 @@ function validateOwnerGroomer(pointId, partnerId) {
 }
 
 function resolveCheckoutGroomer({ pointId, partnerId, advisorSelection,
-  selfOrderingPartner, fulfillmentType }) {
+  fulfillmentType }) {
   if (fulfillmentType !== 'pickup') {
     return { id: null, name: null, source: null };
-  }
-  // Genuine self-orders take precedence over all selection options.
-  if (selfOrderingPartner) {
-    return { id: selfOrderingPartner.id,
-      name: selfOrderingPartner.full_name, source: 'self_order' };
   }
   if (advisorSelection === 'self') {
     return { id: null, name: null, source: 'self' };

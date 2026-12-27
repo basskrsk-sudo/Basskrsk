@@ -21,7 +21,6 @@ function browser(){
     slice('function createCheckoutReadSlot(', 'let loyaltyPercent')+
     "let loyaltyPercent=0,lastKnownOrdersCount=0,isPetBirthdayCheckout=false,petNameCheckout='',referralCodeValid=false,referralBonesAwarded=0,referralReferrerName='',isCurrentOrderSelfOrder=false;\n"+
     slice('async function checkLoyaltyByPhone()', '// СБП снова доступна')+
-    slice('async function checkSelfOrderWarning(', 'function syncPickupHiddenField()')+
     "globalThis.state=()=>({loyaltyPercent,lastKnownOrdersCount,isPetBirthdayCheckout,petNameCheckout,referralCodeValid,referralBonesAwarded,referralReferrerName,isCurrentOrderSelfOrder});",
     ctx);
   return {nodes,calls,ctx,advance:ms=>{now+=ms;},flush:()=>new Promise(resolve=>setImmediate(resolve))};
@@ -55,28 +54,9 @@ test('late results from a different phone or cleared checkout do not overwrite t
   assert.equal(ctx.state().loyaltyPercent,10);
   assert.equal(ctx.state().referralBonesAwarded,7);
   assert.equal(nodes.oName.value,'New buyer');
-  const stale=ctx.checkSelfOrderWarning();await flush();
-  ctx.clearCheckoutReadSlots();
-  const fresh=ctx.checkSelfOrderWarning();await flush();
-  calls[5].reply({isSelfOrder:false});await fresh;
-  calls[4].reply({isSelfOrder:true});await stale;
-  assert.equal(ctx.state().isCurrentOrderSelfOrder,false);
 });
-test('self-order preview reuses same context briefly, refreshes before payment and after expiry; errors retry',async()=>{
-  const {ctx,calls,nodes,flush,advance}=browser();
-  const a=ctx.checkSelfOrderWarning(),b=ctx.checkSelfOrderWarning();await flush();
-  assert.equal(calls.length,1);calls[0].reply({isSelfOrder:true});await Promise.all([a,b]);
-  await ctx.checkSelfOrderWarning();assert.equal(calls.length,1);
-  const fresh=ctx.checkSelfOrderWarning(true);await flush();
-  assert.equal(calls.length,2);calls[1].reply({isSelfOrder:false});await fresh;
-  assert.equal(ctx.state().isCurrentOrderSelfOrder,false);
-  advance(5001);
-  const expired=ctx.checkSelfOrderWarning();await flush();assert.equal(calls.length,3);
-  calls[2].reject(Error('offline'));await expired;
-  const retry=ctx.checkSelfOrderWarning();await flush();assert.equal(calls.length,4);
-  nodes.oPickupSelect.value='other';await ctx.checkSelfOrderWarning();
-  calls[3].reply({isSelfOrder:true});await retry;
-  assert.equal(ctx.state().isCurrentOrderSelfOrder,false);
+test('checkout no longer queries partner self-order status',()=>{
+  assert.doesNotMatch(html,/is-self-order|checkSelfOrderWarning|oSelfOrderBanner/);
 });
 test('failed loyalty and referral previews can retry; invalid input clears them',async()=>{
   const {ctx,calls,nodes,flush}=browser();
@@ -88,9 +68,9 @@ test('failed loyalty and referral previews can retry; invalid input clears them'
   assert.equal(ctx.state().loyaltyPercent,0);
   assert.equal(ctx.state().referralCodeValid,false);
 });
-test('all storefront inline scripts compile and payment retains fresh self-order validation',()=>{
+test('all storefront inline scripts compile and payment retains fresh discount validation',()=>{
   for(const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi))if(m[1].trim())new vm.Script(m[1]);
-  assert.match(slice('async function launchYooKassaPaymentImpl()', 'const percentBeforeValidation'),/await checkSelfOrderWarning\(true\)/);
+  assert.match(slice('async function launchYooKassaPaymentImpl()', '  // A checkout left open'),/await validateFirstPurchasePromo\(\)/);
   assert.match(html,/function resetCheckoutForm\(\) \{\s*clearCheckoutReadSlots\(\)/);
   assert.match(html,/function closeModal\(\) \{\s*stopCatalogPaymentCountdown\(\);\s*clearCheckoutReadSlots\(\)/);
 });

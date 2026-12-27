@@ -49,11 +49,4 @@ function readPublicGroomerChoices(database,pointId) {
     default_source:suggestion.source,
   };
 }
-function hasActiveGroomerPhone(database,pointId,phone) {
-  const digits=String(phone||'').replace(/\D/g,'').slice(-10);
-  if(digits.length<10)return false;
-  return !!database.prepare(
-    'SELECT 1 FROM partners WHERE point_id=? AND active=1 AND phone_last10=? LIMIT 1'
-  ).get(pointId,digits);
-}
-module.exports={normalizedPhone,chooseDefaultGroomer,loadFirstActiveOwner,readPublicGroomerChoices,hasActiveGroomerPhone};
+module.exports={normalizedPhone,chooseDefaultGroomer,loadFirstActiveOwner,readPublicGroomerChoices};
