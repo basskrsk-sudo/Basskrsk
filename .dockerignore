@@ -1,4 +1,6 @@
 # Production runtime excludes test-only Node modules.
 server/*.test.js
+server/*.test.cjs
+server/*.test.mjs
 # Encoded aliases are recreated as symlinks to canonical Russian PDFs.
 public/docs/#U*.pdf

@@ -9,7 +9,7 @@ const INPUTS=Object.freeze(['Dockerfile','package.json','backlog.json','server',
 const sha=raw=>crypto.createHash('sha256').update(raw).digest('hex');
 const valid=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 function excluded(rel){
- return /^server\/[^/]+\.test\.js$/.test(rel)||/^public\/docs\/#U[^/]*\.pdf$/.test(rel);
+ return /^server\/[^/]+\.test\.(?:js|cjs|mjs)$/.test(rel)||/^public\/docs\/#U[^/]*\.pdf$/.test(rel);
 }
 function fingerprint(root){
  const rows=[];
