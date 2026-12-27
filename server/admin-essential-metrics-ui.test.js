@@ -122,3 +122,26 @@ test('script and eight navigation sections remain valid',()=>{
     'finance','tasks','system-health'])
     assert.match(html,new RegExp("showSection\\('"+section+"'\\)"));
 });
+
+
+test('direct point receipts replace the old warehouse in daily admin navigation, without removing reconciliation',()=>{
+  const tabs=nav.slice(nav.indexOf('const contextTabs='),nav.indexOf('// Network navigation has'));
+  assert.ok(tabs.length>0);
+  const inventory=vm.runInNewContext(tabs+';JSON.stringify(contextTabs.inventory)');
+  assert.deepEqual(JSON.parse(inventory).map(x=>x[0]),['products','stock','restock']);
+  const quick=html.slice(html.indexOf('Быстрые действия'),html.indexOf('class="payout-schedule-card"'));
+  assert.match(quick,/showSection\('restock'\)/);
+  assert.doesNotMatch(quick,/showSection\('warehouse'\)/);
+  const warehouse=html.split('id="sec-warehouse"')[1].split('id="sec-restock"')[0];
+  const restock=html.split('id="sec-restock"')[1].split('id="restock-tbody"')[0];
+  assert.match(restock,/showSection\('warehouse'\)/);
+  assert.match(restock,/value="pending"/);
+  assert.match(warehouse,/<details class="card"[^>]*>/);
+  assert.match(warehouse,/submitWarehouseReceipt\(\)/);
+  assert.match(warehouse,/id="warehouse-tbody"/);
+  assert.match(warehouse,/id="warehouse-decrease-modal"/);
+  assert.match(nav,/if \(id === 'warehouse'\).*await renderWarehouse\(\)/);
+  assert.match(nav,/if \(id === 'restock'\).*renderStockMovements\(\).*renderAdminCustomerRestock\(\)/);
+  assert.doesNotMatch(html,/сначала оприходуйте его на склад города/);
+  assert.match(html,/Центральный склад не требуется/);
+});

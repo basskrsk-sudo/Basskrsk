@@ -932,7 +932,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         <div class="card-title">Быстрые действия</div>
         <div class="hm-action-grid">
           <button type="button" class="row-btn" onclick="showSection('points')">＋ Создать или открыть точку</button>
-          <button type="button" class="row-btn" onclick="showSection('warehouse')">📦 Приход товара</button>
+          <button type="button" class="row-btn" onclick="showSection('restock')">📦 Пополнение точек</button>
           <button type="button" class="row-btn" onclick="showSection('tasks')">📋 Поручения</button>
           <button type="button" class="row-btn" onclick="showSection('report-center')">📊 Запросить отчёт</button>
         </div>
@@ -1640,10 +1640,13 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
     <!-- ══ WAREHOUSE ══ -->
     <div id="sec-warehouse" style="display:none;">
       <div class="card" style="margin-bottom:1rem;">
-        <div class="card-title">Приход товара</div>
-        <p style="font-size:.82rem;color:var(--muted);margin-bottom:1rem;line-height:1.5;">
-          Поступление товара от поставщика на центральный склад города — сохраняется в истории приходов, в отличие от прямой правки остатка в таблице ниже.
-        </p>
+        <div class="card-title">Сверка старого центрального склада</div>
+        <p style="font-size:.82rem;color:var(--muted);margin-bottom:.8rem;line-height:1.5;">Этот раздел сохраняется на переходный период для сверки ранее учтённого товара. Для новых поставок менеджер оформляет прямой приход на точку. Не дублируйте товар, уже учтённый на складе или точке.</p>
+        <button type="button" class="row-btn" onclick="showSection('restock')">← К пополнению точек</button>
+      </div>
+      <details class="card" style="margin-bottom:1rem;">
+        <summary style="cursor:pointer;font-weight:600;">Приход на старый склад · исключение</summary>
+        <p style="font-size:.82rem;color:var(--muted);margin:1rem 0;line-height:1.5;">Используйте только для обоснованного исключения при сверке старой складской схемы. Операция сохраняется в истории приходов.</p>
         <div id="receipt-form-error" style="display:none;background:#FDECEA;color:#9B2335;font-size:.82rem;padding:.6rem .8rem;border-radius:6px;margin-bottom:.8rem;"></div>
         <div id="receipt-form-msg" style="display:none;background:#EDF5EE;color:#2D7D46;font-size:.82rem;padding:.6rem .8rem;border-radius:6px;margin-bottom:.8rem;"></div>
         <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:.7rem;margin-bottom:.8rem;">
@@ -1652,8 +1655,8 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           <input type="number" id="rc-qty" min="1" placeholder="Количество, шт">
         </div>
         <input type="text" id="rc-note" placeholder="Накладная / комментарий (необязательно)" style="width:100%;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:8px;font-size:.88rem;margin-bottom:.9rem;">
-        <button class="row-btn" style="background:var(--forest);color:#fff;" onclick="submitWarehouseReceipt()">Оприходовать</button>
-      </div>
+        <button class="row-btn" style="background:var(--forest);color:#fff;" onclick="submitWarehouseReceipt()">Оприходовать на старый склад</button>
+      </details>
 
       <div class="card">
         <div class="card-title">
@@ -1715,6 +1718,11 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         <p style="font-size:.82rem;color:var(--muted);margin-bottom:1rem;line-height:1.5;">
           Новые приходы менеджеров зачисляются непосредственно на точки, без центрального склада. История старых складских перемещений сохранена; согласовываются только старые ожидающие заявки.
         </p>
+        <details style="margin-bottom:1rem;font-size:.82rem;">
+          <summary style="cursor:pointer;color:var(--muted);">Старый склад и сверка</summary>
+          <p style="margin:.6rem 0;color:var(--muted);">Для завершения прежних операций и проверки оставшихся запасов.</p>
+          <button type="button" class="row-btn" onclick="showSection('warehouse')">Открыть остатки старого склада</button>
+        </details>
         <div style="margin-bottom:.8rem;">
           <select id="movements-status-filter" onchange="renderStockMovements()" class="pm-select" style="max-width:220px;">
             <option value="">Все статусы</option>
@@ -2945,7 +2953,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 
     <div class="admin-field" style="background:var(--cream);border-radius:8px;padding:.8rem 1rem;">
       <label style="margin-bottom:.2rem;">Остаток по точкам</label>
-      <p style="font-size:.82rem;color:var(--muted);margin:0;">Новый товар стартует с нулевым остатком везде. Чтобы он появился на точке, сначала оприходуйте его на склад города (раздел «Остаток склада»), затем менеджер разместит его на точке и отчитается — остатки обновятся сразу, а запись появится в «Перемещения товара».</p>
+      <p style="font-size:.82rem;color:var(--muted);margin:0;">Новый товар стартует с нулевым остатком везде. После фактической поставки менеджер оформляет прямой приход на нужную точку в своём кабинете, MAX или Telegram. Остатки обновятся сразу, запись появится в разделе «Пополнение точек». Центральный склад не требуется.</p>
     </div>
 
     <div class="checkbox-row">
@@ -2978,7 +2986,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 <script src="max-connect.js?v=2"></script>
 <link rel="stylesheet" href="/key-treat-stock.css?v=20261215-full">
 <script src="/key-treat-stock.js?v=20261215-full"></script>
-<script src="admin-navigation.js?v=20261224-qr-retired"></script>
+<script src="admin-navigation.js?v=20261227-point-receipts"></script>
 <script src="admin-point.js?v=4"></script>
 <script src="/admin-point-equipment.js?v=20261119"></script>
 <!-- Загружается только после открытия архива отчётов. -->
@@ -3086,10 +3094,8 @@ function renderProducts() {
   const rows = [];
   visibleProducts.forEach((p) => {
     p.variants.forEach((v) => {
-      // Остаток по точкам — только просмотр. Товар может появиться на точке
-      // только через центральный склад (приход → отчёт менеджера о
-      // размещении → согласование), прямая правка отсюда убрана намеренно —
-      // раньше можно было вписать любое число в обход склада.
+      // Остаток по точкам — только просмотр. Новые поставки проводятся
+      // через прямой приход менеджера с сохранением истории, а не правкой таблицы.
       const stockCells = STOCK_TABLE_POINTS.map((pt) => {
         const qty = v.stock[pt.id] ?? 0;
         return '<td class="r">' + qty + '</td>';
@@ -3414,9 +3420,8 @@ async function saveProductForm() {
     }
   } else {
     const slug = generateUniqueSlug(slugify(name));
-    // Новый товар стартует с нулевым остатком на всех точках — появиться
-    // там он может только через склад (приход → отчёт менеджера →
-    // согласование), см. пояснение в самой форме.
+    // Новый товар стартует с нулевым остатком на всех точках.
+    // Новый приход менеджер оформляет непосредственно на точку.
     await authFetch('/api/products', {
       method: 'POST',
       body: {

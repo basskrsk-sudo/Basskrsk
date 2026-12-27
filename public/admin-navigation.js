@@ -18,7 +18,7 @@ const titles={
   winback:'Возврат клиентов',partners:'Грумеры и рекомендатели',managers:'Менеджеры',
   points:'Точки продаж · реестр', 'point-sales':'Продажи по точкам',owners:'Владельцы салонов',qr:'QR-коды',referrals:'Рекомендатели и бонусы',
   leads:'Привлечение салонов', 'network-map':'Карта сети',
-  warehouse:'Центральный склад',restock:'Перемещения',
+  warehouse:'Старый центральный склад · сверка',restock:'Пополнение точек',
   audit:'Журнал действий',admins:'Администраторы',
   'telegram-connections':'Telegram · подключения',
   max:'MAX · управление ботом',point:'',campaigns:'Акции и коммуникации',
@@ -42,8 +42,7 @@ const sectionGroups={
 // Exactly eight top-level business workflows; other screens stay reachable
 // as context tabs or from the centralized report/point workspaces.
 const contextTabs={
-  inventory:[['products','Каталог'],['stock','На точках'],
-    ['warehouse','Центральный склад'],['restock','Перемещения']],
+  inventory:[['products','Каталог'],['stock','На точках'],['restock','Пополнение точек']],
   sales:[['orders','Заказы'],['customers','Покупатели']],
   promotion:[['campaigns','Акции и клуб'],['news','Новости'],
     ['winback','Возврат клиентов'],['reviews','Отзывы']],
@@ -122,7 +121,7 @@ function renderContextTabs(sectionId){
   }
   const tabs=(contextTabs[group]||[]).filter(tab=>!tab[2]||currentAdminRole==='super');
   holder.style.display=tabs.length>1?'flex':'none';
-  const activeId=sectionId==='point'?'points':
+  const activeId=sectionId==='point'?'points':sectionId==='warehouse'?'restock':
     reportDetailSections.has(sectionId)?'report-center':sectionId;
   holder.innerHTML=tabs.map(tab=>
     '<button type="button" class="section-context-tab '+(tab[0]===activeId?'active':'')+
