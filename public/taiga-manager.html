@@ -662,82 +662,11 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
         <button class="btn-primary" onclick="submitNewOwner()">Зарегистрировать владельца</button>
       </div>
 
-      <!-- Points to recruit tracking -->
-      <div class="card">
-        <div class="card-title">Воронка привлечения <span>текущий месяц</span></div>
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:.75rem;margin-bottom:1rem;">
-          <div style="text-align:center;padding:.9rem;background:var(--cream);border-radius:8px;">
-            <div style="font-size:1.4rem;font-weight:700;color:var(--text);" id="funnel-contact">12</div>
-            <div style="font-size:.72rem;color:var(--muted);margin-top:.2rem;">Контактов</div>
-          </div>
-          <div style="text-align:center;padding:.9rem;background:var(--cream);border-radius:8px;">
-            <div style="font-size:1.4rem;font-weight:700;color:var(--amber);" id="funnel-meet">7</div>
-            <div style="font-size:.72rem;color:var(--muted);margin-top:.2rem;">Встреч</div>
-          </div>
-          <div style="text-align:center;padding:.9rem;background:var(--cream);border-radius:8px;">
-            <div style="font-size:1.4rem;font-weight:700;color:var(--purple);" id="funnel-reg">3</div>
-            <div style="font-size:.72rem;color:var(--muted);margin-top:.2rem;">Регистраций</div>
-          </div>
-          <div style="text-align:center;padding:.9rem;background:var(--green-bg);border-radius:8px;">
-            <div style="font-size:1.4rem;font-weight:700;color:var(--green);" id="funnel-active">2</div>
-            <div style="font-size:.72rem;color:var(--muted);margin-top:.2rem;">Активных</div>
-          </div>
-        </div>
-        <div style="font-size:.78rem;color:var(--muted);line-height:1.7;">
-          Конверсия контакт → активная точка: <strong style="color:var(--text);">17%</strong> · Цель на месяц: +3 активных точки
-        </div>
-      </div>
     </div>
 
     <!-- CRM PROZVON: exactly the same backend as in the admin cabinet. -->
     <div class="page-sec" id="sec-leads"><div id="manager-leads-panel"></div></div>
     <div class="page-sec" id="sec-network-map"><div id="manager-network-map"></div></div>
-
-    <!-- ══ CALCULATOR ══ -->
-    <div class="page-sec" id="sec-calculator">
-      <div class="card" style="max-width:520px;">
-        <div class="card-title">Ориентировочный расчёт дохода</div>
-        <p style="font-size:.85rem;color:var(--muted);margin-bottom:1.2rem;line-height:1.6;">
-          Если вы совмещаете несколько ролей на одной точке (например, сами держите стойку как партнёр и одновременно привели её как менеджер) — доход считается по каждой роли отдельно и складывается. Расчёт приблизительный, не гарантирует точную сумму.
-        </p>
-
-        <div class="field">
-          <label>Ожидаемая выручка точки в месяц, ₽</label>
-          <input type="number" id="calc-revenue" placeholder="например, 50000" oninput="renderCalculator()">
-        </div>
-
-        <div class="field" style="display:flex;align-items:center;gap:.6rem;">
-          <input type="checkbox" id="calc-is-manager" checked onchange="renderCalculator()" style="width:auto;">
-          <label style="margin:0;">Я менеджер этой точки</label>
-        </div>
-        <div class="field" id="calc-mgr-tier-wrap">
-          <label>Тариф менеджера</label>
-          <div style="padding:.6rem;background:var(--cream,#F7F3EC);border-radius:8px;font-size:.9rem;">250 ₽/ч — за фактически отработанное время</div>
-        </div>
-        <div class="field" id="calc-mgr-points-wrap">
-          <label>Планируемые рабочие часы за месяц</label>
-          <input type="number" id="calc-mgr-points" placeholder="40" value="40" min="0" step="0.25" oninput="renderCalculator()">
-        </div>
-
-        <div class="field" style="display:flex;align-items:center;gap:.6rem;">
-          <input type="checkbox" id="calc-is-partner" onchange="renderCalculator()" style="width:auto;">
-          <label style="margin:0;">Я также партнёр (грумер) на этой точке</label>
-        </div>
-        <div class="field" id="calc-partner-tier-wrap" style="display:none;">
-          <label>Ваш тариф партнёра</label>
-          <select id="calc-partner-tier" onchange="renderCalculator()" style="width:100%;padding:.6rem;border:1.5px solid var(--border);border-radius:8px;font-family:'Inter',sans-serif;">
-            <option value="0.15">Партнёр — 15%</option>
-            <option value="0.18">Старший партнёр — 18%</option>
-            <option value="0.20">Эксперт — 20%</option>
-          </select>
-        </div>
-
-        
-        
-
-        <div id="calc-result" style="background:var(--cream,#F7F3EC);border-radius:10px;padding:1.2rem 1.4rem;margin-top:1rem;"></div>
-      </div>
-    </div>
 
     <!-- ══ QR-КОДЫ ══ -->
     <div class="page-sec" id="sec-qr">
@@ -1425,10 +1354,12 @@ document.getElementById('l-login').addEventListener('keydown',e=>{if(e.key==='En
 document.getElementById('l-pass').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
 
 // ── NAV ──────────────────────────────────────────────────────────────
-const SECS={home:'Главная',points:'Мои точки',orders:'Заказы',stock:'Остатки на точках',partners:'Партнёры на точках',restock:'Пополнение',earnings:'Доход',recruit:'Привлечение точек',leads:'Прозвон партнёров','network-map':'Карта развития партнёрской сети',calculator:'Калькулятор дохода',qr:'QR-коды для точек',profile:'Профиль'};
-const MANAGER_SECTION_GROUPS={home:'home',points:'points',orders:'points',stock:'points',partners:'points',restock:'points',qr:'points',earnings:'income',calculator:'income',recruit:'growth',leads:'leads','network-map':'map',profile:'profile'};
-HvostCabinetNavigation.init({sidebarId:'manager-sidebar',overlayId:'manager-sidebar-overlay',tabsId:'manager-context-tabs',initialSection:'home',sectionGroups:MANAGER_SECTION_GROUPS,tabs:{points:[['points','Точки'],['orders','Заказы'],['stock','Остатки'],['partners','Партнёры'],['restock','Пополнение'],['qr','QR-коды']],income:[['earnings','Начисления'],['calculator','Калькулятор']],growth:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],leads:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],map:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']]}});
+const SECS={home:'Главная',points:'Мои точки',orders:'Заказы',stock:'Остатки на точках',partners:'Партнёры на точках',restock:'Пополнение',earnings:'Доход',recruit:'Привлечение точек',leads:'Прозвон партнёров','network-map':'Карта развития партнёрской сети',qr:'QR-коды для точек',profile:'Профиль'};
+const MANAGER_SECTION_GROUPS={home:'home',points:'points',orders:'points',stock:'points',partners:'points',restock:'points',qr:'points',earnings:'income',recruit:'growth',leads:'leads','network-map':'map',profile:'profile'};
+HvostCabinetNavigation.init({sidebarId:'manager-sidebar',overlayId:'manager-sidebar-overlay',tabsId:'manager-context-tabs',initialSection:'home',sectionGroups:MANAGER_SECTION_GROUPS,tabs:{points:[['points','Точки'],['orders','Заказы'],['stock','Остатки'],['partners','Партнёры'],['restock','Пополнение'],['qr','QR-коды']],income:[['earnings','Начисления']],growth:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],leads:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']],map:[['recruit','Привлечение точек'],['leads','Переговоры'],['network-map','Карта развития сети']]}});
 function showSec(id){
+  if(id==='calculator') id='earnings'; // Совместимость со старой навигацией.
+  if(!Object.prototype.hasOwnProperty.call(SECS,id) || !document.getElementById('sec-'+id)) return;
   if(id!=='network-map')window.HvostManagerNetworkMap?.close();
   currentSec=id;
   document.querySelectorAll('.page-sec').forEach(s=>s.classList.remove('active'));
@@ -1452,7 +1383,6 @@ function renderSec(id){
     document.getElementById('manager-network-map'), { token:getMgrToken,
       onOpenLead:function(id){ showSec('leads'); var panel=document.getElementById('manager-leads-panel');
         if(panel && window.HvostManagerLeads) window.HvostManagerLeads.mount(panel,{token:getMgrToken}).open(id); } });
-  if(id==='calculator') renderCalculator();
   if(id==='qr') qrInitSection();
 }
 function destroyChart(id){if(charts[id]){charts[id].destroy();delete charts[id];}}
@@ -2003,36 +1933,6 @@ function qrCopyURL(url) {
   toast.style.cssText = 'position:fixed;bottom:2rem;right:2rem;background:#1C3A2F;color:#fff;padding:.75rem 1.25rem;border-radius:8px;font-size:.85rem;z-index:999;';
   document.body.appendChild(toast);
   setTimeout(() => document.body.removeChild(toast), 2000);
-}
-
-// ── КАЛЬКУЛЯТОР ДОХОДА (учитывает совмещение ролей на одной точке) ────
-function pluralRu(n, one, few, many) {
-  const mod10 = n % 10, mod100 = n % 100;
-  if (mod100 >= 11 && mod100 <= 14) return many;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return few;
-  return many;
-}
-
-function renderCalculator() {
-  const revenue = Math.max(0,parseFloat(document.getElementById('calc-revenue').value) || 0);
-  const isPartner = document.getElementById('calc-is-partner').checked;
-  const isManager = document.getElementById('calc-is-manager').checked;
-  const partnerRate = parseFloat(document.getElementById('calc-partner-tier').value) || 0;
-  const hours = Math.max(0,parseFloat(document.getElementById('calc-mgr-points').value) || 0);
-  document.getElementById('calc-partner-tier-wrap').style.display = isPartner ? 'block' : 'none';
-  document.getElementById('calc-mgr-tier-wrap').style.display = isManager ? 'block' : 'none';
-  document.getElementById('calc-mgr-points-wrap').style.display = isManager ? 'block' : 'none';
-  const partnerIncome = isPartner ? revenue * partnerRate : 0;
-  const mgrIncome = isManager ? hours * 250 : 0;
-  const fmt = n => n.toLocaleString('ru-RU',{maximumFractionDigits:2});
-  const line = (label,value) => '<div style="display:flex;justify-content:space-between;margin-bottom:.4rem;"><span>'+label+'</span><strong>'+fmt(value)+' ₽</strong></div>';
-  document.getElementById('calc-result').innerHTML =
-    '<div style="font-size:.8rem;color:var(--muted);margin-bottom:.7rem;">Плановый расчёт в месяц</div>'+
-    (isManager ? line('Менеджер ('+fmt(hours)+' ч × 250 ₽)',mgrIncome) : '')+
-    (isPartner ? line('Партнёр ('+Math.round(partnerRate*100)+'%)',partnerIncome) : '')+
-    '<div style="border-top:1px solid var(--border);padding-top:.6rem;">'+line('Итого',partnerIncome+mgrIncome)+'</div>'+
-    '<p style="color:var(--muted);font-size:.8rem;">Расчёт не создаёт начисление. Оплата менеджера определяется фактическими часами; процент с продаж и премия за запуск не начисляются.</p>';
 }
 
 // Заявки покупателей, относящиеся только к точкам данного менеджера.

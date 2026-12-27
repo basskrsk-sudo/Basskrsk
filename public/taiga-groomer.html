@@ -723,54 +723,6 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
       </div>
     </div>
 
-    <!-- ══ CALCULATOR ══ -->
-    <div class="page-sec" id="sec-calculator">
-      <div class="card" style="max-width:520px;">
-        <div class="card-title">Ориентировочный расчёт дохода</div>
-        <p style="font-size:.85rem;color:var(--muted);margin-bottom:1.2rem;line-height:1.6;">
-          Если вы совмещаете несколько ролей на одной точке (например, сами и держите стойку как партнёр, и привели её как менеджер) — доход считается по каждой роли отдельно и складывается. Расчёт приблизительный, не гарантирует точную сумму.
-        </p>
-
-        <div class="field">
-          <label>Ожидаемая выручка точки в месяц, ₽</label>
-          <input type="number" id="calc-revenue" placeholder="например, 50000" oninput="renderCalculator()">
-        </div>
-
-        <div class="field" style="display:flex;align-items:center;gap:.6rem;">
-          <input type="checkbox" id="calc-is-partner" checked onchange="renderCalculator()" style="width:auto;">
-          <label style="margin:0;">Я партнёр (грумер) на этой точке</label>
-        </div>
-        <div class="field" id="calc-partner-tier-wrap">
-          <label>Ваш тариф партнёра</label>
-          <select id="calc-partner-tier" onchange="renderCalculator()" style="width:100%;padding:.6rem;border:1.5px solid var(--border);border-radius:8px;font-family:'Inter',sans-serif;">
-            <option value="0.15">Партнёр — 15%</option>
-            <option value="0.18">Старший партнёр — 18%</option>
-            <option value="0.20">Эксперт — 20%</option>
-          </select>
-        </div>
-
-        <div class="field" style="display:flex;align-items:center;gap:.6rem;">
-          <input type="checkbox" id="calc-is-manager" onchange="renderCalculator()" style="width:auto;">
-          <label style="margin:0;">Я также менеджер этой точки</label>
-        </div>
-        <div class="field" id="calc-mgr-tier-wrap" style="display:none;">
-          <label>Тариф менеджера</label>
-          <div style="padding:.6rem;background:var(--cream,#F7F3EC);border-radius:8px;font-size:.9rem;">7% — с любой курируемой точки</div>
-        </div>
-        <div class="field" id="calc-mgr-points-wrap" style="display:none;">
-          <label>Сколько точек могли бы сопровождать как менеджер</label>
-          <input type="number" id="calc-mgr-points" placeholder="1" value="1" min="1" oninput="renderCalculator()">
-        </div>
-
-        <div class="field">
-          <label>Сколько новых партнёров могли бы привести (разово, по 1 000 ₽ каждый, после 1 000 ₽ оплаченной выручки новой точки)</label>
-          <input type="number" id="calc-referrals" placeholder="0" value="0" oninput="renderCalculator()">
-        </div>
-
-        <div id="calc-result" style="background:var(--cream,#F7F3EC);border-radius:10px;padding:1.2rem 1.4rem;margin-top:1rem;"></div>
-      </div>
-    </div>
-
     <!-- ══ PROFILE ══ -->
     <div class="page-sec" id="sec-profile">
       <div class="grid-2" style="align-items:start;">
@@ -1476,10 +1428,12 @@ document.getElementById('l-login').addEventListener('keydown',e=>{ if(e.key==='E
 document.getElementById('l-pass').addEventListener('keydown',e=>{ if(e.key==='Enter') doLogin(); });
 
 // ── NAVIGATION ────────────────────────────────────────────────────────
-const SECS={home:'Главная',earnings:'Мои начисления',stock:'Остатки на стойке',orders:'Мои продажи',referral:'Реферальная программа',calculator:'Калькулятор дохода',profile:'Профиль'};
-const GROOMER_SECTION_GROUPS={home:'home',orders:'work',stock:'work',earnings:'income',calculator:'income',referral:'growth',profile:'profile'};
-HvostCabinetNavigation.init({sidebarId:'groomer-sidebar',overlayId:'groomer-sidebar-overlay',tabsId:'groomer-context-tabs',initialSection:'home',sectionGroups:GROOMER_SECTION_GROUPS,tabs:{work:[['orders','Продажи'],['stock','Остатки']],income:[['earnings','Начисления'],['calculator','Калькулятор']]}});
+const SECS={home:'Главная',earnings:'Мои начисления',stock:'Остатки на стойке',orders:'Мои продажи',referral:'Реферальная программа',profile:'Профиль'};
+const GROOMER_SECTION_GROUPS={home:'home',orders:'work',stock:'work',earnings:'income',referral:'growth',profile:'profile'};
+HvostCabinetNavigation.init({sidebarId:'groomer-sidebar',overlayId:'groomer-sidebar-overlay',tabsId:'groomer-context-tabs',initialSection:'home',sectionGroups:GROOMER_SECTION_GROUPS,tabs:{work:[['orders','Продажи'],['stock','Остатки']],income:[['earnings','Начисления']]}});
 function showSec(id){
+  if(id==='calculator') id='earnings'; // Совместимость со старой навигацией.
+  if(!Object.prototype.hasOwnProperty.call(SECS,id) || !document.getElementById('sec-'+id)) return;
   currentSec=id;
   document.querySelectorAll('.page-sec').forEach(s=>s.classList.remove('active'));
   document.getElementById('sec-'+id).classList.add('active');
@@ -1499,63 +1453,9 @@ function renderSec(id){
   if(id==='stock')    renderStock();
   if(id==='orders')   renderOrders();
   if(id==='referral') { /* только статичная ссылка-приглашение, рендерить нечего */ }
-  if(id==='calculator') renderCalculator();
   if(id==='profile')  { renderProfile(); renderSalonProfile(); }
 }
 function destroyChart(id){if(charts[id]){charts[id].destroy();delete charts[id];}}
-
-// ── КАЛЬКУЛЯТОР ДОХОДА (учитывает совмещение ролей на одной точке) ────
-function pluralRu(n, one, few, many) {
-  const mod10 = n % 10, mod100 = n % 100;
-  if (mod100 >= 11 && mod100 <= 14) return many;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return few;
-  return many;
-}
-
-function renderCalculator() {
-  const revenue = parseFloat(document.getElementById('calc-revenue').value) || 0;
-  const isPartner = document.getElementById('calc-is-partner').checked;
-  const isManager = document.getElementById('calc-is-manager').checked;
-  const partnerRate = parseFloat(document.getElementById('calc-partner-tier').value);
-  const mgrPoints = Math.max(1, parseInt(document.getElementById('calc-mgr-points').value) || 1);
-  const referrals = parseInt(document.getElementById('calc-referrals').value) || 0;
-
-  document.getElementById('calc-partner-tier-wrap').style.display = isPartner ? 'block' : 'none';
-  document.getElementById('calc-mgr-tier-wrap').style.display = isManager ? 'block' : 'none';
-  document.getElementById('calc-mgr-points-wrap').style.display = isManager ? 'block' : 'none';
-
-  // Единственный тариф менеджера — 7% с любой точки.
-  const mgrRate = 0.07;
-
-  const partnerIncome = isPartner ? revenue * partnerRate : 0;
-  // Доход менеджера считается с ожидаемой выручки ОДНОЙ точки, умноженной на
-  // число точек, которые он мог бы сопровождать — так честнее отражает
-  // реальный доход менеджера, курирующего несколько точек одновременно.
-  const mgrIncome = isManager ? revenue * mgrRate * mgrPoints : 0;
-  const referralBonus = referrals * 1000;
-  const total = partnerIncome + mgrIncome;
-  const totalWithBonus = total + referralBonus;
-
-  const fmt = (n) => Math.round(n).toLocaleString('ru-RU');
-
-  document.getElementById('calc-result').innerHTML = `
-    <div style="font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:.7rem;">Расчёт в месяц</div>
-    ${isPartner ? `<div style="display:flex;justify-content:space-between;margin-bottom:.4rem;"><span>Как партнёр (${Math.round(partnerRate*100)}%)</span><strong>${fmt(partnerIncome)} ₽</strong></div>` : ''}
-    ${isManager ? `<div style="display:flex;justify-content:space-between;margin-bottom:.4rem;"><span>Как менеджер (${Math.round(mgrRate*100)}% × ${mgrPoints} ${pluralRu(mgrPoints,'точку','точки','точек')})</span><strong>${fmt(mgrIncome)} ₽</strong></div>` : ''}
-    <div style="border-top:1px solid var(--border);margin:.6rem 0;padding-top:.6rem;display:flex;justify-content:space-between;font-size:1.05rem;">
-      <span>Итого в месяц</span><strong style="color:var(--deep);">${fmt(total)} ₽</strong>
-    </div>
-    ${referrals > 0 ? `
-    <div style="display:flex;justify-content:space-between;margin-top:.6rem;color:var(--amber,#D4872A);">
-      <span>+ Разовый бонус за ${referrals} приведённ${referrals===1?'ого партнёра':'ых партнёров'}</span><strong>${fmt(referralBonus)} ₽</strong>
-    </div>
-    <div style="display:flex;justify-content:space-between;margin-top:.4rem;font-size:1.1rem;">
-      <span>Итого с бонусом</span><strong style="color:var(--deep);">${fmt(totalWithBonus)} ₽</strong>
-    </div>` : ''}
-    ${!isPartner && !isManager ? '<p style="color:var(--muted);">Отметьте хотя бы одну роль, чтобы увидеть расчёт.</p>' : ''}
-  `;
-}
 
 // ── HOME ──────────────────────────────────────────────────────────────
 async function renderHome(){
