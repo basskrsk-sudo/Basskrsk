@@ -2,6 +2,11 @@
 name: Public media and disk inventory
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/salon_delivery_verify.py'
+      - 'scripts/test_salon_delivery_verify.py'
   pull_request:
     paths:
       - '.github/workflows/analytics-pdf-pilot.yml'
@@ -10,6 +15,8 @@ on:
       - 'scripts/test_public_media_pilot.py'
       - 'scripts/salon_media_stage.py'
       - 'scripts/test_salon_media_stage.py'
+      - 'scripts/salon_delivery_verify.py'
+      - 'scripts/test_salon_delivery_verify.py'
       - 'scripts/reserve_rollout_preflight.py'
       - 'server/persistent-disk-inventory*.cjs'
       - 'server/max-owner-disk-inventory.cjs'
@@ -73,6 +80,7 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p 'test_public_media_pilot.py'
           python3 -m unittest discover -s scripts -p 'test_salon_media_stage.py'
+          python3 -m unittest discover -s scripts -p 'test_salon_delivery_verify.py'
           node --test server/public-media-redirect.test.cjs server/salon-media-delivery.test.cjs server/salon-media-upload.test.cjs server/persistent-disk-inventory.test.cjs server/product-catalog.test.js
 
   public-media-audit:
@@ -100,6 +108,26 @@ jobs:
           path: ${{ runner.temp }}/public-media-audit.json
           retention-days: 7
           if-no-files-found: error
+
+  salon-delivery-audit:
+    # One automatic read-only check on merge of the audit scripts, or the
+    # existing manual audit_only mode. Never inherit a cloud write token.
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.audit_only && !inputs.media_pilot && !inputs.settlement_pdf_deploy && !inputs.salon_media_stage))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    concurrency:
+      group: hm-salon-delivery-audit
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check signed salon delivery without logging URLs or changing production
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_salon_delivery_verify.py'
+          python3 scripts/salon_delivery_verify.py
 
   public-media-pilot:
     if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.media_pilot && !inputs.audit_only && !inputs.settlement_pdf_deploy && !inputs.salon_media_stage && github.run_attempt == 1

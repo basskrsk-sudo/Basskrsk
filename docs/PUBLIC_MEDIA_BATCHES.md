@@ -98,3 +98,19 @@ edits prune the registry. A failed/abandoned upload can leave an unreferenced
 private object; nothing is automatically deleted. After enabling and verifying
 one real upload, review quota and recovery before removing any local files or
 moving processing fully off Amvera. This pilot does not relocate product uploads.
+
+## Live delivery verification — no production change
+
+The existing audit_only workflow also checks the public salon directory and at
+most three previously staged covers. An isolated read-only check runs once when
+the audit scripts are merged to main. It validates the exact bucket/object
+identity, 120-second GET signature fields, no-store API response, anonymous
+access denial and SHA-256 from the reviewed private manifest. No IAM tokens,
+object creation, uploads, credentials, raw URLs, point identifiers or photo
+bytes are written to logs or artifacts. A missing signed URL is reported as
+not_advertised, not as proof that the new configuration is active. New uploads
+still require separate real-upload verification; neither this audit nor a
+successful release check proves the runtime write path. Product photos remain
+in the separate public bucket and only published product references are
+eligible; do not copy product drafts or grant the salon account wider access
+merely to reuse its key. No Amvera restart is needed for these audit scripts.
