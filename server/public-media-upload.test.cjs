@@ -77,7 +77,7 @@ test('website and QR retry the canonical local image once only',()=>{
   const context={};vm.runInNewContext(s.slice(start,end),context);
   const url='https://storage.yandexcloud.net/'+BUCKET+'/product/'+entry.sha256+'/'+name;
   const img={dataset:{},getAttribute:()=>url,src:url};
-  assert.equal(context.productPhotoRetryLocal(img),true);assert.equal(img.src,ref);
+  assert.equal(context.productPhotoRetryLocal(img),true);assert.equal(img.src,ref+'?local=1');
   assert.equal(context.productPhotoRetryLocal(img),false);
   assert.equal(context.productPhotoRetryLocal({dataset:{},getAttribute:()=>url+'?x=1'}),false);
  }

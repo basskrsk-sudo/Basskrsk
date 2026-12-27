@@ -64,6 +64,9 @@ function createPublicMediaRedirect(manifest,options){
       !pathname.startsWith('/images/uploads/'))return false;
     const found=lookup(pathname);
     if(!found)return false;
+    // Explicit, exact one-shot local fallback from a failed cloud image.
+    // No generic bypass, path rewrite or change to the original manifest.
+    if(req.url===pathname+'?local=1')return false;
     res.writeHead(302,{Location:found.url,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
     res.end();return true;
   };
