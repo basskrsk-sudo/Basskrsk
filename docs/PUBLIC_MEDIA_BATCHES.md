@@ -114,3 +114,35 @@ successful release check proves the runtime write path. Product photos remain
 in the separate public bucket and only published product references are
 eligible; do not copy product drafts or grant the salon account wider access
 merely to reuse its key. No Amvera restart is needed for these audit scripts.
+
+## Automatic published product photo mirror (opt-in)
+
+Product draft uploads remain local. The canonical create/edit/restore/variant
+activation routes attempt copying only after the saved product is active,
+not archived, has an active variant, and the current image is a local generated
+product WebP. The actor must still be active and authorized. No buyer request
+or timer performs a copy. New locally converted product images are stripped of
+metadata while this pilot is enabled. Only validated static WebP <=1 MiB is
+eligible. Conditional PUT, denied anonymous listing and exact public GET
+readback are required. The source stays local; failure preserves normal product
+save response. Runtime verified identities are written to SQLite and loaded
+into a bounded in-memory registry at startup. No extra reads on QR or storefront
+requests. For new runtime images, local static paths are never redirected;
+website and QR image error handlers may retry the local path once. The existing
+reviewed static manifest and redirects are unchanged. Audits validate current
+runtime entries and exact checksums; manual copies exclude known runtime names.
+
+Use a separate runtime service account scoped to the existing public product
+bucket with storage.uploader. Do not grant the private salon account additional
+rights or reuse financial credentials. Set HM_PRODUCT_MEDIA_S3_ACCESS_KEY_ID
+and HM_PRODUCT_MEDIA_S3_SECRET_ACCESS_KEY as Amvera secrets and
+HM_PRODUCT_MEDIA_UPLOAD=1 only after checking free-tier headroom and the existing
+64 MiB bucket cap. Per-process pilot limits: 10 attempts and 5 MiB/day, one active
+copy, no retry; restarts reset this guard, not a billing cap. HM_PUBLIC_MEDIA_MIRROR=0
+retains local delivery and disables all new runtime copying; HM_PRODUCT_MEDIA_UPLOAD=0
+stops new copies without disabling previously verified runtime delivery. Previously
+published public objects may remain public after a product is archived, just as
+for the static product manifest. No automatic deletion. This is a dual-copy pilot,
+not direct-to-cloud-only upload or removal of ImageMagick. Verify one real upload,
+public GET, QR fallback and restore before cleanup. Salon credentials and private
+expense files remain separate.

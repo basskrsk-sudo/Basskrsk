@@ -164,6 +164,26 @@ def check_source_health(call):
     for key in ("probe_sqlite_ms", "probe_storage_ms"):
         v = health.get(key)
         require(v is None or (type(v) in (int, float) and 0 <= v < 1500), "Amvera storage is slow")
+def combined_reviewed_entries(catalog, entries):
+    # Runtime declarations are not trusted as cloud verification: they must
+    # match an exact currently published object URL and pass normal limits
+    # and digest verification. No unknown URL is ever followed.
+    runtime = catalog.get("runtimeFiles", [])
+    reviewed_manifest({"version": 1, "bucket": BUCKET, "files": runtime})
+    urls = {r.get("img") for r in catalog["products"]
+            if isinstance(r, dict) and isinstance(r.get("img"), str)}
+    merged = {e["name"]: e for e in entries}
+    for e in runtime:
+        require(object_url(e["name"], e["sha256"]) in urls,
+                "Runtime media not in published catalog")
+        require(e["name"] not in merged or merged[e["name"]] == e,
+                "Runtime media conflicts with reviewed identity")
+        merged[e["name"]] = e
+    combined = list(merged.values())
+    reviewed_manifest({"version": 1, "bucket": BUCKET, "files": combined})
+    return combined
+
+
 def reviewed_catalog_counts(catalog, entries):
     reviewed = {item["name"]: item for item in entries}
     local, cloud = set(), set()
@@ -214,10 +234,13 @@ def read_catalog(call):
 def audit_public_media(call, reviewed):
     names, size = reviewed_manifest(reviewed)
     catalog = read_catalog(call)
-    progress = reviewed_catalog_counts(catalog, reviewed["files"])
-    progress.update(verify_reviewed_objects(call, reviewed["files"]))
+    combined = combined_reviewed_entries(catalog, reviewed["files"])
+    progress = reviewed_catalog_counts(catalog, combined)
+    progress.update(verify_reviewed_objects(call, combined))
     progress.update({"reviewedManifestImages": len(names), "reviewedManifestBytes": size,
-                     "eligibleBeforeCopy": len(eligible_names(catalog, names)),
+                     "runtimeManifestImages": len(combined) - len(names),
+                     "runtimeManifestBytes": sum(e["bytes"] for e in combined) - size,
+                     "eligibleBeforeCopy": len(eligible_names(catalog, {e["name"] for e in combined})),
                      "verifiedPublicImages": 0, "redirectsActivated": False,
                      "sourceDeletion": False, "billingVerified": False, "readOnly": True})
     return progress
@@ -326,10 +349,13 @@ def merge_verified_manifest(reviewed, delta):
 
 def collect(call, excluded_names=(), *, progress=None, reviewed_entries=None):
     catalog = read_catalog(call)
-    eligible = eligible_names(catalog, excluded_names)
+    combined = combined_reviewed_entries(catalog, reviewed_entries or [])
+    eligible = eligible_names(catalog, set(excluded_names) | {e["name"] for e in combined})
     if reviewed_entries is not None:
-        audit = reviewed_catalog_counts(catalog, reviewed_entries)
-        audit.update(verify_reviewed_objects(call, reviewed_entries))
+        audit = reviewed_catalog_counts(catalog, combined)
+        audit.update(verify_reviewed_objects(call, combined))
+        audit["runtimeManifestImages"] = len(combined) - len(reviewed_entries)
+        audit["runtimeManifestBytes"] = sum(e["bytes"] for e in combined) - sum(e["bytes"] for e in reviewed_entries)
         if progress is not None:
             progress.update(audit)
         if eligible and reviewed_entries:
@@ -508,8 +534,8 @@ def main():
     preflight_existing_bucket(api, required=bool(reviewed_names))
     progress = {}
     images = collect(transport, reviewed_names, progress=progress, reviewed_entries=reviewed["files"])
-    require(len(reviewed_names) + len(images) <= 300 and
-            reviewed_bytes + sum(len(raw) for _, raw in images) <= MAX_BUCKET,
+    require(len(reviewed_names) + progress.get("runtimeManifestImages", 0) + len(images) <= 300 and
+            reviewed_bytes + progress.get("runtimeManifestBytes", 0) + sum(len(raw) for _, raw in images) <= MAX_BUCKET,
             "Combined reviewed and new images exceed the manifest limit")
     if not images:
         print("No eligible published product images; no bucket or objects created.", flush=True)

@@ -874,6 +874,10 @@ ON partner_map_candidate_contact_log(candidate_id, id DESC);
 // archived_prev_active восстанавливает исходную видимость на сайте после возврата.
 ensureColumn('products', 'archived_at', 'TEXT');
 ensureColumn('products', 'archived_prev_active', 'INTEGER');
+// Runtime-verified public product images; no finance or stock fields.
+db.exec(`CREATE TABLE IF NOT EXISTS public_product_media (
+  name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL
+)`);
 // QR analytics retired: historical tables, if present, remain untouched.
 // Гостевые отзывы не требуют клиентского аккаунта и не меняют историю
 // product_reviews (там строгое ограничение customer_id).
