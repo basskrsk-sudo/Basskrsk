@@ -130,6 +130,22 @@ function createExpenseCloudBackup({database,directory,allow=()=>false,env=proces
   catch{return false;}
   finally{active=false;}
  }
- return {status,copyBatch,verifyBatch,mirrorNew};
+ // Only for the existing authenticated download when its local file is
+ // missing. Never return bytes for unverified metadata or a different key.
+ async function readVerified(doc,authorize,{signal}={}){
+  if(env.HM_EXPENSE_CLOUD_DOWNLOAD!=='1'||active||!validDocument(doc)||!permitted(authorize)||signal?.aborted)return null;
+  const c=config(env);if(!c)return null;
+  active=true;
+  try{
+   const deadline=AbortSignal.timeout(12000);
+   const scopedSignal=signal?AbortSignal.any([signal,deadline]):deadline;
+   const live=()=>!scopedSignal.aborted&&permitted(authorize)&&same(getCurrent(doc.id),doc)&&already(doc,c);
+   if(!live())return null;
+   const raw=await storage.read(doc,c,live,{signal:scopedSignal});
+   return matches(doc,raw)&&live()?raw:null;
+  }catch{return null;}
+  finally{active=false;}
+ }
+ return {status,copyBatch,verifyBatch,mirrorNew,readVerified};
 }
 module.exports={initializeExpenseCloudSchema,createExpenseCloudBackup,readLocal,MAX_BATCH_FILES,MAX_BATCH_BYTES,MAX_ATTEMPTS,MAX_DAY_BYTES};

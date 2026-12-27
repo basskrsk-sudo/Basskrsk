@@ -14,9 +14,16 @@ function config(env=process.env){
  if(env.HM_EXPENSE_CLOUD_MODE!=='mirror'||
     typeof id!=='string'||id.length<12||id.length>128||!/^[A-Za-z0-9_-]+$/.test(id)||
     typeof secret!=='string'||secret.length<20||secret.length>256||!/^[A-Za-z0-9_+/=-]+$/.test(secret)||
-    typeof text!=='string'||text.length!==43||!/^[A-Za-z0-9_-]{43}$/.test(text))return null;
- const master=Buffer.from(text,'base64url');
- if(master.length!==32||master.toString('base64url')!==text)return null;
+    typeof text!=='string')return null;
+ // Hex is convenient for offline password generators. Both encodings
+ // represent the same 32-byte key and preserve existing object identities.
+ let master;
+ if(/^[a-fA-F0-9]{64}$/.test(text)&&text.length===64)master=Buffer.from(text,'hex');
+ else if(text.length===43&&/^[A-Za-z0-9_-]{43}$/.test(text)){
+  master=Buffer.from(text,'base64url');
+  if(master.toString('base64url')!==text)return null;
+ }else return null;
+ if(master.length!==32)return null;
  return {id,secret,encKey:hmac(master,'hvostmarket expense encryption v1'),
    objectKey:hmac(master,'hvostmarket expense object identity v1'),
    keyTag:hmac(master,'hvostmarket expense key check v1').toString('hex').slice(0,32)};
@@ -101,21 +108,30 @@ function createPrivateExpenseStorage({fetchImpl=globalThis.fetch,clock=Date.now}
   const ok=allowed.includes(res.status)&&!res.redirected;
   await cancel(res);return ok;
  }
- async function verify(doc,c,authorize,options){
-  if(!authorize())return false;
+ async function readClear(doc,c,authorize,options){
+  if(!authorize())return null;
   const get=signedRequest('GET',doc,c,clock());
   const response=await fetchImpl(get.url,{...options,method:'GET',headers:get.headers});
   const encrypted=await exactEncryptedBody(response,doc);
-  unseal(doc,encrypted,c);
-  if(!authorize())return false;
-  return await denied(get.url,options,[401,403,404])&&authorize();
+  const clear=unseal(doc,encrypted,c);
+  if(!authorize())return null;
+  return await denied(get.url,options,[401,403,404])&&authorize()?clear:null;
  }
  function options(signal){
   const timeout=AbortSignal.timeout(TIMEOUT);
   return {redirect:'error',credentials:'omit',cache:'no-store',
     signal:signal?AbortSignal.any([signal,timeout]):timeout};
  }
+ async function read(doc,c,authorize,{signal}={}){
+  try{
+   if(!validDocument(doc)||!authorize())return null;
+   const opt=options(signal);
+   if(!await denied(BASE+'?list-type=2&max-keys=1',opt,[401,403]))return null;
+   return await readClear(doc,c,authorize,opt);
+  }catch{return null;}
+ }
  return {
+  read,
   async copy(doc,raw,c,authorize,{signal}={}){
    try{
     if(!matches(doc,raw)||!authorize())return false;
@@ -127,16 +143,11 @@ function createPrivateExpenseStorage({fetchImpl=globalThis.fetch,clock=Date.now}
     const response=await fetchImpl(put.url,{...opt,method:'PUT',headers:put.headers,body});
     const accepted=[200,201,412].includes(response.status)&&!response.redirected;await cancel(response);
     if(!accepted)return false;
-    return await verify(doc,c,authorize,opt);
+    return !!(await readClear(doc,c,authorize,opt));
    }catch{return false;}
   },
-  async verify(doc,c,authorize,{signal}={}){
-   try{
-    if(!validDocument(doc)||!authorize())return false;
-    const opt=options(signal);
-    if(!await denied(BASE+'?list-type=2&max-keys=1',opt,[401,403]))return false;
-    return await verify(doc,c,authorize,opt);
-   }catch{return false;}
+  async verify(doc,c,authorize,options){
+   return !!(await read(doc,c,authorize,options));
   }
  };
 }

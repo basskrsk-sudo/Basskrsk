@@ -173,6 +173,8 @@ test('MAX owner help uses only the linked active super-admin, without a Telegram
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerops/);
     assert.match(bot.buildMaxHelp('88111').text,/\/diskplan/);
     assert.match(bot.buildMaxHelp('88111').text,/\/expensecloud status/);
+    assert.match(bot.buildMaxHelp('88111').text,/\/cloudstatus/);
+    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/cloudstatus/);
     assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/expensecloud/);
     assert.match(bot.buildMaxHelp('88111').text,/\/payouts/);
     assert.match(bot.buildMaxHelp('88111').text,/\/debts/);
@@ -222,4 +224,13 @@ test('MAX expense-cloud command routes only to its dedicated owner handler',asyn
     const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/expensecloud status'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
     assert.deepEqual(commands,['/expensecloud status']);assert.equal(calls.length,1);
   }finally{mod.handleMaxOwnerExpenseCloud=original;}
+});
+
+test('MAX cloud status routes only to its private owner handler',async()=>{
+ const mod=require('./max-owner-cloud-status.cjs'),original=mod.handleMaxOwnerCloudStatus,commands=[];
+ mod.handleMaxOwnerCloudStatus=async(message,arg,reply)=>{commands.push(arg);await reply(message.recipient.chat_id,'private status test');};
+ try{
+  const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/cloudstatus'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
+  assert.deepEqual(commands,['/cloudstatus']);assert.equal(calls.length,1);
+ }finally{mod.handleMaxOwnerCloudStatus=original;}
 });
