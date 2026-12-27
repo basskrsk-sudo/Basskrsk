@@ -87,3 +87,20 @@ test('groomer profile and payout UI contain no fake save/request actions or fixe
   assert.match(bulk,/\/api\/orders\/bulk-delete/);
   assert.doesNotMatch(bulk,/force:\s*true|wipeAll|restore_stock/);
 });
+
+
+test('retired cabinet components no longer leave unused styles or markup',()=>{
+  const retired={
+    'taiga-groomer.html':['grid-3','ref-stats','ref-stat-val','ref-stat-lbl','payout-btn'],
+    'taiga-owner.html':['topbar-logo','manager-stats','manager-stat','manager-stat-value','manager-stat-label'],
+    'taiga-admin.html':['partner-actions-toggle','modal-row-3']
+  };
+  for(const [page,names] of Object.entries(retired)){
+    const html=read(page);
+    for(const name of names)
+      assert.doesNotMatch(html,new RegExp('(^|[^\\w-])'+name+'([^\\w-]|$)'),page+': '+name);
+  }
+  assert.match(read('taiga-groomer.html'),/id="partner-payout-mode"/);
+  assert.match(read('taiga-owner.html'),/owner-tabs/);
+  assert.match(read('taiga-admin.html'),/function openNetworkActions\(/);
+});
