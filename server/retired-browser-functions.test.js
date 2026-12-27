@@ -71,3 +71,19 @@ test('retired cabinet estimates, mock funnel and obsolete manager contract stay 
   assert.match(admin,/openPayoutApproval\('manager_commission',a\.id\)/);
   assert.match(admin,/manager_commission: \{ preview:/);
 });
+
+
+test('groomer profile and payout UI contain no fake save/request actions or fixed demo identity and rate',()=>{
+  const html=read('taiga-groomer.html');
+  assert.doesNotMatch(html,/requestPayout\(|saveProfile\(|prof-email|Анна Николаева|Комиссия 18%|мой уровень|seededRand|escapePayoutCell/);
+  assert.match(html,/id="prof-name" value="" readonly/);
+  assert.match(html,/id="prof-phone" value="" readonly/);
+  assert.match(html,/id="partner-payout-mode"/);
+  assert.match(html,/function saveDisplayFormat\(/);
+  assert.match(html,/function renderPayoutHistory\(/);
+  assert.match(html,/currentUser.name = data.user.full_name/);
+  const admin=read('taiga-admin.html');
+  const bulk=admin.slice(admin.indexOf('async function bulkDeleteOrders()'),admin.indexOf('// ── ИСПРАВЛЕНИЕ ГРУМЕРА'));
+  assert.match(bulk,/\/api\/orders\/bulk-delete/);
+  assert.doesNotMatch(bulk,/force:\s*true|wipeAll|restore_stock/);
+});

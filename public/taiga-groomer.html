@@ -398,10 +398,10 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 <aside class="sidebar cabinet-sidebar" id="groomer-sidebar">
   <div class="sidebar-logo" style="display:flex;align-items:center;gap:.6rem;"><span class="sidebar-brand-mark"><img src="images/hvostmarket-mark-v3-transparent.png?v=18-logo-fix" alt="Собака — логотип ХвостМаркет"></span><span style="display:flex;flex-direction:column;line-height:.88;font-family:'Inter',sans-serif;font-size:1rem;font-weight:800;letter-spacing:0;"><span style="color:#fff;">Хвост</span><span style="color:#FF5A49;margin-top:.2rem;">Маркет</span></span><button class="cabinet-menu-close" type="button" onclick="HvostCabinetNavigation.close()" aria-label="Закрыть меню">×</button></div>
   <div class="sidebar-user">
-    <div class="avatar" id="sb-avatar">АН</div>
+    <div class="avatar" id="sb-avatar">—</div>
     <div>
-      <div class="user-name" id="sb-name">Анна Николаева</div>
-      <div class="user-role" id="sb-tier">Партнёр · 15%</div>
+      <div class="user-name" id="sb-name">—</div>
+      <div class="user-role" id="sb-tier">Партнёр</div>
       <div class="user-role" id="sb-city" style="opacity:.7;font-size:.75rem;"></div>
     </div>
   </div>
@@ -519,7 +519,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 
     <!-- ══ EARNINGS ══ -->
     <div class="page-sec" id="sec-earnings">
-      <div class="grid-2" style="align-items:start;">
+      <div style="margin-bottom:1rem;">
 
         <!-- Payout block -->
         <div class="card">
@@ -531,32 +531,11 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
           <div style="font-size:.8rem;color:var(--muted);line-height:1.7;">
             Следующая выплата: <strong data-next-payout-date style="color:var(--text);">—</strong>
             (<span data-next-payout-countdown></span>)<br>
-            График: 25-го числа каждого месяца, на карту из профиля.
+            Плановые выплаты — 25-го числа каждого месяца. Способ получения указан в профиле.
           </div>
-          <button class="payout-btn" onclick="requestPayout()">Запросить выплату</button>
+          <p style="font-size:.8rem;color:var(--muted);margin-top:.8rem;">Для уточнения выплаты обратитесь к администратору ХвостМаркет. Автоматическую заявку этот кабинет не отправляет.</p>
         </div>
 
-        <!-- Tier info -->
-        <div class="card">
-          <div class="card-title">Моя ставка комиссии</div>
-          <div style="display:flex;flex-direction:column;gap:.75rem;">
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:.6rem;border-radius:6px;background:var(--cream);">
-              <span style="font-size:.82rem;">Партнёр</span>
-              <span style="font-weight:700;color:var(--muted);">15%</span>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:.6rem;border-radius:6px;background:#FFF9F0;border:1.5px solid rgba(212,135,42,.3);">
-              <span style="font-size:.82rem;font-weight:600;color:var(--amber);">⭐ Старший партнёр (мой уровень)</span>
-              <span style="font-weight:700;color:var(--amber);">18%</span>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:.6rem;border-radius:6px;background:var(--cream);">
-              <span style="font-size:.82rem;">💎 Эксперт</span>
-              <span style="font-weight:700;color:var(--muted);">20%</span>
-            </div>
-            <div style="font-size:.75rem;color:var(--muted);margin-top:.25rem;">
-              + 1 000 ₽ разовый бонус за каждого приведённого партнёра
-            </div>
-          </div>
-        </div>
       </div>
 
       <!-- Earnings chart -->
@@ -574,7 +553,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
           <thead>
             <tr>
               <th>Дата</th><th>Заказ</th><th>Товар</th>
-              <th class="r">Сумма заказа</th><th class="r">Комиссия 18%</th><th>Статус</th>
+              <th class="r">Сумма заказа</th><th class="r">Комиссия</th><th>Статус</th>
             </tr>
           </thead>
           <tbody id="earn-tbody"></tbody>
@@ -731,23 +710,17 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
           <div style="display:flex;flex-direction:column;gap:.85rem;">
             <div>
               <div style="font-size:.72rem;font-weight:600;color:var(--muted);margin-bottom:.3rem;">ФИО</div>
-              <input type="text" id="prof-name" value="" style="width:100%;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:var(--r);font-size:.88rem;font-family:'Inter',sans-serif;color:var(--text);outline:none;">
+              <input type="text" id="prof-name" value="" readonly style="width:100%;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:var(--r);font-size:.88rem;font-family:'Inter',sans-serif;color:var(--text);outline:none;">
             </div>
             <div>
               <div style="font-size:.72rem;font-weight:600;color:var(--muted);margin-bottom:.3rem;">Телефон</div>
-              <input type="tel" id="prof-phone" value="" style="width:100%;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:var(--r);font-size:.88rem;font-family:'Inter',sans-serif;color:var(--text);outline:none;">
-            </div>
-            <div>
-              <div style="font-size:.72rem;font-weight:600;color:var(--muted);margin-bottom:.3rem;">Email</div>
-              <input type="email" id="prof-email" value="" placeholder="Пока не сохраняется — свяжитесь с менеджером" style="width:100%;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:var(--r);font-size:.88rem;font-family:'Inter',sans-serif;color:var(--text);outline:none;">
+              <input type="tel" id="prof-phone" value="" readonly style="width:100%;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:var(--r);font-size:.88rem;font-family:'Inter',sans-serif;color:var(--text);outline:none;">
             </div>
             <div>
               <div style="font-size:.72rem;font-weight:600;color:var(--muted);margin-bottom:.3rem;">Заведение</div>
               <input type="text" id="prof-point" value="" disabled style="width:100%;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:var(--r);font-size:.88rem;font-family:'Inter',sans-serif;color:var(--muted);background:var(--cream);outline:none;">
             </div>
-            <button onclick="saveProfile()" style="background:var(--forest);color:#fff;border:none;border-radius:var(--r);padding:.65rem;font-size:.84rem;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">
-              Сохранить изменения
-            </button>
+            <p style="font-size:.8rem;color:var(--muted);margin:0;">Для изменения ФИО, телефона или точки обратитесь к менеджеру.</p>
           </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:1rem;">
@@ -1054,12 +1027,6 @@ async function fetchMyPayouts() {
   }
 }
 
-function escapePayoutCell(value) {
-  return String(value == null ? '' : value)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
 function renderPayoutHistory(payouts) {
   const countEl = document.getElementById('payout-history-count');
   const bodyEl = document.getElementById('payout-history-tbody');
@@ -1096,16 +1063,11 @@ function buildDailyEarnings(orders, days) {
   return { labels, earn };
 }
 
-function seededRand(seed) {
-  let s = seed;
-  return function() { s=(s*16807)%2147483647; return (s-1)/2147483646; };
-}
-
 // ── STATE ─────────────────────────────────────────────────────────────
 let currentPeriod='7d';
 let currentSec='home';
 let charts={};
-let currentUser={name:'Анна Николаева'};
+let currentUser={name:''};
 let currentPartnerUser = null; // полные данные партнёра с сервера (для профиля — формат размещения и т.п.)
 
 function periodDays(){return currentPeriod==='7d'?7:currentPeriod==='30d'?30:90;}
@@ -1251,7 +1213,9 @@ async function onPartnerLoginSuccess(data) {
 
   await loadMyStock();
 
-  document.getElementById('sb-name').textContent = currentUser.name;
+  document.getElementById('sb-name').textContent = currentUser.name || 'Партнёр';
+  const avatar = document.getElementById('sb-avatar');
+  if(avatar) avatar.textContent = String(currentUser.name||'').trim().split(/\s+/).filter(Boolean).slice(0,2).map(part=>part[0]).join('').toUpperCase() || '—';
   document.getElementById('login-screen').style.display='none';
   document.getElementById('app').style.display='block';
   HvostTelegramConnect.mount({
@@ -1646,20 +1610,10 @@ function copyLink(elementId, btn){
   btn.textContent='Скопировано!'; btn.style.background='#2D5A3F';
   setTimeout(()=>{btn.textContent='Скопировать';btn.style.background='';},2000);
 }
-function requestPayout(){
-  alert('Запрос на выплату отправлен менеджеру. Средства поступят на карту в течение 1 рабочего дня.');
-}
-function saveProfile(){
-  alert('Данные сохранены.');
-}
-
 // ── ФОРМАТ РАЗМЕЩЕНИЯ (профиль) — стойка/корзинка/картинка, можно сочетать ──
 function renderProfile() {
   if (!currentPartnerUser) return;
-  // Раньше эти три поля были захардкожены на пример "Анна Николаева" —
-  // каждый партнёр видел один и тот же чужой пример вместо своих реальных
-  // данных. "Заведение" собиралось из point_name/point_address партнёра —
-  // то есть тоже часть проверки корректного отображения точек.
+  // Анкета отображает подтверждённые сервером данные.
   document.getElementById('prof-name').value = currentPartnerUser.full_name || '';
   document.getElementById('prof-phone').value = currentPartnerUser.phone || '';
   const pointEl = document.getElementById('prof-point');

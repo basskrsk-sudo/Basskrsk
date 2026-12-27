@@ -537,45 +537,19 @@ function registerOrderRoutes(router) {
     sendJson(res, 200, { ok: true });
   });
 
-  // POST /api/orders/bulk-delete — массовая очистка заказов разом (для
-  // тестовых данных). По умолчанию оплаченные не трогает — просто пропускает
-  // и сообщает, сколько штук пропущено. { force: true } откатывает и удаляет
-  // вообще все заказы без исключения — только для полной очистки тестовой
-  // базы, использовать с осторожностью на реальном сервере.
+  // Mass cleanup is limited to unpaid orders. Retired test-mode force requests
+  // must fail explicitly, including requests from older cached admin pages.
   router.post('/api/orders/bulk-delete', (req, res, ctx) => {
     const payload = requireAuth(['admin'])(req, res, ctx);
     if (!payload) return;
-    const { force, restore_stock } = ctx.body || {};
-    // Полная очистка захватывает в том числе оплаченные и возвращённые
-    // заказы, поэтому она также доступна только супер-администратору.
-    if (force && payload.adminRole !== 'super') {
-      return sendJson(res, 403, { error: 'Полностью удалять оплаченные и возвращённые заказы может только супер-администратор' });
+    if (ctx.body?.force) {
+      return sendJson(res, 403, { error: 'Массовое удаление оплаченных заказов отключено. История оплат сохраняется.' });
     }
-    if (!force) {
-      const paidCount = db.prepare("SELECT COUNT(*) AS c FROM orders WHERE status = 'paid'").get().c;
-      const active = db.prepare("SELECT id FROM orders WHERE status != 'paid' AND reservation_status = 'active'").all();
-      for (const order of active) releaseOrderReservation(order.id, null, 'Заказ удалён — резерв освобождён');
-      const info = db.prepare("DELETE FROM orders WHERE status != 'paid'").run();
-      return sendJson(res, 200, { ok: true, deleted: info.changes, skipped_paid: paidCount });
-    }
-    const allOrders = db.prepare('SELECT * FROM orders').all();
-    try {
-      db.exec('BEGIN IMMEDIATE');
-      for (const order of allOrders) {
-        if (order.status === 'paid') reverseOrderSideEffects(order, !!restore_stock);
-        else if (order.reservation_status === 'active') {
-          releaseOrderReservationInTransaction(order.id, null, 'Заказ удалён — резерв освобождён');
-        }
-        db.prepare('DELETE FROM bone_transactions WHERE order_id = ?').run(order.id);
-      }
-      const info = db.prepare('DELETE FROM orders').run();
-      db.exec('COMMIT');
-      return sendJson(res, 200, { ok: true, deleted: info.changes, skipped_paid: 0 });
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch (_) {}
-      console.error('[orders] Не удалось выполнить полную очистку заказов:', error.message);
-      return sendJson(res, 500, { error: 'Не удалось удалить заказы. Изменения отменены.' });
-    }
+    const paidCount = db.prepare("SELECT COUNT(*) AS c FROM orders WHERE status = 'paid'").get().c;
+    const active = db.prepare("SELECT id FROM orders WHERE status != 'paid' AND reservation_status = 'active'").all();
+    for (const order of active) releaseOrderReservation(order.id, null, 'Заказ удалён — резерв освобождён');
+    const info = db.prepare("DELETE FROM orders WHERE status != 'paid'").run();
+    return sendJson(res, 200, { ok: true, deleted: info.changes, skipped_paid: paidCount });
   });
 }
 
