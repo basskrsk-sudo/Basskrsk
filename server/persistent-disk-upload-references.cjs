@@ -305,4 +305,4 @@ async function auditUploadReferences(root,{source,allow=()=>true,collect=collect
  return {...base,...result,complete:result.complete&&!limited&&!skipped&&!errors,
   ...(duplicates?{duplicates}:{})};
 }
-module.exports={auditUploadReferences,collectCandidates,references,canonicalName,readDatabase,compareDuplicates,LABELS,MAX_FILES};
+module.exports={auditUploadReferences,collectCandidates,references,canonicalName,readDatabase,compareDuplicates,workerRead,LABELS,MAX_FILES};
