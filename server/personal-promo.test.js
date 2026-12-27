@@ -63,6 +63,13 @@ test('management API requires an active super-admin; checkout lookup returns onl
   const checked=invoke('POST','/api/personal-promo/validate',{phone});
   assert.equal(checked.body.valid,true);assert.equal(checked.body.personal,true);assert.equal(checked.body.promo_code,null);
   assert.equal(JSON.stringify(checked.body).includes(phone),false);
+  assert.match(checked.body.notice,/Для своих.*15%/);
+  const unlisted=invoke('POST','/api/personal-promo/validate',{phone:'79997001129'});
+  assert.deepEqual(unlisted.body,{valid:false,discount_percent:0});
+  const obsolete=invoke('POST','/api/personal-promo/validate',{phone:'79997001129',code:'SVOI15'});
+  assert.equal(obsolete.body.valid,false);
+  assert.equal(obsolete.body.error,'Промокод не подходит для этой покупки.');
+  assert.doesNotMatch(JSON.stringify(obsolete.body),/для своих|SVOI15/i);
   assert.equal(JSON.stringify(invoke('GET',url,null,superToken).body).includes('secret_hash'),false);
   db.prepare('UPDATE admins SET active=0 WHERE id=?').run(superId);
   assert.equal(invoke('PUT',url,{action:'revoke',phone},superToken).status,403);

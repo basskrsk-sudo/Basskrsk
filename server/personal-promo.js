@@ -24,7 +24,8 @@ function selectCheckoutPromo(db,code,phone,pointId,validateFirstPurchase){
   const automatic=validatePersonalPhone(db,phone);
   if(automatic.valid)return automatic;
   // A stale personal marker or obsolete issued code is not an entitlement.
-  if(isPersonalPromoCode(code))return automatic;
+  // Do not disclose private discount eligibility or its name to unlisted phones.
+  if(isPersonalPromoCode(code))return {valid:false,error:'Промокод не подходит для этой покупки.'};
   return String(code||'').trim()?validateFirstPurchase(code,phone,pointId):null;
 }
 function assertPersonalPromoSelection(db,validation,phone){

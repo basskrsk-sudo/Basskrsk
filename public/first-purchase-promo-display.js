@@ -10,7 +10,7 @@
   function isPersonalCode(code){return /^SVOI15(?:-|$)/i.test(String(code||'').trim())}
   function isNewCode(code){return isUniversal15(code)||/^(HVOST|HV)15(?=-)/i.test(String(code||'').trim())}
   function checkoutNotice(now){
-    return 'Скидка «Для своих» применяется автоматически по номеру телефона. Если есть промокод на первую покупку, введите его полностью и нажмите «Применить».';
+    return 'Если есть промокод на первую покупку, введите его полностью и нажмите «Применить».';
   }
   function codeFromLink(value){
     var code=String(value||'').trim().toUpperCase();

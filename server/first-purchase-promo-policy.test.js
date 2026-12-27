@@ -106,7 +106,8 @@ test('the temporary network-wide code gives 20% only before the Krasnoyarsk cuto
       assert.match(browser.notice(code),now<cutoff?/даёт скидку 20%/:/составляет 15% вместо 20%/);
     }
     assert.match(browser.checkoutNotice(),/введите его полностью/);
-    assert.doesNotMatch(browser.checkoutNotice(),/HV15|HV20/);
+    assert.doesNotMatch(browser.checkoutNotice(),/HV15|HV20|SVOI15|для своих|по номеру телефона/i);
+    assert.match(browser.notice('SVOI15'),/Для своих.*15%/);
     for(const invalid of ['15','20','HV-15','HV-20'])assert.equal(policy.getUniversalFirstPurchasePromoCode(invalid),'');
     for(const auto of ['HV15','hv20','15','20',' HV15 '])assert.equal(browser.codeFromLink(auto),'');
     assert.equal(browser.codeFromLink('HV20-G-053'),'HV20-G-053');
