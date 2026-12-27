@@ -226,3 +226,32 @@ upload URL; no arbitrary filename or recipient; no retries of uncertain
 sends. Recheck access and health before external steps. This uses the
 shared on-demand disk scan slot, and never invokes compaction or restore.
 No new keys, environment settings, background tasks or payment changes.
+
+## Explicit removal of the reviewed old Taiga JPEG
+
+The owner received and viewed one representative via /diskplan photo
+(old Taiga dried beef lung, 20 g) and authorized archiving and removal.
+Do not generalize this decision to other uploads. /diskplan archive
+verifies the existing encrypted archive or creates it with the existing
+backed-up key, authenticates/decrypts readback, and returns a short code
+bound to its exact four original names, content digest and metadata.
+No local change occurs in this step. The owner executes the specific
+/diskplan archive remove <code> returned by MAX, not a generic filename
+or selection index. The earlier preview was not persisted as an identity,
+so the explicit archive-bound command prevents an automatic later scan
+from silently removing another group.
+
+Removal retrieves and verifies the archive again, checks all known DB
+reference groups and the independent snapshot for its exact names (also
+if a partial removal is resumed), validates every existing byte and
+ownership/permissions/inode alias count, and proves actual local
+restoration of one test copy inside a private temporary directory on
+the uploads filesystem. If hardlink-based exclusive restore is not
+supported or the test fails, no original is removed. Recheck references
+and stat before removing any originals; stop on change, closed health
+gate or error. Never remove unrelated uploads; report exact completed
+count and logical bytes, and observed block totals only if confirmed.
+Existing /diskplan compact restore recreates missing originals from the
+verified archive without overwriting changed content. No cloud deletion,
+new account, bucket, credentials or background job. Actual production
+operation must be initiated by the linked owner through MAX.

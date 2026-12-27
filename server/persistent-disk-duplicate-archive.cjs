@@ -1,7 +1,8 @@
 'use strict';
 // A single, explicitly invoked pilot: preserve every existing JPEG pathname.
 // Archive one identical payload and all four names privately before any
-// atomic hardlink replacement. No scan-driven deletion or automatic jobs.
+// atomic hardlink replacement. Explicit removal is separately bound to
+// the authenticated archive. No scan-driven deletion or automatic jobs.
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
 const {constants}=require('node:fs');
 const {collectCandidates,workerRead}=require('./persistent-disk-upload-references.cjs');
@@ -263,7 +264,111 @@ async function restoreCopies(root,archive,live){
  }catch{result.state=result.restored?'partial':'not_restored';}
  return result;
 }
-async function runDuplicateArchive(root,{action,source,authorize,allow,store=createArchiveStore(),select=selectGroup}={}){
+// Bind the explicit removal request to the exact authenticated archive,
+// not to whichever duplicate group happens to exist on a later scan.
+// Only the short confirmation code is returned to the owner.
+function removalCode(archive){
+ validateArchive(archive);
+ const files=[...archive.files].sort((a,b)=>a.name.localeCompare(b.name,'en'));
+ return crypto.createHash('sha256').update('hvostmarket archived JPEG removal v1\0')
+  .update(JSON.stringify({sha256:archive.sha256,files})).digest('hex').slice(0,24);
+}
+async function proveLocalRecovery(dir,archive,live){
+ // Check the real uploads filesystem before removing anything. Use a
+ // private temporary directory on that filesystem, one sample only.
+ // This exercises exclusive creation, permissions, timestamp and the
+ // same atomic link path that restoreCopies uses for missing names.
+ if(!live())return false;
+ let probe=null,handle=null,ok=false;
+ try{
+  probe=await fs.mkdtemp(path.join(dir,'.jpeg-recovery-'));
+  const stage=path.join(probe,'stage.jpg'),target=path.join(probe,'restored.jpg');
+  if(!live())throw Error('Guard closed');
+  handle=await fs.open(stage,'wx',0o600);
+  await handle.writeFile(archive.raw);
+  const a=archive.files[0],st=await handle.stat();
+  if(st.uid!==a.uid||st.gid!==a.gid)await handle.chown(a.uid,a.gid);
+  await handle.chmod(a.mode);
+  await handle.utimes(new Date(a.mtimeMs),new Date(a.mtimeMs));
+  await handle.sync();await handle.close();handle=null;
+  if(!live())throw Error('Guard closed');
+  await fs.link(stage,target);
+  const recovered=await readFile(probe,'restored.jpg',live,archive.raw.length);
+  ok=recovered.raw.equals(archive.raw)&&mode(recovered.stat)===a.mode&&
+    recovered.stat.uid===a.uid&&recovered.stat.gid===a.gid&&Math.abs(recovered.stat.mtimeMs-a.mtimeMs)<2;
+ }catch{ok=false;}
+ finally{
+  if(handle)await handle.close().catch(()=>{ok=false;});
+  // Only remove the two files created by this probe, never user paths.
+  if(probe){
+   for(const name of ['stage.jpg','restored.jpg'])try{await fs.unlink(path.join(probe,name));}catch(e){if(e.code!=='ENOENT')ok=false;}
+   try{await fs.rmdir(probe);}catch{ok=false;}
+  }
+ }
+ return ok&&live();
+}
+async function purgeArchivedCopies(root,source,archive,live,{read=workerRead,prove=proveLocalRecovery,io=fs}={}){
+ validateArchive(archive);
+ const dir=await safeDirectory(root);
+ const result={state:'not_removed',removed:0,alreadyAbsent:0,files:4,logicalRemovedBytes:0,allocatedBefore:null,allocatedAfter:null};
+ const candidates=archive.files.map(f=>({name:f.name,bytes:archive.raw.length,format:'JPEG'}));
+ const entries=[];
+ try{
+  // Recheck the archived names themselves, even after a partial removal.
+  // Never discover a replacement group or remove an unrelated upload.
+  const refs=await read(source,candidates,root);
+  if(!live()||!refs.complete||refs.tablesRead!==6||refs.snapshotState!=='checked'||
+     refs.items.length!==4||refs.items.some(f=>Object.keys(f.refs).length))
+   return {...result,state:'references_changed'};
+  for(const f of archive.files){
+   if(!live())return result;
+   let current=null;
+   try{current=await readFile(dir,f.name,live,archive.raw.length);}
+   catch(error){if(error.code!=='ENOENT')throw error;}
+   if(!current){result.alreadyAbsent++;continue;}
+   if(!current.raw.equals(archive.raw)||mode(current.stat)!==f.mode||current.stat.uid!==f.uid||current.stat.gid!==f.gid)
+    return {...result,state:'conflict'};
+   entries.push({name:f.name,stat:current.stat});
+  }
+  if(!entries.length)return {...result,state:'already_removed',allocatedBefore:0,allocatedAfter:0};
+  const counts=new Map();
+  for(const e of entries){const k=inode(e.stat);counts.set(k,(counts.get(k)||0)+1);}
+  if(entries.some(e=>e.stat.nlink!==counts.get(inode(e.stat))))return {...result,state:'conflict'};
+  result.allocatedBefore=allocated(entries.map(e=>e.stat));
+  if(!await prove(dir,archive,live))return {...result,state:'recovery_unconfirmed'};
+  // A second reference check after the filesystem recovery probe, and
+  // a fresh stat for every path before any original is unlinked.
+  const currentRefs=await read(source,candidates,root);
+  if(!live()||!currentRefs.complete||currentRefs.tablesRead!==6||currentRefs.snapshotState!=='checked'||
+     currentRefs.items.length!==4||currentRefs.items.some(f=>Object.keys(f.refs).length))
+   return {...result,state:'references_changed'};
+  for(const e of entries)if(!live()||!same(e.stat,await io.lstat(path.join(dir,e.name))))return {...result,state:'conflict'};
+  const remaining=[...entries];
+  for(const e of entries){
+   if(!live())throw Error('Guard closed');
+   const target=path.join(dir,e.name),st=await io.lstat(target);
+   const count=counts.get(inode(e.stat));
+   if(!sameDataStat(e.stat,st)||st.nlink!==count|| (count===e.stat.nlink&&!same(e.stat,st)))
+    throw Error('File changed');
+   if(!live())throw Error('Guard closed');
+   await io.unlink(target);
+   result.removed++;result.logicalRemovedBytes+=e.stat.size;
+   counts.set(inode(e.stat),count-1);
+   remaining.splice(remaining.indexOf(e),1);
+   // A concurrent replacement is never deleted by a retry unless it
+   // independently matches the archived identity and all checks again.
+   try{await io.lstat(target);throw Error('Path reappeared');}catch(error){if(error.code!=='ENOENT')throw error;}
+  }
+  // Confirm all four exact archived paths are now absent.
+  for(const f of archive.files){
+   try{await io.lstat(path.join(dir,f.name));throw Error('Path reappeared');}catch(error){if(error.code!=='ENOENT')throw error;}
+  }
+  result.allocatedAfter=0;result.state='removed';
+ }catch{result.state=result.removed?'partial':'not_removed';}
+ return result;
+}
+
+async function runDuplicateArchive(root,{action,code,source,authorize,allow,store=createArchiveStore(),select=selectGroup,purge=purgeArchivedCopies}={}){
  const signal=AbortSignal.timeout(25000);
  const live=()=>!signal.aborted&&allow()&&authorize();
  if(!live())return {state:'blocked'};
@@ -278,13 +383,22 @@ async function runDuplicateArchive(root,{action,source,authorize,allow,store=cre
    if(found.state!=='verified')return {state:found.state};
    return {...await restoreCopies(root,found.archive,live),archiveVerified:true};
   }
-  if(action!=='compact')return {state:'invalid'};
+  if(action==='remove'){
+   if(typeof code!=='string'||!(/^[a-f0-9]{24}$/).test(code))return {state:'code_mismatch'};
+   const found=await store.read(live,signal);
+   if(found.state!=='verified')return {state:found.state};
+   if(code!==removalCode(found.archive))return {state:'code_mismatch'};
+   if(!live())return {state:'blocked',archiveVerified:true};
+   return {...await purge(root,source,found.archive,live),archiveVerified:true};
+  }
+  if(action!=='compact'&&action!=='archive')return {state:'invalid'};
   const group=await select(root,source,live);
   if(!group||!live())return {state:'group_unconfirmed'};
   const found=await store.ensure(group.archive,live,signal);
   if(found.state!=='verified'||!matchesArchive(found.archive,group.archive))return {state:found.state==='verified'?'conflict':found.state};
   if(!live())return {state:'blocked',archiveVerified:true};
+  if(action==='archive')return {state:'archived',archiveVerified:true,files:4,bytes:found.archive.raw.length,code:removalCode(found.archive)};
   return {...await linkCopies(group,live),archiveVerified:true};
  }catch{return {state:'unconfirmed'};}
 }
-module.exports={archiveConfig,pack,unpack,matchesArchive,createArchiveStore,selectGroup,linkCopies,restoreCopies,runDuplicateArchive};
+module.exports={archiveConfig,pack,unpack,matchesArchive,createArchiveStore,selectGroup,linkCopies,restoreCopies,removalCode,proveLocalRecovery,purgeArchivedCopies,runDuplicateArchive};
