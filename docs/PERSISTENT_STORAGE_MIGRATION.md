@@ -134,3 +134,27 @@ The existing /diskplan now also reports extension families and the nested
 subset of other uploads using metadata already read; no names, contents,
 hashes, new filesystem calls or cleanup. No additional cloud resources.
 Use measured latency/CPU/RAM before choosing further migrations.
+
+## Identify remaining uploads before any cleanup (2026-12-27)
+
+Owner's complete metadata inventory at 22:53:30 Krasnoyarsk: 20.15 MiB logical
+total, 11.18 MiB / 72 uploads, 17 expense documents / 2.07 MiB. Four JPEG
+files outside the known filename families account for 6.63 MiB. The
+read-only audit after confirmed release (run 52133324458) verified all
+29 reviewed salon images, 3,250,964 bytes; earlier audit 52127481306
+verified all 33 reviewed product images. Local copies remain.
+
+The owner-only private MAX command /diskplan refs separately inspects
+direct JPEG/WebP names absent from the two fixed reviewed manifests.
+It reads only directory/file metadata (up to 300 entries, 24 candidates,
+JPEG prioritized), and uses one bounded read-only SQLite worker to
+match exact local references in known product, point, legacy partner
+fields; it separately reports ambiguous filename/text/review mentions.
+A maximum of 1,000 rows per group and 8 KiB per field, deadline,
+single-flight slot shared with /diskplan, cached health guard and
+10-minute cooldown limit impact. It returns sizes and aggregate
+reference categories, never filenames, row content, URLs, photo
+bytes or credentials. Unknown or partial matches are not orphan proof:
+other database fields, external links, nested files, independent
+snapshots and actual image contents are not checked. No files are
+deleted, uploaded, published or transformed, and no new scheduled jobs.
