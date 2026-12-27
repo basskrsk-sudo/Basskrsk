@@ -146,3 +146,49 @@ for the static product manifest. No automatic deletion. This is a dual-copy pilo
 not direct-to-cloud-only upload or removal of ImageMagick. Verify one real upload,
 public GET, QR fallback and restore before cleanup. Salon credentials and private
 expense files remain separate.
+
+## Private expense evidence backup — bounded encrypted pilot
+
+Documents are never placed in the public product bucket or the salon bucket.
+Create the dedicated bucket hvostmarket-private-expenses-b1ga2ubagm7oghmjb5i1
+manually, STANDARD, all three anonymous permissions disabled, versioning
+disabled, initial size cap 0.032 GB; confirm the actual shared free-tier
+headroom first. A separate service account scoped to this bucket needs
+storage.uploader for authenticated read/write. No new role on the folder.
+Set Amvera secrets HM_EXPENSE_CLOUD_ACCESS_KEY_ID and
+HM_EXPENSE_CLOUD_SECRET_ACCESS_KEY. Independently generate and safely retain a
+cryptographically random 32-byte key encoded as unpadded base64url (43 chars),
+in HM_EXPENSE_CLOUD_ENCRYPTION_KEY. Do not send secrets to MAX, Telegram,
+GitHub, or the chat. Losing this encryption key makes the encrypted copies
+unrecoverable; retain a separate protected recovery copy. Do not change the
+key or bucket in place after migration without a reviewed migration plan.
+
+HM_EXPENSE_CLOUD_MODE=mirror opts in; HM_EXPENSE_CLOUD_AUTO=1 additionally
+allows copying newly committed documents. Both are off by default. From a
+linked active super-admin private MAX dialog use /expensecloud status,
+/expensecloud copy (only after capacity review), /expensecloud verify.
+No file names, hashes, object identifiers, raw documents or credentials
+are returned by these commands. Copies use a deterministic opaque HMAC
+object identity and independent AES-256-GCM encryption with a random IV;
+the document name/size/digest identity is authenticated, and no original
+filename or financial details are object metadata. Conditional PUT only,
+anonymous list/object GET denial, signed readback, decryption and original
+SHA-256 verification before recording verified state in SQLite. An already
+existing object can be verified without overwrite. Each attempt checks
+current metadata and access; no DB transaction spans I/O. No background job.
+
+Pilot: one operation at a time; max 2 MiB/document, up to 10 documents and
+6 MiB in a manual batch, 25s deadline (native filesystem calls may finish
+later); 20 write attempts and 20 MiB attempted plaintext per UTC day per
+process. These are safety guards, not guarantees about billing. Automatic
+copies use the same limits; local attachment success is independent of
+cloud success. Larger files remain local and are explicitly counted.
+The existing download and deletion routes are unchanged. /verify decrypts
+up to three previously verified documents without consulting local bytes,
+and returns aggregate results only. The SQLite backup contains metadata
+and verification markers, not the document bytes or the encryption key.
+No live cloud access is claimed until configured and tested. No local or
+cloud source files are deleted by this feature; after a user deletes a
+document in the app, its encrypted backup may remain as a retained recovery
+copy. Review retention and orphan cleanup separately before removing local
+copies or implementing cloud-only reads.
