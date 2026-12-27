@@ -20,7 +20,6 @@
 <link rel="stylesheet" href="cabinet-navigation.css?v=46">
 <link rel="stylesheet" href="manager-leads.css?v=1">
 <link rel="stylesheet" href="partner-network-map.css?v=8">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <style>
 html { font-size: 16px; }
 /* На широких экранах (частый случай Retina-ноутбуков с масштабом "Больше
@@ -295,7 +294,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 <script src="payout-schedule.js"></script>
 <script src="telegram-connect.js?v=38"></script>
 <script src="/telegram-login-polling.js?v=1"></script>
-<script src="cabinet-navigation.js?v=46"></script>
+<script src="cabinet-navigation.js?v=47-charts"></script>
 <link rel="stylesheet" href="/notification-settings.css">
 </head>
 <body>
@@ -1028,7 +1027,7 @@ const LAUNCH_BONUS = 2000;
 let currentPeriod='7d';
 let currentSec='home';
 let currentPtsFilter='all';
-let charts={};
+let chartViewSequence=0;
 
 function periodDays(){return currentPeriod==='7d'?7:currentPeriod==='30d'?30:90;}
 
@@ -1142,7 +1141,7 @@ async function onMgrLoginSuccess(data) {
     tokenGetter: getMgrToken,
     connected: !!found.telegram_connected,
   });
-  renderSec('home');
+  showSec('home');
 }
 
 function fillManagerProfile(manager) {
@@ -1345,6 +1344,8 @@ function showLoginError(msg){
   if(err){ err.textContent = msg; err.style.display='block'; }
 }
 function doLogout(){
+  chartViewSequence++;
+  window.HvostCabinetCharts?.reset();
   window.HvostManagerNetworkMap?.close();
   clearMgrToken();
   document.getElementById('app').style.display='none';
@@ -1385,7 +1386,7 @@ function renderSec(id){
         if(panel && window.HvostManagerLeads) window.HvostManagerLeads.mount(panel,{token:getMgrToken}).open(id); } });
   if(id==='qr') qrInitSection();
 }
-function destroyChart(id){if(charts[id]){charts[id].destroy();delete charts[id];}}
+
 
 async function renderManagerOrders() {
   const tbody = document.getElementById('mgr-orders-tbody');
@@ -2133,13 +2134,17 @@ function managerHtml(value) {
 }
 // ── HOME ─────────────────────────────────────────────────────────────
 async function renderHome(){
+  const days=periodDays(),token=getMgrToken(),request=++chartViewSequence;
+  const isCurrent=()=>!!token&&getMgrToken()===token&&currentSec==='home'&&periodDays()===days&&request===chartViewSequence;
+  if(!isCurrent())return;
+  const drawChart=(id,config)=>window.HvostCabinetCharts?.draw(id,config,isCurrent);
   await loadNews();
   await renderNewsList();
-  const days = periodDays();
+  if(!isCurrent())return;
   let overview = null;
   try { overview = await fetchManagerCompensation(days); }
   catch (error) { console.error('Не удалось загрузить вознаграждение:', error); }
-  if (currentSec !== 'home' || periodDays() !== days) return;
+  if(!isCurrent())return;
 
   const money = value => Number(value || 0).toLocaleString('ru-RU') + ' ₽';
   const unavailable = overview ? null : '—';
@@ -2167,8 +2172,7 @@ async function renderHome(){
 
   const labels = overview ? overview.labels : [];
   const earn = overview ? overview.earn : [];
-  destroyChart('hRes');
-  charts['hRes'] = new Chart(document.getElementById('chartHomeRes'), { type:'line',
+  drawChart('chartHomeRes',{ type:'line',
     data:{labels,datasets:[{label:'Начислено',data:earn,borderColor:'#534AB7',
       backgroundColor:'rgba(83,74,183,.08)',borderWidth:2,fill:true,tension:.4,
       pointRadius:days<=7?4:2,pointBackgroundColor:'#534AB7'}]},
@@ -2178,8 +2182,7 @@ async function renderHome(){
 
   const summaryPoints = overview ? overview.period_points : [];
   const sorted = summaryPoints.slice(0, 5);
-  destroyChart('hPts');
-  charts['hPts'] = new Chart(document.getElementById('chartHomePts'), {type:'bar',
+  drawChart('chartHomePts',{type:'bar',
     data:{labels:sorted.map(p=>p.point_name),
           datasets:[{data:sorted.map(p=>p.revenue),backgroundColor:'#D4872A',borderRadius:4}]},
     options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},
@@ -2332,11 +2335,14 @@ async function saveSalonPageModal() {
 
 // ── EARNINGS ─────────────────────────────────────────────────────────
 async function renderEarnings() {
-  const days = periodDays();
+  const days=periodDays(),token=getMgrToken(),request=++chartViewSequence;
+  const isCurrent=()=>!!token&&getMgrToken()===token&&currentSec==='earnings'&&periodDays()===days&&request===chartViewSequence;
+  if(!isCurrent())return;
+  const drawChart=(id,config)=>window.HvostCabinetCharts?.draw(id,config,isCurrent);
   let overview = null;
   try { overview = await fetchManagerCompensation(days); }
   catch (error) { console.error('Не удалось загрузить начисления:', error); }
-  if (currentSec !== 'earnings' || periodDays() !== days) return;
+  if(!isCurrent())return;
   const money = value => Number(value || 0).toLocaleString('ru-RU') + ' ₽';
   const commissionUnpaid = overview ? overview.commission_unpaid : 0;
   const launchUnpaid = overview ? overview.launch_bonus_unpaid : 0;
@@ -2347,8 +2353,7 @@ async function renderEarnings() {
     ? '(за ' + days + ' дней, ' + overview.period_orders_count + ' заказов)'
     : '· данные недоступны';
 
-  destroyChart('earnBreak');
-  charts['earnBreak'] = new Chart(document.getElementById('chartEarnBreak'),{
+  drawChart('chartEarnBreak',{
     type:'doughnut',
     data:{labels:['Комиссия к выплате','Бонусы к выплате'],
       datasets:[{data:[commissionUnpaid, launchUnpaid],

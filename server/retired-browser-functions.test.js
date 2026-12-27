@@ -104,3 +104,90 @@ test('retired cabinet components no longer leave unused styles or markup',()=>{
   assert.match(read('taiga-owner.html'),/owner-tabs/);
   assert.match(read('taiga-admin.html'),/function openNetworkActions\(/);
 });
+
+
+function chartFixture(){
+  const source=read('cabinet-navigation.js');
+  const scripts=[],notes=[],made=[],destroyed=[],timers=new Map();
+  let timer=0,clock=1000;
+  const parent={appendChild(node){notes.push(node);node.parentNode=this;}};
+  const canvases={one:{parentNode:parent,hidden:false},two:{parentNode:parent,hidden:false}};
+  const document={addEventListener(){},head:{appendChild(node){scripts.push(node);}},
+    getElementById:id=>canvases[id],
+    createElement(tag){return {tag,style:{},children:[],textContent:'',removed:false,
+      setAttribute(){},appendChild(node){this.children.push(node);},
+      replaceChildren(){this.children=[];},remove(){this.removed=true;}};}
+  };
+  const window={addEventListener(){}};
+  const ctx={document,window,Date:{now:()=>clock},
+    setTimeout(fn){timers.set(++timer,fn);return timer;},clearTimeout(id){timers.delete(id);}};
+  new vm.Script(source).runInNewContext(ctx);
+  function Chart(canvas,config){made.push({canvas,config});this.destroy=()=>destroyed.push(canvas);}
+  const config={data:{labels:['Товар'],datasets:[{data:[250]}]}};
+  return {api:window.HvostCabinetCharts,window,Chart,config,canvases,scripts,notes,made,destroyed,timers,
+    advance(ms){clock+=ms;},timeout(){for(const fn of [...timers.values()])fn();}};
+}
+
+test('charts are not requested until data is rendered; simultaneous charts share one lazy script',async()=>{
+  const f=chartFixture();
+  assert.equal(f.scripts.length,0);
+  assert.equal(await f.api.draw('one',f.config,()=>false),false);
+  assert.equal(f.scripts.length,0);
+  const a=f.api.draw('one',f.config),b=f.api.draw('two',f.config);
+  assert.equal(f.scripts.length,1);
+  assert.equal(f.scripts[0].async,true);
+  f.window.Chart=f.Chart;
+  f.scripts[0].onload();
+  assert.deepEqual(await Promise.all([a,b]),[true,true]);
+  assert.equal(f.made.length,2);
+  assert.equal(f.canvases.one.hidden,false);
+  await f.api.draw('one',f.config);
+  assert.equal(f.scripts.length,1);
+  assert.equal(f.destroyed.length,1);
+  f.api.reset();
+  assert.equal(f.destroyed.length,3);
+});
+
+test('CDN timeout produces readable text and prevents repeated downloads during cooldown',async()=>{
+  const f=chartFixture(),p=f.api.draw('one',f.config);
+  f.timeout();
+  assert.equal(await p,false);
+  assert.equal(f.canvases.one.hidden,true);
+  assert.equal(f.scripts[0].removed,true);
+  assert.match(f.notes.at(-1).children[1].textContent,/Товар: 250 ₽/);
+  assert.equal(await f.api.draw('two',f.config),false);
+  assert.equal(f.scripts.length,1);
+  f.advance(60001);
+  const retry=f.api.draw('two',f.config);
+  assert.equal(f.scripts.length,2);
+  f.scripts[1].onerror();
+  assert.equal(await retry,false);
+});
+
+test('old chart renders cannot replace latest period or paint after logout',async()=>{
+  const f=chartFixture();
+  const old=f.api.draw('one',f.config),fresh=f.api.draw('one',{data:{labels:['Новый'],datasets:[{data:[300]}]}});
+  f.window.Chart=f.Chart;f.scripts[0].onload();
+  assert.equal(await old,false);
+  assert.equal(await fresh,true);
+  assert.equal(f.made.length,1);
+  assert.equal(f.made[0].config.data.labels[0],'Новый');
+  const g=chartFixture();
+  const pending=g.api.draw('one',g.config);
+  g.api.reset();g.window.Chart=g.Chart;g.scripts[0].onload();
+  assert.equal(await pending,false);
+  assert.equal(g.made.length,0);
+});
+
+test('CDN-dependent charts never block login or rendering of partner financial tables',()=>{
+  for(const [page,token] of [['taiga-groomer.html','getPartnerToken'],['taiga-manager.html','getMgrToken']]){
+    const html=read(page);
+    assert.doesNotMatch(html,/<script[^>]+(?:cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|chart\.umd\.js)/);
+    assert.match(html,/cabinet-navigation\.js\?v=47-charts/);
+    assert.equal((html.match(/\bdrawChart\('chart/g)||[]).length,3);
+    assert.doesNotMatch(html,/\bawait drawChart\(/);
+    assert.match(html,/chartViewSequence\+\+;\s*window\.HvostCabinetCharts\?\.reset\(\)/);
+    assert.match(html,new RegExp(token+'\\(\\)===token'));
+    assert.match(html,/earn-tbody/);
+  }
+});
