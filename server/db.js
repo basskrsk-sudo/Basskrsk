@@ -1237,6 +1237,9 @@ db.exec(`
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
+// Optional administrative name for manually granted personal discounts.
+// Existing grants stay enabled and unnamed until explicitly edited.
+ensureColumn('personal_promos', 'manual_full_name', 'TEXT');
 ensureColumn('partners', 'tier_confirmed_month', 'TEXT');
 ensureColumn('partners', 'telegram_chat_id', 'TEXT');
 ensureColumn('partners', 'max_chat_id', 'TEXT');

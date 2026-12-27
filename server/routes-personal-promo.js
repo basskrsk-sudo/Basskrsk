@@ -22,10 +22,21 @@ function registerPersonalPromoRoutes(router){
   router.put('/api/admin/personal-promos',(req,res,ctx)=>{
     const admin=requireSuperAdmin(req,res,ctx);if(!admin)return;
     res.setHeader('Cache-Control','private, no-store');
-    const {phone,action}=ctx.body||{};
-    if(!promo.phoneKey(phone)||!['activate','issue','revoke'].includes(action))
+    const {phone,action,full_name}=ctx.body||{};
+    if(!promo.phoneKey(phone)||!['activate','issue','revoke','save_name'].includes(action))
       return sendJson(res,400,{error:'Укажите российский мобильный номер и действие'});
-    const result=withImmediateTransaction(()=>action==='revoke'?promo.revokePersonalPromo(db,phone,admin.id):promo.activatePersonalPhone(db,phone,admin.id),'personal_promo_admin');
+    let name;
+    if(action!=='revoke'){
+      try{name=promo.normalizeManualFullName(full_name);}
+      catch(error){return sendJson(res,400,{error:error.message});}
+      if(action==='save_name'&&name===undefined)return sendJson(res,400,{error:'Укажите ФИО или пустую строку'});
+    }
+    const result=withImmediateTransaction(()=>{
+      if(action==='revoke')return promo.revokePersonalPromo(db,phone,admin.id);
+      if(action==='save_name')return promo.saveManualFullName(db,phone,admin.id,name);
+      return promo.activatePersonalPhone(db,phone,admin.id,name);
+    },'personal_promo_admin');
+    if(!result)return sendJson(res,404,{error:'Номер не добавлен вручную. Сначала добавьте его в список скидок.'});
     sendJson(res,200,result);
   });
 }
