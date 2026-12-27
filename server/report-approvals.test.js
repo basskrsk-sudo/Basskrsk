@@ -109,23 +109,37 @@ test('consolidated Telegram report menu has five groups and no retired PDF repor
   assert.match(task.message,/Нет доступа/,'task PDF is retired; task workspace stays available');
 });
 
-test('admin report center exposes six primary sections, keeping approved report types',()=>{
+test('compact web report center exposes nine choices and no redundant stock or marketing shortcuts',async()=>{
   const code=fs.readFileSync(path.join(__dirname,'..','public','admin-report-center.js'),'utf8');
-  const choices=[...code.matchAll(/\{name:'([^']+)',detail:/g)].map(x=>x[1]);
-  assert.deepEqual(choices,[
-    'Продажи','Финансы','Сеть','Остатки',
-    'Выплаты','Клуб партнёров',
-  ]);
-  assert.match(code,/function renderReportCenterGroups\(/);
-  assert.match(code,/const members=visibleReportCatalog\(\)\.filter/);
-  for(const type of ['salesweek','nogroomer','business','payouts','debts','businesspoints']){
-    assert.match(code,new RegExp("type:'"+type+"'"),'legacy report '+type+' missing');
-  }
+  const html=fs.readFileSync(path.join(__dirname,'..','public','taiga-admin.html'),'utf8');
   const bot=fs.readFileSync(path.join(__dirname,'telegram-login-poller.js'),'utf8');
+  const elements=new Map(),calls=[],visits=[];
+  function element(){return {children:[],value:'',append(child){this.children.push(child);},replaceChildren(){this.children=[];}};}
+  const document={createElement:()=>element(),getElementById:id=>{
+    if(!elements.has(id))elements.set(id,element());
+    return elements.get(id);
+  }};
+  const authFetch=async(url,params)=>{calls.push({url,params});return {ok:true,json:async()=>({message:'Подтвердите'})};};
+  const api=new Function('document','authFetch','showSection',code+';return {loadReportCenter,reportCenterSelect,reportCenterRun};')(document,authFetch,async id=>visits.push(id));
+  await api.loadReportCenter();
+  const select=elements.get('rc-report-type');
+  assert.deepEqual(select.children.map(g=>g.label),['Продажи','Финансы','Сеть','Выплаты']);
+  assert.deepEqual(select.children.flatMap(g=>g.children.map(o=>o.value)),
+    ['salesweek','nogroomer','weekcompare','business','economics','businesspoints','payouts','debts','payoutarchive']);
+  assert.equal(calls.length,0,'opening the report center must not request the point registry');
+  assert.doesNotMatch(html,/rc-categories|rc-filter-city|rc-filter-point|reportCenterCityFilter/);
+  api.reportCenterSelect('payoutarchive');
+  await api.reportCenterRun();
+  assert.deepEqual(visits,['payout-reports']);
+  assert.equal(calls.length,0);
+  api.reportCenterSelect('debts');
+  await api.reportCenterRun();
+  assert.deepEqual(calls,[{url:'/api/admin/report-center/request',params:{method:'POST',body:{type:'debts'}}}]);
   assert.match(bot,/report:group:/);
   assert.match(bot,/reportApprovals\.groupMenu\(/);
-  assert.ok(!bot.includes("command: 'salesweek'"),'legacy menu items should be hidden, not removed');
-  assert.match(bot,/\/salesweek/,'old commands should remain supported by the bot');
+  assert.ok(!bot.includes("command: 'salesweek'"));
+  assert.match(bot,/\/salesweek/);
+  assert.equal(typeof approvals.REPORTS.stock,'object','old stock reconciliation stays available in Telegram');
 });
 
 test('individual payout text statement remains hidden until separate one-use Telegram approval',async()=>{

@@ -91,9 +91,10 @@ test('report center validates only supported filters, never runs report without 
   assert.equal(SUPPORTED.has('qrweek'),false);
   assert.equal(SUPPORTED.has('arbitrary-backup'),false);
   assert.deepEqual(reportParams('business',{year:2026,start:'2025-11-01'}),{year:2026});
-  assert.deepEqual(reportParams('stock',{citySelector:'krsk',point:'other'}),{citySelector:'krsk'});
+  assert.equal(SUPPORTED.has('stock'),false);
+  assert.deepEqual(reportParams('nogroomer',{days:30}),{days:30});
   assert.throws(()=>reportParams('business',{year:2020}),/год/);
-  assert.throws(()=>reportParams('stock',{citySelector:'krsk; DROP TABLE points'}),/города/);
+  assert.throws(()=>reportParams('nogroomer',{days:366}),/Период/);
 });
 
 test('generated reports require an authorized, Telegram-linked admin',async()=>{
@@ -117,6 +118,9 @@ test('generated reports require an authorized, Telegram-linked admin',async()=>{
     const unknown=await invoke('post','/api/admin/report-center/request',
       {token:normalToken,body:{type:'dangerous-command'}});
     assert.equal(unknown.status,400);
+    const oldStock=await invoke('post','/api/admin/report-center/request',
+      {token:superToken,body:{type:'stock',citySelector:'krsk'}});
+    assert.equal(oldStock.status,400);
     assert.equal(requests.length,0);
     const retired=await invoke('post','/api/admin/report-center/request',{token:superToken,body:{type:'gdweek'}});
     assert.equal(retired.status,400);
