@@ -181,3 +181,34 @@ inode counts. Ordinary refs mode still never reads image bytes. Equal
 content does not prove equal logical purpose; repeated logical bytes
 are not confirmed reclaimed storage. No deduplication, deletion,
 publication, cloud writes, additional storage settings or schedules.
+
+## Explicit four-JPEG compaction pilot
+
+The owner confirmed four equal-size JPEGs (6.63 MiB) match SHA-256, with
+four distinct inodes and 4.98 MiB redundant logical volume. All six
+known reference groups and the independent salon snapshot were checked.
+Two referenced unpublished WebP files remain untouched.
+
+Only a private linked super-admin may explicitly run /diskplan compact
+after checking free capacity and a successful normal backup of the
+existing shared recovery key. Re-read all four JPEGs (maximum 2 MiB
+each), recheck all known reference groups and the salon snapshot,
+compatible owner/permissions and inode alias count. One encrypted
+archive includes the original bytes and all four original filenames
+and modes/ownership/mtimes. It uses a separate opaque fixed object
+under the existing private bucket archive/v1 prefix, independent
+domain-derived AES-GCM key, conditional PUT, authenticated readback
+and anonymous-list/object denial. The object locator is derivable from
+the previously backed-up master, no new configuration/registry. Never
+overwrite a conflicting archive. No local mutation before verified
+recovery. Atomically replace only matching local pathnames with hard
+links; preserve every name, stop on changed data/health/access or
+unsupported filesystem. Current upload routes publish by atomic
+replacement, not in-place edits; future in-place writes would affect
+all aliases. The archive retains original mtime metadata for rollback.
+Report observed file blocks when available, never claim Amvera quota
+savings from logical sizes. /diskplan compact verify confirms recovery;
+explicit /diskplan compact restore restores independent files without
+overwriting changed content, and may recreate missing archived paths.
+No new timer, account, bucket, IAM grant or credential. Other images,
+expense documents, checkout and SQLite are not modified by the pilot.
