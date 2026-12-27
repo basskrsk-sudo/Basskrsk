@@ -238,7 +238,7 @@ test('campaign worker uses adaptive idle polling and image conversion is asynchr
 });
 
 
-test('idle broadcast queue checks every five minutes but scheduled retries remain punctual',()=>{
+test('empty broadcast queues park; scheduled retries remain punctual',()=>{
   const {DatabaseSync}=require('node:sqlite');
   const database=new DatabaseSync(':memory:');
   try {
@@ -336,4 +336,59 @@ test('a mirrored product photo is usable in Telegram even without a persistent l
       assert.equal(fallback.ok,true);assert.equal(fallbackCalls.length,2);
     }finally{await fs.promises.unlink(local);}
   }finally{if(previous===undefined)delete process.env.TG_TOKEN;else process.env.TG_TOKEN=previous;}
+});
+
+
+test('private messages without a draft never enter the SQLite write path',()=>{
+  const chat='79999001';
+  const message={chat:{id:chat,type:'private'},text:'Обычное сообщение'};
+  const original=db.prepare;
+  const statements=[];
+  db.prepare=function(sql,...args){statements.push(sql);return original.call(this,sql,...args);};
+  try{
+    assert.equal(marketing.messageInput(message),null);
+    assert.equal(statements.length,1);
+    assert.match(statements[0],/^SELECT/);
+    assert.doesNotMatch(statements.join('\n'),/DELETE|UPDATE|INSERT/);
+    original.call(db,"INSERT INTO new_product_bot_drafts(chat_id,step,updated_at) VALUES(?,'edit_text',datetime('now','-46 minutes'))").run(chat);
+    statements.length=0;
+    assert.equal(marketing.messageInput(message),null);
+    assert.equal(statements.filter(sql=>sql.startsWith('DELETE')).length,1);
+    assert.equal(original.call(db,'SELECT 1 FROM new_product_bot_drafts WHERE chat_id=?').get(chat),undefined);
+    original.call(db,"INSERT INTO new_product_bot_drafts(chat_id,step,updated_at) VALUES(?,'choose',datetime('now'))").run(chat);
+    statements.length=0;
+    assert.equal(marketing.messageInput(message),null);
+    assert.equal(statements.length,1);
+    assert.ok(original.call(db,'SELECT 1 FROM new_product_bot_drafts WHERE chat_id=?').get(chat));
+  }finally{
+    db.prepare=original;
+    db.prepare('DELETE FROM new_product_bot_drafts WHERE chat_id=?').run(chat);
+  }
+});
+
+test('broadcast startup does not schedule an empty scan and recovers unfinished campaigns',()=>{
+  // Use real SQLite on the isolated test database; intercept timers only
+  // during this synchronous check so no Telegram messages can be sent.
+  const originalSet=global.setTimeout,originalClear=global.clearTimeout;
+  const waits=[];
+  marketing.stopBroadcastWorker();
+  db.exec('BEGIN');
+  try{
+    db.prepare("UPDATE new_product_campaigns SET state='done' WHERE state IN ('queued','running')").run();
+    global.setTimeout=(_fn,ms)=>{waits.push(ms);return {unref(){}};};
+    global.clearTimeout=()=>{};
+    marketing.startBroadcastWorker();
+    assert.deepEqual(waits,[]);
+    marketing.stopBroadcastWorker();
+    const campaign=id("INSERT INTO new_product_campaigns(admin_chat_id,product_id,product_name,audience,photo_ref,caption_html,state) VALUES(?,?,?,?,?,?,'running')",'71001',product,'Test','partners','tg:test','Test');
+    db.prepare("INSERT INTO new_product_deliveries(campaign_id,chat_id,consents_json,status) VALUES(?,?,?,'sending')").run(campaign,'79999002','[]');
+    marketing.startBroadcastWorker();
+    assert.deepEqual(waits,[0]);
+    assert.equal(db.prepare('SELECT status FROM new_product_deliveries WHERE campaign_id=?').get(campaign).status,'uncertain');
+    marketing.stopBroadcastWorker();
+  }finally{
+    marketing.stopBroadcastWorker();
+    global.setTimeout=originalSet;global.clearTimeout=originalClear;
+    db.exec('ROLLBACK');
+  }
 });
