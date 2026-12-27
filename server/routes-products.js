@@ -17,7 +17,8 @@ const { sendTelegram } = require('./telegram');
 const { logManagerAction } = require('./audit-log');
 const { writeSalonPagesSnapshot } = require('./salon-page-storage');
 const {publicProductImage}=require('./public-media-redirect.cjs');
-const {publicSalonDelivery}=require('./salon-media-delivery.cjs');
+const {publicSalonDelivery,retainCloudRegistry}=require('./salon-media-delivery.cjs');
+const {salonMirrorEnabled,mirrorSalonPhoto}=require('./salon-media-upload.cjs');
 const { geocodeAddress } = require('./geocoding');
 const { normalizePointEquipment,savePointEquipmentInTransaction } = require('./point-equipment');
 
@@ -768,13 +769,25 @@ function registerProductRoutes(router) {
     const safePointId = String(point.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'point';
     const finalPath = path.join(UPLOADS_DIR, `salon-${safePointId}-${id}.webp`);
     const fallbackPath = path.join(UPLOADS_DIR, `salon-${safePointId}-${id}.${detectedExt}`);
-    let storedPath,finalName;
+    let storedPath,finalName,cloudEntry=null;
+    const livePoint=()=>db.prepare('SELECT * FROM points WHERE id=?').get(point.id);
+    const liveActor=()=>tryAuth(['admin','manager','partner','owner'])(req);
+    const actorTable={admin:'admins',manager:'managers',partner:'partners',owner:'salon_owners'};
+    function mayMirror(){
+      const p=livePoint(),actor=liveActor();
+      return !!p&&Number(p.active)===1&&!Number(p.is_hub)&&Number(p.salon_page_published)===1&&
+        !!actor&&actor.role===payload.role&&actor.id===payload.id&&canEditSalonPage(actor,p)&&
+        !!db.prepare('SELECT id FROM '+actorTable[actor.role]+' WHERE id=? AND active=1').get(actor.id);
+    }
 
     try {
       // Preserve the signature-checked original fallback for installations
       // without a working ImageMagick delegate; copy it only if necessary.
       const stored=await storeUploadedImage(buffer,{extension:srcExt,destination:finalPath,
-        resize:'1600x1200>',quality:'84',fallbackDestination:fallbackPath,persistentRoot:DATA_DIR});
+        resize:'1600x1200>',quality:'84',fallbackDestination:fallbackPath,persistentRoot:DATA_DIR,
+        mirrorConverted:salonMirrorEnabled()&&safePointId===point.id&&mayMirror()?
+          temporary=>mirrorSalonPhoto({temporary,pointId:point.id,name:path.basename(finalPath),authorize:mayMirror}):null});
+      cloudEntry=stored.cloudEntry||null;
       storedPath=stored.path;
       finalName=path.basename(storedPath);
       if(stored.conversionError){
@@ -789,13 +802,24 @@ function registerProductRoutes(router) {
     }
 
     const publicPath = '/images/uploads/' + finalName;
-    const nextPhotos = existingPhotos.concat(publicPath);
+    // A gallery can be reordered, unpublished or removed while conversion
+    // or the optional cloud write is pending. Recheck before publishing.
+    const current=livePoint(),actor=liveActor();
+    const currentPhotos=current?normalizeSalonPhotoUrls(current.salon_photo_urls,current.salon_photo_url):[];
+    if(!current||!actor||!canEditSalonPage(actor,current)||currentPhotos.length>=MAX_SALON_PHOTOS){
+      try{await fs.promises.unlink(storedPath);}catch{}
+      return sendJson(res,409,{error:'Галерея или доступ изменились. Обновите страницу и повторите загрузку.'});
+    }
+    const nextPhotos = currentPhotos.concat(publicPath);
+    if(cloudEntry&&!mayMirror())cloudEntry=null;
+    const registry=retainCloudRegistry(current.salon_media_cloud_json,point.id,nextPhotos,cloudEntry);
     const updatedAt = new Date().toISOString();
     try {
       db.prepare(`
-        UPDATE points SET salon_photo_url = ?, salon_photo_urls = ?, salon_page_updated_at = ?
+        UPDATE points SET salon_photo_url = ?, salon_photo_urls = ?, salon_page_updated_at = ?,
+          salon_media_cloud_json = ?
         WHERE id = ?
-      `).run(nextPhotos[0], JSON.stringify(nextPhotos), updatedAt, point.id);
+      `).run(nextPhotos[0], JSON.stringify(nextPhotos), updatedAt,registry,point.id);
     } catch (error) {
       try { await fs.promises.unlink(storedPath); } catch (cleanupError) {}
       throw error;
@@ -807,7 +831,8 @@ function registerProductRoutes(router) {
       // image if the secondary insurance snapshot is temporarily unavailable.
       console.error('[salon-pages] Snapshot after photo upload:', error.message);
     }
-    sendJson(res, 201, { ok: true, path: publicPath, photos: nextPhotos });
+    sendJson(res, 201, { ok: true, path: publicPath, photos: nextPhotos,
+      ...(salonMirrorEnabled()?{cloud_mirrored:!!cloudEntry}:{}) });
   });
 
   // GET /api/points/:id/salon-page — текущее содержимое страницы точки (для
@@ -877,11 +902,12 @@ function registerProductRoutes(router) {
     db.prepare(`
       UPDATE points SET
         salon_tagline = ?, salon_description = ?, salon_photo_url = ?, salon_photo_urls = ?,
-        salon_instagram = ?, salon_vk = ?, salon_website = ?, salon_page_published = ?,
+        salon_media_cloud_json = ?, salon_instagram = ?, salon_vk = ?, salon_website = ?, salon_page_published = ?,
         salon_page_updated_at = ?
       WHERE id = ?
     `).run(
-      nextTagline, nextDescription, nextPhoto, JSON.stringify(nextPhotos), nextInstagram, nextVk, nextWebsite,
+      nextTagline, nextDescription, nextPhoto, JSON.stringify(nextPhotos),
+      retainCloudRegistry(point.salon_media_cloud_json,point.id,nextPhotos),nextInstagram,nextVk,nextWebsite,
       nextPublished ? 1 : 0, salonPageUpdatedAt, ctx.params.id
     );
 
@@ -917,12 +943,13 @@ function registerProductRoutes(router) {
   // партнёра; теперь по id самой точки, раз страница принадлежит ей).
   router.get('/api/salon/:pointId', (req, res, ctx) => {
     const p = db.prepare(`
-      SELECT id, name, addr, salon_tagline, salon_description, salon_photo_url, salon_photo_urls, salon_instagram, salon_vk, salon_website
+      SELECT id, name, addr, salon_tagline, salon_description, salon_photo_url, salon_photo_urls, salon_media_cloud_json, salon_instagram, salon_vk, salon_website
       FROM points WHERE id = ? AND active = 1 AND COALESCE(is_hub, 0) = 0 AND salon_page_published = 1
     `).get(ctx.params.pointId);
     if (!p) return sendJson(res, 404, { error: 'Страница салона не найдена' });
     p.salon_photo_urls = normalizeSalonPhotoUrls(p.salon_photo_urls, p.salon_photo_url);
-    const delivery=publicSalonDelivery(p.id,p.salon_photo_urls,true);
+    const delivery=publicSalonDelivery(p.id,p.salon_photo_urls,true,p.salon_media_cloud_json);
+    delete p.salon_media_cloud_json;
     if(delivery){p.salon_photo_delivery_urls=delivery;res.setHeader('Cache-Control','private, no-store');}
     sendJson(res, 200, { salon: p });
   });
@@ -931,13 +958,13 @@ function registerProductRoutes(router) {
   // (для витрины "Наши партнёры" на сайте).
   router.get('/api/salons', (req, res) => {
     const rows = db.prepare(`
-      SELECT id, name, addr, salon_tagline, salon_photo_url, salon_photo_urls
+      SELECT id, name, addr, salon_tagline, salon_photo_url, salon_photo_urls, salon_media_cloud_json
       FROM points WHERE active = 1 AND COALESCE(is_hub, 0) = 0 AND salon_page_published = 1
       ORDER BY name
     `).all();
     const salons = rows.map((salon) => {
       const photos = normalizeSalonPhotoUrls(salon.salon_photo_urls, salon.salon_photo_url);
-      const delivery=publicSalonDelivery(salon.id,photos.slice(0,1),true);
+      const delivery=publicSalonDelivery(salon.id,photos.slice(0,1),true,salon.salon_media_cloud_json);
       return {
         id: salon.id,
         name: salon.name,
@@ -958,7 +985,7 @@ function registerProductRoutes(router) {
   router.get('/api/partner-showcase-points', (req, res) => {
     const rows = db.prepare(`
       SELECT p.id, p.name, p.addr, p.icon, p.city_id,
-             p.salon_tagline, p.salon_photo_url, p.salon_photo_urls,
+             p.salon_tagline, p.salon_photo_url, p.salon_photo_urls, p.salon_media_cloud_json,
              p.salon_page_published, c.name AS city_name
       FROM points p
       LEFT JOIN cities c ON c.id = p.city_id
@@ -967,7 +994,7 @@ function registerProductRoutes(router) {
     `).all();
     const points = rows.map((point) => {
       const photos = normalizeSalonPhotoUrls(point.salon_photo_urls, point.salon_photo_url);
-      const delivery=publicSalonDelivery(point.id,photos.slice(0,1),!!point.salon_page_published);
+      const delivery=publicSalonDelivery(point.id,photos.slice(0,1),!!point.salon_page_published,point.salon_media_cloud_json);
       return {
         id: point.id,
         name: point.name,

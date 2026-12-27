@@ -24,12 +24,42 @@ function parseManifest(v){
  }
  return files;
 }
-function credentials(env){
+function storageCredentials(env){
  const id=env.HM_SALON_MEDIA_S3_ACCESS_KEY_ID,secret=env.HM_SALON_MEDIA_S3_SECRET_ACCESS_KEY;
- if(env.HM_SALON_MEDIA_DELIVERY!=='1'||typeof id!=='string'||id.length<12||id.length>128||
+ if(typeof id!=='string'||id.length<12||id.length>128||
     !/^[A-Za-z0-9_-]+$/.test(id)||typeof secret!=='string'||secret.length<20||secret.length>256||
     !/^[A-Za-z0-9_+/=-]+$/.test(secret))return null;
  return {id,secret};
+}
+function localSalonName(ref){
+ if(typeof ref!=='string')return null;
+ const prefix=PREFIXES.find(p=>ref.startsWith(p));if(!prefix)return null;
+ const name=ref.slice(prefix.length),m=NAME.exec(name);
+ return m&&m[0]===name?name:null;
+}
+// Registry is populated only by the verified upload route, never request JSON.
+// It is per-point and bounded by the eight-photo gallery.
+function cloudRegistry(value,pointId){
+ try{
+  if(typeof value==='string'){if(value.length>8192)return new Map();value=JSON.parse(value);}
+  if(!Array.isArray(value)||value.length>8)return new Map();
+  const map=parseManifest({version:1,bucket:BUCKET,files:value});
+  for(const entry of map.values())if(entry.pointId!==pointId)return new Map();
+  return map;
+ }catch{return new Map();}
+}
+function retainCloudRegistry(value,pointId,photos,newEntry=null){
+ const map=cloudRegistry(value,pointId);
+ if(newEntry){
+  const next=cloudRegistry([newEntry],pointId);
+  for(const [name,entry] of next)map.set(name,entry);
+ }
+ const entries=[];
+ for(const ref of Array.isArray(photos)?photos.slice(0,8):[]){
+  const name=localSalonName(ref),entry=map.get(name);
+  if(entry&&!entries.some(x=>x.name===name))entries.push({name,sha256:entry.sha256,bytes:entry.bytes});
+ }
+ return JSON.stringify(entries);
 }
 const hmac=(key,value)=>crypto.createHmac('sha256',key).update(value).digest();
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
@@ -48,16 +78,18 @@ function signGet(entry,c,now){
 }
 function createPublicSalonDelivery(manifest,{env=process.env,clock=Date.now}={}){
  const files=parseManifest(manifest);
- return (pointId,photos,published)=>{
-  const c=credentials(env);
+ return (pointId,photos,published,registry)=>{
+  const c=env.HM_SALON_MEDIA_DELIVERY==='1'?storageCredentials(env):null;
   if(!c||published!==true||typeof pointId!=='string'||!Array.isArray(photos)||photos.length>8)return null;
   try{
    const now=clock();if(!Number.isFinite(now))return null;
+   const uploaded=cloudRegistry(registry,pointId);
    let changed=false;
    const out=photos.map(ref=>{
     if(typeof ref!=='string')return null;
     const prefix=PREFIXES.find(p=>ref.startsWith(p));if(!prefix)return null;
-    const entry=files.get(ref.slice(prefix.length));
+    const name=ref.slice(prefix.length);
+    const entry=files.get(name)||uploaded.get(name);
     if(!entry||entry.pointId!==pointId)return null;
     changed=true;return signGet(entry,c,now);
    });
@@ -68,4 +100,4 @@ function createPublicSalonDelivery(manifest,{env=process.env,clock=Date.now}={})
 let publicSalonDelivery=()=>null;
 try{publicSalonDelivery=createPublicSalonDelivery(require('./salon-media-manifest.json'));}
 catch{console.warn('[salon-media] manifest invalid; local delivery retained');}
-module.exports={BUCKET,TTL,parseManifest,createPublicSalonDelivery,publicSalonDelivery};
+module.exports={BUCKET,TTL,parseManifest,storageCredentials,localSalonName,cloudRegistry,retainCloudRegistry,createPublicSalonDelivery,publicSalonDelivery};

@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const db = require('./db');
+const {retainCloudRegistry}=require('./salon-media-delivery.cjs');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const SNAPSHOT_PATH = path.join(DATA_DIR, 'salon-pages-backup.json');
@@ -17,6 +18,7 @@ const SALON_FIELDS = [
   'salon_description',
   'salon_photo_url',
   'salon_photo_urls',
+  'salon_media_cloud_json',
   'salon_instagram',
   'salon_vk',
   'salon_website',
@@ -24,7 +26,7 @@ const SALON_FIELDS = [
 
 function getSalonPages() {
   return db.prepare(`
-    SELECT id, name, addr, salon_tagline, salon_description, salon_photo_url, salon_photo_urls,
+    SELECT id, name, addr, salon_tagline, salon_description, salon_photo_url, salon_photo_urls, salon_media_cloud_json,
            salon_instagram, salon_vk, salon_website, salon_page_published,
            salon_page_updated_at
     FROM points
@@ -38,6 +40,7 @@ function getSalonPages() {
 
 function hasContent(row) {
   return SALON_FIELDS.some((field) => {
+    if (field === 'salon_media_cloud_json')return false;
     if (field === 'salon_photo_urls') {
       try { return Array.isArray(JSON.parse(row[field] || '[]')) && JSON.parse(row[field] || '[]').length > 0; }
       catch (e) { return false; }
@@ -92,14 +95,14 @@ function restoreSalonPagesSnapshot() {
   }
 
   const findPoint = db.prepare(`
-    SELECT id, salon_tagline, salon_description, salon_photo_url, salon_photo_urls,
+    SELECT id, salon_tagline, salon_description, salon_photo_url, salon_photo_urls, salon_media_cloud_json,
            salon_instagram, salon_vk, salon_website, salon_page_published,
            salon_page_updated_at
     FROM points WHERE id = ?
   `);
   const updatePoint = db.prepare(`
     UPDATE points SET
-      salon_tagline = ?, salon_description = ?, salon_photo_url = ?, salon_photo_urls = ?,
+      salon_tagline = ?, salon_description = ?, salon_photo_url = ?, salon_photo_urls = ?, salon_media_cloud_json = ?,
       salon_instagram = ?, salon_vk = ?, salon_website = ?,
       salon_page_published = ?, salon_page_updated_at = ?
     WHERE id = ?
@@ -119,6 +122,11 @@ function restoreSalonPagesSnapshot() {
         saved.salon_photo_urls = JSON.stringify(saved.salon_photo_url ? [saved.salon_photo_url] : []);
       }
 
+      let photos=[];
+      try{const parsed=JSON.parse(saved.salon_photo_urls);if(Array.isArray(parsed))photos=parsed;}catch{}
+      if(!photos.length&&saved.salon_photo_url)photos=[saved.salon_photo_url];
+      saved.salon_media_cloud_json=retainCloudRegistry(
+        saved.salon_media_cloud_json??current.salon_media_cloud_json,saved.id,photos);
       const savedTime = timestamp(saved.salon_page_updated_at);
       const currentTime = timestamp(current.salon_page_updated_at);
       // Более новая правка в БД всегда важнее снимка. При равном времени
