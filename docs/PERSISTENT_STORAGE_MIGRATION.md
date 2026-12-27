@@ -212,3 +212,17 @@ explicit /diskplan compact restore restores independent files without
 overwriting changed content, and may recreate missing archived paths.
 No new timer, account, bucket, IAM grant or credential. Other images,
 expense documents, checkout and SQLite are not modified by the pilot.
+
+## Owner-only inspection of the four-JPEG group
+
+The private linked super-admin can explicitly request /diskplan photo.
+The existing bounded selector rechecks all four JPEGs and known references;
+one original JPEG (at most 2 MiB) is sent as a file attachment to the exact
+confirmed active private MAX dialog. The original bytes and metadata are
+preserved, so the owner can inspect the photo. The file is not sent to
+Yandex, a group, or a new website URL. MAX receives the attachment by
+its existing signed file-upload protocol. No bot token at the signed
+upload URL; no arbitrary filename or recipient; no retries of uncertain
+sends. Recheck access and health before external steps. This uses the
+shared on-demand disk scan slot, and never invokes compaction or restore.
+No new keys, environment settings, background tasks or payment changes.

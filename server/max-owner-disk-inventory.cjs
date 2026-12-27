@@ -175,10 +175,26 @@ async function runCompaction(action,authorize){
   action,source:path.resolve(require('./db').DB_PATH),allow,authorize}));
 }
 
-async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,runRefs=refsRunner,runHashes=hashesRunner,compact=runCompaction,status=readInspectionStatus}={}){
+async function runPreview(identity,authorize){
+ if(scanActive)return {state:'busy'};
+ if(!allow()||!authorize())return {state:'blocked'};
+ return withScanSlot(()=>require('./max-owner-jpeg-preview.cjs').previewDuplicateJpeg(root(),{
+  source:path.resolve(require('./db').DB_PATH),chatId:identity.chatId,allow,authorize}));
+}
+async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,runRefs=refsRunner,runHashes=hashesRunner,compact=runCompaction,preview=runPreview,status=readInspectionStatus}={}){
   const identity=maxOwnerIdentity(message,database);
   if(!identity)return {ok:false,denied:true};
   const authorize=()=>mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database);
+  if(/^\/diskplan photo$/i.test(command)){
+   const r=await preview(identity,authorize);
+   if(!authorize())return {ok:false,denied:true};
+   if(r.state==='sent')return {ok:true};
+   const reasons={busy:'Уже выполняется замер или архивирование.',blocked:'Защитный допуск закрыт либо бот не настроен.',
+    group_unconfirmed:'Не подтверждена прежняя группа из четырёх одинаковых JPEG. Файл не отправлен.',
+    delivery_unconfirmed:'MAX не подтвердил доставку. Проверьте личный чат перед повтором.'};
+   await reply(identity.chatId,reasons[r.state]||'Не удалось подтвердить просмотр фотографии. Файлы не изменены.');
+   return {ok:false};
+  }
   const action=/^\/diskplan compact(?:\s+(verify|restore))?$/i.exec(command);
   const text=action?renderCompaction(await compact(action[1]?.toLowerCase()||'compact',authorize)):
     /^\/diskplan refs hash$/i.test(command)?renderUploadReferences(await runHashes()):
@@ -186,7 +202,7 @@ async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=r
     /^\/diskplan$/i.test(command)?renderInventory(await run()):
     /^\/diskplan status$/i.test(command)?'ХвостМаркет · допуск к инвентаризации\n'+renderReadiness(status()):
       /^\/diskplan qr$/i.test(command)?'QR-аналитика на Amvera отключена. Статистика — только в Яндекс Метрике.':
-      'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan refs hash — сверка совпадающих размеров, /diskplan compact — закрытый архив и уплотнение четырёх JPEG, /diskplan status — причина допуска без замера.';
+      'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan refs hash — сверка совпадающих размеров, /diskplan compact — закрытый архив и уплотнение четырёх JPEG, /diskplan photo — получить один исходный JPEG в личный MAX, /diskplan status — причина допуска без замера.';
   if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return {ok:false,denied:true};
   await reply(identity.chatId,text);
   return {ok:true};
