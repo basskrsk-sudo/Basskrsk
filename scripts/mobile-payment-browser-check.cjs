@@ -159,7 +159,8 @@ async function checkSeason(browserType,device){
     const decorations=await page.locator(target).evaluateAll(els=>els.map(el=>{
      const p=getComputedStyle(el,'::after');
      return {id:el.id,paint:p.backgroundImage,content:p.content,position:p.position,
-      pointer:p.pointerEvents,height:p.height,top:p.top,animation:p.animationName};
+      pointer:p.pointerEvents,height:p.height,top:p.top,animation:p.animationName,
+      repeat:p.backgroundRepeat,size:p.backgroundSize};
     }));
     assert.ok(decorations.length>=1,name+' buttons found');
     for(const d of decorations){
@@ -168,8 +169,14 @@ async function checkSeason(browserType,device){
       assert.equal(d.content,'""');
       assert.equal(d.position,'absolute');
       assert.equal(d.pointer,'none');
-      assert.equal(d.height,'13px');
-      assert.equal(d.top,'-9px');
+      assert.equal(d.height,'16px');
+      assert.equal(d.top,'-3px');
+      assert.equal(d.repeat,'round no-repeat');
+      assert.equal(d.size,'100px 16px');
+      const svg=decodeURIComponent(d.paint);
+      assert.ok(svg.includes('preserveAspectRatio="none"'),name+' no tile letterboxing');
+      assert.ok(svg.includes('M-2 4 H0')&&svg.includes('100 4 H102'),name+' wire meets at tile edges');
+      assert.ok(svg.includes('rx="3.3" ry="4.1"'),name+' enlarged bulbs');
       assert.equal(d.animation,'none');
      }else{
       assert.equal(d.paint,'none',name+' '+d.id+' lights off');
