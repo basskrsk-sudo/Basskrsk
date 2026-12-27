@@ -115,7 +115,47 @@ async function run(browserType,device,scenario){
   console.log(device+' / '+browserType.name()+' / '+scenario+': OK');
  }finally{await context.close();await browser.close();}
 }
+// Check the actual seasonal snippets and page markup without executing checkout
+// code or contacting any external service, at both Krasnoyarsk time boundaries.
+async function checkSeason(browserType,device){
+ const browser=await browserType.launch({headless:true});
+ const context=await browser.newContext({...devices[device],serviceWorkers:'block'});
+ try{
+  await context.route('**/*',route=>route.abort());
+  const page=await context.newPage();
+  const dates=[
+   ['2026-12-26T16:59:59Z',false],
+   ['2026-12-26T17:00:00Z',true],
+   ['2027-01-08T16:59:59Z',true],
+   ['2027-01-08T17:00:00Z',false]
+  ];
+  for(const name of ['index.html','p.html','pay.html']){
+   const html=source(name).replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,
+     tag=>tag.startsWith('<script id="hm-new-year-season">')?tag:'');
+   for(const [date,active] of dates){
+    await page.clock.setFixedTime(new Date(date));
+    await page.setContent(html,{waitUntil:'domcontentloaded'});
+    assert.equal(await page.locator('html').evaluate(el=>el.classList.contains('hm-new-year')),active,name+' '+date);
+    const notes=await page.locator('.hm-new-year-note').evaluateAll(els=>els.map(el=>({
+     shown:getComputedStyle(el).display!=='none',
+     nonInteractive:getComputedStyle(el).pointerEvents==='none',
+     text:el.textContent
+    })));
+    assert.equal(notes.length,name==='index.html'?2:1);
+    for(const n of notes){
+     assert.equal(n.shown,active,name+' '+date);
+     assert.ok(n.text.includes('С Новым годом!'));
+     if(active)assert.ok(n.nonInteractive);
+    }
+    if(active)assert.ok(await page.locator('.hm-new-year-note').first().isVisible(),name+' visible greeting');
+   }
+  }
+  console.log(device+' / '+browserType.name()+' / seasonal UI boundaries: OK');
+ }finally{await context.close();await browser.close();}
+}
 (async()=>{
+ await checkSeason(chromium,'Pixel 7');
+ await checkSeason(webkit,'iPhone 13');
  for(const scenario of ['handoff','rescan']){
   await run(chromium,'Pixel 7',scenario);
   await run(webkit,'iPhone 13',scenario);

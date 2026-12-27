@@ -130,6 +130,21 @@
   footer { text-align:center; font-size:12px; color:var(--muted); padding:14px 0 20px; }
   footer a { color:var(--deep); }
 </style>
+<style id="hm-new-year-style">
+  .hm-new-year-note{display:none}
+  html.hm-new-year .hm-new-year-note{display:block;color:#0a4a38;background:linear-gradient(100deg,#e7f2e9,#fff4d7);border:1px solid #d5e5d6;border-radius:10px;padding:5px 9px;margin:0 0 8px;font-size:12px;font-weight:700;line-height:1.4;text-align:center;overflow-wrap:anywhere;pointer-events:none}
+  .hm-new-year-note span{color:#8b5a16}
+  html.hm-new-year #page-home .hm-new-year-note{display:block;width:fit-content;max-width:100%;margin:0 auto 12px;border-radius:999px}
+  html.hm-new-year body>nav:not(.mobile-bottom-nav){box-shadow:inset 0 -2px 0 #f6c45a}
+</style>
+<script id="hm-new-year-season">
+  // 27 December 2026 through 8 January 2027, Krasnoyarsk (UTC+7).
+  (function(){
+    var now=Date.now();
+    if(now>=Date.UTC(2026,11,26,17)&&now<Date.UTC(2027,0,8,17))
+      document.documentElement.classList.add('hm-new-year');
+  })();
+</script>
 </head>
 <body>
 <div class="wrap">
@@ -138,6 +153,7 @@
     <div class="point-chip" id="pointChip" style="display:none;min-width:0"></div>
     <button type="button" data-hm-pending-orders hidden aria-haspopup="dialog" aria-label="Незавершённые заказы" style="display:none;align-items:center;justify-content:center;gap:5px;flex-shrink:0;min-height:44px;border:1px solid #E8C379;border-radius:10px;background:#FFF4D6;color:#704600;padding:7px 9px;font:700 14px system-ui;cursor:pointer"><span aria-hidden="true">🧾</span><span data-hm-pending-count style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;background:white;color:#744600;border-radius:12px;font-size:12px;font-weight:800">0</span></button>
   </header>
+  <div class="hm-new-year-note"><span aria-hidden="true">❄</span> С Новым годом! 🐾 <span aria-hidden="true">✦</span></div>
   <main id="app"><div class="state"><div class="em">⏳</div><h2>Открываем товар…</h2></div></main>
   <footer>ХвостМаркет · оплата через ЮKassa · <a href="/privacy-policy.html">конфиденциальность</a><div data-hm-qr-metrika-consent hidden></div></footer>
 </div>
