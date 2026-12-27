@@ -83,7 +83,7 @@ async function publishImage(source,destination,log){
 let activeUploads=0;
 async function storeUploadedImage(buffer,{
   extension,destination,resize,quality,fallbackDestination=null,
-  stripMetadata=false,maxOutputBytes=null,
+  stripMetadata=false,maxOutputBytes=null,mirrorConverted=null,
   persistentRoot=process.env.DATA_DIR||path.join(__dirname,'..','data'),
   tempRoot=os.tmpdir(),convert=convertImage,remoteConvert=null,log=console.warn
 }){
@@ -120,7 +120,7 @@ async function storeUploadedImage(buffer,{
     else await fs.writeFile(source,buffer,{flag:'wx',mode:0o600});
     let selected=output,storedPath=destination,conversionError=null;
     try{
-      if(!remote)await convert([source,'-auto-orient',...(stripMetadata?['-strip']:[]),
+      if(!remote)await convert([source,'-auto-orient',...((stripMetadata||typeof mirrorConverted==='function')?['-strip']:[]),
         '-resize',resize,'-quality',quality,output]);
     }catch(error){
       // Only a conversion failure may choose the validated original.
@@ -140,7 +140,15 @@ async function storeUploadedImage(buffer,{
       sizeBytes=size;
     }
     await publishImage(selected,storedPath,log);
-    return {path:storedPath,conversionError,...(sizeBytes===null?{}:{sizeBytes})};
+    // An opt-in mirror only sees the completed metadata-stripped WebP in
+    // /tmp. Never send original fallbacks or read the persistent copy again.
+    let cloudEntry=null;
+    if(selected===output&&!conversionError&&typeof mirrorConverted==='function'){
+      try{cloudEntry=await mirrorConverted(output)||null;}
+      catch{log('[salon-media] optional mirror failed; local image retained');}
+    }
+    return {path:storedPath,conversionError,...(sizeBytes===null?{}:{sizeBytes}),
+      ...(cloudEntry?{cloudEntry}:{})};
   }finally{
     try{if(workspace)await fs.rm(workspace,{recursive:true,force:true});}
     catch(error){log('[image-upload] workspace cleanup:',error.code||'unknown');}

@@ -76,3 +76,25 @@ Amvera secrets. Verify a signed GET and unsigned denial, then live website
 rendering and fallback; do not activate without provider headroom. Set the flag
 to 0 and reload the configuration to roll back. New uploads remain local until
 a separate verified write-path implementation. No source deletion.
+
+## Automatic new salon photos — opt-in dual-copy pilot
+
+After signed delivery is verified, use one dedicated runtime account, separate
+from GitHub OIDC and financial accounts, scoped only to the salon bucket.
+For delivery alone grant storage.viewer; for both delivery and new uploads
+use storage.uploader instead (no deletion or bucket configuration). The same
+S3 key pair stays in Amvera secrets; HM_SALON_MEDIA_UPLOAD=1 additionally
+allows bounded synchronous-on-request mirroring for active published salons.
+Both flags default off. Conversion uses the existing /tmp workspace with
+metadata stripped; only validated static WebP <=2 MiB is mirrored, never a
+failed conversion's original or an unpublished gallery. Keep local copy for
+rollback. No persistent reread, new worker, queue or retry. At most 20 attempts
+and 10 MiB per UTC day per process (restarts reset this guard, not a billing
+cap). Each PUT is conditional, followed by authenticated exact readback and
+anonymous access checks. Existing 32 MiB bucket cap remains; quota failures
+fall back to local delivery. Verified identities are retained in the same
+point update and its insurance snapshot, never signed URLs or secrets. Gallery
+edits prune the registry. A failed/abandoned upload can leave an unreferenced
+private object; nothing is automatically deleted. After enabling and verifying
+one real upload, review quota and recovery before removing any local files or
+moving processing fully off Amvera. This pilot does not relocate product uploads.

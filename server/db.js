@@ -1359,6 +1359,8 @@ ensureColumn('points', 'salon_tagline', 'TEXT');
 ensureColumn('points', 'salon_description', 'TEXT');
 ensureColumn('points', 'salon_photo_url', 'TEXT');
 ensureColumn('points', 'salon_photo_urls', "TEXT NOT NULL DEFAULT '[]'");
+// Verified private object identities only; canonical photo URLs stay local.
+ensureColumn('points', 'salon_media_cloud_json', "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('points', 'salon_instagram', 'TEXT');
 ensureColumn('points', 'salon_vk', 'TEXT');
 ensureColumn('points', 'salon_website', 'TEXT');
