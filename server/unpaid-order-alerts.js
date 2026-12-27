@@ -42,7 +42,11 @@ function getOrderWithItems(orderId) {
   if (!order) return null;
   return {
     order,
-    items: db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(order.id),
+    items: db.prepare(
+      'SELECT oi.*, p.category AS draft_category FROM order_items oi '+
+      'LEFT JOIN product_variants v ON v.id=oi.variant_id '+
+      'LEFT JOIN products p ON p.id=v.product_id WHERE oi.order_id=? ORDER BY oi.id'
+    ).all(order.id),
   };
 }
 
@@ -72,6 +76,72 @@ function buildUnpaidOrderMessage(order, items, alertType, reason) {
   if (reason) lines.push('ℹ️ Причина: ' + escapeHtml(reason));
   lines.push('', '→ Свяжитесь с клиентом и помогите завершить оплату. Товар пока не выдавать.');
   return lines.join('\n');
+}
+
+// Staff-only draft. A URL opens the customer's conversation with text filled
+// in; the bot never sends a message to the customer or starts another payment.
+function draftField(value, limit) {
+  const clean = String(value == null ? '' : value).toWellFormed().replace(/\s+/g,' ').trim();
+  const chars = Array.from(clean);
+  return chars.length > limit ? chars.slice(0,limit-1).join('')+'…' : clean;
+}
+function buildUnpaidCustomerDraft(order, items, pointName, compact = false) {
+  const entries = Array.isArray(items) ? items.filter(item=>item&&draftField(item.name,72)) : [];
+  const descriptions = entries.slice(0,compact?1:3).map(item=>{
+    const weight = draftField(item.weight,24);
+    const qty = Number(item.qty);
+    return draftField(item.name,72)+(weight?' ('+weight+')':'')+
+      (Number.isSafeInteger(qty)&&qty>1?' × '+qty:'');
+  });
+  const more = entries.length-descriptions.length;
+  const goods = descriptions.length
+    ? (entries.length===1&&entries[0].draft_category==='treats'?'лакомство ':'')+
+      descriptions.join(', ')+(more>0?' и другие товары':'')
+    : 'товары для питомцев';
+  const point = order.fulfillment_type==='home_delivery'?'':draftField(pointName,70);
+  return [
+    'Добрый день!',
+    '',
+    'Это команда технической поддержки ХвостМаркет.',
+    '',
+    'Увидели заявку на '+goods+(point?' в салоне «'+point+'»':'')+'.',
+    '',
+    'Подскажите, пожалуйста, возникли технические трудности при оплате или передумали?',
+    '',
+    'Будем рады помочь! ☺️',
+    '',
+    'С уважением, команда ХвостМаркет',
+  ].join('\n');
+}
+function telegramDraftPhone(value) {
+  const raw=String(value||'').trim();
+  if(!/^\+?[\d ()-]+$/.test(raw))return null;
+  let digits=raw.replace(/\D/g,'');
+  if(raw.startsWith('+'))return /^[1-9]\d{7,14}$/.test(digits)?digits:null;
+  if(/^8\d{10}$/.test(digits))digits='7'+digits.slice(1);
+  else if(/^9\d{9}$/.test(digits))digits='7'+digits;
+  return /^7\d{10}$/.test(digits)?digits:null;
+}
+function withUnpaidCustomerDraft(message, order, items, alertType) {
+  if(alertType!=='pending')return {message,options:{}};
+  const point=order.point_id?db.prepare('SELECT name FROM points WHERE id=?').get(order.point_id):null;
+  // Do not include an address or delivery address in the customer draft.
+  const pointName=point?.name||String(order.pickup_point||'').split(/\s+[—–]\s+/)[0];
+  const draft=buildUnpaidCustomerDraft(order,items,pointName);
+  const suffix='\n\n📝 <b>Готовое сообщение клиенту:</b>\n<blockquote>'+escapeHtml(draft)+'</blockquote>';
+  // Keep the existing operational alert intact if it is already very long.
+  const text=message.length+suffix.length<=4096?message+suffix:message;
+  const phone=telegramDraftPhone(order.customer_phone);
+  if(!phone)return {message:text,options:{}};
+  const urlFor=value=>'https://t.me/+'+phone+'?text='+encodeURIComponent(value);
+  let url=urlFor(draft);
+  // Stay within a conservative URL size without splitting Unicode or the
+  // greeting. Large baskets fall back to a compact or generic draft.
+  if(url.length>2048)url=urlFor(buildUnpaidCustomerDraft(order,items,pointName,true));
+  if(url.length>2048)url=urlFor(buildUnpaidCustomerDraft(order,[],''));
+  return {message:text,options:{reply_markup:{inline_keyboard:[[
+    {text:'✍️ Написать клиенту',url},
+  ]]}}};
 }
 
 function responsibleManagerChat(order) {
@@ -124,7 +194,8 @@ async function sendManagerUnpaidAlert(orderId, alertType = 'pending', reason = n
   let result;
   try {
     const send = options.sendToChat || sendToChat;
-    result = await send(chatId, buildUnpaidOrderMessage(order, items, alertType, reason));
+    const delivery=withUnpaidCustomerDraft(buildUnpaidOrderMessage(order, items, alertType, reason),order,items,alertType);
+    result = await send(chatId,delivery.message,delivery.options);
   } catch (error) {
     result = { ok: false, error: error.message };
   }
@@ -205,9 +276,8 @@ async function sendAdminUnpaidAlert(order, items, alertType, reason, chatId, opt
   }
   let result;
   try {
-    result = await (options.sendToChat || sendToChat)(
-      chatId,buildAdminUnpaidMessage(latest,items,alertType,reason)
-    );
+    const delivery=withUnpaidCustomerDraft(buildAdminUnpaidMessage(latest,items,alertType,reason),latest,items,alertType);
+    result = await (options.sendToChat || sendToChat)(chatId,delivery.message,delivery.options);
   } catch (error) {
     result = {ok:false,error:error.message};
   }
@@ -530,6 +600,7 @@ module.exports = {
   IDLE_INTERVAL_MS, UNROUTABLE_INTERVAL_MS, nextUnpaidAlertDelay, nextUnpaidAlertDelayFromRows, createUnpaidAlertScheduler,
   wakeUnpaidOrderAlertScheduler,
   buildUnpaidOrderMessage,
+  buildUnpaidCustomerDraft, telegramDraftPhone, withUnpaidCustomerDraft,
   responsibleManagerChat,
   adminRecipientChats,
   buildAdminUnpaidMessage,

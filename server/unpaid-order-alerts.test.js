@@ -13,7 +13,7 @@ const {
   ALERT_DELAY_MINUTES, POLL_INTERVAL_MS, IDLE_INTERVAL_MS, UNROUTABLE_INTERVAL_MS,
   nextUnpaidAlertDelay, createUnpaidAlertScheduler, responsibleManagerChat,
   pendingOrderIds, runUnpaidOrderAlertCheck, sendUnpaidOrderAlert,
-  buildUnpaidOrderMessage,
+  buildUnpaidOrderMessage, buildUnpaidCustomerDraft, telegramDraftPhone, withUnpaidCustomerDraft,
 } = require('./unpaid-order-alerts');
 
 function manager(name, chat, active = 1) {
@@ -40,11 +40,59 @@ function order(code, pointId, age = '-3 minutes', status = 'pending', reserve = 
 }
 function sender() {
   const calls = [];
-  return { calls, sendToChat: async (chat,message) => {
-    calls.push({chat,message});
+  return { calls, sendToChat: async (chat,message,options) => {
+    calls.push({chat,message,options});
     return {ok:true};
   }};
 }
+
+test('approved customer draft uses the item and salon, not internal order information',()=>{
+  const order={customer_phone:'+79990000001',order_code:'TG-INTERNAL',total:999,
+    pickup_point:'Тестовый салон — тестовый адрес',customer_name:'Тестовый клиент'};
+  const items=[{name:'Печень говяжья',weight:'50 г',qty:1,draft_category:'treats'}];
+  const expected=[
+    'Добрый день!','','Это команда технической поддержки ХвостМаркет.','',
+    'Увидели заявку на лакомство Печень говяжья (50 г) в салоне «Тестовый салон».','',
+    'Подскажите, пожалуйста, возникли технические трудности при оплате или передумали?','',
+    'Будем рады помочь! ☺️','','С уважением, команда ХвостМаркет',
+  ].join('\n');
+  assert.equal(buildUnpaidCustomerDraft(order,items,'Тестовый салон'),expected);
+  const delivery=withUnpaidCustomerDraft('Служебное уведомление',order,items,'pending');
+  const button=delivery.options.reply_markup.inline_keyboard[0][0];
+  const url=new URL(button.url);
+  assert.equal(url.origin,'https://t.me');
+  assert.equal(url.pathname,'/+79990000001');
+  assert.equal(url.searchParams.get('text'),expected);
+  assert.match(delivery.message,/Готовое сообщение клиенту/);
+  assert.ok(delivery.message.includes(expected));
+  assert.doesNotMatch(expected,/TG-INTERNAL|999|тестовый адрес|Тестовый клиент/);
+  assert.deepEqual(withUnpaidCustomerDraft('failed',order,items,'failed'),{message:'failed',options:{}});
+});
+test('draft link normalizes Russian phone formats and rejects unsafe or missing numbers',()=>{
+  for(const number of ['+7 (999) 000-00-01','8 999 000 00 01','9990000001','79990000001']){
+    assert.equal(telegramDraftPhone(number),'79990000001');
+  }
+  for(const number of ['', '123', '+7 999 000-00-01 ext 5','https://t.me/test']){
+    assert.equal(telegramDraftPhone(number),null);
+  }
+  const fallback=withUnpaidCustomerDraft('alert',{customer_phone:'',pickup_point:'Точка'},
+    [{name:'Игрушка <мяч>',weight:'1 шт.',qty:2}],'pending');
+  assert.deepEqual(fallback.options,{});
+  assert.match(fallback.message,/Игрушка &lt;мяч&gt;/);
+  assert.doesNotMatch(fallback.message,/на лакомство/);
+});
+test('large baskets retain a bounded draft link and do not expose delivery address',()=>{
+  const order={customer_phone:'+79990000001',fulfillment_type:'home_delivery',pickup_point:'Точка',
+    delivery_address:'Закрытый адрес'};
+  const items=Array.from({length:20},(_,i)=>({name:'Длинное название товара '.repeat(10)+i,weight:'50 г',qty:1}));
+  const delivery=withUnpaidCustomerDraft('alert',order,items,'pending');
+  const url=new URL(delivery.options.reply_markup.inline_keyboard[0][0].url);
+  assert.ok(url.href.length<=2048);
+  assert.match(url.searchParams.get('text'),/С уважением, команда ХвостМаркет$/);
+  assert.doesNotMatch(url.searchParams.get('text'),/Закрытый адрес|в салоне/);
+  const long='X'.repeat(4090);
+  assert.equal(withUnpaidCustomerDraft(long,order,items,'pending').message,long);
+});
 
 test('frequent unpaid-order scans load only required routing columns, not full orders',()=>{
   const source=fs.readFileSync(path.join(__dirname,'unpaid-order-alerts.js'),'utf8');
@@ -142,6 +190,8 @@ test('pending orders alert only their active point manager, once', async () => {
   assert.match(z.message,/79131234567/);
   assert.doesNotMatch(z.message,/TG-UNPAID-OTHER/);
   assert.match(z.message,/Заказ не оплачен 2 минуты/);
+  assert.ok(z.options.reply_markup.inline_keyboard[0][0].url.startsWith('https://t.me/+79131234567?text='));
+  assert.match(new URL(z.options.reply_markup.inline_keyboard[0][0].url).searchParams.get('text'),/Лёгкое говяжье \(50 г\).*zveryuga-unpaid/);
   assert.equal((await runUnpaidOrderAlertCheck(send)).length,0);
   assert.equal(send.calls.length,2);
   assert.deepEqual(db.prepare("SELECT status FROM unpaid_order_alert_log WHERE alert_type='pending' ORDER BY order_id").all()
@@ -249,6 +299,8 @@ test('manager and administrator get independent two-minute notices with manager 
   assert.deepEqual(send.calls.map(x=>x.chat).sort(),[
     '900000000021','900000000022','900000000023']);
   const notice=send.calls.find(x=>x.chat==='900000000022').message;
+  assert.ok(send.calls.every(x=>x.options.reply_markup.inline_keyboard[0][0].url.startsWith('https://t.me/+79131234567?text=')));
+  assert.match(notice,/Готовое сообщение клиенту/);
   assert.match(notice,/Ответственный менеджер: dual-manager/);
   assert.match(notice,/TG-UNPAID-ADMIN-ONE/);
   assert.match(notice,/79131234567/);
