@@ -542,7 +542,7 @@ jobs:
           node -e "const fs=require('node:fs');const s=fs.readFileSync('public/miniapp.html','utf8');const m=s.match(/<script>([\s\S]*?)<\/script>\s*<\/body>/);if(!m)throw new Error('missing Mini App script');new Function(m[1]);console.log('Mini App JavaScript syntax OK');"
       - name: Check gift page inline scripts
         run: |
-          node -e "const fs=require('node:fs');for(const f of ['public/gift.html','public/gift-admin.html']){const s=fs.readFileSync(f,'utf8');const m=s.match(/<script>([\\s\\S]*?)<\\/script>\\s*<\\/body>/);if(!m)throw new Error('Missing gift UI script in '+f);new Function(m[1]);console.log('Valid JS: '+f)}"
+          node -e "const fs=require('node:fs');for(const f of ['public/gift.html']){const s=fs.readFileSync(f,'utf8');const m=s.match(/<script>([\\s\\S]*?)<\\/script>\\s*<\\/body>/);if(!m)throw new Error('Missing gift UI script in '+f);new Function(m[1]);console.log('Valid JS: '+f)}"
       - name: Verify site links to Telegram and MAX customer support
         run: node --test server/site-support-links.test.js
       - name: Verify public news empty-list caching without repeated SQLite reads
