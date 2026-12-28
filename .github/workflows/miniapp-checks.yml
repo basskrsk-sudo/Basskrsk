@@ -528,7 +528,7 @@ jobs:
       - name: Verify startup catalog import is versioned and atomic
         run: node --test server/seed-bootstrap.test.js
       - name: Verify retired runtime paths and manual reports
-        run: node --test --test-concurrency=1 server/retired-runtime-cleanup.test.js server/qr-metrika-migration.test.cjs server/retired-browser-functions.test.js
+        run: node --test --test-concurrency=1 server/retired-runtime-cleanup.test.js server/qr-metrika-migration.test.cjs server/retired-browser-functions.test.js server/feature-usage-audit.test.js
       - name: Verify legacy task imports are skipped after migration
         run: node --test server/task-seed-bootstrap.test.js
       - name: Verify no games remain on storefront or API

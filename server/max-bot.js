@@ -320,6 +320,7 @@ function buildMaxHelp(chatId) {
     '/support_history номер — история переписки; /support_close номер — закрыть обращение.',
     'Подтверждение отчёта об остатках — кнопкой в боте.',
   ];
+  if(hasOwnerTools)lines.push('', '/usageaudit — суммарное использование функций за всё время и 30 дней (только чтение).');
   if(hasOwnerTools)lines.push('', '/deposit ID — состояние депозита; /deposit ID on или off — режим точки.');
   if(hasOwnerTools)lines.push('', '/payouts — выплаты по точкам; /debts — вся задолженность. Следующая страница: /payouts 2 или /debts 2.');
   if(hasOwnerTools)lines.push('', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.', '/diskplan refs — сопоставить JPEG/WebP с известными полями базы без чтения фото.', '/diskplan refs hash — дополнительно сверить контрольные суммы файлов с одинаковым точным размером.', '/diskplan compact — только после бэкапа ключа и проверки лимита Яндекса: архив и уплотнение четырёх одинаковых JPEG.', '/diskplan photo — получить один исходный JPEG из четырёх одинаковых в личный чат.', '/diskplan archive — архивировать четыре проверенных JPEG без изменения файлов, затем удалить по коду архива.');
@@ -616,6 +617,10 @@ async function processUpdate(update) {
   }
   if(/^\/expensecloud(?:\s|$)/i.test(cleaned)){
     await require('./max-owner-expense-cloud.cjs').handleMaxOwnerExpenseCloud(update.message,cleaned,sendMaxMessage);
+    return;
+  }
+  if(/^\/usageaudit$/i.test(cleaned)){
+    await require('./feature-usage-audit').handle(update.message,sendMaxMessage);
     return;
   }
   if(/^\/diskplan(?:\s|$)/i.test(cleaned)){
