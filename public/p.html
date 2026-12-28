@@ -148,6 +148,20 @@
   .qr-scanner-status { margin:12px 0; color:var(--forest); font-size:14px; }
   footer { text-align:center; font-size:12px; color:var(--muted); padding:14px 0 20px; }
   footer a { color:var(--deep); }
+/* hm-partner-benefit-switch */
+.hm-benefit-wrap{padding:12px;margin:10px 0;background:#f2f7f3;border:1px solid #c5daca;border-radius:12px;color:#143d35}
+.hm-benefit-wrap[hidden]{display:none!important}
+.hm-benefit-title{font-size:14px;font-weight:750;margin:0 0 8px}
+.hm-benefit-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.hm-benefit-choice{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;width:100%;min-width:0;min-height:64px;padding:8px 4px;margin:0;border:2px solid #aebfb2;border-radius:10px;background:#fff;color:#143d35;font:inherit;line-height:1.2;cursor:pointer;text-align:center;box-shadow:none}
+.hm-benefit-choice strong{font-size:14px;font-weight:750;overflow-wrap:anywhere}
+.hm-benefit-choice small{font-size:12px;font-weight:500;opacity:.94}
+.hm-benefit-choice[aria-pressed="true"]{background:#176047;color:#fff;border-color:#176047}
+.hm-benefit-choice[aria-pressed="true"] strong::before{content:"✓ ";font-weight:800}
+.hm-benefit-choice:focus-visible{outline:2px solid #946024;outline-offset:2px}
+.hm-benefit-choice:disabled{opacity:.7;cursor:default}
+.hm-benefit-note{font-size:12px;line-height:1.45;margin:8px 0 0;color:#315244}
+/* end hm-partner-benefit-switch */
 </style>
 <style id="hm-new-year-style">
   .hm-new-year-note{display:none}
@@ -704,14 +718,14 @@ function showPhoneStep(useBasket) {
     + '<div style="background:#E9F4EC;color:#143d35;border-radius:10px;padding:10px 12px;margin-bottom:14px;font-size:13px;line-height:1.45">🐾 Оплата онлайн — после подтверждения можно сразу забрать товар с полки</div>'
     + (CTX.point ? '<br>Забрать: ' + esc(CTX.point.name) + (CTX.point.addr ? ', ' + esc(CTX.point.addr) : '') : '') + '</p>'
     + '<label for="phone">Номер телефона</label>'
-    + '<input type="tel" id="phone" inputmode="tel" autocomplete="tel" placeholder="+7 (900) 000-00-00" value="' + esc(restored?.customerPhone || knownPhone()) + '" oninput="invalidateQrPromo()" onblur="validateQrPromo(false)">'
+    + '<input type="tel" id="phone" inputmode="tel" autocomplete="tel" placeholder="+7 (900) 000-00-00" value="' + esc(restored?.customerPhone || knownPhone()) + '" oninput="invalidateQrPromo();scheduleQrBenefitQuote()" onblur="cancelQrBenefitQuote();validateQrPromo(false)">'
     + '<p class="small muted" id="qrBonesNote" style="margin-top:6px">Свяжем заказ с вашим номером и начислим косточки-бонусы.</p>'
     + '<label for="qrPromo">Промокод (если есть)</label>'
     + '<div style="display:flex;gap:8px;margin-bottom:4px"><input id="qrPromo" value="' + esc(restored?.promoCode || window.HvostFirstPurchasePromo.codeFromLink(new URLSearchParams(location.search).get('promo'))) + '" placeholder="Введите промокод" oninput="this.value=this.value.toUpperCase();invalidateQrPromo()" style="margin-bottom:0;flex:1;min-width:0"><button type="button" class="variant" onclick="validateQrPromo(true)" style="white-space:nowrap">Применить</button></div>'
     + '<p class="small" id="qrPromoMsg" style="min-height:18px;margin-bottom:6px"></p>'
     + '<p class="small" style="color:#775000;margin:0 0 12px;line-height:1.5">' + esc(window.HvostFirstPurchasePromo.checkoutNotice()) + '</p>'
     + advisorField
-    + '<div id="qrPartnerBenefitWrap" hidden style="background:#edf5ee;border:1px solid #c5daca;border-radius:10px;padding:12px;margin:10px 0"><label for="qrPartnerBenefit" style="display:block;font-weight:700;margin-bottom:6px;color:#0a4a38">Выберите выгоду для себя</label><select id="qrPartnerBenefit" class="checkout-select" onchange="onQrBenefitChange()" style="width:100%;font-size:16px"><option value="">Скидка «Своим» 15%</option><option value="reward">Вознаграждение по моему тарифу</option></select><p style="font-size:13px;margin:8px 0 0;color:#315244">Скидка или вознаграждение грумера — только один вариант. Вознаграждение владельца по действующим правилам.</p></div>'
+    + '<div id="qrPartnerBenefitWrap" class="hm-benefit-wrap" hidden><div id="qrPartnerBenefitTitle" class="hm-benefit-title">Выберите вариант покупки</div><input type="hidden" id="qrPartnerBenefit" value=""><div class="hm-benefit-choices" role="group" aria-labelledby="qrPartnerBenefitTitle"><button type="button" class="hm-benefit-choice" id="qrPartnerBenefitDiscount" aria-pressed="true" onclick="chooseQrBenefit(0)"><strong>Своим −15%</strong><small>Для себя</small></button><button type="button" class="hm-benefit-choice" id="qrPartnerBenefitReward" aria-pressed="false" onclick="chooseQrBenefit(1)"><strong>Вознаграждение</strong><small>Для клиента</small></button></div><p class="hm-benefit-note">Только один вариант. Вознаграждение владельца — по действующим правилам.</p></div>'
     + '<div class="note" style="display:block">📍 Точка уже определена по QR-коду товара. Повторно выбирать её не нужно.</div>'
     + '<p class="checkout-vpn-notice" style="background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>'
     + '<button class="cta" id="payBtn" onclick="startPayment()">Оплатить ' + fmtPrice(subtotal) + '</button>'
@@ -745,9 +759,36 @@ function updateQrPayButton() {
   if (btn && !btn.disabled) btn.textContent = 'Оплатить ' + fmtPrice(qrPayAmount());
 }
 
-function onQrBenefitChange(){var input=document.getElementById('qrPromo');if(document.getElementById('qrPartnerBenefit')?.value==='reward'&&input)input.value='';void validateQrPromo(false);}
+// hm-benefit-switch-controller
+var qrBenefitTimer=null;
+function setQrBenefitValue(value){
+  var field=document.getElementById('qrPartnerBenefit');if(!field)return;
+  field.value=value==='reward'?'reward':'';
+  document.getElementById('qrPartnerBenefitDiscount')?.setAttribute('aria-pressed',String(field.value===''));
+  document.getElementById('qrPartnerBenefitReward')?.setAttribute('aria-pressed',String(field.value==='reward'));
+}
+function cancelQrBenefitQuote(){if(qrBenefitTimer!==null){clearTimeout(qrBenefitTimer);qrBenefitTimer=null;}}
+function scheduleQrBenefitQuote(){
+  cancelQrBenefitQuote();
+  var phone=document.getElementById('phone'),advisor=document.getElementById('advisor')?.value||'';
+  if(!phone||!normPhone(phone.value)||!/^\d+$/.test(advisor))return;
+  var value=phone.value,point=CTX.pointId;
+  qrBenefitTimer=setTimeout(function(){
+    qrBenefitTimer=null;
+    if(!QR_PAYMENT_BUSY&&!QR_PAYMENT_PREPARING&&CTX.pointId===point&&document.getElementById('phone')===phone&&phone.value===value&&document.getElementById('advisor')?.value===advisor)void validateQrPromo(false);
+  },350);
+}
+async function chooseQrBenefit(reward){
+  var field=document.getElementById('qrPartnerBenefit'),wrap=document.getElementById('qrPartnerBenefitWrap'),value=reward===1?'reward':'';
+  if(!field||!wrap||wrap.hidden||field.value===value||QR_PAYMENT_BUSY||QR_PAYMENT_PREPARING||readPendingQrPayment()||window.HvostAndroidPayment?.pending())return;
+  cancelQrBenefitQuote();setQrBenefitValue(value);
+  var input=document.getElementById('qrPromo');if(value==='reward'&&input)input.value='';
+  await validateQrPromo(false);
+}
+// end hm-benefit-switch-controller
 function invalidateQrPromo() {
-  var field=document.getElementById('qrPartnerBenefit'),wrap=document.getElementById('qrPartnerBenefitWrap');if(field)field.value='';if(wrap)wrap.hidden=true;
+  cancelQrBenefitQuote();setQrBenefitValue('');
+  var wrap=document.getElementById('qrPartnerBenefitWrap');if(wrap)wrap.hidden=true;
   QR_PROMO_SEQUENCE++;
   QR_PROMO_VALID = false;
   QR_PROMO_PERCENT = 0;
