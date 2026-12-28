@@ -440,8 +440,7 @@ server.listen(PORT, () => {
       : 'Автоматические проверки уровней партнёров отключены (включая события продаж).');
   }
 
-  // Win-back promotional messages are now sent only by an explicit admin action.
-  // Keep the protected /api/admin/winback/run endpoint without background scans.
+  // Retired Win-back routes respond 410; no scans or marketing deliveries.
   // QR analytics and scheduled/on-demand PDF report generators are retired.
   console.log('Автоматическое формирование отчётов отключено; запросы — через Telegram.');
   require('./unpaid-order-alerts').scheduleUnpaidOrderAlerts();

@@ -234,22 +234,28 @@ test('a sale is not sent to a guessed manager if multiple or inactive assignment
   }
 });
 
-test('customer winback messages and gift candidates honor explicit customer consent',()=>{
-  db.prepare("UPDATE customers SET last_order_at=datetime('now','-40 days'),winback_sent_at=NULL WHERE id=?").run(c);
-  const {findWinbackCandidates}=require('./winback');
-  assert.equal(findWinbackCandidates().some(x=>x.id===c),false);
-  savePreferences('customer',c,{offers:true});
-  assert.equal(findWinbackCandidates().some(x=>x.id===c),true);
-  db.prepare("UPDATE customers SET last_order_at=datetime('now','-2 days') WHERE id=?").run(c);
-  assert.equal(findWinbackCandidates().some(x=>x.id===c),false);
-  db.prepare("UPDATE customers SET last_order_at=datetime('now','-40 days'),winback_sent_at=datetime('now') WHERE id=?").run(c);
-  assert.equal(findWinbackCandidates().some(x=>x.id===c),false);
-  db.prepare("UPDATE customers SET winback_sent_at=NULL WHERE id=?").run(c);
-  assert.equal(findWinbackCandidates().some(x=>x.id===c),true);
-  savePreferences('customer',c,{offers:false});
-  assert.equal(findWinbackCandidates().some(x=>x.id===c),false);
+test('customer offer consent remains explicit and retired Win-back cannot send or award bonuses',()=>{
+  const routes={};
+  require('./winback').registerWinbackRoutes({
+    get:(url,fn)=>routes['GET '+url]=fn,
+    post:(url,fn)=>routes['POST '+url]=fn
+  });
+  const token=signToken({role:'admin',id:a,adminRole:'super'});
+  const before=db.prepare('SELECT bones_balance,winback_sent_at FROM customers WHERE id=?').get(c);
+  try{
+    for(const enabled of [false,true]){
+      savePreferences('customer',c,{offers:enabled});
+      assert.equal(preference('customer',c,'offers'),enabled);
+      for(const name of ['GET /api/admin/winback/candidates','POST /api/admin/winback/run']){
+        const res={status:0,writeHead(status){this.status=status;},end(raw){this.result=JSON.parse(raw);}};
+        routes[name]({headers:{authorization:'Bearer '+token}},res,{body:{},query:{},params:{}});
+        assert.equal(res.status,410);
+        assert.equal(res.result.code,'WINBACK_RETIRED');
+      }
+    }
+    assert.deepEqual(db.prepare('SELECT bones_balance,winback_sent_at FROM customers WHERE id=?').get(c),before);
+  }finally{savePreferences('customer',c,{offers:false});}
 });
-
 
 test('recorded payout notices obey independent partner/owner/manager toggles without reserving suppressed deliveries',async()=>{
   const telegram=require('./telegram');

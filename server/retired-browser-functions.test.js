@@ -270,3 +270,29 @@ test('retired public partner estimate and inert analytics calls cannot return',(
   assert.match(index,/1 000 ₽ за новую точку после достижения 1 000 ₽ оплаченной выручки за вычетом возвратов/);
   assert.match(qr,/window\.HvostQrMetrika\?\.verified\(\)/);
 });
+
+
+test('retired home delivery is unavailable for new checkouts; recovery and existing bone balances remain',async()=>{
+  const html=read('index.html');
+  assert.doesNotMatch(html,/fulfill-btn-delivery|oDeliveryAddress|delivery-section|HOME_DELIVERY_FEE|setFulfillmentType\(/);
+  assert.match(html,/const fulfillmentType = 'pickup'/);
+  assert.match(html,/const total = goodsTotal - bonesToUse/);
+  assert.match(html,/function getMaxUsableBones\(/);
+  assert.match(html,/successType === 'home_delivery'/);
+  const code=fs.readFileSync(path.join(__dirname,'routes-payment.js'),'utf8');
+  const handler=code.slice(code.indexOf('const createPaymentHandler ='),code.indexOf("router.post('/api/create-payment'"));
+  const start=handler.indexOf("if (fulfillmentType === 'home_delivery')");
+  assert.ok(start>handler.indexOf('if (existingOrder)'));
+  assert.ok(start<handler.indexOf('priceCatalogCart(cartItems)'));
+  const boundary=handler.indexOf('// Браузер не является источником цены.',start);
+  assert.ok(boundary>start);
+  const sendJson=(res,status,body)=>Object.assign(res,{status,body});
+  const guard=new Function('fulfillmentType','res','sendJson',handler.slice(start,boundary));
+  const rejected={};guard('home_delivery',rejected,sendJson);
+  assert.equal(rejected.status,410);
+  assert.equal(rejected.body.code,'HOME_DELIVERY_RETIRED');
+  const pickup={};guard('pickup',pickup,sendJson);
+  assert.deepEqual(pickup,{});
+  assert.match(handler,/const authoritativeFulfillment = 'pickup'/);
+  assert.match(handler,/const authoritativeDeliveryFee = 0/);
+});
