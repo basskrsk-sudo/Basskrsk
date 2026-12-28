@@ -37,9 +37,11 @@ test('modified pages retain syntactically valid inline scripts',()=>{
 test('cross-file stock, warehouse and partner actions remain available',()=>{
   const admin=read('taiga-admin.html'),navigation=read('admin-navigation.js');
   assert.match(admin,/async function loadStockTablePoints\(/);
-  assert.match(admin,/async function populateReceiptForm\(/);
+  assert.doesNotMatch(admin,/async function populateReceiptForm\(/);
   assert.match(navigation,/await loadStockTablePoints\(\)/);
-  assert.match(navigation,/await populateReceiptForm\(\)/);
+  assert.doesNotMatch(navigation,/await populateReceiptForm\(\)/);
+  assert.match(admin,/async function renderWarehouse\(/);
+  assert.match(navigation,/await renderWarehouse\(\)/);
   assert.match(admin,/function openNetworkActions\(/);
   assert.match(admin,/function openCurrentPointActions\(/);
   assert.match(read('index.html'),/function getCartSubtotal\(/);
