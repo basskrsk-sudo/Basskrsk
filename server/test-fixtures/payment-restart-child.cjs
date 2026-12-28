@@ -43,7 +43,7 @@ if(process.env.HM_RESTART_SEED==='1'){
   db.prepare('INSERT INTO product_variants(id,product_id,weight,price) VALUES(2,2,?,300)').run('1 pc');
   db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)').run('restart-salon','Test salon','Test address','test');
   db.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(1,?,20),(2,?,20)').run('restart-salon','restart-salon');
-  db.prepare('INSERT INTO partners(id,partner_code,login,password_hash,full_name,phone,point_id,point_name,commission_rate,active) VALUES(1,?,?,?,?,?,?,?,?,1)').run('RESTART-1','restart','test-only','Test groomer','+79880000000','restart-salon','Test salon',0.15);
+  db.prepare('INSERT INTO partners(id,partner_code,login,password_hash,full_name,phone,point_id,point_name,commission_rate,active) VALUES(1,?,?,?,?,?,?,?,?,1)').run('RESTART-1','restart','test-only','Test groomer',process.env.HM_RESTART_BENEFIT?'+79990001234':'+79880000000','restart-salon','Test salon',0.15);
   if(process.env.HM_RESTART_DEPOSIT==='1'){
     const admin=Number(db.prepare("INSERT INTO admins(login,password_hash,role,active) VALUES('restart-deposit','test-only','super',1)").run().lastInsertRowid);
     const owner=Number(db.prepare('INSERT INTO salon_owners(login,password_hash,full_name,phone,point_id,commission_rate) VALUES(?,?,?,?,?,?)').run('restart-owner','test-only','Owner','+79880000000','restart-salon',0.05).lastInsertRowid);
