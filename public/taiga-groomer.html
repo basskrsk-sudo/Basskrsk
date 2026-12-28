@@ -238,12 +238,6 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
 .tier-desc{font-size:.75rem;color:var(--muted);}
 .tier-pct{font-size:1.3rem;font-weight:700;color:var(--amber);margin-left:auto;}
 
-/* progress to next tier */
-.tier-progress{margin-top:.5rem;}
-.tier-prog-row{display:flex;justify-content:space-between;font-size:.72rem;color:var(--muted);margin-bottom:.3rem;}
-.tier-prog-track{height:6px;background:var(--border);border-radius:3px;overflow:hidden;}
-.tier-prog-fill{height:100%;border-radius:3px;background:var(--amber);transition:width .5s;}
-
 /* news/notifications */
 .notif{
   display:flex;gap:.75rem;padding:.75rem 0;border-bottom:1px solid #F5F0E8;
@@ -423,21 +417,15 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
     <!-- ══ HOME ══ -->
     <div class="page-sec active" id="sec-home">
 
-      <!-- Tier -->
+      <!-- Individual commission rate -->
       <div class="tier-wrap">
-        <div class="tier-icon" id="tier-icon">⭐</div>
+        <div class="tier-icon" id="tier-icon">🐾</div>
         <div>
-          <div class="tier-name" id="tier-name">Партнёр</div>
-          <div class="tier-desc" id="tier-desc"></div>
+          <div class="tier-name" id="tier-name">Действующая ставка</div>
+          <div class="tier-desc" id="tier-desc">Установлена в карточке партнёра</div>
         </div>
-        <div class="tier-pct" id="tier-pct">15%</div>
+        <div class="tier-pct" id="tier-pct">—</div>
       </div>
-      <div class="tier-progress" id="tier-progress-wrap" style="margin-bottom:1.25rem;display:none;">
-        <div class="tier-prog-row"><span id="tier-prog-label"></span><span id="tier-prog-pct"></span></div>
-        <div class="tier-prog-track"><div class="tier-prog-fill" id="tier-prog-fill" style="width:0%"></div></div>
-      </div>
-      <div id="tier-grace-warning" style="display:none;background:#FFF4E5;border-radius:8px;padding:.7rem 1rem;margin-bottom:1.25rem;font-size:.8rem;color:#7A4A00;line-height:1.5;"></div>
-
       <div style="background:var(--cream,#F7F3EC);border-radius:8px;padding:.8rem 1rem;margin-bottom:1.25rem;font-size:.8rem;color:var(--muted,#8A7D6B);line-height:1.6;">
         🐾 <strong>Покупаете лакомства сами себе?</strong> Если оформляете заказ на свой номер телефона через свою точку, вознаграждение начислится по вашему действующему тарифу. Косточки при таком заказе нельзя списать, и новые косточки не начисляются.
       </div>
@@ -908,62 +896,13 @@ async function submitRestockSignal() {
   msgEl.style.color = '#2D7D46';
   document.querySelectorAll('.restock-need-input').forEach(function(inp) { inp.value = 0; });
 }
-let COMMISSION = 0.15; // будет заменено реальным тарифом партнёра после логина
+let COMMISSION = null; // Only the stored partner rate is displayed.
 
 let NOTIFS = [];
 
-const TIER_NAME_BY_RATE = { 0.15: 'Партнёр', 0.18: 'Старший партнёр', 0.2: 'Эксперт' };
-const TIER_ICON_BY_RATE = { 0.15: '🐾', 0.18: '⭐', 0.2: '💎' };
-
-async function renderTierProgress() {
-  try {
-    const res = await authFetch('/api/partners/me/tier-progress');
-    if (!res.ok) return;
-    const data = await res.json();
-
-    document.getElementById('tier-name').textContent = TIER_NAME_BY_RATE[data.currentRate] || 'Партнёр';
-    document.getElementById('tier-icon').textContent = TIER_ICON_BY_RATE[data.currentRate] || '🐾';
-    document.getElementById('tier-pct').textContent = Math.round(data.currentRate * 100) + '%';
-
-    const wrap = document.getElementById('tier-progress-wrap');
-    const warnEl = document.getElementById('tier-grace-warning');
-
-    if (data.pendingDowngradeApproval) {
-      warnEl.style.display = 'block';
-      warnEl.textContent = '📋 Показатели ниже текущего тарифа. Предложение изменить процент до ' +
-        Math.round(data.pendingDowngradeApproval.proposedRate * 100) +
-        '% ожидает решения супер-администратора. До согласования текущий процент сохраняется.';
-    } else if (data.graceWarning) {
-      warnEl.style.display = 'block';
-      warnEl.textContent = '⚠️ Показатели пока ниже уровня «' + data.graceWarning.currentTierName +
-        '». Если план не выполнится к окончанию льготного периода, изменение процента до «' +
-        data.graceWarning.willDropTo + '» (' + Math.round(data.graceWarning.willDropToRate * 100) +
-        '%) будет предложено супер-администратору на согласование. Без одобрения процент не изменится.';
-    } else {
-      warnEl.style.display = 'none';
-    }
-
-    if (!data.nextTier) {
-      document.getElementById('tier-desc').textContent = 'Вы на максимальном уровне — выше пока некуда 🎉';
-      wrap.style.display = 'none';
-      return;
-    }
-
-    const nt = data.nextTier;
-    // Показываем то условие, которое ближе к выполнению — выручку или рефералов,
-    // раз для перехода достаточно любого из двух.
-    const closerIsRevenue = nt.revenueNeeded === 0 || (nt.revenueLeft / Math.max(nt.revenueNeeded, 1)) <= (nt.referralsLeft / Math.max(nt.referralsNeeded, 1));
-    document.getElementById('tier-desc').textContent = closerIsRevenue
-      ? 'Ещё ' + nt.revenueLeft.toLocaleString('ru-RU') + ' ₽ выручки в этом месяце до уровня «' + nt.name + '»'
-      : 'Ещё ' + nt.referralsLeft + ' привед' + (nt.referralsLeft === 1 ? 'ённый партнёр' : 'ённых партнёров') + ' до уровня «' + nt.name + '»';
-
-    document.getElementById('tier-prog-label').textContent = 'Прогресс к «' + nt.name + '» (' + Math.round(nt.rate * 100) + '%)';
-    document.getElementById('tier-prog-pct').textContent = nt.progressPercent + '%';
-    document.getElementById('tier-prog-fill').style.width = nt.progressPercent + '%';
-    wrap.style.display = 'block';
-  } catch (e) {
-    console.warn('Не удалось загрузить прогресс уровня:', e.message);
-  }
+function displayCommissionRate(rate){
+  return rate===null||rate===undefined||!Number.isFinite(Number(rate)) ? '—' :
+    (Number(rate)*100).toLocaleString('ru-RU',{maximumFractionDigits:4})+'%';
 }
 
 async function renderReferralBonuses() {
@@ -1188,18 +1127,17 @@ async function onPartnerLoginSuccess(data) {
   myPointId = data.user.point_id || null;
   currentUser.id   = data.user.partner_code;
   currentUser.name = data.user.full_name;
-  COMMISSION = data.user.commission_rate || 0.15;
+  COMMISSION = data.user.commission_rate ?? null;
   currentPartnerUser = data.user;
   if(data.user.partner_type==='referrer'){
     await renderReferralOnlyPage(data.user);
     return;
   }
 
-  const tierEl = document.getElementById('sb-tier');
-  if (tierEl) {
-    const tierName = TIER_NAME_BY_RATE[COMMISSION] || 'Партнёр';
-    tierEl.textContent = tierName + ' · ' + Math.round(COMMISSION * 100) + '%';
-  }
+  const rateText=displayCommissionRate(COMMISSION);
+  const tierEl=document.getElementById('sb-tier');
+  if(tierEl)tierEl.textContent='Грумер · '+rateText;
+  document.getElementById('tier-pct').textContent=rateText;
 
   const cityEl = document.getElementById('sb-city');
   if (cityEl) {
@@ -1446,7 +1384,6 @@ async function renderHome(){
   const drawChart=(id,config)=>window.HvostCabinetCharts?.draw(id,config,isCurrent);
   await loadNews();
   await renderReferralBonuses();
-  await renderTierProgress();
   if(!isCurrent())return;
   const orders = await fetchMyOrders(days);
   const payoutData = await fetchMyPayouts();
