@@ -627,3 +627,16 @@ jobs:
           CI_PR_NUMBER: ${{ github.event.pull_request.number }}
           CI_NEEDS: ${{ toJSON(needs) }}
         run: node scripts/merge-ready.cjs
+      - name: Record exact verified PR receipt
+        env:
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          node -e 'const fs=require("node:fs"),path=require("node:path"),e=process.env; fs.writeFileSync(path.join(e.RUNNER_TEMP,"hm-merge-evidence.json"),JSON.stringify({version:1,pr:e.CI_PR_NUMBER,base:e.CI_BASE_SHA,head:e.CI_HEAD_SHA,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT}),{mode:0o600});'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hm-merge-evidence-pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hm-merge-evidence.json
+          if-no-files-found: error
+          retention-days: 90

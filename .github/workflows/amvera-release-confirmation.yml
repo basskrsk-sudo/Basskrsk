@@ -20,6 +20,10 @@ on:
       - 'scripts/reserve-club-max-ingress.cjs'
       - 'scripts/verify-amvera-release.test.cjs'
       - 'scripts/autodevops-max-notice.test.cjs'
+      - 'scripts/production-release-plan.cjs'
+      - 'scripts/production-release-plan.test.cjs'
+      - '.github/workflows/production-release-plan.yml'
+      - '.github/workflows/miniapp-checks.yml'
       - '.github/workflows/amvera-release-confirmation.yml'
   workflow_dispatch:
 permissions:
@@ -37,7 +41,7 @@ jobs:
         with:
           node-version: '22'
       - run: |
-          node --test scripts/verify-amvera-release.test.cjs scripts/autodevops-max-notice.test.cjs server/autodevops-max-relay.test.js
+          node --test scripts/verify-amvera-release.test.cjs scripts/autodevops-max-notice.test.cjs scripts/production-release-plan.test.cjs server/autodevops-max-relay.test.js
           node scripts/release-fingerprint.cjs
   verify:
     needs: validate

@@ -54,7 +54,16 @@ async function commitEvidence(read,commit){
  need(arr(jobs?.jobs)&&jobs.total_count===jobs.jobs.length&&jobs.total_count<100,'ci_jobs_unconfirmed');
  const gates=jobs.jobs.filter(x=>x.name==='HvostMarket merge readiness');
  need(gates.length===1&&gates[0].status==='completed'&&gates[0].conclusion==='success','required_gate_unconfirmed');
- return {commit:commit.sha,pr:p.number,ci_run:run.id,ci_attempt:run.run_attempt,exact_pr_link_retained:bound};
+ // A merged PR's link can disappear. New gates retain a precise receipt.
+ let receipt=false;
+ if(!bound){
+  const artifacts=await read('/actions/runs/'+run.id+'/artifacts?per_page=100');
+  need(arr(artifacts?.artifacts)&&artifacts.total_count===artifacts.artifacts.length&&artifacts.total_count<100,'ci_receipts_unconfirmed');
+  const name='hm-merge-evidence-pr-'+p.number+'-'+p.base.sha+'-'+p.head.sha+'-attempt-'+run.run_attempt;
+  const exact=artifacts.artifacts.filter(a=>a.name===name&&a.expired===false&&pos(a.id)&&pos(a.size_in_bytes));
+  receipt=exact.length===1;
+ }
+ return {commit:commit.sha,pr:p.number,ci_run:run.id,ci_attempt:run.run_attempt,exact_pr_link_retained:bound,exact_gate_receipt:receipt};
 }
 async function plan({read,expectedProduction,candidate,releaseBranch}){
  const blockers=[],commits=[];
@@ -75,7 +84,7 @@ async function plan({read,expectedProduction,candidate,releaseBranch}){
   for(const commit of batch){
    try{
     const evidence=await commitEvidence(read,commit);commits.push(evidence);
-    if(!evidence.exact_pr_link_retained)block('historical_ci_pr_link_unconfirmed');
+    if(!evidence.exact_pr_link_retained&&!evidence.exact_gate_receipt)block('historical_ci_pr_link_unconfirmed');
    }catch(e){block('commit_ci_unconfirmed');commits.push({commit:commit.sha,confirmed:false});}
   }
   const after=await refs(read);
