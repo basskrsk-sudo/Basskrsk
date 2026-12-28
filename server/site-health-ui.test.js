@@ -52,3 +52,17 @@ test('full administration System navigation includes a reachable monitoring page
   assert.match(html,/function opsEscapeHtml/);
   assert.match(html,/safe\(event.detail\)/);
 });
+
+test('release preflight is on demand and restricted to a current super-admin',()=>{
+  assert.match(html,/id="release-preflight-panel" hidden/);
+  assert.match(html,/id="release-preflight-button" onclick="renderReleasePreflight\(\)"/);
+  assert.match(html,/if\(currentAdminRole!=='super'\|\|releasePreflightBusy\)return/);
+  assert.match(html,/authFetch\('\/api\/admin\/release-preflight'\)/);
+  assert.match(html,/data\.release_allowed!==false/);
+  assert.match(html,/Обновление отложить/);
+  assert.match(html,/Выпуск ещё не разрешён/);
+  assert.match(html,/Это снимок на момент проверки, а не блокировка покупок/);
+  const server=fs.readFileSync(path.join(__dirname,'site-health.js'),'utf8');
+  assert.match(server,/router.get\('\/api\/admin\/release-preflight',async\(req,res,ctx\)=>\{\s*if\(!requireSuperAdmin\(req,res,ctx\)\)return;/);
+  assert.doesNotMatch(server,/router.post\('\/api\/admin\/release-preflight'/);
+});
