@@ -136,8 +136,10 @@ test('direct point receipts replace the old warehouse in daily admin navigation,
   const restock=html.split('id="sec-restock"')[1].split('id="restock-tbody"')[0];
   assert.match(restock,/showSection\('warehouse'\)/);
   assert.match(restock,/value="pending"/);
-  assert.match(warehouse,/<details class="card"[^>]*>/);
-  assert.match(warehouse,/submitWarehouseReceipt\(\)/);
+  assert.doesNotMatch(warehouse,/submitWarehouseReceipt\(|id="rc-variant"|Приход на старый склад · исключение/);
+  assert.match(warehouse,/Центральный склад закрыт для новых поступлений/);
+  assert.doesNotMatch(html,/function (?:populateReceiptForm|submitWarehouseReceipt)\(/);
+  assert.doesNotMatch(nav,/populateReceiptForm\(/);
   assert.match(warehouse,/id="warehouse-tbody"/);
   assert.match(warehouse,/id="warehouse-decrease-modal"/);
   assert.match(nav,/if \(id === 'warehouse'\).*await renderWarehouse\(\)/);

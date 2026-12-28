@@ -36,7 +36,7 @@ function harness(){
     }
     if(url==='/api/miniapp/admin/warehouse/adjust'){
       const body=JSON.parse(opts.body);
-      if(body.action==='add')changed+=body.qty;
+      if(body.action==='decrease')changed-=body.qty;
       return {ok:true,status:200,json:async()=>({
         ok:true,old_qty:body.expected_qty,new_qty:body.action==='delete'?null:10+changed,
       })};
@@ -61,6 +61,7 @@ test('admin Mini App loads warehouse stock in selected city with active token',a
   assert.match(h.root.innerHTML,/Сердце говяжье/);
   assert.match(h.root.innerHTML,/Красноярск/);
   assert.match(h.root.innerHTML,/Удалить позицию со склада/);
+  assert.doesNotMatch(h.root.innerHTML,/<option value="add">|Добавить товар на склад/);
   assert.equal(h.calls[0].opts.headers.Authorization,'Bearer administrator-token');
   assert.equal(h.document.getElementById('hmWarehouseItem').value,'77');
   await h.emit('click',{closest:(s)=>s==='[data-hm-wh-action]'?
@@ -68,7 +69,7 @@ test('admin Mini App loads warehouse stock in selected city with active token',a
   assert.equal(closed,1);
   assert.equal(h.api.isOpen(),false);
 });
-test('admin can add and remove quantity only with correct variant, city and reason',async()=>{
+test('admin can decrease existing stock, but cannot submit even a forged add action',async()=>{
   const h=harness();
   await h.api.open({token:'t',isValid:()=>true,onBack:()=>{}});
   const el=id=>h.document.getElementById(id);
@@ -77,27 +78,27 @@ test('admin can add and remove quantity only with correct variant, city and reas
   el('hmWarehouseAmount').value='3';
   el('hmWarehouseReason').value='Накладная от поставщика №1';
   await h.emit('submit',{id:'hmWarehouseForm'});
+  assert.equal(h.calls.filter(x=>x.url.endsWith('/adjust')).length,0);
+  assert.match(el('hmWarehouseFeedback').innerHTML,/Доступна только сверка/);
+  el('hmWarehouseAction').value='decrease';
+  el('hmWarehouseAmount').value='3';
+  el('hmWarehouseReason').value='Списание по акту от 3 ноября';
+  await h.emit('submit',{id:'hmWarehouseForm'});
   const post=h.calls.find(x=>x.url==='/api/miniapp/admin/warehouse/adjust');
   assert.ok(post);
   assert.equal(post.opts.headers.Authorization,'Bearer t');
   assert.deepEqual(JSON.parse(post.opts.body),{
-    city_id:'krsk',variant_id:77,expected_qty:10,action:'add',qty:3,
-    reason:'Накладная от поставщика №1',confirmed:false,
+    city_id:'krsk',variant_id:77,expected_qty:10,action:'decrease',qty:3,
+    reason:'Списание по акту от 3 ноября',confirmed:false,
   });
   assert.match(h.root.innerHTML,/Изменение сохранено/);
-  assert.match(h.root.innerHTML,/13 шт/);
-
-  // The next action uses refreshed stock, never the stale original 10.
+  assert.match(h.root.innerHTML,/7 шт/);
   el('hmWarehouseAction').value='decrease';
   el('hmWarehouseAmount').value='2';
-  el('hmWarehouseReason').value='Списание по акту от 3 ноября';
   await h.emit('submit',{id:'hmWarehouseForm'});
-  const changed=h.calls.filter(x=>x.url==='/api/miniapp/admin/warehouse/adjust');
+  const changed=h.calls.filter(x=>x.url.endsWith('/adjust'));
   assert.equal(changed.length,2);
-  const second=JSON.parse(changed[1].opts.body);
-  assert.equal(second.action,'decrease');
-  assert.equal(second.expected_qty,13);
-  assert.equal(second.qty,2);
+  assert.equal(JSON.parse(changed[1].opts.body).expected_qty,7);
 });
 test('delete requires confirmation and never targets the central catalog',async()=>{
   const h=harness();

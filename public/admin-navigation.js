@@ -338,7 +338,7 @@ async function showSection(id) {
       },
     });
   }
-  if (id === 'warehouse')   { await loadAdminProducts(); await populateReceiptForm(); await renderWarehouse(); }
+  if (id === 'warehouse')   { await renderWarehouse(); }
   if (id === 'restock')     await Promise.all([renderStockMovements(), renderAdminCustomerRestock()]);
   if (id === 'audit')       await renderAuditLog();
   if (id === 'admins')      await renderAdmins();
