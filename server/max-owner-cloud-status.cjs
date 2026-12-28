@@ -8,13 +8,19 @@ const {config:expenseConfig}=require('./expense-cloud.cjs');
 const {runtimePublicMediaReady}=require('./public-media-redirect.cjs');
 const {existingCloud}=require('./existing-cloud-storage.cjs');
 const state=(on,ready)=>!on?'выключено':ready?'параметры настроены':'не хватает корректных параметров';
+function describeSalonDelivery(env,{sharedOn,signerReady,staticReady}){
+ if(env.HM_SALON_MEDIA_DELIVERY==='0'||!(env.HM_SALON_MEDIA_DELIVERY==='1'||sharedOn))return 'выключено';
+ if((env.HM_SALON_MEDIA_DELIVERY==='1'&&staticReady)||signerReady)return 'параметры настроены';
+ if(sharedOn)return 'общий режим включён; действующий временный ключ пока не в памяти. Проверяется при выдаче галереи; локальный резерв сохранён';
+ return 'не хватает корректных параметров';
+}
 function timestamp(value){
  const t=Date.parse(value||'');
  return Number.isFinite(t)?new Date(t).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'}):'не подтверждено';
 }
 function renderCloudStatus({env=process.env,registryReady=runtimePublicMediaReady(),backup={}}={}){
  const sharedOn=existingCloud.enabled(env),sharedConfigured=existingCloud.configured(env);
- const salonReady=!!storageCredentials(env)||!!existingCloud.salonSigner(env),salonDelivery=env.HM_SALON_MEDIA_DELIVERY!=='0'&&(env.HM_SALON_MEDIA_DELIVERY==='1'||sharedOn);
+ const salonDeliveryStatus=describeSalonDelivery(env,{sharedOn,signerReady:!!existingCloud.salonSigner(env),staticReady:!!storageCredentials(env)});
  const productReady=productMediaUploadEnabled(env),productDelivery=env.HM_PUBLIC_MEDIA_MIRROR!=='0';
  const expense=expenseConfig(env),expenseReady=!!expense;
  const expenseKeyPending=!!expense?.iam&&!existingCloud.expenseKeyBackedUp(env);
@@ -24,7 +30,7 @@ function renderCloudStatus({env=process.env,registryReady=runtimePublicMediaRead
   'Общий существующий ключ Яндекса: '+(sharedConfigured?'найден':'не подтверждён')+'. Общий режим: '+(sharedOn?'включён':'выключен')+'.',
   ...(sharedOn?['Ключ восстановления расходов в бэкапе SQLite: '+(existingCloud.expenseKeyBackedUp(env)?'подтверждён':'ожидает следующей успешной отправки')+'.']:[]),
   '',
-  'Салоны: выдача — '+state(salonDelivery,salonReady)+'.',
+  'Салоны: выдача — '+salonDeliveryStatus+'.',
   'Новые фото салонов — '+state(env.HM_SALON_MEDIA_UPLOAD!=='0'&&(env.HM_SALON_MEDIA_UPLOAD==='1'||sharedOn),salonMirrorEnabled(env))+'.',
   'Товары: выдача облачных копий — '+(productDelivery?'разрешена':'выключена')+'.',
   'Реестр новых фото товаров — '+(registryReady?'загружен':'не подтверждён')+'.',
@@ -66,4 +72,4 @@ async function handleMaxOwnerCloudStatus(message,command,reply,{database,shared=
  if(!authorize())return {ok:false,denied:true};
  await reply(identity.chatId,result);return {ok:true};
 }
-module.exports={renderCloudStatus,handleMaxOwnerCloudStatus};
+module.exports={renderCloudStatus,handleMaxOwnerCloudStatus,describeSalonDelivery};

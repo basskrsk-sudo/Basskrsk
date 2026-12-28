@@ -44,3 +44,12 @@ test('only linked active super-admin private dialog can read status',async()=>{
   assert.equal(replies.length,1);
  }finally{database.close();}
 });
+
+test('cold shared signer cache is not reported as missing configuration or proof of live delivery',()=>{
+ const {describeSalonDelivery}=require('./max-owner-cloud-status.cjs');
+ assert.match(describeSalonDelivery({},{sharedOn:true,signerReady:false,staticReady:false}),/временный ключ пока не в памяти/);
+ assert.equal(describeSalonDelivery({},{sharedOn:true,signerReady:true,staticReady:false}),'параметры настроены');
+ assert.equal(describeSalonDelivery({HM_SALON_MEDIA_DELIVERY:'0'},{sharedOn:true,signerReady:true,staticReady:true}),'выключено');
+ assert.equal(describeSalonDelivery({HM_SALON_MEDIA_DELIVERY:'1'},{sharedOn:false,signerReady:false,staticReady:false}),'не хватает корректных параметров');
+ assert.equal(describeSalonDelivery({HM_SALON_MEDIA_DELIVERY:'1'},{sharedOn:false,signerReady:false,staticReady:true}),'параметры настроены');
+});
