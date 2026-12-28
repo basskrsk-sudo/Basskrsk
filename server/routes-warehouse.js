@@ -15,7 +15,7 @@ const { requireAuth } = require('./routes-auth');
 const { submitStockMovement } = require('./routes-stock-movements');
 const { trackSync } = require('./runtime-diagnostics');
 const { hydrateRestockRequests, hydrateStockMovements } = require('./warehouse-list-query');
-const { approveStockMovement, receiveWarehouseStock } = require('./stock-inventory-transactions');
+const { approveStockMovement } = require('./stock-inventory-transactions');
 
 function slugify(str) {
   const map = { а:'a',б:'b',в:'v',г:'g',д:'d',е:'e',ё:'e',ж:'zh',з:'z',и:'i',й:'y',к:'k',л:'l',м:'m',н:'n',о:'o',п:'p',р:'r',с:'s',т:'t',у:'u',ф:'f',х:'h',ц:'c',ч:'ch',ш:'sh',щ:'sch',ъ:'',ы:'y',ь:'',э:'e',ю:'yu',я:'ya' };
@@ -70,55 +70,14 @@ function registerWarehouseRoutes(router) {
     sendJson(res, 200, { stock: rows, city_id: cityId });
   });
 
-  // Старый API прямой установки количества нужен для совместимости, но
-  // уменьшать остаток без причины и журнала через него больше нельзя.
-  // Уменьшение — только POST /api/warehouse/stock/decrease ниже.
-  router.put('/api/warehouse/stock', (req, res, ctx) => {
-    const payload = requireAuth(['admin', 'warehouse'])(req, res, ctx);
-    if (!payload) return;
-    const { variant_id, qty, city_id } = ctx.body || {};
-    if (!Number.isSafeInteger(variant_id) || variant_id <= 0 ||
-        !Number.isSafeInteger(qty) || qty < 0) {
-      return sendJson(res, 400, { error: 'Укажите корректные целые variant_id и qty ≥ 0' });
-    }
-    const cityId = resolveCityId(payload, city_id);
-    if (!cityId) return sendJson(res, 400, { error: 'Не удалось определить город — укажите city_id' });
-    let opened = false;
-    try {
-      db.exec('BEGIN IMMEDIATE');
-      opened = true;
-      const row = db.prepare(
-        'SELECT qty FROM warehouse_stock WHERE city_id = ? AND variant_id = ?'
-      ).get(cityId, variant_id);
-      const previousQty = row ? row.qty : 0;
-      if (qty < previousQty) {
-        db.exec('ROLLBACK');
-        opened = false;
-        return sendJson(res, 409, {
-          error: 'Для уменьшения остатка используйте кнопку «Уменьшить»: нужно указать причину и подтвердить изменение.',
-          current_qty: previousQty,
-        });
-      }
-      // A repeated unchanged update should not dirty SQLite/WAL pages.
-      // Preserve the initial zero row for a newly registered SKU.
-      if (row && qty === previousQty) {
-        db.exec('ROLLBACK');
-        opened = false;
-        return sendJson(res, 200, { ok: true, old_qty: previousQty, new_qty: qty });
-      }
-      db.prepare(
-        'INSERT INTO warehouse_stock (city_id, variant_id, qty) VALUES (?, ?, ?) ' +
-        'ON CONFLICT(city_id, variant_id) DO UPDATE SET qty = excluded.qty'
-      ).run(cityId, variant_id, qty);
-      db.exec('COMMIT');
-      opened = false;
-      sendJson(res, 200, { ok: true, old_qty: previousQty, new_qty: qty });
-    } catch (error) {
-      if (opened) { try { db.exec('ROLLBACK'); } catch (_) {} }
-      console.error('[warehouse] Ошибка установки остатка:', error);
-      sendJson(res, 500, { error: 'Не удалось обновить складской остаток' });
-    }
-  });
+  // Retired intake endpoints remain explicit and authenticated for old clients.
+  function retiredNewWarehouseOperation(roles){
+    return (req,res,ctx)=>{
+      if(!requireAuth(roles)(req,res,ctx))return;
+      return sendJson(res,410,{code:'CENTRAL_WAREHOUSE_RETIRED',error:'Центральный склад закрыт для новых операций. Оформите прямой приход товара на точку.'});
+    };
+  }
+  router.put('/api/warehouse/stock',retiredNewWarehouseOperation(['admin','warehouse']));
 
   // Корректировка ошибочно завышенного остатка — только учётки администраторов.
   // Изменение проводится транзакционно с сохранением снимка товара, даты,
@@ -297,25 +256,7 @@ function registerWarehouseRoutes(router) {
     });
   });
 
-  // POST /api/warehouse/receipts — приход товара от поставщика (кладовщик или админ)
-  router.post('/api/warehouse/receipts', (req, res, ctx) => {
-    const payload = requireAuth(['admin', 'warehouse'])(req, res, ctx);
-    if (!payload) return;
-    const { variant_id, qty, supplier_note, city_id } = ctx.body || {};
-    if (!Number.isSafeInteger(Number(variant_id)) || Number(variant_id) <= 0 ||
-        !Number.isSafeInteger(qty) || qty <= 0)
-      return sendJson(res, 400, { error: 'Укажите variant_id и целое qty больше нуля' });
-    const cityId = resolveCityId(payload, city_id);
-    if (!cityId) return sendJson(res, 400, { error: 'Не удалось определить город — укажите city_id' });
-    const keeperId = payload.role === 'warehouse' ? payload.id : null;
-    // One atomic commit for the supplier receipt and inventory increase.
-    // The receipt cannot be saved on its own if the stock update fails.
-    const result = receiveWarehouseStock(db, {
-      variantId:Number(variant_id),quantity:qty,
-      supplierNote:supplier_note,keeperId,cityId,
-    });
-    sendJson(res, 201, { ok:true, new_qty:result.new_qty });
-  });
+  router.post('/api/warehouse/receipts',retiredNewWarehouseOperation(['admin','warehouse']));
 
   // GET /api/warehouse/receipts — история приходов своего города (админ может указать ?city=)
   router.get('/api/warehouse/receipts', (req, res, ctx) => {
@@ -337,21 +278,7 @@ function registerWarehouseRoutes(router) {
     sendJson(res, 200, { receipts: rows });
   });
 
-  // POST /api/restock-requests — менеджер оформляет еженедельную заявку (город — свой, всегда)
-  router.post('/api/restock-requests', (req, res, ctx) => {
-    const payload = requireAuth(['manager'])(req, res, ctx);
-    if (!payload) return;
-    const { items } = ctx.body || {}; // [{ variant_id, qty }]
-    if (!Array.isArray(items) || items.length === 0) {
-      return sendJson(res, 400, { error: 'Укажите items — список variant_id и qty' });
-    }
-    const cityId = resolveCityId(payload, null);
-    const info = db.prepare('INSERT INTO restock_requests (manager_id, city_id) VALUES (?, ?)').run(payload.id, cityId);
-    const requestId = info.lastInsertRowid;
-    const insItem = db.prepare('INSERT INTO restock_request_items (request_id, variant_id, qty_requested) VALUES (?, ?, ?)');
-    for (const item of items) insItem.run(requestId, item.variant_id, item.qty);
-    sendJson(res, 201, { ok: true, request_id: requestId });
-  });
+  router.post('/api/restock-requests',retiredNewWarehouseOperation(['manager']));
 
   // GET /api/restock-requests — админ и кладовщик видят заявки своего города
   // (админ может указать ?city=), менеджер — только свои
@@ -437,8 +364,7 @@ function registerWarehouseRoutes(router) {
     sendJson(res, 201, { ok: true });
   });
 
-  // Новые перемещения проводятся сразу, включая обязательную запись в журнале.
-  // Совместимый маршрут использует тот же обработчик.
+  // Reject new warehouse transfers from cached clients; historical approvals remain.
   router.post('/api/stock-movements',submitStockMovement);
 
   // GET /api/stock-movements — менеджер видит только свои отчёты, админ —

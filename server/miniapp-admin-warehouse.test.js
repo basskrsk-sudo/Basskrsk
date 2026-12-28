@@ -52,7 +52,7 @@ function reset(){
 }
 function adjust(body={},role='admin',id=1009){
   return call('POST','/api/miniapp/admin/warehouse/adjust',role,{
-    city_id:aCity,variant_id:variant,action:'add',expected_qty:25,qty:5,
+    city_id:aCity,variant_id:variant,action:'decrease',expected_qty:25,qty:5,
     reason:'Поставка по накладной 123',...body,
   },{},id);
 }
@@ -60,7 +60,7 @@ function qty(city=aCity){return db.prepare(
   'SELECT qty FROM warehouse_stock WHERE city_id=? AND variant_id=?'
 ).get(city,variant)?.qty;}
 
-test('warehouse listing shows real active variants, city stock and archived existing rows',()=>{
+test('warehouse listing shows existing city stock only, including archived rows, and prohibits additions',()=>{
   reset();
   const res=call('GET','/api/miniapp/admin/warehouse','admin',{}, {city:aCity});
   assert.equal(res.status,200);
@@ -68,6 +68,8 @@ test('warehouse listing shows real active variants, city stock and archived exis
   assert.ok(res.data.cities.some(x=>x.id===otherCity));
   assert.equal(res.data.items.find(x=>x.variant_id===variant).qty,25);
   assert.equal(res.data.items.find(x=>x.variant_id===archived),undefined);
+  assert.equal(res.data.items.find(x=>x.variant_id===variant).can_add,0);
+  assert.equal(res.data.items.find(x=>x.variant_id===variant).is_active,1);
   const second=call('GET','/api/miniapp/admin/warehouse','admin',{}, {city:otherCity});
   assert.equal(second.data.items.find(x=>x.variant_id===variant).qty,7);
 });
@@ -83,26 +85,29 @@ test('only an active administrator may read or change central warehouse',()=>{
   assert.equal(qty(),25);
 });
 
-test('adding stock is atomic, audited, and never changes salon or other-city stock',()=>{
+test('old add requests are retired; decreasing a historical row is atomic and audited',()=>{
   reset();
+  for(const body of [{action:'add'},{action:'add',variant_id:archived,expected_qty:0}]){
+    const retired=adjust(body);
+    assert.equal(retired.status,410);
+    assert.equal(retired.data.code,'CENTRAL_WAREHOUSE_RETIRED');
+  }
+  assert.equal(qty(),25);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM warehouse_receipts').get().n,0);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM warehouse_stock_adjustments').get().n,0);
   const res=adjust();
   assert.equal(res.status,200);
   assert.equal(res.data.old_qty,25);
-  assert.equal(res.data.new_qty,30);
-  assert.equal(qty(),30);
+  assert.equal(res.data.new_qty,20);
+  assert.equal(qty(),20);
   assert.equal(qty(otherCity),7);
-  assert.equal(db.prepare('SELECT qty FROM stock WHERE variant_id=? AND point_id=?')
-    .get(variant,'miniapp-stock-point').qty,3);
-  const receipt=db.prepare('SELECT * FROM warehouse_receipts ORDER BY id DESC LIMIT 1').get();
-  assert.equal(receipt.qty,5);
-  assert.equal(receipt.city_id,aCity);
-  assert.equal(receipt.supplier_note,'Поставка по накладной 123');
+  assert.equal(db.prepare('SELECT qty FROM stock WHERE variant_id=? AND point_id=?').get(variant,'miniapp-stock-point').qty,3);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM warehouse_receipts').get().n,0);
   const log=db.prepare('SELECT * FROM warehouse_stock_adjustments ORDER BY id DESC LIMIT 1').get();
-  assert.equal(log.action,'increase');
+  assert.equal(log.action,'decrease');
   assert.equal(log.admin_id,1009);
   assert.equal(log.old_qty,25);
-  assert.equal(log.new_qty,30);
-  assert.equal(log.reason,'Поставка по накладной 123');
+  assert.equal(log.new_qty,20);
 });
 
 test('rejects negative, stale, fractional, archived and cross-city invalid edits',()=>{
@@ -115,7 +120,7 @@ test('rejects negative, stale, fractional, archived and cross-city invalid edits
     const res=adjust(bad);
     assert.ok([400,409].includes(res.status),JSON.stringify(bad)+': '+res.status);
   }
-  assert.equal(adjust({variant_id:archived,expected_qty:0}).status,409);
+  assert.equal(adjust({variant_id:archived,expected_qty:0}).status,404);
   assert.equal(qty(),25);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM warehouse_receipts').get().n,0);
 });

@@ -97,7 +97,6 @@ test('every existing full web cabinet installs settings with its own role and ex
     'taiga-groomer.html':'partner',
     'taiga-owner.html':'owner',
     'taiga-manager.html':'manager',
-    'taiga-warehouse.html':'warehouse',
   };
   for(const [file,role] of Object.entries(pages)){
     const html=fs.readFileSync(path.join(publicDir,file),'utf8');
@@ -105,6 +104,9 @@ test('every existing full web cabinet installs settings with its own role and ex
     assert.match(html,/notification-settings.js/);
     assert.ok(html.includes('installFull("'+role+'"'));
   }
+  const retired=fs.readFileSync(path.join(publicDir,'taiga-warehouse.html'),'utf8');
+  assert.match(retired,/Кабинет кладовщика закрыт/);
+  assert.doesNotMatch(retired,/notification-settings\.(?:css|js)|installFull\(/);
   // The admin's notification settings move into the System tab.
   // All other role-specific web and mini-app entry points are preserved.
   const admin=fs.readFileSync(path.join(publicDir,'taiga-admin.html'),'utf8');

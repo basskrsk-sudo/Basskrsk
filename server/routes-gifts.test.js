@@ -60,7 +60,7 @@ test('all old administrative mutation endpoints reject before writing or issuing
  assert.deepEqual(snapshots(),before);
 });
 function legacyFixture(){
- const product=Number(db.prepare("INSERT INTO products(slug,name,category,icon,active) VALUES (?,?,?,?,0)").run(SLUG,'Historical gift','treats','🎁').lastInsertRowid);
+ const product=Number(db.prepare("INSERT INTO products(slug,name,category,icon,desc,comp,active) VALUES (?,?,?,?,?,?,0)").run(SLUG,'Historical gift','treats','🎁','Historical gift fixture','[]').lastInsertRowid);
  const variant=Number(db.prepare("INSERT INTO product_variants(product_id,weight,price,active) VALUES (?,'30 г',0,0)").run(product).lastInsertRowid);
  db.prepare('INSERT INTO gift_campaigns(id,slug,title,variant_id,active) VALUES (1,?,?,?,1)').run('strizhka-so-vkusom','Стрижка со вкусом',variant);
  db.prepare('INSERT INTO stock(point_id,variant_id,qty) VALUES (?,?,?)').run('gift-point-a',variant,2);
