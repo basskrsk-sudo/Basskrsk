@@ -2520,13 +2520,7 @@
         <input type="hidden" id="oReferralCode">
         <div id="referral-msg"></div>
       </div>
-      <div class="form-group">
-        <label>Способ получения</label>
-        <div style="display:flex;gap:.6rem;">
-          <button type="button" id="fulfill-btn-pickup" onclick="setFulfillmentType('pickup')" style="flex:1;padding:.65rem .5rem;border-radius:var(--radius);border:1.5px solid var(--deep);background:var(--deep);color:#fff;font-size:.85rem;font-weight:600;cursor:pointer;font-family:'Manrope',sans-serif;transition:all .2s;">🏪 Самовывоз с точки</button>
-          <button type="button" id="fulfill-btn-delivery" onclick="setFulfillmentType('home_delivery')" style="flex:1;padding:.65rem .5rem;border-radius:var(--radius);border:1.5px solid var(--border);background:transparent;color:var(--text);font-size:.85rem;font-weight:600;cursor:pointer;font-family:'Manrope',sans-serif;transition:all .2s;">🚚 Доставка на дом</button>
-        </div>
-      </div>
+      <p style="font-size:.85rem;color:var(--muted);margin-bottom:.75rem;">Получение заказа — непосредственно с полки выбранного минимаркета.</p>
 
       <div id="pickup-section">
         <div class="form-group">
@@ -2551,14 +2545,6 @@
         <div id="pickup-instant-note" style="background:#FDF3DC;border-radius:var(--radius);padding:.9rem 1rem;margin-bottom:1.2rem;font-size:.85rem;color:var(--deep);line-height:1.6;">
           ✅ Товар уже находится в минимаркете. После оплаты заберите его самостоятельно — обращаться к сотруднику не обязательно.
         </div>
-      </div>
-
-      <div id="delivery-section" style="display:none;">
-        <div class="form-group">
-          <label>Адрес доставки *</label>
-          <textarea id="oDeliveryAddress" rows="2" placeholder="Город, улица, дом, квартира, подъезд/домофон" oninput="updateDeliveryFeeNote()"></textarea>
-        </div>
-        <div id="delivery-fee-note" style="background:#FDF3DC;border-radius:var(--radius);padding:.9rem 1rem;margin-bottom:1.2rem;font-size:.85rem;color:var(--deep);line-height:1.6;"></div>
       </div>
 
       <input type="hidden" id="oComment" value="">
@@ -3970,54 +3956,8 @@ async function loadDiscountSettings() {
   }
 }
 
-// ── ДОСТАВКА НА ДОМ (своими силами/курьером) ───────────────────────────
-// Простой вариант без интеграции со службами доставки — фиксированная
-// стоимость, бесплатно от порога. При необходимости эти два числа можно
-// поменять на реальные тарифы или на расчёт через API службы доставки.
-const HOME_DELIVERY_FEE = 300;          // ₽ — стоимость доставки курьером
-const FREE_DELIVERY_THRESHOLD = 2000;   // ₽ — сумма товаров (после скидок), от которой доставка бесплатна
-
-let fulfillmentType = 'pickup'; // 'pickup' | 'home_delivery'
-
-function setFulfillmentType(type) {
-  fulfillmentType = type;
-  const isDelivery = type === 'home_delivery';
-  document.getElementById('pickup-section').style.display = isDelivery ? 'none' : 'block';
-  document.getElementById('delivery-section').style.display = isDelivery ? 'block' : 'none';
-
-  const pickupBtn = document.getElementById('fulfill-btn-pickup');
-  const deliveryBtn = document.getElementById('fulfill-btn-delivery');
-  pickupBtn.style.background = isDelivery ? 'transparent' : 'var(--deep)';
-  pickupBtn.style.color = isDelivery ? 'var(--text)' : '#fff';
-  pickupBtn.style.borderColor = isDelivery ? 'var(--border)' : 'var(--deep)';
-  deliveryBtn.style.background = isDelivery ? 'var(--deep)' : 'transparent';
-  deliveryBtn.style.color = isDelivery ? '#fff' : 'var(--text)';
-  deliveryBtn.style.borderColor = isDelivery ? 'var(--deep)' : 'var(--border)';
-
-  setFieldError('oPickupSelect', '');
-  setFieldError('oDeliveryAddress', '');
-  if (isDelivery) updateDeliveryFeeNote();
-  renderBonesBlock(); // способ получения меняет сумму (доставка) — пересчитываем лимит косточек
-}
-
-// Стоимость доставки считается от суммы товаров (лояльность/ДР питомца не
-// уменьшают сумму — это кэшбэк, начисляется после оплаты), и без скидки за
-// СБП и промокода — они к доставке отдельно не применяются.
-function getDeliveryFee() {
-  if (fulfillmentType !== 'home_delivery') return 0;
-  const subtotal = getCartSubtotal();
-  return subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : HOME_DELIVERY_FEE;
-}
-
-function updateDeliveryFeeNote() {
-  const el = document.getElementById('delivery-fee-note');
-  if (!el) return;
-  const fee = getDeliveryFee();
-  el.textContent = fee > 0
-    ? `🚚 Стоимость доставки: ${fee} ₽. Бесплатно при заказе от ${FREE_DELIVERY_THRESHOLD} ₽.`
-    : `🚚 Доставка бесплатна — сумма заказа от ${FREE_DELIVERY_THRESHOLD} ₽.`;
-  renderBonesBlock(); // адрес/сумма доставки меняют лимит косточек
-}
+// New orders are pickup-only. Historical payment-return types remain readable.
+const fulfillmentType = 'pickup';
 
 // ── КОСТОЧКИ ТАЙГИ (внутренняя валюта, 1 косточка = 1 ₽) ────────────────
 // Списать можно только в чекауте и только вошедшему в личный кабинет
@@ -4044,8 +3984,7 @@ function getMaxUsableBones() {
   const afterDiscount = subtotal - getFirstPurchasePromoDiscount(subtotal);
   const sbpDiscount = getSbpDiscountAmount(afterDiscount);
   const goodsTotal = afterDiscount - sbpDiscount;
-  const deliveryFee = getDeliveryFee();
-  const amountBeforeBones = goodsTotal + deliveryFee;
+  const amountBeforeBones = goodsTotal;
   const maxSpendable = Math.floor(amountBeforeBones * getMaxBonesShareClient(amountBeforeBones));
   return Math.max(0, Math.min(customerBonesBalance, maxSpendable));
 }
@@ -5875,7 +5814,7 @@ function setFieldError(id, msg) {
   }
 }
 function clearFieldErrors() {
-  ['oPhone','oEmail','oPickupSelect','oPickupOther','oGroomerSelect','oConsentPD','oDeliveryAddress'].forEach(id => setFieldError(id, ''));
+  ['oPhone','oEmail','oPickupSelect','oPickupOther','oGroomerSelect','oConsentPD'].forEach(id => setFieldError(id, ''));
 }
 function setCheckoutStepError(msg) {
   const el = document.getElementById('checkout-step-error');
@@ -5885,7 +5824,7 @@ function setCheckoutStepError(msg) {
 }
 function checkoutInputKey() {
   return JSON.stringify([checkoutFormEpoch, fulfillmentType,
-    ...['oPhone','oEmail','oPickupSelect','oPickupOther','oGroomerSelect','oDeliveryAddress','oFirstPurchasePromo'].map(id => document.getElementById(id)?.value || ''),
+    ...['oPhone','oEmail','oPickupSelect','oPickupOther','oGroomerSelect','oFirstPurchasePromo'].map(id => document.getElementById(id)?.value || ''),
     document.getElementById('oConsentPD').checked,
     cart.map(i => [i.variantId,i.qty,i.price])]);
 }
@@ -5943,22 +5882,16 @@ async function goToPaymentImpl(run) {
   const email      = document.getElementById('oEmail').value.trim();
   const pickupSel  = document.getElementById('oPickupSelect').value;
   const pickupOther = document.getElementById('oPickupOther').value.trim();
-  const isDelivery = fulfillmentType === 'home_delivery';
-  const deliveryAddress = document.getElementById('oDeliveryAddress').value.trim();
   const errors = [];
   const invalid = (id, message) => { setFieldError(id, message); errors.push(message); };
   if (!phone) invalid('oPhone', 'Введите телефон');
   else if (!validatePhone(phone)) invalid('oPhone', 'Формат телефона: +7 (900) 000-00-00');
   if (email && !validateEmail(email)) invalid('oEmail', 'Проверьте правильность email');
-  if (isDelivery) {
-    if (!deliveryAddress) invalid('oDeliveryAddress', 'Укажите адрес доставки');
-  } else {
-    if (!pickupSel) invalid('oPickupSelect', 'Выберите точку самовывоза');
-    else if (pickupSel === 'other' && !pickupOther) invalid('oPickupOther', 'Укажите название или адрес точки');
-  }
+  if (!pickupSel) invalid('oPickupSelect', 'Выберите точку самовывоза');
+  else if (pickupSel === 'other' && !pickupOther) invalid('oPickupOther', 'Укажите название или адрес точки');
   if (!document.getElementById('oConsentPD').checked) invalid('oConsentPD', 'Поставьте галочку согласия на обработку персональных данных');
   if (errors.length) { setCheckoutStepError(errors.join('. ') + '.'); return; }
-  if (!isDelivery && pickupSel !== 'other') {
+  if (pickupSel !== 'other') {
     const state = catalogGroomerState;
     if (!state || state.pointId !== pickupSel || !state.ready) {
       const ready = await checkPointGroomers(pickupSel);
@@ -5996,14 +5929,13 @@ async function goToPaymentImpl(run) {
   const promoDiscount = getFirstPurchasePromoDiscount(subtotal);
   const afterDiscount = subtotal - promoDiscount;
   const sbpDiscount = getSbpDiscountAmount(afterDiscount);
-  const deliveryFee = getDeliveryFee();
   const maxUsableBones = getMaxUsableBones();
   if (bonesToUse > maxUsableBones) bonesToUse = maxUsableBones; // подстраховка на случай гонки состояний
-  const total = afterDiscount - sbpDiscount + deliveryFee - bonesToUse;
-  const pickupText = isDelivery ? ('🚚 Доставка на дом — ' + deliveryAddress) : document.getElementById('oPickup').value;
+  const total = afterDiscount - sbpDiscount - bonesToUse;
+  const pickupText = document.getElementById('oPickup').value;
   const cashbackBones = getLoyaltyCashbackAmount(total);
   const advisorSelect = document.getElementById('oGroomerSelect');
-  const advisorText = !isDelivery && document.getElementById('oGroomerWrap').style.display !== 'none'
+  const advisorText = document.getElementById('oGroomerWrap').style.display !== 'none'
     ? advisorSelect.selectedOptions?.[0]?.textContent || '' : '';
 
   document.getElementById('order-summary-modal').innerHTML = `
@@ -6016,10 +5948,6 @@ async function goToPaymentImpl(run) {
     ${cashbackBones > 0 ? `
     <div style="display:flex;justify-content:space-between;color:#7A4A00;">
       <span>${isPetBirthdayCheckout ? '🎂 Кэшбэк ко дню рождения питомца' : '🎉 Кэшбэк постоянного клиента'} (${loyaltyPercent}%) — после оплаты</span><span>+${cashbackBones} 🦴</span>
-    </div>` : ''}
-    ${isDelivery ? `
-    <div style="display:flex;justify-content:space-between;">
-      <span>🚚 Доставка</span><span>${deliveryFee > 0 ? deliveryFee + ' ₽' : 'Бесплатно'}</span>
     </div>` : ''}
     ${bonesToUse > 0 ? `
     <div style="display:flex;justify-content:space-between;color:#2D7D46;">
@@ -6040,7 +5968,7 @@ async function goToPaymentImpl(run) {
       📍 ${escapeHtml(pickupText)}<br>
       ${advisorText ? '🐾 Советник: ' + escapeHtml(advisorText) + '<br>' : ''}
       💳 Оплата через ЮKassa<br>
-      ${isDelivery ? '🚚 Привезём по адресу, свяжемся для согласования времени' : '✅ Забрать сразу со стойки'}
+      ✅ Забрать сразу со стойки
     </div>`;
 
   const payBtn = document.getElementById('pay-btn');
@@ -6299,28 +6227,18 @@ async function launchYooKassaPaymentImpl() {
     if (note) note.textContent = 'Условия скидки изменились. Проверьте сумму и подтвердите оформление повторно.';
     return;
   }
-  const isDelivery = fulfillmentType === 'home_delivery';
-  const deliveryAddress = document.getElementById('oDeliveryAddress').value.trim();
-  const pickup  = isDelivery ? ('🚚 Доставка на дом — ' + deliveryAddress) : document.getElementById('oPickup').value;
+  const pickup  = document.getElementById('oPickup').value;
   const comment = document.getElementById('oComment').value.trim();
   const subtotal = getCartSubtotal();
   const promoDiscount = getFirstPurchasePromoDiscount(subtotal);
   const afterDiscount = subtotal - promoDiscount;
   const sbpDiscount = getSbpDiscountAmount(afterDiscount);
-  const deliveryFee = getDeliveryFee();
   const goodsTotal = afterDiscount - sbpDiscount;
 
-  // Косточки списываются сначала с товаров, и только если их больше, чем
-  // стоят товары — с доставки. Считаем через вычитание (а не отдельное
-  // округление каждой части), чтобы сумма товаров + доставки после списания
-  // сходилась с итогом до рубля без расхождений в чеке.
+  // Existing customer balances remain spendable under the unchanged limits.
   const maxUsableBones = getMaxUsableBones();
   if (bonesToUse > maxUsableBones) bonesToUse = maxUsableBones;
-  const bonesAgainstGoods = Math.min(bonesToUse, goodsTotal);
-  const bonesAgainstDelivery = bonesToUse - bonesAgainstGoods;
-  const adjustedGoodsTotal = goodsTotal - bonesAgainstGoods;
-  const adjustedDeliveryFee = deliveryFee - bonesAgainstDelivery;
-  const total = adjustedGoodsTotal + adjustedDeliveryFee;
+  const total = goodsTotal - bonesToUse;
   if (!requireCatalogConfirmation(confirmation)) return;
   if (total !== confirmation.total) {
     backToStep1();
@@ -6334,7 +6252,7 @@ async function launchYooKassaPaymentImpl() {
   if (!requireCatalogConfirmation(confirmation)) return;
   const confirmationMode = widgetReady ? 'embedded' : 'redirect';
   const orderId  = androidHosted?window.HvostAndroidPayment.newCode('TG'):'TG-' + Date.now();
-  const successPointId = isDelivery ? '' : document.getElementById('oPickupSelect').value;
+  const successPointId = document.getElementById('oPickupSelect').value;
   savePendingSuccess(orderId, {
     orderId,
     phone,
@@ -6369,15 +6287,14 @@ async function launchYooKassaPaymentImpl() {
         customerName: name,
         customerLname: lname,
         pickupPoint: pickup,
-        pointId: isDelivery ? null : ((document.getElementById('oPickupSelect').value !== 'other')
+        pointId: (document.getElementById('oPickupSelect').value !== 'other')
           ? document.getElementById('oPickupSelect').value || null
-          : null),
-        partnerId: isDelivery ? null : getGroomerPartnerId(),
-        advisorSelection: isDelivery ? null : document.getElementById('oGroomerSelect').value,
+          : null,
+        partnerId: getGroomerPartnerId(),
+        advisorSelection: document.getElementById('oGroomerSelect').value,
         comment,
         bonesUsed: bonesToUse,
         fulfillmentType,
-        deliveryAddress: isDelivery ? deliveryAddress : null,
         cityId: getCurrentCity(),
         referralCode: referralCodeValid ? document.getElementById('oReferralCode').value.trim().toUpperCase() : null,
         promoCode: firstPurchasePromoValid && !firstPurchasePromoPersonal ? promoInput.value.trim().toUpperCase() : null,
@@ -6803,9 +6720,7 @@ function onPaymentSuccess(orderId, name, lname, phone, pickup, subtotal, comment
   useBones = false;
   bonesToUse = 0;
   isCurrentOrderSelfOrder = false;
-  const deliveryAddrField = document.getElementById('oDeliveryAddress');
-  if (deliveryAddrField) deliveryAddrField.value = '';
-  setFulfillmentType('pickup');
+  renderBonesBlock();
 
   cart = [];
   checkoutOrigin = 'catalog';

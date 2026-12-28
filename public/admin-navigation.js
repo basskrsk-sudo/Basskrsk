@@ -15,7 +15,7 @@ const titles={
   'payout-reports':'Отчёты партнёрам','report-center':'Центр отчётности',
   orders:'Заказы',customers:'Покупатели', stock:'Остатки на точках',
   products:'Каталог товаров',reviews:'Отзывы',news:'Новости',
-  winback:'Возврат клиентов',partners:'Грумеры и рекомендатели',managers:'Менеджеры',
+  partners:'Грумеры и рекомендатели',managers:'Менеджеры',
   points:'Точки продаж · реестр', 'point-sales':'Продажи по точкам',owners:'Владельцы салонов',qr:'QR-коды',referrals:'Рекомендатели и бонусы',
   leads:'Привлечение салонов', 'network-map':'Карта сети',
   warehouse:'Старый центральный склад · сверка',restock:'Пополнение точек',
@@ -31,7 +31,7 @@ const sectionGroups={
   owners:'network',leads:'network','network-map':'network',qr:'network',
   products:'inventory',stock:'inventory',warehouse:'inventory',restock:'inventory',
   orders:'sales',customers:'sales',
-  campaigns:'promotion',news:'promotion',reviews:'promotion',winback:'promotion',
+  campaigns:'promotion',news:'promotion',reviews:'promotion',
   finance:'finance','report-center':'finance',economics:'finance','business-expenses':'finance',
   'payout-reports':'finance','week-comparison':'finance',
   tasks:'team',launch:'team',
@@ -45,7 +45,7 @@ const contextTabs={
   inventory:[['products','Каталог'],['stock','На точках'],['restock','Пополнение точек']],
   sales:[['orders','Заказы'],['customers','Покупатели']],
   promotion:[['campaigns','Акции и клуб'],['news','Новости'],
-    ['winback','Возврат клиентов'],['reviews','Отзывы']],
+    ['reviews','Отзывы']],
   // Three daily finance tabs live inside the finance section.
   finance:[['finance','Финансы']],
   team:[['tasks','Поручения'],['launch','План запуска']],
@@ -241,6 +241,7 @@ function loadAdminSectionScript(id){
 let adminNavigationRequest=0;
 
 async function showSection(id) {
+  if(id==='winback')id='campaigns'; // Retired deep links.
   // Old links to the removed BSC dashboard return to the business overview.
   if (!sections.includes(id)) id = 'dashboard';
   const request=++adminNavigationRequest;
@@ -320,7 +321,6 @@ async function showSection(id) {
   if (id === 'products')    { await loadStockTablePoints(); await loadAdminProducts(); renderProducts(); }
   if (id === 'reviews')     await renderReviews();
   if (id === 'news')        await renderNews();
-  if (id === 'winback')     await loadWinbackCandidates();
   if (id === 'partners')    await renderPartners();
   if (id === 'managers') await renderManagers();
   if (id === 'points')      await renderPointsManagement();

@@ -34,7 +34,7 @@ const { spendBones, computeMaxUsableBones, getMaxBonesShare } = require('./bones
 const { sendEmail } = require('./email');
 const { checkAndPayManagerBonus } = require('./bonus-logic');
 const { sendUnpaidOrderAlert, wakeUnpaidOrderAlertScheduler } = require('./unpaid-order-alerts');
-const { priceCatalogCart, calculateDeliveryFee, buildReceiptItems } = require('./order-pricing');
+const { priceCatalogCart, buildReceiptItems } = require('./order-pricing');
 const {
   getFirstPurchasePromoPolicy,
   validateFirstPurchasePromo,
@@ -465,7 +465,7 @@ function registerPaymentRoutes(router) {
       amount, orderId, method, customerPhone, customerEmail,
       customerName, customerLname, pickupPoint, pointId, partnerId, comment,
       promoCode, cartItems,
-      fulfillmentType, deliveryAddress, cityId, referralCode, bonesUsed,
+      fulfillmentType, cityId, referralCode, bonesUsed,
       confirmationMode, returnPath, advisorSelection, physicalStockConfirmation,
     } = ctx.body || {};
 
@@ -474,9 +474,6 @@ function registerPaymentRoutes(router) {
       return sendJson(res, 400, {
         error: 'Заполните orderId, amount, customerPhone, pickupPoint и cartItems',
       });
-    }
-    if (fulfillmentType === 'home_delivery' && !deliveryAddress) {
-      return sendJson(res, 400, { error: 'Укажите адрес доставки' });
     }
 
 
@@ -588,6 +585,12 @@ function registerPaymentRoutes(router) {
       }
     }
 
+    // Do not create new delivery orders, including from cached storefronts.
+    // Existing-order recovery above and payment/refund webhooks remain intact.
+    if (fulfillmentType === 'home_delivery') {
+      return sendJson(res, 410, { code: 'HOME_DELIVERY_RETIRED', error: 'Доставка на дом больше не доступна. Обновите страницу и выберите минимаркет.' });
+    }
+
     // Браузер не является источником цены. Получаем каждую фасовку заново из
     // базы, игнорируем присланные name/weight/price/subtotal/discount и только
     // после этого рассчитываем доставку, косточки и сумму платежа.
@@ -597,8 +600,8 @@ function registerPaymentRoutes(router) {
     } catch (e) {
       return sendJson(res, e.statusCode || 400, { error: e.message, code: e.code || 'PRICING_ERROR' });
     }
-    const authoritativeFulfillment = fulfillmentType === 'home_delivery' ? 'home_delivery' : 'pickup';
-    const authoritativeDeliveryFee = calculateDeliveryFee(authoritativeFulfillment, pricedCart.subtotal);
+    const authoritativeFulfillment = 'pickup';
+    const authoritativeDeliveryFee = 0;
     let promoValidation = personalPromo.selectCheckoutPromo(db,promoCode,customerPhone,pointId,validateFirstPurchasePromo);
     let promoDiscount = 0;
     if (promoValidation) {
@@ -618,9 +621,7 @@ function registerPaymentRoutes(router) {
     const authoritativeNeedsDelivery = false;
 
     let authoritativePickupPoint = pickupPoint;
-    if (authoritativeFulfillment === 'home_delivery') {
-      authoritativePickupPoint = 'Доставка на дом — ' + String(deliveryAddress).trim();
-    } else if (pointId) {
+    if (pointId) {
       const point = db.prepare('SELECT id, name, addr FROM points WHERE id = ? AND active = 1 AND COALESCE(is_hub, 0) = 0').get(pointId);
       if (!point) return sendJson(res, 400, { error: 'Выбранная точка не найдена или временно не работает', code: 'POINT_UNAVAILABLE' });
       authoritativePickupPoint = point.name + (point.addr ? ' — ' + point.addr : '');
@@ -734,7 +735,7 @@ function registerPaymentRoutes(router) {
         subtotal: pricedCart.subtotal, discount: promoDiscount, total: authoritativeAmount,
         promoCode: promoValidation ? promoValidation.promoCode : null, promoValidation, method,
         needsDelivery: authoritativeNeedsDelivery, fulfillmentType: authoritativeFulfillment,
-        deliveryAddress: authoritativeFulfillment === 'home_delivery' ? String(deliveryAddress).trim() : null,
+        deliveryAddress: null,
         deliveryFee: authoritativeDeliveryFee, referralCode, bonesUsed: bonesToDeduct,
         commissionRate: orderCommissionRate, isSelfOrder,
         paymentReturnUrl: exactPaymentReturnUrl,

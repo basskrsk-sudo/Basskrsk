@@ -777,7 +777,6 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
         <div class="hm-action-grid">
           <a class="row-btn hm-link-action" href="/gift-admin.html">🎁 Стрижка со вкусом</a>
           <button type="button" class="row-btn" onclick="showSection('news')">📰 Новости</button>
-          <button type="button" class="row-btn" onclick="showSection('winback')">🔔 Возврат клиентов</button>
           <button type="button" class="row-btn" onclick="showSection('reviews')">⭐ Отзывы</button>
           <a id="personal-promos-admin-link" href="/personal-promo-admin.html" class="row-btn hm-link-action" style="display:none;">🐾 Для своих −15%</a>
           <a id="partner-club-admin-link" href="partner-club-settings.html" class="row-btn hm-link-action"
@@ -2403,21 +2402,6 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 
     </div>
 
-    <!-- ══ WIN-BACK ══ -->
-    <div id="sec-winback" style="display:none;">
-      <div class="card">
-        <div class="card-title">
-          <span>🔔 Возврат неактивных клиентов</span>
-          <button class="row-btn" onclick="runWinbackNow()" id="winback-run-btn">Запустить сейчас</button>
-        </div>
-        <p style="font-size:.82rem;color:var(--muted);margin-bottom:.8rem;line-height:1.5;">
-          Автоматическая рассылка отключена. По кнопке «Запустить сейчас» клиентам без заказов 30+ дней с подключённым Telegram отправится приглашение, а после успешной доставки начислятся 100 бонусных косточек.
-        </p>
-        <div id="winback-status" style="font-size:.85rem;color:var(--text);"></div>
-        <div id="winback-candidates" style="margin-top:.8rem;font-size:.82rem;color:var(--muted);"></div>
-      </div>
-    </div>
-
     <!-- ══ NEWS ══ -->
     <div id="sec-news" style="display:none;">
       <div class="card">
@@ -2966,7 +2950,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 <script src="max-connect.js?v=2"></script>
 <link rel="stylesheet" href="/key-treat-stock.css?v=20261215-full">
 <script src="/key-treat-stock.js?v=20261215-full"></script>
-<script src="admin-navigation.js?v=20261227-point-receipts"></script>
+<script src="admin-navigation.js?v=20261228-winback-retired"></script>
 <script src="admin-point.js?v=4"></script>
 <script src="/admin-point-equipment.js?v=20261119"></script>
 <!-- Загружается только после открытия архива отчётов. -->
@@ -3879,62 +3863,6 @@ async function waitForServerAfterRestore() {
   }
   msgEl.textContent = '⚠ Перезапуск занимает больше обычного. Обновите страницу через минуту.';
   msgEl.style.color = '#9B2335';
-}
-
-// ── WIN-BACK — возврат неактивных клиентов ──────────────────────────
-async function loadWinbackCandidates() {
-  const statusEl = document.getElementById('winback-status');
-  const listEl = document.getElementById('winback-candidates');
-  if (!statusEl || !listEl) return;
-  try {
-    const res = await authFetch('/api/admin/winback/candidates');
-    const data = await res.json();
-    if (!res.ok) {
-      statusEl.textContent = '⚠ ' + (data.error || 'Не удалось загрузить кандидатов');
-      statusEl.style.color = '#9B2335';
-      listEl.innerHTML = '';
-      return;
-    }
-    statusEl.textContent = data.candidates.length
-      ? `Кандидатов на отправку сейчас: ${data.candidates.length} (без заказов ${data.inactive_days}+ дней, подарок ${data.bones} 🦴)`
-      : `Кандидатов на отправку нет (без заказов ${data.inactive_days}+ дней — таких сейчас не найдено)`;
-    statusEl.style.color = 'var(--text)';
-    listEl.innerHTML = data.candidates.length
-      ? data.candidates.map((c) => (c.name || c.phone) + (c.pet_name ? ' (питомец: ' + c.pet_name + ')' : '')).join('<br>')
-      : '';
-  } catch (e) {
-    statusEl.textContent = '⚠ Ошибка сети: ' + e.message;
-    statusEl.style.color = '#9B2335';
-  }
-}
-
-async function runWinbackNow() {
-  const btn = document.getElementById('winback-run-btn');
-  const statusEl = document.getElementById('winback-status');
-  const originalText = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = 'Отправляем...';
-  statusEl.textContent = 'Ищем неактивных клиентов и начисляем косточки...';
-  statusEl.style.color = 'var(--muted)';
-  try {
-    const res = await authFetch('/api/admin/winback/run', { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      statusEl.textContent = '⚠ ' + (data.error || 'Не удалось запустить рассылку');
-      statusEl.style.color = '#9B2335';
-      return;
-    }
-    statusEl.textContent = `✅ Проверено: ${data.checked}, отправлено: ${data.sent}` +
-      (data.errors && data.errors.length ? `, ошибок: ${data.errors.length} (см. консоль сервера)` : '');
-    statusEl.style.color = '#2D7D46';
-    await loadWinbackCandidates(); // после рассылки список кандидатов должен опустеть
-  } catch (e) {
-    statusEl.textContent = '⚠ Ошибка сети: ' + e.message;
-    statusEl.style.color = '#9B2335';
-  } finally {
-    btn.disabled = false;
-    btn.textContent = originalText;
-  }
 }
 
 // ── ЭКОНОМИКА ПРОЕКТА ──────────────────────────────────────────────
