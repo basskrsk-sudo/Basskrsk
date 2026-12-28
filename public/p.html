@@ -8,6 +8,25 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preconnect" href="https://yookassa.ru">
 <style>
+/* hm-checkout-progress-v1: offline-safe presentation only */
+.hm-checkout-progress{box-sizing:border-box;margin:0 0 16px;padding:12px 8px;background:#f4f8f4;border:1px solid #d5e4d8;border-radius:12px;color:#0a4a38;text-align:center;min-width:0}
+.hm-checkout-caption{font-size:13px;font-weight:750;line-height:1.35;margin:0 0 10px}
+.hm-checkout-progress .hm-checkout-list{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px}
+.hm-checkout-progress .hm-checkout-list li{position:relative;display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0;margin:0;padding:0;font-size:clamp(10px,2.9vw,13px);line-height:1.25;color:#51675c;overflow-wrap:anywhere}
+.hm-checkout-list li:not(:last-child)::after{content:"";position:absolute;top:14px;left:calc(50% + 17px);width:calc(100% - 32px);height:2px;background:#ccd9cf;border-radius:2px}
+.hm-checkout-progress .hm-checkout-dot{position:relative;z-index:1;display:grid;place-items:center;box-sizing:border-box;width:30px;height:30px;border:1px solid #91a99a;border-radius:50%;background:#fff;color:#345a48;font:700 14px/1 system-ui,sans-serif}
+.hm-checkout-list li.hm-step-done .hm-checkout-dot,.hm-checkout-list li.hm-step-current .hm-checkout-dot{background:#0a4a38;border-color:#0a4a38;color:#fff}
+.hm-checkout-list li.hm-step-done::after{background:#0a4a38}
+.hm-checkout-list li.hm-step-current .hm-checkout-dot{outline:2px solid #b8d5c1;outline-offset:2px}
+.hm-checkout-list li.hm-step-current,.hm-checkout-list li.hm-step-done{color:#0a4a38;font-weight:700}
+.hm-checkout-list li.hm-step-await .hm-checkout-dot{border:2px dashed #9b6b22;color:#754d14;background:#fff8e9}
+.hm-checkout-progress[data-hm-stage="failed"] .hm-step-current .hm-checkout-dot{background:#895023;border-color:#895023;outline-color:#e4c6a9}
+.hm-checkout-progress[data-hm-stage="paid"]{background:#e8f4eb}
+.hm-checkout-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.hm-checkout-steps[data-hm-current]>.hm-checkout-progress{display:none}
+.hm-checkout-steps[data-hm-current="form"]>.hm-checkout-progress[data-hm-stage="form"],.hm-checkout-steps[data-hm-current="pay"]>.hm-checkout-progress[data-hm-stage="pay"],.hm-checkout-steps[data-hm-current="check"]>.hm-checkout-progress[data-hm-stage="check"],.hm-checkout-steps[data-hm-current="paid"]>.hm-checkout-progress[data-hm-stage="paid"],.hm-checkout-steps[data-hm-current="failed"]>.hm-checkout-progress[data-hm-stage="failed"],.hm-checkout-steps[data-hm-current="unknown"]>.hm-checkout-progress[data-hm-stage="unknown"],.hm-checkout-steps[data-hm-current="testpaid"]>.hm-checkout-progress[data-hm-stage="testpaid"],.hm-checkout-steps[data-hm-current="refunded"]>.hm-checkout-progress[data-hm-stage="refunded"]{display:block}
+.hm-checkout-steps[data-hm-current="hidden"]{display:none}
+
   :root {
     --forest:#0A4A38; --deep:#0D5C46; --leaf:#12755A; --cream:#F7F5EF; --mint:#DCEDE2;
     --amber:#E8A020; --amber-lt:#F6C45A; --muted:#5F7268; --border:#DFE8DC;
@@ -307,7 +326,7 @@ function showPendingQrPayment(message,attempt) {
   // request into THIS tab before its native same-tab payment link is used.
   // Never create a new order here, even when the original POST was lost.
   if(handoff)try{window.HvostAndroidPayment.remember(saved.orderId,'qr',saved.body);}catch(_){}
-  state('<div class="panel" style="padding:24px 16px;text-align:center">'
+  state('<div class="panel" style="padding:24px 16px;text-align:center">'+ '<div class="hm-checkout-progress" data-hm-stage="unknown"><div class="hm-checkout-caption">Проверяем заказ · оплата не подтверждена</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">1</span><span>Оформление</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div>'
     + '<div style="font-size:40px;margin-bottom:10px">📶</div>'
     + '<h2>Покупка сохранена</h2>'
     + '<p class="small muted" style="line-height:1.6;margin-bottom:16px">'
@@ -362,7 +381,7 @@ async function runQrPayment(saved) {
   if (QR_PAYMENT_BUSY) return;
   QR_PAYMENT_BUSY = true;
   if(androidQrHandoff())window.HvostAndroidPayment.remember(saved.orderId,'qr',saved.body);
-  state('<div class="state"><div class="em">⏳</div><h2>Готовим оплату…</h2>'
+  state('<div class="state">'+ '<div class="hm-checkout-progress" data-hm-stage="pay"><div class="hm-checkout-caption">Шаг 2 из 3 · Оплата</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div>' + '<div class="em">⏳</div><h2>Готовим оплату…</h2>'
     + '<p>Проверяем заказ. Если связь пропадёт, покупка сохранится.</p></div>');
   try {
     var result = await qrPaymentFetch(saved.body);
@@ -679,7 +698,7 @@ function showPhoneStep(useBasket) {
       + '<option value="self">Выбрал всё сам</option></select>'
     + (CTX.defaultPartnerId ? '<p class="small muted" id="qrDefaultPartnerNote" style="margin:-3px 0 11px">Грумер выбирается автоматически. Можно выбрать другого.</p>' : '');
   }
-  state('<div class="panel"><h2>Почти готово</h2>'
+  state('<div class="panel">'+ '<div class="hm-checkout-progress" data-hm-stage="form"><div class="hm-checkout-caption">Шаг 1 из 3 · Оформление</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">1</span><span>Оформление</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div>' + '<h2>Почти готово</h2>'
     + qrCheckoutSummary(lines) + '<div class="qr-cart-bar"><b>Товары</b><b>' + fmtPrice(subtotal) + '</b></div>'
     + '<p class="small muted" style="margin:10px 0 8px">'
     + '<div style="background:#E9F4EC;color:#143d35;border-radius:10px;padding:10px 12px;margin-bottom:14px;font-size:13px;line-height:1.45">🐾 Оплата онлайн — после подтверждения можно сразу забрать товар с полки</div>'
@@ -695,6 +714,7 @@ function showPhoneStep(useBasket) {
     + '<div class="note" style="display:block">📍 Точка уже определена по QR-коду товара. Повторно выбирать её не нужно.</div>'
     + '<p class="checkout-vpn-notice" style="background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>'
     + '<button class="cta" id="payBtn" onclick="startPayment()">Оплатить ' + fmtPrice(subtotal) + '</button>'
+    + '<p class="small muted" style="margin-top:10px;text-align:center">Подтвердите платёж в банке и вернитесь к заказу, чтобы увидеть результат.</p>'
     + '<details class="small muted" style="margin-top:10px"><summary style="cursor:pointer;min-height:44px;padding:12px 0">Экстренная оплата при сбое</summary><p>Только если прежний платёж не начат или точно отменён. Скидки и бонусы могут не учитываться.</p><a href="https://pay.хвостмаркет.рф/" rel="noreferrer" style="display:block;width:fit-content;margin:10px auto 0;padding:10px 8px;min-height:44px;font-size:13px;font-weight:500;color:#76511f;text-decoration:underline;text-align:center" onclick="return allowQrEmergency(event)">Открыть резервный магазин</a></details>'
     + '<p class="small muted" style="margin-top:10px">Если оплата уже начата, сначала проверьте статус этого же заказа.</p>'
     + '<div class="err" id="err"></div>'
@@ -892,7 +912,7 @@ function showSuccess(orderId, phone, isSelfOrder, displayNumber, paidItems, rece
   QR_SELF_ORDER = !!isSelfOrder;
   SUCCESS_PHONE = phone || '';
   SUCCESS_ORDER_ID = orderId || '';
-  state('<div class="panel success"><span class="hm-success-mascot"><img class="mascot-success" src="/images/mascot/purchase-success-v2.webp" alt="Довольный хаски на четырёх лапах рядом с пакетом покупок" width="640" height="601" decoding="async"></span>'
+  state('<div class="panel success">'+ '<div class="hm-checkout-progress" data-hm-stage="paid"><div class="hm-checkout-caption">Все 3 шага выполнены</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оплата<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Подтверждение<span class="hm-checkout-sr"> — выполнено</span></span></li></ol></div>' + '<span class="hm-success-mascot"><img class="mascot-success" src="/images/mascot/purchase-success-v2.webp" alt="Довольный хаски на четырёх лапах рядом с пакетом покупок" width="640" height="601" decoding="async"></span>'
     + '<h2>Оплачено</h2>'
     + '<div class="take-product">Заберите оплаченные товары с полки</div>'
     + '<p>Обращаться к сотруднику не нужно.</p>'
@@ -999,7 +1019,7 @@ async function handlePaymentReturn(orderCode) {
   QR_RETURN_CHECK_RUNNING=true;
   try{
   // Сохраняем payment_return, чтобы обновление страницы повторяло сверку.
-  loadState('Подтверждаем оплату…', '⏳');
+  state('<div class="state">'+ '<div class="hm-checkout-progress" data-hm-stage="check"><div class="hm-checkout-caption">Шаг 3 из 3 · Проверяем оплату</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-await"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата<span class="hm-checkout-sr"> — ожидает подтверждения</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div>' + '<div class="em">⏳</div><h2>Подтверждаем оплату…</h2></div>');
 
   for (var attempt = 0; attempt < 5; attempt += 1) {
     try {
@@ -1023,18 +1043,18 @@ async function handlePaymentReturn(orderCode) {
       }
       if (response.ok && (result.status === 'failed' || result.status === 'canceled')) {
         if(window.HvostAndroidPayment?.codeValid(result.retry_order_code)&&window.HvostAndroidPayment.codeValid(orderCode)){
-          state('<div class="panel"><h2>Оплата не прошла</h2><p>Можно повторить оплату сохранённого заказа.</p><a class="cta" href="'+esc(window.HvostAndroidPayment.url(orderCode))+'">Повторить оплату</a><button class="cta" id="editCanceledQr" style="margin-top:16px">Вернуться к покупке</button></div>');
+          state('<div class="panel">'+ '<div class="hm-checkout-progress" data-hm-stage="failed"><div class="hm-checkout-caption">Шаг 2 из 3 · Оплата не завершена</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div>' + '<h2>Оплата не прошла</h2><p>Можно повторить оплату сохранённого заказа.</p><a class="cta" href="'+esc(window.HvostAndroidPayment.url(orderCode))+'">Повторить оплату</a><button class="cta" id="editCanceledQr" style="margin-top:16px">Вернуться к покупке</button></div>');
           document.getElementById('editCanceledQr').onclick=function(){clearPendingQrPayment(orderCode);location.replace(location.pathname);};return;
         }
         clearPendingQrPayment(orderCode);
-        state('<div class="panel"><h2>Оплата не прошла</h2><p>Корзина сохранена. Проверьте заказ и попробуйте ещё раз.</p><button class="cta" style="margin-top:16px" onclick="location.replace(location.pathname)">Вернуться к покупке</button></div>');
+        state('<div class="panel">'+ '<div class="hm-checkout-progress" data-hm-stage="failed"><div class="hm-checkout-caption">Шаг 2 из 3 · Оплата не завершена</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div>' + '<h2>Оплата не прошла</h2><p>Корзина сохранена. Проверьте заказ и попробуйте ещё раз.</p><button class="cta" style="margin-top:16px" onclick="location.replace(location.pathname)">Вернуться к покупке</button></div>');
         return;
       }
     } catch (e) { /* временный сетевой сбой — повторяем */ }
     await new Promise(function(resolve) { setTimeout(resolve, 2000); });
   }
 
-  state('<div class="state"><div class="em">⏳</div><h2>Платёж ещё обрабатывается</h2>'
+  state('<div class="state">'+ '<div class="hm-checkout-progress" data-hm-stage="check"><div class="hm-checkout-caption">Шаг 3 из 3 · Проверяем оплату</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-await"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата<span class="hm-checkout-sr"> — ожидает подтверждения</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div>' + '<div class="em">⏳</div><h2>Платёж ещё обрабатывается</h2>'
     + '<p>Подождите немного и проверьте результат ещё раз. Если оплата уже начата, сначала проверьте статус этого же заказа. Не создавайте новую покупку.</p>'
     + '<p class="checkout-vpn-notice" style="background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>'
     + '<button class="cta" id="retryPaymentStatus" style="margin-top:18px">Проверить оплату</button>'
