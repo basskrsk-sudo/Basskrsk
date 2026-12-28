@@ -254,3 +254,19 @@ test('owner salon editor loads only on its tab, coalesces reads, preserves edits
   const retry=api.load();requests[3].resolve({ok:true,json:async()=>({point:{salon_tagline:'Салон 2',salon_photo_urls:[]}})});
   await retry;assert.equal(element('owner-salon-tagline').value,'Салон 2');assert.equal(photos.length,2);
 });
+
+
+test('retired public partner estimate and inert analytics calls cannot return',()=>{
+  const index=read('index.html'),qr=read('p.html');
+  for(const page of [index,qr]){
+    assert.doesNotMatch(page,/\btrackGoal(?:Once)?\b|\bfunnelKey\b/);
+  }
+  assert.doesNotMatch(index,/partnerIncomeAnchor|pcalc-|renderPublicCalculator|2 000 ₽ за грумера/);
+  assert.match(index,/id="partnerFormAnchor"/);
+  assert.match(index,/async function submitPartnerForm\(/);
+  const referralPolicy=fs.readFileSync(path.join(__dirname,'referral-policy.js'),'utf8');
+  assert.match(referralPolicy,/REFERRAL_SPLIT=1000;/);
+  assert.match(referralPolicy,/REFERRAL_REVENUE_THRESHOLD=1000;/);
+  assert.match(index,/1 000 ₽ за новую точку после достижения 1 000 ₽ оплаченной выручки за вычетом возвратов/);
+  assert.match(qr,/window\.HvostQrMetrika\?\.verified\(\)/);
+});

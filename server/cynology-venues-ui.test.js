@@ -74,7 +74,10 @@ test('partner hero counts only the public working-point list, with no second req
   const hero = html.slice(html.indexOf('id="page-partners"'), html.indexOf('class="partner-benefit-grid"'));
   assert.match(hero, /<h1>[\s\S]*?<\/h1>\s*<div class="partner-network-count" id="partner-network-count" role="status" hidden>/);
   assert.match(html, /\.partner-network-count\[hidden\]\s*\{\s*display:\s*none;/);
-  const plural = html.slice(html.indexOf('function pluralRu('), html.indexOf('function renderPublicCalculator()'));
+  const pluralStart=html.indexOf('function pluralRu(');
+  const pluralEnd=html.indexOf('function proposeTrainingCenter()',pluralStart);
+  assert.ok(pluralStart>=0&&pluralEnd>pluralStart);
+  const plural=html.slice(pluralStart,pluralEnd);
   const start = html.indexOf('async function renderPartnerWorkingPoints()');
   const render = html.slice(start, html.indexOf('let SITE_POINTS =', start));
   const vm = require('node:vm');
