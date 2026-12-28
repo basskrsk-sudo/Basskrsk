@@ -8,6 +8,7 @@ function digits(phone) {
 
 function matchesQrPaymentRetry(order, oldItems, request) {
   if (!order || !request || request.confirmationMode !== 'redirect') return false;
+  if ((order.partner_benefit==='reward') !== (request.personalBenefit==='reward')) return false;
   if (!/^\/p\/[-A-Za-z0-9._~%]+\/[-A-Za-z0-9._~%]+\/?$/.test(String(request.returnPath || ''))) return false;
   if (order.fulfillment_type !== 'pickup' || !order.point_id ||
       String(order.point_id) !== String(request.pointId || '')) return false;

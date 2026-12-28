@@ -143,7 +143,8 @@ function recordPaidOrder(order,items,demo=false,{config=null,draft=queue,deferre
  const rewardLine=partnerRewardLine(salePartnerReward(db,order));
  // The persisted marker proves this order used SVOI15. Never expose names
  // or phone numbers. Manual-only eligibility is not partner registration.
- const personalLine=order.promo_code===MARKER?(hasAutomaticPartnerPhone(db,phoneKey(order.customer_phone))?PERSONAL_DISCOUNT_LINE:PERSONAL_DISCOUNT_OTHER):undefined;
+ const personalLine=order.promo_code===MARKER?
+   ((order.partner_benefit==='discount_partner'||(order.partner_benefit==null&&hasAutomaticPartnerPhone(db,phoneKey(order.customer_phone))))?PERSONAL_DISCOUNT_LINE:PERSONAL_DISCOUNT_OTHER):undefined;
  let isFirstSale=false;
  let saleQueued=false;
  // First paid CUSTOMER order only. Other paid orders prevent retrospective greetings.

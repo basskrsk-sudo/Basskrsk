@@ -187,3 +187,23 @@ test('shared admin panel renders names above the phone and keeps manual-only row
   await fields.friendsAdd.onclick();
   assert.equal(JSON.stringify(calls.filter(c=>c.method==='PUT').at(-1).body),JSON.stringify({phone:'+79997001209',action:'activate'}));
 });
+
+test('active groomer can choose reward only for own phone, selected groomer and point; no stacked promo',()=>{
+ const point='personal-promo-point',phone='79997001501';
+ const id=Number(db.prepare("INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_id,point_name,active,partner_type,commission_rate) VALUES(?,?,?,?,?,?,?,1,'groomer',0.2)").run('BENEFIT-G','benefit-g','hash','Benefit Groomer',phone,point,'Test').lastInsertRowid);
+ const opts={benefit:'reward',partnerId:id};
+ const choose=(number=phone,p=point,o=opts)=>promo.selectCheckoutPromo(db,'HV15',number,p,validateFirstPurchasePromo,o);
+ const reward=choose();assert.equal(reward.reward,true);assert.equal(reward.discountPercent,0);assert.equal(reward.promoCode,null);
+ assert.equal(choose(phone,point,{partnerId:id}).promoCode,'SVOI15');
+ assert.equal(choose('79997001502').valid,false);assert.equal(choose(phone,'other').valid,false);assert.equal(choose(phone,point,{benefit:'reward',partnerId:null}).valid,false);
+ assert.doesNotThrow(()=>promo.assertPersonalPromoSelection(db,reward,phone,{pointId:point,partnerId:id}));
+ assert.throws(()=>promo.assertPersonalPromoSelection(db,reward,phone,{pointId:point,partnerId:id+1}),{code:'PERSONAL_PROMO_CHANGED'});
+ const router=new Router();registerPersonalPromoRoutes(router);
+ function quote(body){let result;const res={setHeader(){},writeHead(status){this.status=status;},end(raw){result=JSON.parse(raw);}};const route=router.match('POST','/api/personal-promo/validate');route.handler({headers:{}},res,{body,query:{},params:route.params});return result;}
+ assert.equal(quote({phone,point_id:point,partner_id:id}).reward_available,true);
+ const q=quote({phone,point_id:point,partner_id:id,benefit:'reward',code:'HV15'});assert.equal(q.reward,true);assert.equal(q.discount_percent,0);assert.equal(q.promo_code,null);assert.equal(q.partner_name,null);assert.equal(JSON.stringify(q).includes(phone),false);
+ assert.equal(quote({phone:'79997001502',point_id:point,partner_id:id,benefit:'reward'}).valid,false);
+ db.prepare('UPDATE partners SET active=0 WHERE id=?').run(id);
+ assert.throws(()=>promo.assertPersonalPromoSelection(db,reward,phone,{pointId:point,partnerId:id}),{code:'PERSONAL_PROMO_CHANGED'});
+ assert.equal(choose().valid,false);
+});

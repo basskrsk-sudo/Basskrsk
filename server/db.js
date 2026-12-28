@@ -642,6 +642,7 @@ CREATE TABLE IF NOT EXISTS orders (
   discount         INTEGER NOT NULL DEFAULT 0,
   total            INTEGER NOT NULL,
   promo_code       TEXT,
+  partner_benefit  TEXT,                 -- reward or discount_partner/discount_other; NULL for legacy/ordinary orders
   payment_method   TEXT NOT NULL,        -- 'card' | 'bank_card' | 'sbp' | 'yookassa'
   needs_delivery   INTEGER NOT NULL DEFAULT 0,
   fulfillment_type TEXT NOT NULL DEFAULT 'pickup',  -- 'pickup' | 'home_delivery'
@@ -1444,6 +1445,7 @@ ensureColumn('customers', 'bones_balance', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('customers', 'profile_bones_awarded', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('orders', 'bones_used', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('orders', 'commission_rate', 'REAL');
+ensureColumn('orders', 'partner_benefit', 'TEXT');
 ensureColumn('orders', 'is_partner_self_order', 'INTEGER NOT NULL DEFAULT 0');
  // Never rewrite legacy order_code: it is referenced by existing bank
  // metadata, returns and account claims. A nullable public display number
