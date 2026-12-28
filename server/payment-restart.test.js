@@ -15,7 +15,7 @@ function deadline(p,ms,label){
   let timer;
   return Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),ms);})]).finally(()=>clearTimeout(timer));
 }
-function harness(t){
+function harness(t,{deposit=false}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-payment-restart-'));
   const all=[],calls=[],errors=[],ledger=new Map();
   let hold=null,seed=true;
@@ -45,13 +45,13 @@ function harness(t){
       else throw Error('Unexpected gateway operation '+m.method+' '+m.path);
     }catch(error){errors.push(error);reply({description:'test gateway mismatch'},409);}
   }
-  async function launch({holdPaidAck=false}={}){
+  async function launch({holdPaidAck=false,recoverDeposit=false}={}){
     const ready=deferred(),ended=deferred(),draining=deferred(),paidBeforeAck=deferred();
     const child=fork(childPath,[],{execArgv:[],stdio:['ignore','ignore','pipe','ipc'],
       env:{PATH:process.env.PATH||'',HOME:dir,TZ:'UTC',DATA_DIR:dir,NODE_ENV:'test',
         TOKEN_SECRET:'restart-fixture-only',PUBLIC_URL:'https://restart.invalid',YOOKASSA_SHOP_ID:'restart-fixture',
         YOOKASSA_SECRET_KEY:'synthetic-only',HM_RESTART_FIXTURE:'1',HM_RESTART_SEED:seed?'1':'0',
-        HM_RESTART_HOLD_PAID_ACK:holdPaidAck?'1':'0'}});
+        HM_RESTART_HOLD_PAID_ACK:holdPaidAck?'1':'0',HM_RESTART_DEPOSIT:deposit?'1':'0',HM_RESTART_DEPOSIT_RECOVER:recoverDeposit?'1':'0'}});
     seed=false;let stderr='';
     child.stderr.on('data',data=>{stderr=(stderr+data).slice(-6000);});
     child.once('error',error=>ready.reject(error));
@@ -83,7 +83,7 @@ function harness(t){
     assert.equal(p.child.kill(signal),true);
     return deadline(p.ended,18000,'Fixture shutdown timed out');
   }
-  function inspect({paid=false,linked=false}={}){
+  function inspect({paid=false,linked=false,depositState=null}={}){
     // Inspect only after the child exited: no second active writer.
     const db=new DatabaseSync(path.join(dir,'taiga.db'),{readOnly:true});
     try{
@@ -98,6 +98,15 @@ function harness(t){
       const customer=db.prepare('SELECT orders_count,total_spent FROM customers WHERE phone=?').get('79990001234');
       if(paid){assert.equal(customer.orders_count,1);assert.equal(customer.total_spent,680);}
       else assert.ok(!customer||customer.orders_count===0);
+      if(depositState){
+        const job=db.prepare('SELECT state FROM partner_deposit_auto_jobs WHERE order_id=?').get(row.id);
+        const auto=db.prepare('SELECT amount FROM partner_deposit_auto_orders WHERE order_id=?').get(row.id);
+        const balance=db.prepare('SELECT SUM(amount_kopecks) balance FROM partner_deposit_entries WHERE point_id=?').get('restart-salon').balance;
+        if(depositState==='pending'){assert.equal(job.state,'pending');assert.equal(auto,undefined);assert.equal(balance,300000);}
+        else{assert.equal(job,undefined);assert.equal(auto.amount,136);assert.equal(balance,286400);
+         assert.equal(db.prepare('SELECT count(*) n FROM partner_payout_items WHERE order_id=?').get(row.id).n,1);
+         assert.equal(db.prepare('SELECT count(*) n FROM owner_payout_items WHERE order_id=?').get(row.id).n,1);}
+      }
     }finally{db.close();}
     assert.equal(ledger.size,1);assert.deepEqual(errors,[]);
   }
@@ -175,4 +184,25 @@ test('SIGKILL after durable paid accounting but before webhook HTTP acknowledgem
   assert.equal((await h.post(next)).body.paid,true);
   assert.equal((await h.stop(next,'SIGTERM')).code,0);
   h.inspect({linked:true,paid:true});assert.equal(h.calls.length,1);
+});
+
+test('paid commit retains automatic deposit work across SIGKILL before the worker runs',{timeout:60000},async t=>{
+ const h=harness(t,{deposit:true}),first=await h.launch({holdPaidAck:true});
+ assert.equal((await h.post(first)).status,201);
+ h.markPaid();
+ const lost=h.hook(first).then(()=>false,()=>true);
+ await deadline(first.paidBeforeAck,10000,'Paid commit not observed');
+ assert.equal((await h.stop(first,'SIGKILL')).signal,'SIGKILL');
+ assert.equal(await lost,true);
+ h.inspect({linked:true,paid:true,depositState:'pending'});
+ const next=await h.launch({recoverDeposit:true});
+ assert.equal((await h.hook(next)).status,200);
+ assert.equal((await h.hook(next)).status,200);
+ assert.equal((await h.poll(next)).body.paid,true);
+ assert.equal((await h.stop(next,'SIGTERM')).code,0);
+ h.inspect({linked:true,paid:true,depositState:'settled'});
+ const again=await h.launch({recoverDeposit:true});
+ assert.equal((await h.hook(again)).status,200);
+ assert.equal((await h.stop(again,'SIGTERM')).code,0);
+ h.inspect({linked:true,paid:true,depositState:'settled'});assert.equal(h.calls.length,1);
 });

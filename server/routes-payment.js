@@ -8,6 +8,7 @@
 const db = require('./db');
 const { trackAsync } = require('./runtime-diagnostics');
 const {enqueuePaidClubSale,signalPaidClubSaleQueued}=require('./partner-club-sale-outbox');
+const depositQueue=require('./automatic-deposit-queue');
 const { readExpiredReservationsBatch } = require('./reservation-cleanup-reader');
 const { readSharedReservationExpiry, invalidatePendingOrderSnapshot } = require('./pending-order-snapshot');
 const { createReservationCleanupScheduler } = require('./reservation-cleanup-scheduler');
@@ -215,12 +216,14 @@ async function finalizePaidOrder(orderId) {
   // transition. A SQLite lock between two autocommit writes used to leave
   // an irrecoverably paid order with missing or partially recorded rewards.
   const afterCommit=[];
+  let depositQueued=false;
   const onPaid=order=>{
     recordCustomerOrder(
       order.customer_phone,order.customer_name,order.customer_lname,order.total,
       order.customer_email,order.referral_code,order.bones_used,!!order.is_partner_self_order,
       {deferNotification:notify=>afterCommit.push(notify)}
     );
+    depositQueued=depositQueue.enqueue(db,order);
     return enqueuePaidClubSale(order);
   };
   let finalized;
@@ -257,15 +260,13 @@ async function finalizePaidOrder(orderId) {
   }
 
   if(finalized.afterPaid)signalPaidClubSaleQueued();
+  if(depositQueued)depositQueue.wake();
   // All durable accounting has committed. External notifications still run
   // outside the payment transaction and never delay the checkout response.
   setImmediate(() => {
     for(const notify of afterCommit){
       try{notify();}catch(error){console.warn('[paid-order] Referral notification:',error.message);}
     }
-    // Deposit accounting runs after the successful payment transaction.
-    try{require('./automatic-deposit-settlement').onPaid(db,finalized.order);}
-    catch(error){console.warn('[deposit-auto] Needs manual reconciliation, order_id='+finalized.order.id);}
     // One explicitly armed sandbox order only; never await in checkout.
     void sandboxAutoPayout.onPaid(finalized.order).catch(()=>console.warn('[sandbox-auto-payout] test not confirmed'));
     runPaidOrderSideEffects(finalized.order, finalized.items).catch((error) =>
@@ -413,6 +414,7 @@ function getHostedPaymentSeed(code){
   return hostedDirectPayment.get(hostedOrder(code));
 }
 function registerPaymentRoutes(router) {
+  depositQueue.initialize(db);
   registerPersonalPromoRoutes(router);
   startReservationCleanup();
   // Only the two browser status endpoints share an in-flight provider read.

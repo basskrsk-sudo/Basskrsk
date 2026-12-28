@@ -134,4 +134,60 @@ test('one advance covers both explicitly linked roles without duplicate cash pay
  api(db,{action:'mode',point:p,enabled:false},admin.id);
  assert.equal(auto(db,order).status,'off');
 });
+test('durable auto-deposit jobs are atomic, idempotent and never replay changed conditions',()=>{
+ const q=require('./automatic-deposit-queue'),api=require('./max-deposit-api').execute;
+ const {withImmediateTransaction}=require('./reservations');
+ q.initialize(db);
+ const p='deposit-recovery';
+ db.prepare('INSERT INTO points(id,name,addr,icon) VALUES(?,?,?,?)').run(p,'Recovery','Address','X');
+ const g=Number(db.prepare('INSERT INTO partners(partner_code,login,password_hash,full_name,phone,point_id,point_name,commission_rate) VALUES(?,?,?,?,?,?,?,?)').run('DEP-REC','dep-rec-g','hash','Groomer','79990000008',p,'Recovery',.2).lastInsertRowid);
+ const o=Number(db.prepare('INSERT INTO salon_owners(login,password_hash,full_name,phone,point_id,commission_rate) VALUES(?,?,?,?,?,?)').run('dep-rec-o','hash','Owner','79990000008',p,.05).lastInsertRowid);
+ ledger.setEnabled(p,true);ledger.linkPerson(p,g,o,admin.id);
+ ledger.recordAdvance({operationId:'advance:recovery',point:p,role:'partner',recipient:g,kopecks:300000,actor:admin.id});
+ api(db,{action:'auto_mode',point:p,enabled:true,confirmed:true},admin.id);
+ const insert=code=>{const id=Number(db.prepare("INSERT INTO orders(order_code,customer_name,customer_phone,pickup_point,point_id,partner_id,subtotal,total,payment_method,status,commission_rate) VALUES(?,?,?,?,?,?,?,?,?,'paid',?)").run(code,'Client','79990000009','Recovery',p,g,1000,1000,'sbp',.2).lastInsertRowid);return db.prepare('SELECT * FROM orders WHERE id=?').get(id);};
+ assert.throws(()=>withImmediateTransaction(()=>{assert.equal(q.enqueue(db,insert('REC-ROLLBACK')),true);throw Error('rollback');}),/rollback/);
+ assert.equal(q.summary(db,p).pending,0);assert.equal(db.prepare("SELECT 1 FROM orders WHERE order_code='REC-ROLLBACK'").get(),undefined);
+ const first=withImmediateTransaction(()=>{const row=insert('REC-FIRST');assert.equal(q.enqueue(db,row),true);assert.equal(q.enqueue(db,row),false);return row;});
+ assert.equal(q.summary(db,p).pending,1);assert.equal(ledger.balance(p,'partner',g),300000);
+ assert.equal(q.acknowledge(db,p,first.id,admin.id),false);
+ assert.deepEqual(q.processOne(db),{status:'settled',amount:250});
+ assert.equal(ledger.balance(p,'owner',o),275000);assert.equal(q.summary(db,p).pending,0);
+ assert.equal(q.processOne(db).status,'idle');
+ assert.equal(db.prepare('SELECT amount FROM partner_deposit_auto_orders WHERE order_id=?').get(first.id).amount,250);
+ const second=withImmediateTransaction(()=>{const row=insert('REC-CHANGED');assert.equal(q.enqueue(db,row),true);return row;});
+ ledger.recordAdvance({operationId:'advance:recovery-new',point:p,role:'partner',recipient:g,kopecks:10000,actor:admin.id});
+ assert.deepEqual(q.processOne(db),{status:'review',reason:'context_changed'});
+ assert.equal(ledger.balance(p,'owner',o),285000);
+ assert.equal(db.prepare('SELECT 1 FROM partner_payout_items WHERE order_id=?').get(second.id),undefined);
+ assert.equal(api(db,{action:'overview',point:p},admin.id).auto_recovery.review,1);
+ assert.throws(()=>api(db,{action:'auto_review_ack',point:p,order_id:second.id,confirmed:false},admin.id));
+ assert.equal(api(db,{action:'auto_review_ack',point:p,order_id:second.id,confirmed:true},admin.id).ok,true);
+ assert.equal(q.summary(db,p).review,0);
+ assert.equal(db.prepare('SELECT reviewed_by FROM partner_deposit_auto_jobs WHERE order_id=?').get(second.id).reviewed_by,admin.id);
+ const third=withImmediateTransaction(()=>{const row=insert('REC-FAILURE');assert.equal(q.enqueue(db,row),true);return row;});
+ db.exec("CREATE TEMP TRIGGER fail_auto_owner BEFORE INSERT ON owner_payouts WHEN NEW.owner_id="+o+" BEGIN SELECT RAISE(ABORT,'test second-role failure'); END");
+ try{
+  assert.deepEqual(q.processOne(db),{status:'review',reason:'settlement_review'});
+  assert.equal(ledger.balance(p,'partner',g),285000);
+  assert.equal(db.prepare('SELECT 1 FROM partner_payout_items WHERE order_id=?').get(third.id),undefined);
+  assert.equal(db.prepare('SELECT 1 FROM owner_payout_items WHERE order_id=?').get(third.id),undefined);
+ }finally{db.exec('DROP TRIGGER fail_auto_owner');}
+ api(db,{action:'auto_mode',point:p,enabled:false,confirmed:true},admin.id);
+ const off=withImmediateTransaction(()=>{const row=insert('REC-OFF');assert.equal(q.enqueue(db,row),false);return row;});
+ api(db,{action:'auto_mode',point:p,enabled:true,confirmed:true},admin.id);
+ assert.equal(q.processOne(db).status,'idle');
+ assert.equal(db.prepare('SELECT 1 FROM partner_deposit_auto_jobs WHERE order_id=?').get(off.id),undefined);
+});
+test('deposit recovery worker has no idle poll, bounded retries and clean shutdown',()=>{
+ const {createWorker}=require('./automatic-deposit-queue');let calls=0,errors=0,mode='idle';
+ const timers=new Map();let seq=0;
+ const w=createWorker({run:()=>{calls++;if(mode==='error')throw Error('locked');return {status:mode};},
+  setTimer:(fn,delay)=>{const id=++seq;timers.set(id,{fn,delay});return id;},clearTimer:id=>timers.delete(id),onError:()=>errors++});
+ const tick=()=>{const [id,t]=timers.entries().next().value;timers.delete(id);t.fn();return t.delay;};
+ w.start();assert.equal(tick(),0);assert.equal(timers.size,0);
+ w.wake();w.wake();assert.equal(timers.size,1);mode='settled';tick();assert.equal(timers.size,1);mode='idle';assert.equal(tick(),100);assert.equal(timers.size,0);
+ mode='error';w.wake();assert.equal(tick(),0);for(let i=0;i<4;i++)assert.equal(tick(),30000);
+ assert.equal(errors,5);assert.equal(timers.size,0);w.wake();assert.equal(timers.size,1);w.stop();assert.equal(timers.size,0);w.wake();assert.equal(timers.size,0);
+});
 test.after(()=>{db.close();fs.rmSync(process.env.DATA_DIR,{recursive:true,force:true});});

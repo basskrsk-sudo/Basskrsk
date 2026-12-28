@@ -44,6 +44,20 @@ if(process.env.HM_RESTART_SEED==='1'){
   db.prepare('INSERT INTO points(id,name,addr,icon,active) VALUES(?,?,?,?,1)').run('restart-salon','Test salon','Test address','test');
   db.prepare('INSERT INTO stock(variant_id,point_id,qty) VALUES(1,?,20),(2,?,20)').run('restart-salon','restart-salon');
   db.prepare('INSERT INTO partners(id,partner_code,login,password_hash,full_name,phone,point_id,point_name,commission_rate,active) VALUES(1,?,?,?,?,?,?,?,?,1)').run('RESTART-1','restart','test-only','Test groomer','+79880000000','restart-salon','Test salon',0.15);
+  if(process.env.HM_RESTART_DEPOSIT==='1'){
+    const admin=Number(db.prepare("INSERT INTO admins(login,password_hash,role,active) VALUES('restart-deposit','test-only','super',1)").run().lastInsertRowid);
+    const owner=Number(db.prepare('INSERT INTO salon_owners(login,password_hash,full_name,phone,point_id,commission_rate) VALUES(?,?,?,?,?,?)').run('restart-owner','test-only','Owner','+79880000000','restart-salon',0.05).lastInsertRowid);
+    const ledger=require('../partner-deposit-ledger').openLedger(db);
+    ledger.setEnabled('restart-salon',true);ledger.linkPerson('restart-salon',1,owner,admin);
+    ledger.recordAdvance({operationId:'advance:restart-fixture',point:'restart-salon',role:'partner',recipient:1,kopecks:300000,actor:admin});
+    db.prepare('INSERT INTO partner_deposit_auto(point_id,actor_id,enabled) VALUES(?,?,1)').run('restart-salon',admin);
+  }
+}
+// Explicitly exercise the same persistent recovery step the production
+// worker uses on startup, before the next process accepts HTTP.
+if(process.env.HM_RESTART_DEPOSIT_RECOVER==='1'){
+  const result=require('../automatic-deposit-queue').processOne(db);
+  assert.ok(['settled','idle'].includes(result.status),JSON.stringify(result));
 }
 const server=http.createServer(async(req,res)=>{
   try{

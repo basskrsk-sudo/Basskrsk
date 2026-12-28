@@ -379,6 +379,7 @@ installGracefulShutdown(server, {
   onStop() {
     require('./telegram-login-poller').stopPolling();
     require('./routes-partner-club').stopPartnerClubWorker();
+    require('./automatic-deposit-queue').stop();
     require('./unpaid-order-alerts').stopUnpaidOrderAlerts();
     require('./new-product-broadcast').stopBroadcastWorker();
     require('./backup').stopBackups();
@@ -393,6 +394,7 @@ server.listen(PORT, () => {
   require('./backup').scheduleBackups();
   require('./telegram-login-poller').startPolling();
   require('./routes-partner-club').startPartnerClubWorker();
+  require('./automatic-deposit-queue').start(require('./db'));
   const maxBot = require('./max-bot');
   console.log(maxBot.isConfigured()
     ? 'MAX: сайт готов принимать события через /api/max/webhook'
