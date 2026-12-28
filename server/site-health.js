@@ -14,7 +14,7 @@ const RELEASE_FINGERPRINT=readFingerprint(path.join(__dirname,'..'));
 function releaseHeader(res){
   if(RELEASE_FINGERPRINT)res.setHeader('X-HM-Release-Fingerprint',RELEASE_FINGERPRINT);
 }
-const { requireActiveAdmin } = require('./routes-auth');
+const { requireActiveAdmin, requireSuperAdmin } = require('./routes-auth');
 const { sendTelegram } = require('./telegram');
 const { snapshotApiPerformance } = require('./api-performance');
 const { sampleCpuThrottling, snapshotOperations, snapshotSlowSyncOperations } = require('./runtime-diagnostics');
@@ -702,7 +702,23 @@ function stopHealthWatcher() {
   loopHistogram.disable();
   eventLoopStallProfiler.stop();
 }
+// On demand only, no extra monitoring timer or payment mutations.
+const releasePreflight=require('./release-preflight').createPreflight({
+  read:()=>require('./release-preflight').readOrders(db.DB_PATH),
+  health:()=>healthProbe(),
+  checkout:()=>checkoutHealthProbe(),
+  backup:()=>backupStatus('cached'),
+  maintenance:()=>maintenanceGate.snapshot(),
+  fingerprint:RELEASE_FINGERPRINT,
+});
 function registerSiteHealthRoutes(router) {
+  router.get('/api/admin/release-preflight',async(req,res,ctx)=>{
+    if(!requireSuperAdmin(req,res,ctx))return;
+    res.setHeader('Cache-Control','private, no-store');
+    const report=await releasePreflight();
+    if(res.destroyed||req.aborted)return;
+    sendJson(res,200,report);
+  });
   router.get('/api/live',(req,res)=>{
     releaseHeader(res);
     res.setHeader('Cache-Control','no-store');

@@ -22,6 +22,7 @@ const { createStaticCache, uploadedImageResponse } = require('./static-cache');
 const {redirect:redirectVerifiedPublicImage}=require('./public-media-redirect.cjs');
 const {launchProbe}=require('./miniapp-launch-probe');
 const { installGracefulShutdown } = require('./graceful-shutdown');
+const {activity:releaseActivity}=require('./release-preflight');
 
 const { Router, readBinaryBody, parseJsonBody, sendJson } = require('./http-utils');
 const { registerAuthRoutes, requireSuperAdmin } = require('./routes-auth');
@@ -310,6 +311,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 503, { error: 'Загрузка файла занята. Повторите попытку через несколько секунд.' });
     }
     if (heavyUpload) activeHeavyUploads++;
+    const finishReleaseActivity=releaseActivity.begin(req.method,match.routePath);
     try {
       let body = {};
       let rawBody = null;
@@ -331,6 +333,7 @@ const server = http.createServer(async (req, res) => {
       if (!res.destroyed && !res.headersSent)
         sendJson(res, status, { error: e.message || 'Внутренняя ошибка сервера' });
     } finally {
+      finishReleaseActivity();
       if (heavyUpload) activeHeavyUploads--;
     }
     return;
