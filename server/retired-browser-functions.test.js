@@ -191,3 +191,66 @@ test('CDN-dependent charts never block login or rendering of partner financial t
     assert.match(html,/earn-tbody/);
   }
 });
+
+
+test('groomer stock is fetched on demand, coalesces overlapping reads and ignores former sessions',async()=>{
+  const html=read('taiga-groomer.html');
+  assert.doesNotMatch(html.slice(html.indexOf('async function onPartnerLoginSuccess'),html.indexOf('function togglePasswordVisibility',html.indexOf('async function onPartnerLoginSuccess'))),/loadMyStock\(/);
+  const source=html.slice(html.indexOf('let stockRead=null'),html.indexOf('async function submitRestockSignal()'));
+  const elements=new Map(),requests=[];
+  let token='first';
+  function element(id){if(!elements.has(id))elements.set(id,{textContent:'',disabled:false,replaceChildren(){}});return elements.get(id);}
+  const sandbox={document:{getElementById:element},window:{},PRODUCTS:[],PRICES:[],MY_STOCK:[],
+    myPointId:'p1',currentSec:'home',getPartnerToken:()=>token,
+    authFetch:url=>new Promise(resolve=>requests.push({url,resolve})),renderStockData(){}};
+  new vm.Script(source+';this.stock={renderStock,resetStockState,ready:()=>stockReady}').runInNewContext(sandbox);
+  const api=sandbox.stock,rows=[{product_name:'Лакомство',weight:'50 г',price:250,qty:2,variant_id:7}];
+  api.resetStockState();assert.equal(requests.length,0);
+  sandbox.currentSec='stock';
+  const a=api.renderStock(),b=api.renderStock();
+  assert.equal(requests.length,1);assert.equal(requests[0].url,'/api/partners/me/stock');
+  requests[0].resolve({ok:true,json:async()=>({stock:rows})});await Promise.all([a,b]);
+  assert.equal(api.ready(),true);assert.equal(sandbox.MY_STOCK[0],2);assert.equal(element('restock-signal-button').disabled,false);
+  const old=api.renderStock();token='second';api.resetStockState();sandbox.myPointId='p2';
+  const fresh=api.renderStock();assert.equal(requests.length,3);
+  requests[1].resolve({ok:true,json:async()=>({stock:rows})});await old;
+  assert.equal(api.ready(),false);assert.equal(sandbox.MY_STOCK.length,0);
+  requests[2].resolve({ok:false,json:async()=>({})});await fresh;
+  assert.match(element('stock-bars').textContent,/Не удалось/);assert.equal(element('restock-signal-button').disabled,true);
+  sandbox.myPointId=null;await api.renderStock();assert.equal(requests.length,3);
+  assert.match(element('stock-bars').textContent,/не подключена/);
+});
+
+test('owner salon editor loads only on its tab, coalesces reads, preserves edits and rejects stale data',async()=>{
+  const html=read('taiga-owner.html');
+  assert.match(html,/id="owner-salon-editor" disabled/);
+  assert.match(html,/if\(id==='salon'\)void loadOwnerSalonPage\(\)/);
+  assert.match(html,/if\(ownerActiveTab==='salon'\)void loadOwnerSalonPage\(\)/);
+  assert.match(html,/if \(!myOwnerPointId\|\|!ownerSalonReady\) return/);
+  const source=html.slice(html.indexOf('let myOwnerPointId = null;'),html.indexOf('function updateOwnerSalonLink()'));
+  const elements=new Map(),requests=[],photos=[];
+  let token='first';
+  function element(id){if(!elements.has(id))elements.set(id,{style:{},textContent:'',value:'',replaceChildren(){}});return elements.get(id);}
+  const sandbox={document:{getElementById:element},getToken:()=>token,
+    authFetch:url=>new Promise(resolve=>requests.push({url,resolve})),updateOwnerSalonLink(){},
+    SalonPhotoGallery:{init(){},set(key,urls){photos.push(urls);}}};
+  new vm.Script(source+";this.salon={load:loadOwnerSalonPage,reset:resetOwnerSalon,point:v=>myOwnerPointId=v,tab:v=>ownerActiveTab=v}").runInNewContext(sandbox);
+  const api=sandbox.salon;
+  api.reset();api.point('p1');await api.load();assert.equal(requests.length,0);
+  api.tab('salon');const a=api.load(),b=api.load();
+  assert.equal(requests.length,1);assert.equal(element('owner-salon-editor').disabled,true);
+  requests[0].resolve({ok:true,json:async()=>({point:{salon_tagline:'Салон 1',salon_photo_urls:['/old.jpg']}})});
+  await Promise.all([a,b]);assert.equal(element('owner-salon-editor').disabled,false);
+  element('owner-salon-tagline').value='Несохранённое изменение';
+  api.tab('overview');api.tab('salon');await api.load();
+  assert.equal(requests.length,1);assert.equal(element('owner-salon-tagline').value,'Несохранённое изменение');
+  api.reset();api.point('p1');const old=api.load();
+  token='second';api.reset();api.point('p2');const fresh=api.load();
+  requests[1].resolve({ok:true,json:async()=>({point:{salon_tagline:'Старый',salon_photo_urls:['/old.jpg']}})});
+  await old;assert.equal(element('owner-salon-tagline').value,'');assert.equal(element('owner-salon-editor').disabled,true);
+  requests[2].resolve({ok:false,json:async()=>({})});await fresh;
+  assert.equal(element('owner-salon-editor').disabled,true);
+  assert.match(element('owner-salon-error').textContent,/Откройте вкладку ещё раз/);
+  const retry=api.load();requests[3].resolve({ok:true,json:async()=>({point:{salon_tagline:'Салон 2',salon_photo_urls:[]}})});
+  await retry;assert.equal(element('owner-salon-tagline').value,'Салон 2');assert.equal(photos.length,2);
+});
