@@ -47,8 +47,11 @@ async function commitEvidence(read,commit){
  const run=matched.sort((a,b)=>b.id-a.id)[0];
  // GitHub may omit the PR links after merge. Do not invent a base binding:
  // the required job checked it before merge, but independent proof is absent.
- const bound=arr(run.pull_requests)&&run.pull_requests.some(x=>x.number===p.number&&
+ need(arr(run.pull_requests),'ci_pr_links_unconfirmed');
+ const bound=run.pull_requests.some(x=>x.number===p.number&&
   x.head?.sha===p.head.sha&&x.base?.sha===p.base.sha&&x.base?.ref==='main');
+ // A receipt may replace a missing historical link, never contradictory links.
+ need(bound||run.pull_requests.length===0,'ci_pr_link_conflict');
  need(run.status==='completed'&&run.conclusion==='success','ci_not_successful');
  const jobs=await read('/actions/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=100');
  need(arr(jobs?.jobs)&&jobs.total_count===jobs.jobs.length&&jobs.total_count<100,'ci_jobs_unconfirmed');
@@ -62,6 +65,12 @@ async function commitEvidence(read,commit){
   const name='hm-merge-evidence-pr-'+p.number+'-'+p.base.sha+'-'+p.head.sha+'-attempt-'+run.run_attempt;
   const exact=artifacts.artifacts.filter(a=>a.name===name&&a.expired===false&&pos(a.id)&&pos(a.size_in_bytes));
   receipt=exact.length===1;
+  if(receipt&&exact[0].workflow_run!=null){
+   const origin=exact[0].workflow_run;
+   // The artifact listing is scoped to the run; reject contradictory origin
+   // metadata if GitHub includes it in the returned artifact record.
+   need(origin.id===run.id&&origin.head_sha===p.head.sha&&origin.head_branch===p.head.ref,'ci_receipt_origin_conflict');
+  }
  }
  return {commit:commit.sha,pr:p.number,ci_run:run.id,ci_attempt:run.run_attempt,exact_pr_link_retained:bound,exact_gate_receipt:receipt};
 }

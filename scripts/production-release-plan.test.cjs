@@ -41,6 +41,21 @@ test('retained exact gate receipt restores the CI binding lost from closed PR li
   a.equal(failed.status,'blocked');a.ok(failed.blockers.includes('historical_ci_pr_link_unconfirmed'));a.equal(failed.release_allowed,false);
  }
 });
+test('a receipt cannot override conflicting PR links or conflicting artifact origin',async()=>{
+ const oldRun={...run,pull_requests:[]};
+ const validOrigin={id:run.id,head_sha:prHead,head_branch:pr.head.ref};
+ const withOrigin={...receipt,workflow_run:validOrigin};
+ const good=await plan({...opts,read:fixture({[runPath]:{total_count:1,workflow_runs:[oldRun]},[receiptPath]:{total_count:1,artifacts:[withOrigin]}})});
+ a.equal(good.status,'github_checks_clear');
+ for(const wrong of [{...run,pull_requests:[{...run.pull_requests[0],number:999}]},{...run,pull_requests:[{...run.pull_requests[0],base:{sha:head,ref:'main'}}]},{...run,pull_requests:undefined}]){
+  const r=await plan({...opts,read:fixture({[runPath]:{total_count:1,workflow_runs:[wrong]}})});
+  a.equal(r.status,'blocked');a.ok(r.blockers.includes('commit_ci_unconfirmed'));
+ }
+ for(const origin of [{...validOrigin,id:999},{...validOrigin,head_sha:head},{...validOrigin,head_branch:'wrong'}]){
+  const r=await plan({...opts,read:fixture({[runPath]:{total_count:1,workflow_runs:[oldRun]},[receiptPath]:{total_count:1,artifacts:[{...receipt,workflow_run:origin}]}})});
+  a.equal(r.status,'blocked');a.ok(r.blockers.includes('commit_ci_unconfirmed'));a.equal(r.release_allowed,false);
+ }
+});
 test('wrong branch, missing protection, stale SHA and invalid evidence fail closed',async()=>{
  for(const [changes,reason] of [
   [{releaseBranch:'main'},'release_branch_not_configured'],

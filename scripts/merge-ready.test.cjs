@@ -49,6 +49,14 @@ test('requires exact head, base and PR; latest failures and extra runs cannot be
  a.deepEqual(runVerdict([run(SELF)],[],ctx),{pending:[],failed:[],checked:0});
  a.throws(()=>verifyPR({...pr,base:{sha:head,ref:'main'}},ctx));
 });
+test('draft and absent readiness are distinct blocking conditions, including a change during polling',async()=>{
+ a.doesNotThrow(()=>verifyPR(pr,ctx));
+ a.throws(()=>verifyPR({...pr,draft:true},ctx),/pr_draft_not_ready/);
+ a.throws(()=>verifyPR({...pr,draft:undefined},ctx),/pr_readiness_unconfirmed/);
+ a.throws(()=>verifyPR({...pr,draft:true,number:999},ctx),/pr_changed_or_unconfirmed/);
+ let reads=0;
+ await a.rejects(waitChecks([EXTRA],ctx,{read:async s=>s.startsWith('/pulls/')?{...pr,draft:++reads>1}:{total_count:1,workflow_runs:[run(EXTRA)]},wait:async()=>{}}),/pr_draft_not_ready/);
+});
 test('bounded wait verifies PR again, stops on failure and never treats missing runs as success',async()=>{
  let polls=0,reads=0;
  const read=async s=>s.startsWith('/pulls/')?(reads++,pr):({total_count:1,workflow_runs:[run(EXTRA,{status:++polls===1?'queued':'completed'})]});
