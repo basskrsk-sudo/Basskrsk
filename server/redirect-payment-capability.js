@@ -27,6 +27,16 @@ function paymentMatchesOrder(order,payment){
     payment.amount?.currency==='RUB'&&Math.round(Number(payment.amount.value)*100)===Math.round(Number(order.total)*100)&&
     (!order.yookassa_payment_id||payment.id===order.yookassa_payment_id));
 }
+// A provider response is not a license to mutate an unrelated order. Preserve
+// legacy embedded polling (exact linked ID), but require exact amount and
+// metadata on hosted payments and on every previously unlinked callback.
+function assertPaymentIdentity(order,payment,expectedId=order?.yookassa_payment_id){
+  if(!order||typeof payment?.id!=='string'||!payment.id||
+    (expectedId&&payment.id!==expectedId)||
+    ((redirectPaymentPath(order)||!order.yookassa_payment_id)&&!paymentMatchesOrder(order,payment)))
+    throw Error('Несовпадение платежа и заказа');
+}
+
 // A failed, released order may be retried only after the provider confirms
 // cancellation in the explicit retry endpoint. The same predecessor always
 // has one successor, including across tabs, devices and lost responses.
@@ -58,26 +68,37 @@ function paymentTiming(order,now=Date.now()){
   const active=order?.status==='pending'&&order.reservation_status==='active'&&!!order.yookassa_payment_id;
   return {server_now_ms:now,payment_deadline_ms:active&&Number.isFinite(expiry)?expiry:null};
 }
+// The local timer is not a provider cancellation. Reopen only an exact,
+// attached, still-pending payment with an intact stock reservation.
+function pendingRedirectUrl(order,payment){
+  if(!redirectPaymentPath(order)||order.status!=='pending'||order.reservation_status!=='active'||
+    !order.yookassa_payment_id||!paymentMatchesOrder(order,payment)||payment.status!=='pending'||
+    payment.paid===true||payment.confirmation?.type!=='redirect')return null;
+  return safeProviderUrl(payment.confirmation.confirmation_url);
+}
 function redirectContinuation(order,payment,now=Date.now()){
   const path=redirectPaymentPath(order);
   if(!path)return {};
   const expiry=Date.parse(String(order.reservation_expires_at||'').replace(' ','T')+'Z');
   const active=order.status==='pending'&&order.reservation_status==='active'&&Number.isFinite(expiry)&&expiry>now;
-  const url=active&&paymentMatchesOrder(order,payment)&&payment.status==='pending'&&
-    payment.confirmation?.type==='redirect'?safeProviderUrl(payment.confirmation.confirmation_url):null;
+  const expired=order.status==='pending'&&Number.isFinite(expiry)&&expiry<=now;
+  const verifiedUrl=pendingRedirectUrl(order,payment);
+  const url=active?verifiedUrl:null;
   return {return_path:path+'?payment_return='+encodeURIComponent(order.order_code),
     confirmation_url:url||null,reservation_expires_at:order.reservation_expires_at||null,
-    reservation_expired:order.status==='pending'&&Number.isFinite(expiry)&&expiry<=now,
+    reservation_expired:expired,
+    // Keep the expired direct URL private; explicit resume must recheck it.
+    ...(expired&&order.yookassa_payment_id?{can_resume_existing:!!verifiedUrl}:{}),
     can_recover:!!(active&&!order.yookassa_payment_id),retry_order_code:retryPaymentCode(order),...paymentTiming(order,now)};
 }
 // Report only server-observed problems for an existing active hosted order.
 function hostedContinuationIssue(order,payment,continuation,failure=null,now=Date.now()){
   const timing=paymentTiming(order,now);
-  if(!redirectPaymentPath(order)||!Number.isFinite(timing.payment_deadline_ms)||timing.payment_deadline_ms<=now||continuation?.confirmation_url)return null;
+  if(!redirectPaymentPath(order)||!Number.isFinite(timing.payment_deadline_ms)||continuation?.confirmation_url||continuation?.can_resume_existing===true)return null;
   if(failure==='provider_not_configured'||failure==='provider_unavailable'||failure==='payment_mismatch')return failure;
   if(!payment)return 'provider_unavailable';
   if(!paymentMatchesOrder(order,payment))return 'payment_mismatch';
-  if(payment.status!=='pending')return null; // Terminal/other provider states are not a missing pending link.
+  if(payment.status!=='pending'||payment.paid===true)return null; // Terminal/other states are not missing pending links.
   return 'confirmation_missing';
 }
-module.exports={redirectPaymentPath,safeProviderUrl,paymentMatchesOrder,redirectContinuation,paymentTiming,hostedContinuationIssue,retryPaymentCode,retryCheckoutBody};
+module.exports={redirectPaymentPath,safeProviderUrl,paymentMatchesOrder,assertPaymentIdentity,pendingRedirectUrl,redirectContinuation,paymentTiming,hostedContinuationIssue,retryPaymentCode,retryCheckoutBody};

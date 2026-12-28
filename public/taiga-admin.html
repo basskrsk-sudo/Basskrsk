@@ -795,6 +795,12 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           Если Amvera полностью недоступна, внешний GitHub Actions регистрирует инцидент.
         </p>
         <div id="system-health-content" role="status" aria-live="polite">Загружаем состояние сервера…</div>
+        <section id="release-preflight-panel" hidden style="margin-top:1rem;border-top:1px solid var(--border);padding-top:1rem;">
+          <h3>Готовность к обновлению сайта</h3>
+          <p>Проверка не останавливает продажи, не отменяет платежи и не запускает деплой.</p>
+          <button type="button" class="row-btn" id="release-preflight-button" onclick="renderReleasePreflight()">Проверить перед релизом</button>
+          <div id="release-preflight-result" role="status" aria-live="polite"></div>
+        </section>
       </div>
     </div>
 
@@ -4393,7 +4399,47 @@ function opsEscapeHtml(value) {
   });
 }
 
+let releasePreflightBusy=false;
+async function renderReleasePreflight(){
+  if(currentAdminRole!=='super'||releasePreflightBusy)return;
+  const result=document.getElementById('release-preflight-result');
+  const button=document.getElementById('release-preflight-button');
+  const session=adminToken;
+  releasePreflightBusy=true;button.disabled=true;result.textContent='Проверяем незавершённые оплаты и бэкап…';
+  try{
+    const response=await authFetch('/api/admin/release-preflight');
+    const data=await response.json();
+    if(currentAdminRole!=='super'||session!==adminToken)return;
+    if(!response.ok||data.version!==1||data.advisory_only!==true||data.release_allowed!==false||
+      !Array.isArray(data.blockers)||!['blocked','local_checks_clear'].includes(data.status))throw Error('unconfirmed');
+    const names={orders_unconfirmed:'Не удалось проверить заказы',pending_orders:'Есть незавершённые заказы',
+      active_reservations:'Есть действующие резервы товара',api_activity:'Во время проверки обрабатывались запросы',
+      stale_check:'Проверка устарела',main_unconfirmed:'Основной сайт или хранилище не подтверждены',
+      checkout_unconfirmed:'Готовность оформления покупок не подтверждена',backup_unconfirmed:'Свежий успешный бэкап не подтверждён',
+      maintenance_active_or_unknown:'Фоновые работы выполняются или не подтверждены',
+      release_fingerprint_unknown:'Версия работающего приложения не подтверждена'};
+    const n=value=>Number.isSafeInteger(value)&&value>=0?String(value):'нет данных';
+    const lines=[
+      data.status==='blocked'?'⛔ Обновление отложить':'✅ Локальные проверки пройдены. Выпуск ещё не разрешён.',
+      'Незавершённые заказы: '+n(data.counts?.pending),
+      'С сохранённым платежом: '+n(data.counts?.attached_pending),
+      'Без сохранённого платежа: '+n(data.counts?.unattached_pending),
+      'Активные резервы: '+n(data.counts?.active_reservations),
+      'Просроченные / без срока: '+n(data.counts?.expired_reservations),
+      'Обрабатываемые запросы: '+n(data.api_in_flight),
+      'Последний успешный бэкап: '+(Number.isFinite(data.last_backup_age_ms)?Math.floor(data.last_backup_age_ms/60000)+' мин. назад':'не подтверждён'),
+      ...data.blockers.map(code=>'• '+(names[code]||'Условие не подтверждено')),
+      'Обязательно отдельно проверить резервную кассу (включая незавершённые оплаты), привязку production в Amvera, CI, отсутствие другого релиза и возможность отката.',
+      'Это снимок на момент проверки, а не блокировка покупок. Повторите проверку перед фактическим выпуском.'
+    ];
+    result.style.whiteSpace='pre-line';result.textContent=lines.join('\n');
+  }catch(_){
+    if(session===adminToken&&currentAdminRole==='super')result.textContent='⛔ Готовность к релизу не подтверждена. Не запускайте обновление.';
+  }finally{releasePreflightBusy=false;button.disabled=false;}
+}
 async function renderSystemHealth() {
+  const panel=document.getElementById('release-preflight-panel');
+  if(panel){panel.hidden=currentAdminRole!=='super';document.getElementById('release-preflight-result').textContent='';}
   const target=document.getElementById('system-health-content');
   if(!target)return;
   target.textContent='Проверяем сервер…';

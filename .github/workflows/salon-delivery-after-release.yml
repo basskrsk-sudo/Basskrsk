@@ -3,32 +3,60 @@ on:
   workflow_run:
     workflows: ['Amvera release confirmation']
     types: [completed]
-    branches: [main]
+    branches: [main, production]
 permissions:
   contents: read
+  actions: read
 jobs:
   audit:
-    # Only a successfully confirmed current main push from our repository.
-    # No pull-request artifacts, secrets, or cloud-write token are used.
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha
+    # A successful validation-only workflow is not evidence of deployment.
+    # No pull-request artifacts, write token, secrets or cloud-write permissions.
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && contains(fromJSON('["main","production"]'), vars.HM_AMVERA_RELEASE_BRANCH || 'main') && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == (vars.HM_AMVERA_RELEASE_BRANCH || 'main') && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 7
     permissions:
       contents: read
+      actions: read
     concurrency:
       group: hm-salon-delivery-audit
       cancel-in-progress: false
     steps:
+      - name: Confirm the actual verification job and current release branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HM_RELEASE_BRANCH: ${{ vars.HM_AMVERA_RELEASE_BRANCH || 'main' }}
+          HM_RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+          HM_RELEASE_RUN: ${{ github.event.workflow_run.id }}
+          HM_RELEASE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$HM_RELEASE_BRANCH" == main || "$HM_RELEASE_BRANCH" == production ]]
+          [[ "$HM_RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$HM_RELEASE_RUN" =~ ^[1-9][0-9]*$ && "$HM_RELEASE_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$HM_RELEASE_BRANCH" --jq '.object.sha')"
+          [[ "$current" == "$HM_RELEASE_SHA" ]] || { echo 'Release branch advanced; use its own verification.'; exit 1; }
+          confirmed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$HM_RELEASE_RUN/attempts/$HM_RELEASE_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name == "verify" and .status == "completed" and .conclusion == "success")] | length')"
+          [[ "$confirmed" == 1 ]] || { echo 'Actual deployment verification not confirmed.'; exit 1; }
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Check whether the released squash commit affects gallery delivery
+      - name: Check whether the released batch affects gallery delivery
         id: scope
         shell: bash
+        env:
+          HM_RELEASE_BRANCH: ${{ vars.HM_AMVERA_RELEASE_BRANCH || 'main' }}
         run: |
           set -euo pipefail
+          # A production fast-forward can include several development commits.
+          # The previous commit alone cannot identify its complete scope.
+          if [[ "$HM_RELEASE_BRANCH" == production ]]; then
+            echo 'audit=true' >> "$GITHUB_OUTPUT"
+            echo 'Audit the complete production batch.'
+            exit 0
+          fi
           if ! git rev-parse --verify HEAD^ >/dev/null 2>&1; then
             echo 'audit=false' >> "$GITHUB_OUTPUT"
             echo 'No parent available; use the existing manual read-only audit.'

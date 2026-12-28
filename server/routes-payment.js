@@ -8,6 +8,7 @@
 const db = require('./db');
 const { trackAsync } = require('./runtime-diagnostics');
 const {enqueuePaidClubSale,signalPaidClubSaleQueued}=require('./partner-club-sale-outbox');
+const depositQueue=require('./automatic-deposit-queue');
 const { readExpiredReservationsBatch } = require('./reservation-cleanup-reader');
 const { readSharedReservationExpiry, invalidatePendingOrderSnapshot } = require('./pending-order-snapshot');
 const { createReservationCleanupScheduler } = require('./reservation-cleanup-scheduler');
@@ -19,7 +20,7 @@ const { resolveCheckoutGroomer } = require('./auto-groomer');
 const yookassa = require('./yookassa');
 const { matchesQrPaymentRetry } = require('./qr-payment-retry');
 const { storedQrPaymentArgs } = require('./qr-payment-recovery');
-const { redirectPaymentPath, paymentMatchesOrder, redirectContinuation, paymentTiming, hostedContinuationIssue, retryPaymentCode, retryCheckoutBody } = require('./redirect-payment-capability');
+const { redirectPaymentPath, paymentMatchesOrder, assertPaymentIdentity, pendingRedirectUrl, redirectContinuation, paymentTiming, hostedContinuationIssue, retryPaymentCode, retryCheckoutBody } = require('./redirect-payment-capability');
 const { hostedPaymentDiagnostics } = require('./hosted-payment-diagnostics');
 const {codeValid:hostedCodeValid,hostedDirectPayment,renderDirectPage,sendPaymentHtml}=require('./hosted-direct-payment');
 const { sendTelegram, buildOrderMessage } = require('./telegram');
@@ -215,12 +216,14 @@ async function finalizePaidOrder(orderId) {
   // transition. A SQLite lock between two autocommit writes used to leave
   // an irrecoverably paid order with missing or partially recorded rewards.
   const afterCommit=[];
+  let depositQueued=false;
   const onPaid=order=>{
     recordCustomerOrder(
       order.customer_phone,order.customer_name,order.customer_lname,order.total,
       order.customer_email,order.referral_code,order.bones_used,!!order.is_partner_self_order,
       {deferNotification:notify=>afterCommit.push(notify)}
     );
+    depositQueued=depositQueue.enqueue(db,order);
     return enqueuePaidClubSale(order);
   };
   let finalized;
@@ -257,15 +260,13 @@ async function finalizePaidOrder(orderId) {
   }
 
   if(finalized.afterPaid)signalPaidClubSaleQueued();
+  if(depositQueued)depositQueue.wake();
   // All durable accounting has committed. External notifications still run
   // outside the payment transaction and never delay the checkout response.
   setImmediate(() => {
     for(const notify of afterCommit){
       try{notify();}catch(error){console.warn('[paid-order] Referral notification:',error.message);}
     }
-    // Deposit accounting runs after the successful payment transaction.
-    try{require('./automatic-deposit-settlement').onPaid(db,finalized.order);}
-    catch(error){console.warn('[deposit-auto] Needs manual reconciliation, order_id='+finalized.order.id);}
     // One explicitly armed sandbox order only; never await in checkout.
     void sandboxAutoPayout.onPaid(finalized.order).catch(()=>console.warn('[sandbox-auto-payout] test not confirmed'));
     runPaidOrderSideEffects(finalized.order, finalized.items).catch((error) =>
@@ -366,7 +367,10 @@ async function reconcileExpiredReservations() {
         }
         paymentId=payment.id;
       } else {
+        const current=db.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+        if(current?.status!=='pending'||current.reservation_status!=='active'||current.yookassa_payment_id!==paymentId)continue;
         payment=await yookassa.getPayment(paymentId);
+        assertPaymentIdentity(current,payment,paymentId);
       }
       payment=await reconcileExpiredOnlinePayment(yookassa,payment,paymentId);
       if(payment.status==='succeeded'){
@@ -410,6 +414,7 @@ function getHostedPaymentSeed(code){
   return hostedDirectPayment.get(hostedOrder(code));
 }
 function registerPaymentRoutes(router) {
+  depositQueue.initialize(db);
   registerPersonalPromoRoutes(router);
   startReservationCleanup();
   // Only the two browser status endpoints share an in-flight provider read.
@@ -496,11 +501,7 @@ function registerPaymentRoutes(router) {
         });
         try {
           const recovered = await yookassa.createPayment(args);
-          if (recovered.status === 'canceled') {
-            releaseFailedOrderAndAlert(existingOrder.id, cancellationReason(recovered));
-            return sendJson(res, 409, { code:'PAYMENT_RETRY_REQUIRED',
-              error:'Платёж отменён. Начните оплату заново.' });
-          }
+          assertPaymentIdentity(existingOrder,recovered);
           const attached = attachQrPayment(existingOrder, recovered);
           if (!attached.attached) {
             const latest = db.prepare('SELECT status FROM orders WHERE id=?').get(existingOrder.id);
@@ -508,15 +509,21 @@ function registerPaymentRoutes(router) {
             return sendJson(res, 409, { code:'RESERVATION_CLOSED',
               error:'Время оплаты истекло. Проверьте статус предыдущего платежа.' });
           }
+          if (recovered.status === 'canceled') {
+            releaseFailedOrderAndAlert(existingOrder.id, cancellationReason(recovered));
+            return sendJson(res, 409, { code:'PAYMENT_RETRY_REQUIRED',
+              error:'Платёж отменён. Начните оплату заново.' });
+          }
           if (recovered.status === 'succeeded') {
             await finalizePaidOrder(existingOrder.id);
             const updated = db.prepare('SELECT status FROM orders WHERE id=?').get(existingOrder.id);
             return sendJson(res, 200, { ...existingSummary,paid:updated?.status==='paid',
               status:updated?.status||'pending' });
           }
-          if (recovered.confirmation?.confirmation_url) {
+          const recoveredUrl=redirectContinuation({...existingOrder,yookassa_payment_id:recovered.id,reservation_expires_at:attached.expiry},recovered).confirmation_url;
+          if (recoveredUrl) {
             return sendJson(res, 200, { ...existingSummary,
-              payment_id:recovered.id,confirmation_url:recovered.confirmation.confirmation_url,
+              payment_id:recovered.id,confirmation_url:recoveredUrl,
               reservation_expires_at:attached.expiry,...paymentTiming({...existingOrder,yookassa_payment_id:recovered.id,reservation_expires_at:attached.expiry}) });
           }
           return sendJson(res, 202, { ...existingSummary,status:'initializing' });
@@ -528,6 +535,7 @@ function registerPaymentRoutes(router) {
       }
       try {
         const payment = await yookassa.getPayment(existingOrder.yookassa_payment_id);
+        assertPaymentIdentity(existingOrder,payment);
         if (payment.status === 'succeeded') {
           await finalizePaidOrder(existingOrder.id);
           const paidOrder = db.prepare('SELECT status FROM orders WHERE id = ?').get(existingOrder.id);
@@ -543,10 +551,12 @@ function registerPaymentRoutes(router) {
             error: 'Платёж отменён. Начните оплату заново.',
           });
         }
-        if (payment.confirmation?.type === 'redirect' && payment.confirmation.confirmation_url) {
+        const existingUrl=redirectPaymentPath(existingOrder)?redirectContinuation(existingOrder,payment).confirmation_url:
+          (payment.confirmation?.type==='redirect'?payment.confirmation.confirmation_url:null);
+        if (existingUrl) {
           return sendJson(res, 200, {
             ...existingSummary, payment_id: payment.id,
-            confirmation_url: payment.confirmation.confirmation_url,
+            confirmation_url: existingUrl,
             reservation_expires_at:existingOrder.reservation_expires_at,...paymentTiming(existingOrder),
           });
         }
@@ -751,6 +761,8 @@ function registerPaymentRoutes(router) {
         confirmationMode: confirmationMode === 'redirect' ? 'redirect' : 'embedded',
         returnUrl: exactPaymentReturnUrl,
       });
+      const identityOrder={order_code:orderId,total:authoritativeAmount,payment_method:method||'yookassa',payment_return_url:exactPaymentReturnUrl};
+      if(redirectPaymentPath(identityOrder))assertPaymentIdentity(identityOrder,payment);
       console.log(`[create-payment] Заказ ${orderId}: платёж создан, payment_id=${payment.id}`);
       // Fifteen minutes for bank confirmation; one minute before creation.
       const attachedResult = attachQrPayment({id:orderRowId,order_code:orderId,total:authoritativeAmount,
@@ -797,13 +809,14 @@ function registerPaymentRoutes(router) {
   // по клиентскому событию — исключительно после статуса paid на сервере.
   router.get('/api/payment-status/:id', async (req, res, ctx) => {
     // Polling needs only public status and timing, not customer/order details.
-    const fields='id,order_code,display_number,status,is_partner_self_order,reservation_status,reservation_expires_at,yookassa_payment_id';
+    const fields='id,order_code,display_number,status,is_partner_self_order,reservation_status,reservation_expires_at,yookassa_payment_id,total,payment_method,payment_return_url';
     let order = db.prepare('SELECT '+fields+' FROM orders WHERE yookassa_payment_id = ?').get(ctx.params.id);
     if (!order) return sendJson(res, 200, { paid: false, status: 'unknown' });
 
     if (order.status === 'pending' && yookassa.isConfigured()) {
       try {
         const payment = await readPolledPaymentStatus(ctx.params.id);
+        assertPaymentIdentity(order,payment,ctx.params.id);
         if (payment.status === 'succeeded') {
           await finalizePaidOrder(order.id);
         } else if (payment.status === 'canceled') {
@@ -812,13 +825,15 @@ function registerPaymentRoutes(router) {
             db.prepare("UPDATE orders SET status = 'failed' WHERE id = ? AND status = 'pending'").run(order.id);
           }
         }
-        order = db.prepare('SELECT '+fields+' FROM orders WHERE id = ?').get(order.id);
-        if(!order)return sendJson(res,200,{paid:false,status:'unknown'});
       } catch (e) {
         // Временный сбой ЮKassa не превращаем в неуспешную оплату: фронтенд
         // продолжит опрос, а вебхук остаётся вторым независимым каналом.
         console.warn(`[payment-status] Не удалось сверить платёж ${ctx.params.id}: ${e.message}`);
       }
+      // A webhook may have committed while the provider read failed or
+      // returned a mismatched response. Never return the pre-await snapshot.
+      order = db.prepare('SELECT '+fields+' FROM orders WHERE id = ?').get(order.id);
+      if(!order)return sendJson(res,200,{paid:false,status:'unknown'});
     }
 
     sendJson(res, 200, {
@@ -848,15 +863,18 @@ function registerPaymentRoutes(router) {
       try{
         payment=await readPolledPaymentStatus(order.yookassa_payment_id);
         // The link/receipt belongs only to the exact provider payment.
-        if(redirectPaymentPath(order)&&!paymentMatchesOrder(order,payment)){payment=null;failure='payment_mismatch';}
+        try{assertPaymentIdentity(order,payment);}
+        catch(_){payment=null;failure='payment_mismatch';}
         if(payment?.status==='succeeded')await finalizePaidOrder(order.id);
         else if(payment?.status==='canceled')releaseFailedOrderAndAlert(order.id,cancellationReason(payment));
-        order=db.prepare('SELECT '+fields+' FROM orders WHERE id = ?').get(order.id);
-        if(!order)return sendJson(res,404,{error:'Заказ не найден'});
       }catch(e){
-        // Do not issue a bank link after a failed provider/readback check.
+        // Do not issue a bank link after a failed provider check.
         payment=null;failure='provider_unavailable';
       }
+      // Re-read even on failure: an independent webhook may already have
+      // committed the sale. Never expose a stale pending state or bank link.
+      order=db.prepare('SELECT '+fields+' FROM orders WHERE id = ?').get(order.id);
+      if(!order)return sendJson(res,404,{error:'Заказ не найден'});
     }
     const continuation=redirectContinuation(order,payment);
     const qrReceipt=!!redirectPaymentPath(order);
@@ -919,8 +937,7 @@ function registerPaymentRoutes(router) {
         if(!paymentMatchesOrder(order,payment))throw Error('Несовпадение платежа и заказа');
         if(payment.status==='succeeded')await finalizePaidOrder(order.id);
         else if(payment.status==='canceled')releaseFailedOrderAndAlert(order.id,cancellationReason(payment));
-        else if(payment.status==='pending'&&payment.paid!==true&&payment.confirmation?.type==='redirect'&&
-          redirectContinuation({...order,reservation_expires_at:'2999-01-01 00:00:00'},payment).confirmation_url){
+        else if(pendingRedirectUrl(order,payment)){
           const nextExpiry=new Date(Date.now()+PAYMENT_ACTIVE_RESERVATION_MINUTES*60000).toISOString().slice(0,19).replace('T',' ');
           const changed=withImmediateTransaction(()=>db.prepare(
             "UPDATE orders SET reservation_expires_at=? WHERE id=? AND status='pending' AND reservation_status='active' AND yookassa_payment_id=? AND reservation_expires_at<=datetime('now')"
@@ -998,17 +1015,36 @@ function registerPaymentRoutes(router) {
     // Обычно находим по payment_id. Фолбэк по metadata.order_code закрывает
     // редкую гонку, когда вебхук пришёл сразу после ответа ЮKassa, но раньше,
     // чем сервер успел сохранить payment_id в заказ.
+    if(verified?.id!==object.id)return sendJson(res,409,{error:'Несовпадение ID платежа'});
     const verifiedOrderCode = verified.metadata && verified.metadata.order_code;
-    const fields='id,yookassa_payment_id,status,reservation_status';
+    const fields='id,order_code,total,payment_method,payment_return_url,yookassa_payment_id,status,reservation_status';
     const order = db.prepare('SELECT '+fields+' FROM orders WHERE yookassa_payment_id = ?').get(object.id)
       || (verifiedOrderCode ? db.prepare('SELECT '+fields+' FROM orders WHERE order_code = ?').get(verifiedOrderCode) : null);
     if (!order) return sendJson(res, 404, { error: 'Заказ для этого платежа не найден' });
+    try{assertPaymentIdentity(order,verified,object.id);}
+    catch(_){return sendJson(res,409,{error:'Несовпадение платежа и заказа'});}
     if (!order.yookassa_payment_id) {
-      db.prepare('UPDATE orders SET yookassa_payment_id = ? WHERE id = ?').run(object.id, order.id);
+      // The callback can win the race with a recovering create request. Never
+      // overwrite another payment or attach to a closed/released reservation.
+      const linked=withImmediateTransaction(()=>{
+        const changed=db.prepare("UPDATE orders SET yookassa_payment_id=? WHERE id=? AND status='pending' AND reservation_status IN ('active','none') AND yookassa_payment_id IS NULL").run(object.id,order.id);
+        if(changed.changes)return true;
+        const latest=db.prepare('SELECT yookassa_payment_id FROM orders WHERE id=?').get(order.id);
+        return latest?.yookassa_payment_id===object.id;
+      },'webhook_attach_payment');
+      if(!linked)return sendJson(res,409,{error:'Заказ требует сверки платежа'});
     }
 
     if (verified.status === 'succeeded' && order.status !== 'paid') {
       await finalizePaidOrder(order.id);
+      // A released reservation (for example a legacy/manual cancellation)
+      // cannot be consumed automatically. Do not acknowledge successful
+      // processing to YooKassa unless paid accounting actually committed.
+      const committed=db.prepare('SELECT status FROM orders WHERE id=?').get(order.id);
+      if(committed?.status!=='paid'){
+        console.error('[payment-webhook] Successful payment requires reconciliation, order_id='+order.id);
+        return sendJson(res,409,{error:'Платёж подтверждён, заказ требует сверки'});
+      }
     } else if (verified.status === 'canceled') {
       releaseFailedOrderAndAlert(order.id, cancellationReason(verified));
       if (order.reservation_status === 'none') {

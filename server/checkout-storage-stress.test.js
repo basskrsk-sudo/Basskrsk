@@ -922,3 +922,70 @@ test('automatic personal 15% checkout: repeat paid phone, no groomer reward, own
   await fixtureWrite(()=>promo.revokePersonalPromo(db,phone,1));
   assert.equal((await post({...orderBody(p,phone),promoCode:null})).body.code,'ORDER_TOTAL_CHANGED');
 });
+
+test('provider identity mismatch after ambiguous creation never attaches, releases or pays another hosted order',{timeout:15000},async()=>{
+  const p=await point('stress-recovery-identity'),body=orderBody(p);
+  faults.set(body.orderId,'lost');
+  const first=await post(body);
+  assert.equal(first.status,202);
+  checkReserved(p,body);
+  assert.equal(order(body).yookassa_payment_id,null);
+  const gateway=gatewayPayment(body.orderId);
+  const exact=structuredClone(gateway.payment);
+  try{
+    for(const wrong of [
+      {...exact,status:'canceled',amount:{value:'1.00',currency:'RUB'}},
+      {...exact,status:'succeeded',paid:true,metadata:{order_code:'unrelated-order'}}
+    ]){
+      gateway.payment=wrong;
+      const response=await post(body);
+      assert.equal(response.status,202);
+      assert.equal(order(body).yookassa_payment_id,null);
+      checkReserved(p,body);
+    }
+    gateway.payment={...exact,status:'succeeded',paid:true,amount:{value:'1.00',currency:'RUB'}};
+    assert.equal((await hook(body)).status,409);
+    assert.equal(order(body).yookassa_payment_id,null);
+    checkReserved(p,body);
+    gateway.payment=exact;
+    const recovered=await untilResponse(()=>post(body),r=>r.status===200&&r.body.payment_id===exact.id);
+    assert.equal(recovered.body.payment_id,exact.id);
+    const attached=order(body);
+    gateway.payment={...exact,status:'canceled',amount:{value:'1.00',currency:'RUB'}};
+    const pollById=await request('GET','/api/payment-status/'+exact.id);
+    assert.equal(pollById.body.paid,false);
+    assert.equal((await hook(body)).status,409);
+    checkReserved(p,body);
+    assert.equal(order(body).yookassa_payment_id,attached.yookassa_payment_id);
+    // A real GET result for a different payment must not finalize by metadata.
+    gateway.payment={...exact,id:'different-provider-id',status:'succeeded',paid:true};
+    assert.equal((await request('POST','/api/yookassa-webhook',{object:{id:gateway.payment.id}})).status,409);
+    checkReserved(p,body);
+  }finally{gateway.payment=exact;}
+  await settlePaid(body);checkPaid(p,body);
+});
+
+test('late successful webhook for a released reservation is not acknowledged as accounted',{timeout:15000},async()=>{
+  const p=await point('stress-late-paid-reconciliation'),body=orderBody(p);
+  assert.equal((await post(body)).status,201);
+  checkReserved(p,body);
+  const before=order(body);
+  // Simulate a legacy/manual release. Never restore stock or charge again
+  // automatically on a contradictory successful provider result.
+  const released=await fixtureWrite(()=>require('./reservations').releaseOrderReservationInTransaction(before.id,'failed','test legacy release'));
+  assert.equal(released.released,true);
+  assert.equal(order(body).reservation_status,'released');
+  assert.deepEqual(quantities(p),[20,20]);
+  providerStatus(body.orderId,'succeeded');
+  for(let i=0;i<2;i++){
+    const response=await hook(body);
+    assert.equal(response.status,409);
+    assert.match(response.body.error,/требует сверки/);
+  }
+  assert.equal(order(body).status,'failed');
+  assert.equal(order(body).yookassa_payment_id,before.yookassa_payment_id);
+  assert.equal(orderCount(body),1);
+  assert.deepEqual(quantities(p),[20,20]);
+  assert.equal(promoCount(body),0);
+  assert.equal(db.prepare('SELECT orders_count FROM customers WHERE phone=?').get(body.customerPhone.replace(/\D/g,''))?.orders_count||0,0);
+});

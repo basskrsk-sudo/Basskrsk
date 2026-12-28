@@ -1,27 +1,8 @@
 name: Amvera release confirmation
 on:
+  # Every actual branch publication must be verified, even if it is docs-only.
   push:
-    branches: [main]
-    paths:
-      - 'Dockerfile'
-      - '.dockerignore'
-      - 'package.json'
-      - 'backlog.json'
-      - 'server/**'
-      - 'public/**'
-      - 'cloud/club-max-delivery/protocol.cjs'
-      - 'scripts/restore-doc-aliases.js'
-      - 'scripts/reserve-event-journal.cjs'
-      - 'scripts/release-fingerprint.cjs'
-      - 'scripts/install-runtime-apk-bundle.sh'
-      - 'vendor/runtime/**'
-      - 'scripts/verify-amvera-release.cjs'
-      - 'scripts/autodevops-max-notice.cjs'
-      - 'scripts/reserve-club-max-ingress.cjs'
-      - 'scripts/salon_delivery_verify.py'
-      - 'scripts/test_salon_delivery_verify.py'
-      - '.github/workflows/salon-delivery-after-release.yml'
-      - '.github/workflows/amvera-release-confirmation.yml'
+    branches: [main, production]
   pull_request:
     branches: [main]
     paths:
@@ -39,12 +20,17 @@ on:
       - 'scripts/reserve-club-max-ingress.cjs'
       - 'scripts/verify-amvera-release.test.cjs'
       - 'scripts/autodevops-max-notice.test.cjs'
+      - 'scripts/production-release-plan.cjs'
+      - 'scripts/production-release-plan.test.cjs'
+      - '.github/workflows/production-release-plan.yml'
+      - '.github/workflows/miniapp-checks.yml'
       - '.github/workflows/amvera-release-confirmation.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   validate:
+    if: github.event_name == 'pull_request' || (github.repository == 'basskrsk-sudo/Basskrsk' && contains(fromJSON('["main","production"]'), vars.HM_AMVERA_RELEASE_BRANCH || 'main') && github.ref == format('refs/heads/{0}', vars.HM_AMVERA_RELEASE_BRANCH || 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -55,14 +41,15 @@ jobs:
         with:
           node-version: '22'
       - run: |
-          node --test scripts/verify-amvera-release.test.cjs scripts/autodevops-max-notice.test.cjs server/autodevops-max-relay.test.js
+          node --test scripts/verify-amvera-release.test.cjs scripts/autodevops-max-notice.test.cjs scripts/production-release-plan.test.cjs server/autodevops-max-relay.test.js
           node scripts/release-fingerprint.cjs
   verify:
     needs: validate
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && contains(fromJSON('["main","production"]'), vars.HM_AMVERA_RELEASE_BRANCH || 'main') && github.ref == format('refs/heads/{0}', vars.HM_AMVERA_RELEASE_BRANCH || 'main') && github.event_name != 'pull_request'
     concurrency:
       group: amvera-release-confirmation
-      cancel-in-progress: true
+      # Serialize verification; this is NOT a lock on publishing Git refs.
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     # 900s between polls + up to 16x10s HTTP probes, setup and notification.
     timeout-minutes: 22
@@ -82,6 +69,7 @@ jobs:
         continue-on-error: true
         env:
           HM_RELEASE_REPORT: ${{ runner.temp }}/hm-amvera-release.json
+          HM_AMVERA_RELEASE_BRANCH: ${{ vars.HM_AMVERA_RELEASE_BRANCH || 'main' }}
           RESERVE_MAIN_MAX_WEBHOOK_SECRET: ${{ secrets.RESERVE_MAIN_MAX_WEBHOOK_SECRET || secrets.MAX_WEBHOOK_SECRET }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
         run: node scripts/autodevops-max-notice.cjs

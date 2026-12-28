@@ -138,9 +138,13 @@ async function api(suffix,token){
  return r.json();
 }
 function verifyPR(pr,ctx){
- need(pr?.number===ctx.number&&pr.state==='open'&&pr.draft!==true&&pr.base?.ref==='main'&&
+ need(pr?.number===ctx.number&&pr.state==='open'&&pr.base?.ref==='main'&&
   pr.base?.sha===ctx.base&&pr.head?.sha===ctx.head&&pr.head?.ref===ctx.branch&&
   pr.head?.repo?.full_name===REPO,'pr_changed_or_unconfirmed');
+ // A draft is intentionally not mergeable by this gate. Never infer readiness
+ // when the API fails to return an explicit draft flag.
+ need(pr.draft!==true,'pr_draft_not_ready');
+ need(pr.draft===false,'pr_readiness_unconfirmed');
 }
 async function waitChecks(expected,ctx,{read,wait=(ms)=>new Promise(resolve=>setTimeout(resolve,ms)),attempts=9}){
  await verifyPR(await read('/pulls/'+ctx.number),ctx);

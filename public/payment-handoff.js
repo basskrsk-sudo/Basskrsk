@@ -77,12 +77,21 @@
     if(countdown)countdown.stop();
     show('paymentCountdown',false);show('paymentExpiredHint',false);
   }
-  function showExpired(){
+  function showExpired(data){
     clearBankLink();showDirect(false);show('recover',false);
-    retryMode='expired';retryTarget=null;show('retry',true);el('retry').textContent='Повторить оплату';
+    // A cached client/server may omit this flag; the existing resume POST
+    // still independently verifies the same payment before reopening.
+    var blocked=!!data&&(data.can_resume_existing===false||!!data.continuation_error);
+    retryMode=blocked?null:'expired';retryTarget=null;
+    show('retry',!blocked);el('retry').textContent='Продолжить этот платёж';
     show('paymentExpiredHint',true);
+    el('paymentExpiredHint').textContent=blocked?
+      'Время на оплату истекло. Сначала проверьте статус этого же заказа.':
+      'Время на оплату истекло — нажмите «Продолжить этот платёж».';
     el('title').textContent='Время резерва истекло';
-    el('message').textContent='Проверим прежний платёж и, если он ещё действителен, откроем его снова. Если деньги списаны, новый платёж не создаётся.';
+    el('message').textContent=blocked?
+      'Пока не удалось подтвердить возможность продолжения. Нажмите «Проверить оплату». Если деньги списаны, не платите повторно. Новый заказ не создавайте.':
+      'Проверим прежний платёж в ЮKassa и, если он ещё действителен, откроем его снова. Если деньги списаны, новый платёж не создаётся.';
   }
   function startCountdown(data){
     if(!countdown)return;
@@ -90,7 +99,7 @@
       el('paymentCountdownValue').textContent=formatted;
       el('paymentCountdown').className='payment-countdown'+(seconds<=60?' urgent':'');
       show('paymentCountdown',true);
-      if(seconds===0)showExpired();
+      if(seconds===0)showExpired(data.reservation_expired===true?data:null);
     },function(){
       if(document.hidden){left=true;return;}
       // One extra reconciliation at expiry, never a cancellation or new POST.
@@ -142,7 +151,7 @@
     if(link&&data.status==='pending'&&data.reservation_expired!==true){setBankLink(link,data);}
     else if(data.status==='pending'&&data.continuation_error){el('message').textContent='Пока не удалось получить ссылку ЮKassa. Нажмите «Проверить оплату». Новый заказ не создавайте.';}
     show('recover',data.can_recover===true&&!link&&data.reservation_expired!==true);
-    if(data.reservation_expired===true)showExpired();
+    if(data.reservation_expired===true)showExpired(data);
     startCountdown(data);
   }
   async function check(force,queueIfBusy){

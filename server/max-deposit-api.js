@@ -32,7 +32,7 @@ function overview(db,body){
   const complete=members.every(Boolean);
   people.push({...a,key,roles:pool.members,linked:!!pool.link_id,complete,balance_kopecks:pool.balance,pending_amount:members.filter(Boolean).reduce((n,m)=>n+m.pending_amount,0)});
  }
- return {points,accounts,people,history,advances,enabled:ledger.enabled(point),auto:db.prepare('SELECT enabled FROM partner_deposit_auto WHERE point_id=?').get(point)?.enabled===1};
+ return {points,accounts,people,history,advances,auto_recovery:require('./automatic-deposit-queue').summary(db,point),enabled:ledger.enabled(point),auto:db.prepare('SELECT enabled FROM partner_deposit_auto WHERE point_id=?').get(point)?.enabled===1};
 }
 function execute(db,body,adminId){
  body=body||{};
@@ -45,6 +45,12 @@ function execute(db,body,adminId){
  if(['void_preview','void_commit'].includes(body.action)){
   if(tickets.current(db,admin.id))throw fail('Сначала завершите предыдущую операцию с авансом.');
   return require('./deposit-advance-voids').execute(db,ledger,body,admin.id);
+ }
+ if(body.action==='auto_review_ack'){
+  const point=pointId(body.point);
+  if(body.confirmed!==true||!Number.isSafeInteger(body.order_id)||body.order_id<=0)throw fail('Подтвердите ручную сверку заказа');
+  if(!require('./automatic-deposit-queue').acknowledge(db,point,body.order_id,admin.id))throw fail('Запись сверки не найдена или уже закрыта');
+  return {ok:true};
  }
  if(body.action==='mode'){
   if(typeof body.enabled!=='boolean')throw fail('Укажите режим');

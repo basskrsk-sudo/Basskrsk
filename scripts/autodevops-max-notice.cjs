@@ -18,9 +18,17 @@ function binding(raw){
     r.chatId===b.groups.max)throw Error('binding');
  return r;
 }
+// Empty preserves the existing main integration. An explicit production
+// cutover accepts only the exact production workflow ref. Unknown values
+// never authorize notification; no new HMAC key or relay destination.
+function releaseBranch(env){
+ const branch=env.HM_AMVERA_RELEASE_BRANCH;
+ return branch===undefined||branch===''?'main':branch==='main'||branch==='production'?branch:null;
+}
 function allowed(env){
- return env.GITHUB_REPOSITORY===REPO&&env.GITHUB_REF==='refs/heads/main'&&
-  env.GITHUB_WORKFLOW_REF===REPO+'/.github/workflows/amvera-release-confirmation.yml@refs/heads/main'&&
+ const branch=releaseBranch(env);
+ return !!branch&&env.GITHUB_REPOSITORY===REPO&&env.GITHUB_REF==='refs/heads/'+branch&&
+  env.GITHUB_WORKFLOW_REF===REPO+'/.github/workflows/amvera-release-confirmation.yml@refs/heads/'+branch&&
   env.GITHUB_EVENT_NAME==='push'&&env.GITHUB_RUN_ATTEMPT==='1'&&sha(env.GITHUB_SHA)&&
   typeof env.GITHUB_RUN_ID==='string'&&/^[1-9]\d{0,19}$/.test(env.GITHUB_RUN_ID);
 }
@@ -66,4 +74,4 @@ async function main(){
  if(result.status==='unconfirmed')process.exitCode=1;
 }
 if(require.main===module)main().catch(()=>{console.error('AutoDevOps private notification unavailable');process.exitCode=1;});
-module.exports={allowed,binding,reportState,notify};
+module.exports={releaseBranch,allowed,binding,reportState,notify};
