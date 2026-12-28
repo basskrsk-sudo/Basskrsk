@@ -504,12 +504,15 @@ test('backup freshness uses cached timestamps and flags a missed successful back
   assert.equal(backupFreshness({...base,result:'failed'},now,now-1000).status,'missing');
   assert.equal(backupFreshness(base,now,now-BACKUP_OVERDUE_MS-1).status,'missing');
 });
-test('automatic tier review master switch gates both startup scheduling and sale attribution',()=>{
+test('automatic tier review is retired in both startup scheduling and sale attribution',()=>{
   const source=fs.readFileSync(path.join(__dirname,'server.js'),'utf8');
   const payment=fs.readFileSync(path.join(__dirname,'routes-payment.js'),'utf8');
-  assert.match(source,/if \(dailyTierReviewEnabled\(\)\) \{[\s\S]*?checkAllPartnerTiers/);
-  assert.match(source,/Автоматические проверки уровней партнёров отключены/);
-  assert.match(payment,/async function checkPartnerTierForOrder\([^)]*\) \{[\s\S]*?if\(!automaticTierReviewEnabled\(\)\)return;\s*const \{ checkAndUpgradePartnerTier \}/);
+  assert.doesNotMatch(source,/dailyTierReviewEnabled|checkAllPartnerTiers|partnerTierReviewTimer/);
+  assert.doesNotMatch(payment,/checkPartnerTierForOrder|automaticTierReviewEnabled|checkAndUpgradePartnerTier/);
+  assert.match(payment,/function resolveOrderCommission\(/);
+  const policy=require('./partner-tier-policy');
+  assert.equal(policy.automaticTierReviewEnabled({PARTNER_AUTO_TIER_REVIEW:'1'}),false);
+  assert.equal(policy.dailyTierReviewEnabled({PARTNER_AUTO_TIER_REVIEW:'1',PARTNER_DAILY_TIER_REVIEW:'1'}),false);
 });
 test('stalled persistent probe reports readiness failure while liveness and sampling continue',async()=>{
   stopHealthWatcher();

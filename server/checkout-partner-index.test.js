@@ -67,8 +67,10 @@ test('commission and attribution follow advisor selection independently of buyer
   const plan=db.prepare('EXPLAIN QUERY PLAN SELECT id FROM partners WHERE point_id=? AND active=1 LIMIT 2')
     .all(a).map(x=>x.detail).join('\n');
   assert.match(plan,/idx_partners_point_active/);
-  const tier=source.split('async function checkPartnerTierForOrder(')[1].split('function tryDecrementStock')[0];
-  assert.match(tier,/WHERE point_id = \? AND active = 1 LIMIT 2/);
+  const start=source.indexOf('function resolveOrderCommission('),end=source.indexOf('function tryDecrementStock(',start);
+  assert.ok(start>=0&&end>start);
+  assert.match(source.slice(start,end),/WHERE point_id = \? AND active = 1 LIMIT 2/);
+  assert.doesNotMatch(source,/checkPartnerTierForOrder|checkAndUpgradePartnerTier/);
 });
 test('historical self-order commissions and notifications remain unchanged',()=>{
   const a=point('checkout-historic-self');
