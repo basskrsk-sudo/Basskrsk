@@ -1,0 +1,40 @@
+name: Production release plan
+on:
+  workflow_dispatch:
+    inputs:
+      expected_production:
+        description: 'Exact current production commit SHA (40 lowercase hex)'
+        required: true
+        type: string
+      candidate:
+        description: 'Exact tested main commit SHA (40 lowercase hex)'
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+jobs:
+  plan:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: hm-production-release-plan
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate release planning logic
+        run: node --test scripts/production-release-plan.test.cjs
+      - name: Read-only review of the exact candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HM_EXPECTED_PRODUCTION: ${{ inputs.expected_production }}
+          HM_CANDIDATE: ${{ inputs.candidate }}
+          HM_AMVERA_RELEASE_BRANCH: ${{ vars.HM_AMVERA_RELEASE_BRANCH || 'main' }}
+        run: node scripts/production-release-plan.cjs
