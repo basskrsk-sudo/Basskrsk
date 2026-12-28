@@ -1151,11 +1151,6 @@
 </style>
 <script src="config.js"></script>
 <script src="/telegram-login-polling.js?v=1"></script>
-<script>
-  // Retired analytics hooks kept as harmless compatibility shims.
-  function trackGoal(){}
-  function trackGoalOnce(){}
-</script>
 <style id="hm-new-year-style">
   .hm-new-year-note{display:none}
   html.hm-new-year .hm-new-year-note{display:block;color:#0a4a38;background:linear-gradient(100deg,#e7f2e9,#fff4d7);border:1px solid #d5e5d6;border-radius:10px;padding:5px 9px;margin:0 0 8px;font-size:12px;font-weight:700;line-height:1.4;text-align:center;overflow-wrap:anywhere;pointer-events:none}
@@ -1942,7 +1937,6 @@
         <p>Разместите компактный минимаркет у себя в салоне, клинике или центре дрессировки. Мы предоставим стойку и товар, организуем оплату, учёт и пополнение. Вы получаете согласованную долю от продаж, а посетители могут купить нужные товары на месте.</p>
         <div class="partner-recruit-actions">
           <button class="btn-primary" onclick="document.getElementById('partnerFormAnchor').scrollIntoView({behavior:'smooth'})">Получить стойку бесплатно</button>
-          <button class="btn-outline" onclick="document.getElementById('partnerIncomeAnchor').scrollIntoView({behavior:'smooth'})">Рассчитать свой доход</button>
         </div>
       </div>
       <aside class="partner-profit-card" aria-label="Условия партнёрства">
@@ -2079,7 +2073,7 @@
       <h3>Расширенный уровень</h3>
       <ul>
         <li>Всё из уровня «Партнёр»</li>
-        <li>2 000 ₽ за грумера, которого вы привели — когда его точка заработает компании 2 000 ₽ прибыли</li>
+        <li>Вознаграждение по действующей программе рекомендаций: 1 000 ₽ за новую точку после достижения 1 000 ₽ оплаченной выручки за вычетом возвратов</li>
         <li>Повышенная комиссия</li>
         <li>Приоритетная доставка</li>
         <li>Доступ к новинкам первым</li>
@@ -2128,47 +2122,6 @@
       <button class="btn-primary" onclick="document.getElementById('partnerFormAnchor').scrollIntoView({behavior:'smooth'})">Оставить заявку на стойку</button>
       <a href="taiga-groomer.html" style="display:inline-flex;align-items:center;gap:.5rem;background:rgba(255,255,255,.12);color:#fff;border:1.5px solid rgba(255,255,255,.3);padding:.8rem 1.8rem;border-radius:8px;font-size:.95rem;font-weight:600;">✂️ Кабинет партнёра</a>
       <a href="taiga-owner.html" style="display:inline-flex;align-items:center;gap:.5rem;background:rgba(255,255,255,.12);color:#fff;border:1.5px solid rgba(255,255,255,.3);padding:.8rem 1.8rem;border-radius:8px;font-size:.95rem;font-weight:600;">🏠 Кабинет владельца салона</a>
-    </div>
-  </div>
-
-  <!-- ═══ КАЛЬКУЛЯТОР ДОХОДА (публичный, без входа в кабинет) ═══ -->
-  <div class="sec" id="partnerIncomeAnchor" style="max-width:640px;">
-    <div class="sec-head">
-      <h2>Прикиньте свой доход</h2>
-      <p>Рассчитайте ориентировочный доход по действующей модели для груминг-салонов. Для кинологических центров и ветклиник условия сотрудничества подбираются индивидуально.</p>
-    </div>
-    <div style="background:var(--white);border-radius:16px;padding:2rem;box-shadow:var(--shadow);">
-      <div class="form-group">
-        <label>Ожидаемая выручка точки в месяц, ₽</label>
-        <input type="number" id="pcalc-revenue" placeholder="например, 50000" oninput="renderPublicCalculator()">
-      </div>
-
-      <div class="form-group" style="display:flex;align-items:center;gap:.6rem;">
-        <input type="checkbox" id="pcalc-is-owner" checked onchange="renderPublicCalculator()" style="width:auto;">
-        <label style="margin:0;font-weight:500;">Я владелец салона и размещаю минимаркет — 5%</label>
-      </div>
-
-      <div class="form-group" style="display:flex;align-items:center;gap:.6rem;">
-        <input type="checkbox" id="pcalc-is-partner" onchange="renderPublicCalculator()" style="width:auto;">
-        <label style="margin:0;font-weight:500;">Я также работаю грумером и участвую в продажах</label>
-      </div>
-      <div class="form-group" id="pcalc-partner-tier-wrap" style="display:none;">
-        <label>Тариф грумера</label>
-        <select id="pcalc-partner-tier" onchange="renderPublicCalculator()">
-          <option value="0.15">Партнёр — 15% (базовый, для старта)</option>
-          <option value="0.18">Старший партнёр — 18%</option>
-          <option value="0.20">Эксперт — 20%</option>
-        </select>
-      </div>
-
-      <div class="form-group">
-        <label>Сколько новых грумеров могли бы пригласить дополнительно (разовые бонусы)</label>
-        <input type="number" id="pcalc-referrals" placeholder="0" value="0" oninput="renderPublicCalculator()">
-      </div>
-
-      <div id="pcalc-result" style="background:var(--cream);border-radius:10px;padding:1.2rem 1.4rem;margin-top:.5rem;"></div>
-
-      <p style="font-size:.78rem;color:var(--muted);margin-top:1rem;text-align:center;">Расчёт приблизительный и не является гарантией дохода — точные условия обсуждаются индивидуально.</p>
     </div>
   </div>
 
@@ -4208,7 +4161,6 @@ function showPage(id) {
   if (id === 'salons') renderSalonsDirectory();
   if (id === 'partners') {
     renderPartnerWorkingPoints();
-    renderPublicCalculator();
     const pfCity = document.getElementById('pf-city');
     if (pfCity && pfCity.options.length <= 1 && SITE_CITIES.length) {
       pfCity.insertAdjacentHTML('beforeend', SITE_CITIES.map(function(c) {
@@ -4479,19 +4431,6 @@ function selectCatalogPoint(pointId, options) {
   updateCatalogPointGate();
   renderFeatured();
   renderCatalog();
-  const selectionMode = options.analyticsMode || (!options.silent ? 'manual' : '');
-  if (selectionMode) {
-    const params = {
-      scenario: selectionMode === 'qr_auto' ? 'qr' : 'catalog', selection_mode: selectionMode,
-      point_id: currentCatalogPointFilter, point_name: point.name,
-    };
-    if (selectionMode === 'geolocation' && Number.isFinite(options.distanceKm)) {
-      params.distance_km = Math.round(options.distanceKm * 10) / 10;
-    }
-    if (selectionMode === 'manual') trackGoal('minimarket_selected', params);
-    else trackGoalOnce('minimarket_selected', selectionMode + ':' + currentCatalogPointFilter, params);
-  }
-
   if (pendingPointAction) {
     const action = pendingPointAction;
     pendingPointAction = null;
@@ -4880,10 +4819,6 @@ function openDetail(id) {
   currentDetailId = p.id;
   detailQty = 1;
   currentVariantIdx = 0;
-  trackGoalOnce('product_opened', String(currentCatalogPointFilter || 'none') + ':' + p.id, {
-    scenario: 'catalog', product_id: p.id, product_name: p.name,
-    point_id: currentCatalogPointFilter || '',
-  });
   document.getElementById('detailThumb').innerHTML = thumbHtml(p);
   document.getElementById('detailName').textContent = p.name;
   document.getElementById('detailDesc').textContent = p.desc;
@@ -4973,10 +4908,6 @@ function buyDetailNow() {
   const v = detailVariantsFor(p)[currentVariantIdx];
   if (requireCatalogPoint('detail-buy', p.id, v.id, detailQty)) return;
   checkoutOrigin = 'buy_now';
-  trackGoal('buy_now_clicked', {
-    scenario: 'catalog', source: 'product_detail', product_id: p.id,
-    variant_id: v.id, price: v.price, point_id: currentCatalogPointFilter || '',
-  });
   addToCartQty(p, detailQty, v);
   openModal();
 }
@@ -5293,14 +5224,7 @@ function addToCart(id) {
 
 function buyProductNow(id) {
   if (requireCatalogPoint('buy', id)) return;
-  const p = products.find(x => x.id === id || x.slug === id);
-  const v = p ? productMinVariantForCatalog(p) : null;
   checkoutOrigin = 'buy_now';
-  trackGoal('buy_now_clicked', {
-    scenario: 'catalog', source: 'product_card', product_id: p ? p.id : id,
-    variant_id: v ? v.id : '', price: v ? v.price : 0,
-    point_id: currentCatalogPointFilter || '',
-  });
   addToCart(id);
   openModal();
 }
@@ -5317,7 +5241,6 @@ function addToCartQty(p, qty, variant) {
   if (existing) existing.qty = Math.min(99,existing.qty+qty);
   else cart.push({ id: p.id, variantId: v.id, cartKey, name: p.name, icon: p.icon, weight: v.weight, price: v.price, qty });
   updateCartCount();
-  trackGoal('add_to_cart', { product_name: p.name, price: v.price });
 }
 
 // «Заказать снова» — добавляет состав прошлого заказа в корзину по актуальным
@@ -5350,7 +5273,6 @@ async function reorderFromHistory(orderCode) {
 
   if (added > 0) {
     checkoutOrigin = 'repeat_order';
-    trackGoal('repeat_order_started', { scenario: 'catalog', previous_order_id: orderCode, items_count: added });
     showToast(skipped.length
       ? `✅ Добавлено ${added} ${pluralRu(added, 'товар', 'товара', 'товаров')}. Пропущено: ${skipped.join(', ')}`
       : `✅ Добавлено ${added} ${pluralRu(added, 'товар', 'товара', 'товаров')} из заказа ${orderCode}`);
@@ -5568,9 +5490,6 @@ async function pollCheckoutMaxConnection(token, phone) {
       checkoutMaxPollTimer = null;
       localStorage.setItem(ACCOUNT_TOKEN_KEY, data.token);
       setCheckoutMaxConnected(phone);
-      trackGoalOnce('notifications_connected', 'max:' + (lastPaidCheckoutOrderId || 'checkout'), {
-        scenario: 'catalog', channel: 'max', order_id: lastPaidCheckoutOrderId || '',
-      });
     },
     onExpired: function() {
       checkoutMaxPollTimer = null;
@@ -5624,9 +5543,6 @@ async function pollCheckoutTelegramConnection(token, phone) {
       checkoutTelegramPollTimer = null;
       localStorage.setItem(ACCOUNT_TOKEN_KEY, data.token);
       setCheckoutTelegramConnected(phone);
-      trackGoalOnce('notifications_connected', 'telegram:' + (lastPaidCheckoutOrderId || 'checkout'), {
-        scenario: 'catalog', channel: 'telegram', order_id: lastPaidCheckoutOrderId || '',
-      });
     },
     onExpired: function() {
       checkoutTelegramPollTimer = null;
@@ -5676,10 +5592,6 @@ async function openModal() {
   lastPaidCheckoutPhone = '';
   isCurrentOrderSelfOrder = false;
   document.getElementById('checkoutModal').classList.add('open');
-  trackGoal('checkout_started', {
-    scenario: 'catalog', source: checkoutOrigin, point_id: currentCatalogPointFilter || '',
-    cart_total: getCartSubtotal(), items_count: cart.reduce((s,x)=>s+x.qty,0),
-  });
   backToStep1();          // всегда открываем со свежего шага 1, а не с прошлого состояния
   resetCheckoutForm();    // подстраховка: браузер иногда подставляет старые значения обратно после JS-сброса
   loyaltyPercent = 0;
@@ -6077,12 +5989,6 @@ async function goToPaymentImpl(run) {
   // Сохраняем корректный номер уже при переходе к оплате: даже если клиент
   // отложит платёж, в следующий раз вводить телефон заново не придётся.
   rememberPhone(phone);
-  const funnelKey = String(currentCatalogPointFilter || pickupSel || 'delivery') + ':' +
-    cart.map(item => item.variantId + 'x' + item.qty).sort().join(',');
-  trackGoalOnce('phone_entered', funnelKey, {
-    scenario: 'catalog', source: checkoutOrigin, point_id: currentCatalogPointFilter || '',
-    items_count: cart.reduce((sum, item) => sum + item.qty, 0),
-  });
   syncPickupHiddenField();
   await checkLoyaltyByPhone(); // на случай если onblur не сработал (автозаполнение и т.п.)
   if (!stillCurrent()) { changed(); return; }
@@ -6152,10 +6058,6 @@ async function goToPaymentImpl(run) {
   document.getElementById('step-dot-2').style.background = 'var(--deep)';
   document.getElementById('step-dot-2').style.color = '#fff';
   document.getElementById('step-line').style.width = '100%';
-  trackGoalOnce('checkout_to_payment', funnelKey, {
-    scenario: 'catalog', source: checkoutOrigin, point_id: currentCatalogPointFilter || '',
-    revenue: total, items_count: cart.reduce((sum, item) => sum + item.qty, 0),
-  });
 }
 
 function backToStep1() {
@@ -6568,11 +6470,6 @@ async function launchYooKassaPaymentImpl() {
     lastPaidCheckoutDisplayNumber = data.display_number || '';
     savePendingSuccess(orderId, { ...(readPendingSuccess(orderId) || {}),
       display_number: lastPaidCheckoutDisplayNumber });
-    trackGoalOnce('payment_created', orderId, {
-      scenario: 'catalog', source: checkoutOrigin, order_id: orderId,
-      point_id: successPointId || '', revenue: total,
-      confirmation_mode: confirmationMode,
-    });
 
     if(androidHosted){openCatalogHostedHandoff(orderId);return;}
     if (!data.confirmation_token) {
@@ -6666,9 +6563,6 @@ async function launchYooKassaPaymentImpl() {
         reservationNote.textContent = 'Оплата не прошла. Можно безопасно попробовать оплатить заказ заново.';
         reservationNote.style.display = 'block';
       }
-      trackGoalOnce('payment_cancelled', orderId, {
-        scenario: 'catalog', source: checkoutOrigin, order_id: orderId, revenue: total,
-      });
     };
 
     const refreshPaymentStatus = async function() {
@@ -6746,7 +6640,6 @@ async function launchYooKassaPaymentImpl() {
     if(androidHosted&&window.HvostAndroidPayment.pending()?.code===orderId){openCatalogHostedHandoff(orderId);return;}
     payBtn.style.display = 'flex';
     payBtn.disabled = false; payBtn.innerHTML = originalBtnHtml;
-    trackGoal('payment_create_error', { scenario: 'catalog', source: checkoutOrigin, order_id: orderId });
     showToast('Не удалось открыть оплату. Проверьте интернет. Если оплата уже начата, сначала проверьте статус этого же заказа.');
   }
 }
@@ -6797,20 +6690,6 @@ async function handleRedirectPaymentReturn() {
             ${isCurrentOrderSelfOrder ? '<div style="color:#7A4A00;">🐾 <strong>Самозаказ:</strong> при скидке на первую покупку комиссия не начисляется, без промокода — по тарифу; косточки отключены.</div>' : ''}
           </div>`;
         document.getElementById('loyalty-badge-card').style.display = 'none';
-        trackGoalOnce('payment_success', data.order_code || orderCode, {
-          scenario: 'catalog', source: pending && pending.source ? pending.source : 'catalog',
-          order_id: data.order_code || orderCode, revenue: Number(pending?.total||data.amount)||0,
-        });
-        trackGoalOnce('purchase', data.order_code || orderCode, {
-          order_id: data.order_code || orderCode,
-          revenue: pending && pending.total ? Number(pending.total) : 0,
-          payment_method: checkoutPaymentMethod,
-        });
-        if (pending && pending.source === 'repeat_order') {
-          trackGoalOnce('repeat_order_completed', data.order_code || orderCode, {
-            scenario: 'catalog', order_id: data.order_code || orderCode,
-          });
-        }
         showPage('success');
         showCheckoutMessagingOffers();
         clearPendingSuccess(orderCode);
@@ -6827,9 +6706,6 @@ async function handleRedirectPaymentReturn() {
       }
       if (res.ok && ['failed', 'cancelled', 'canceled'].includes(data.status)) {
         if(!window.HvostAndroidPayment?.codeValid(data.retry_order_code))window.HvostAndroidPayment?.clear(orderCode);
-        trackGoalOnce('payment_cancelled', orderCode, {
-          scenario: 'catalog', order_id: orderCode, status: data.status,
-        });
         document.getElementById('payment-result-title').textContent = 'Оплата не завершена';
         document.getElementById('payment-result-message').textContent = 'Платёж отменён. Можно открыть каталог и попробовать оплатить заново.';
         if(window.HvostAndroidPayment?.codeValid(data.retry_order_code)&&window.HvostAndroidPayment.codeValid(orderCode)){
@@ -6856,14 +6732,6 @@ function onPaymentSuccess(orderId, name, lname, phone, pickup, subtotal, comment
   // закрываем модальное окно, иначе подтверждение будет отрисовано, но клиент
   // его не увидит.
   closeModal();
-  trackGoalOnce('payment_success', orderId, {
-    scenario: 'catalog', source: checkoutOrigin, order_id: orderId,
-    point_id: currentCatalogPointFilter || '', revenue: subtotal,
-  });
-  trackGoalOnce('purchase', orderId, { order_id: orderId, revenue: subtotal, payment_method: checkoutPaymentMethod });
-  if (checkoutOrigin === 'repeat_order') {
-    trackGoalOnce('repeat_order_completed', orderId, { scenario: 'catalog', order_id: orderId });
-  }
   // Уведомления отправляются сервером после подтверждения оплаты ЮKassa.
 
   const paidFulfillmentType = fulfillmentType;
@@ -7044,44 +6912,6 @@ function pluralRu(n, one, few, many) {
   if (mod10 === 1) return one;
   if (mod10 >= 2 && mod10 <= 4) return few;
   return many;
-}
-
-function renderPublicCalculator() {
-  const revenueEl = document.getElementById('pcalc-revenue');
-  if (!revenueEl) return; // калькулятор ещё не отрисован на странице
-  const revenue = parseFloat(revenueEl.value) || 0;
-  const isOwner = document.getElementById('pcalc-is-owner').checked;
-  const isPartner = document.getElementById('pcalc-is-partner').checked;
-  const partnerRate = parseFloat(document.getElementById('pcalc-partner-tier').value);
-  const referrals = parseInt(document.getElementById('pcalc-referrals').value) || 0;
-
-  document.getElementById('pcalc-partner-tier-wrap').style.display = isPartner ? 'block' : 'none';
-
-  const ownerIncome = isOwner ? revenue * 0.05 : 0;
-  const partnerIncome = isPartner ? revenue * partnerRate : 0;
-  const bonusPerItem = 2000;
-  const bonus = referrals * bonusPerItem;
-  const total = ownerIncome + partnerIncome;
-  const totalWithBonus = total + bonus;
-
-  const fmt = (n) => Math.round(n).toLocaleString('ru-RU');
-
-  document.getElementById('pcalc-result').innerHTML = `
-    <div style="font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:.7rem;">Расчёт в месяц</div>
-    ${isOwner ? `<div style="display:flex;justify-content:space-between;margin-bottom:.4rem;"><span>Как владелец салона (5%)</span><strong>${fmt(ownerIncome)} ₽</strong></div>` : ''}
-    ${isPartner ? `<div style="display:flex;justify-content:space-between;margin-bottom:.4rem;"><span>Как грумер (${Math.round(partnerRate*100)}%)</span><strong>${fmt(partnerIncome)} ₽</strong></div>` : ''}
-    <div style="border-top:1px solid var(--border);margin:.6rem 0;padding-top:.6rem;display:flex;justify-content:space-between;font-size:1.15rem;">
-      <span>Итого в месяц</span><strong style="color:var(--deep);">${fmt(total)} ₽</strong>
-    </div>
-    ${referrals > 0 ? `
-    <div style="display:flex;justify-content:space-between;margin-top:.6rem;color:var(--amber);">
-      <span>+ Разовый бонус за ${referrals} приглашённ${pluralRu(referrals,'ого','ых','ых')} ${pluralRu(referrals,'грумера','грумеров','грумеров')}</span><strong>${fmt(bonus)} ₽</strong>
-    </div>
-    <div style="display:flex;justify-content:space-between;margin-top:.4rem;font-size:1.2rem;">
-      <span>Итого с бонусом</span><strong style="color:var(--deep);">${fmt(totalWithBonus)} ₽</strong>
-    </div>` : ''}
-    ${!isOwner && !isPartner ? '<p style="color:var(--muted);margin:0;">Отметьте хотя бы одну роль, чтобы увидеть расчёт.</p>' : ''}
-  `;
 }
 
 function proposeTrainingCenter() {
