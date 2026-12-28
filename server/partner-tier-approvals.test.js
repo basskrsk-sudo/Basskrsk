@@ -40,3 +40,27 @@ test('stored individual rates and historical approval rows remain unchanged',asy
   a.equal(snapshot(),before);
  }finally{db.close();}
 });
+
+test('retired tier triggers and old UI are absent; manual rates and paid notices remain',()=>{
+ const server=read('server.js'),payment=read('routes-payment.js'),bot=read('telegram-login-poller.js'),partners=read('routes-partners.js');
+ a.doesNotMatch(server,/partnerTierReviewTimer|dailyTierReviewEnabled|checkAllPartnerTiers|tryAcquire\('tier_review'\)/);
+ a.doesNotMatch(payment,/checkPartnerTierForOrder|automaticTierReviewEnabled|require\('\.\/partner-tiers'\)/);
+ a.match(payment,/sendPaidOrderNotifications\(order,items\)/);
+ a.doesNotMatch(bot,/tierApprovals\.|command: 'tierapprovals'|callback_data: 'tier:list'/);
+ a.match(bot,/Автоматические уровни отключены\. Ставка не изменена/);
+ a.match(partners,/PARTNER_TIERS_RETIRED/);
+ a.match(partners,/commission_rate \?\? existing\.commission_rate/);
+ const publicFile=name=>fs.readFileSync(path.join(__dirname,'..','public',name),'utf8');
+ const groomer=publicFile('taiga-groomer.html'),index=publicFile('index.html'),admin=publicFile('taiga-admin.html');
+ a.doesNotMatch(groomer,/tier-progress|tier-grace-warning|renderTierProgress|TIER_NAME_BY_RATE|Старший партнёр|Эксперт/);
+ a.match(groomer,/COMMISSION = data.user.commission_rate \?\? null/);
+ a.match(groomer,/displayCommissionRate\(COMMISSION\)/);
+ const start=groomer.indexOf('function displayCommissionRate('),end=groomer.indexOf('async function renderReferralBonuses()',start);
+ const format=new Function(groomer.slice(start,end)+';return displayCommissionRate;')();
+ a.equal(format(0),'0%');a.equal(format(0.175),'17,5%');a.equal(format(null),'—');
+ a.doesNotMatch(index,/Старший партнёр|Эксперт|class="tiers-grid"/);
+ a.match(index,/1 000 ₽ за новую точку после достижения 1 000 ₽ оплаченной выручки за вычетом возвратов/);
+ a.match(admin,/body: \{ commission_rate: rate \}/);
+ a.doesNotMatch(admin,/Старший партнёр|Эксперт/);
+ a.match(admin,/Number\(\(Number\(p.commission_rate\)\*100\)\.toPrecision\(15\)\)/);
+});

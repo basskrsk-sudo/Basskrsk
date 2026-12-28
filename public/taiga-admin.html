@@ -2619,26 +2619,26 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 
     <div id="tier-modal" style="display:none;position:fixed;inset:0;background:rgba(28,58,47,.5);align-items:center;justify-content:center;z-index:100;">
       <div style="background:#fff;border-radius:12px;padding:1.5rem;width:100%;max-width:420px;">
-        <h3 style="margin-bottom:.3rem;">Уровень партнёра</h3>
+        <h3 style="margin-bottom:.3rem;">Ставка вознаграждения</h3>
         <p id="tier-partner-info" style="font-size:.82rem;color:var(--muted);margin-bottom:1rem;"></p>
         <div id="tier-error" style="display:none;background:#FDECEA;color:#9B2335;font-size:.8rem;padding:.5rem .7rem;border-radius:6px;margin-bottom:.8rem;"></div>
         <div style="display:flex;flex-direction:column;gap:.6rem;margin-bottom:1rem;">
           <label style="display:flex;align-items:center;gap:.6rem;cursor:pointer;font-weight:400;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:8px;">
             <input type="radio" name="tier-radio" value="0.15" style="width:16px;height:16px;flex-shrink:0;">
-            <span><strong>Партнёр — 15%</strong><br><span style="font-size:.8rem;color:var(--muted);">Базовый уровень</span></span>
+            <span><strong>15%</strong></span>
           </label>
           <label style="display:flex;align-items:center;gap:.6rem;cursor:pointer;font-weight:400;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:8px;">
             <input type="radio" name="tier-radio" value="0.18" style="width:16px;height:16px;flex-shrink:0;">
-            <span><strong>Старший партнёр — 18%</strong><br><span style="font-size:.8rem;color:var(--muted);">Расширенный уровень</span></span>
+            <span><strong>18%</strong></span>
           </label>
           <label style="display:flex;align-items:center;gap:.6rem;cursor:pointer;font-weight:400;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:8px;">
             <input type="radio" name="tier-radio" value="0.20" style="width:16px;height:16px;flex-shrink:0;">
-            <span><strong>Эксперт — 20%</strong><br><span style="font-size:.8rem;color:var(--muted);">Премиум уровень</span></span>
+            <span><strong>20%</strong></span>
           </label>
         </div>
         <div class="admin-field" style="margin-bottom:1rem;">
           <label>Или укажите произвольный процент</label>
-          <input type="number" id="tier-custom" min="1" max="100" step="1" placeholder="например, 17" oninput="document.querySelectorAll('input[name=tier-radio]').forEach(function(r){r.checked=false;})">
+          <input type="number" id="tier-custom" min="0" max="100" step="any" placeholder="например, 17" oninput="document.querySelectorAll('input[name=tier-radio]').forEach(function(r){r.checked=false;})">
         </div>
         <div style="display:flex;gap:.6rem;margin-top:.5rem;">
           <button class="row-btn" style="flex:1;" onclick="closeTierModal()">Отмена</button>
@@ -6731,11 +6731,10 @@ async function renderPartners() {
   const byId = {};
   adminPartners.forEach(function(p) { byId[p.id] = p; });
 
-  // Напоминание об экономическом риске: на тарифе «Старший» (18%) и выше
+  // Напоминание об экономическом риске: при ставке 18% и выше
   // заказ может уйти в минус при недостаточной наценке, если клиент спишет
   // максимум косточек (30% от суммы, доступно на заказах от 800₽ — лимит
-  // ступенчатый по сумме заказа) — см. также автоматическое
-  // Telegram-уведомление при повышении тарифа в partner-tiers.js.
+  // ступенчатый по сумме заказа).
   const riskyPartners = adminPartners.filter(function(p) { return p.active && p.commission_rate >= 0.18; });
   const riskBanner = document.getElementById('partners-risk-banner');
   if (riskyPartners.length) {
@@ -7093,26 +7092,24 @@ async function saveDisplayFormat() {
   await renderPartners();
 }
 
-// ── УРОВЕНЬ ПАРТНЁРА (тариф комиссии) ───────────────────────────────
-// Обычно уровень растёт сам по мере роста продаж (см. логику начисления
-// бонусов), но иногда нужно скорректировать вручную — например, после
-// личных переговоров с партнёром или в порядке исключения.
+// ── ИНДИВИДУАЛЬНАЯ СТАВКА ПАРТНЁРА ──────────────────────────────
+// Only administrators explicitly change the stored rate.
 let editingTierPartnerId = null;
 
 function openTierModal(id) {
   const p = adminPartners.find(function(x) { return x.id === id; });
   if (!p) return;
   editingTierPartnerId = id;
-  document.getElementById('tier-partner-info').textContent = p.full_name + ' — сейчас ' + Math.round(p.commission_rate * 100) + '%';
+  document.getElementById('tier-partner-info').textContent = p.full_name + ' — сейчас ' + (Number(p.commission_rate)*100).toLocaleString('ru-RU',{maximumFractionDigits:4}) + '%';
   document.getElementById('tier-error').style.display = 'none';
   document.getElementById('tier-custom').value = '';
   document.querySelectorAll('input[name="tier-radio"]').forEach(function(r) {
-    r.checked = Math.abs(parseFloat(r.value) - p.commission_rate) < 0.001;
+    r.checked = Math.abs(parseFloat(r.value) - p.commission_rate) < 1e-10;
   });
-  // Текущая ставка не совпадает ни с одним из трёх стандартных уровней —
+  // Текущая ставка не совпадает ни с одним из трёх быстрых вариантов —
   // значит, партнёру когда-то уже выставляли произвольный процент.
-  const matchesStandard = ['0.15', '0.18', '0.20'].some(function(v) { return Math.abs(parseFloat(v) - p.commission_rate) < 0.001; });
-  if (!matchesStandard) document.getElementById('tier-custom').value = Math.round(p.commission_rate * 100);
+  const matchesStandard = ['0.15', '0.18', '0.20'].some(function(v) { return Math.abs(parseFloat(v) - p.commission_rate) < 1e-10; });
+  if (!matchesStandard) document.getElementById('tier-custom').value = Number((Number(p.commission_rate)*100).toPrecision(15));
   document.getElementById('tier-modal').style.display = 'flex';
 }
 function closeTierModal() { document.getElementById('tier-modal').style.display = 'none'; }
@@ -7125,15 +7122,15 @@ async function saveTier() {
   if (checkedRadio) {
     rate = parseFloat(checkedRadio.value);
   } else if (customRaw) {
-    const pct = parseFloat(customRaw);
-    if (isNaN(pct) || pct <= 0 || pct > 100) {
-      errEl.textContent = 'Укажите процент от 1 до 100.';
+    const pct = Number(customRaw);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      errEl.textContent = 'Укажите процент от 0 до 100.';
       errEl.style.display = 'block';
       return;
     }
     rate = pct / 100;
   } else {
-    errEl.textContent = 'Выберите уровень или укажите свой процент.';
+    errEl.textContent = 'Выберите ставку или укажите свой процент.';
     errEl.style.display = 'block';
     return;
   }
