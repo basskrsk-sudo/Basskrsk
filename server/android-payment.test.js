@@ -671,14 +671,23 @@ test('catalog retains a native continuation link before attempting navigation',(
  const start=html.indexOf('function openCatalogHostedHandoff('),end=html.indexOf('function allowCatalogEmergency(',start);
  assert.ok(start>=0&&end>start);
  const link={style:{},href:''},button={style:{}},navigations=[];
+ const discount={disabled:false},reward={disabled:false};
+ const fields={'hosted-payment-continue':link,'pay-btn':button,oPartnerBenefitDiscount:discount,oPartnerBenefitReward:reward};
  const context={window:{HvostAndroidPayment:{url:c=>'/pay.html?order='+c,go:c=>{
    navigations.push(c);
    assert.equal(link.href,'/pay.html?order='+c);
    assert.equal(link.style.display,'block');
+   assert.equal(discount.disabled,true);
+   assert.equal(reward.disabled,true);
    throw Error('WebView navigation unavailable');
- }}},document:{getElementById:id=>id==='hosted-payment-continue'?link:button}};
- vm.createContext(context);vm.runInContext(html.slice(start,end),context);
+ }}},document:{getElementById:id=>fields[id]}};
+ const controllerStart=html.indexOf('// hm-benefit-switch-controller');
+ const controllerEnd=html.indexOf('// end hm-benefit-switch-controller',controllerStart);
+ assert.ok(controllerStart>=0&&controllerEnd>controllerStart);
+ vm.createContext(context);vm.runInContext(html.slice(controllerStart,controllerEnd)+'\n'+html.slice(start,end),context);
  assert.equal(context.openCatalogHostedHandoff(code),true);
+ assert.equal(discount.disabled,true);
+ assert.equal(reward.disabled,true);
  assert.equal(button.style.display,'none');
  assert.equal(link.href,'/pay.html?order='+code);
  assert.deepEqual(navigations,[code]);

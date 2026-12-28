@@ -1144,6 +1144,20 @@
 .success-notify-card{display:none;padding:1rem;border-radius:12px;background:var(--white);border:1.5px solid var(--border)}
 .success-actions{display:grid;gap:.7rem}
 @media(max-width:560px){.success-notify-grid{grid-template-columns:1fr}.success-product-item{grid-template-columns:56px minmax(0,1fr) auto}.success-product-image{width:56px;height:56px}}
+/* hm-partner-benefit-switch */
+.hm-benefit-wrap{padding:12px;margin:10px 0;background:#f2f7f3;border:1px solid #c5daca;border-radius:12px;color:#143d35}
+.hm-benefit-wrap[hidden]{display:none!important}
+.hm-benefit-title{font-size:14px;font-weight:750;margin:0 0 8px}
+.hm-benefit-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.hm-benefit-choice{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;width:100%;min-width:0;min-height:64px;padding:8px 4px;margin:0;border:2px solid #aebfb2;border-radius:10px;background:#fff;color:#143d35;font:inherit;line-height:1.2;cursor:pointer;text-align:center;box-shadow:none}
+.hm-benefit-choice strong{font-size:14px;font-weight:750;overflow-wrap:anywhere}
+.hm-benefit-choice small{font-size:12px;font-weight:500;opacity:.94}
+.hm-benefit-choice[aria-pressed="true"]{background:#176047;color:#fff;border-color:#176047}
+.hm-benefit-choice[aria-pressed="true"] strong::before{content:"✓ ";font-weight:800}
+.hm-benefit-choice:focus-visible{outline:2px solid #946024;outline-offset:2px}
+.hm-benefit-choice:disabled{opacity:.7;cursor:default}
+.hm-benefit-note{font-size:12px;line-height:1.45;margin:8px 0 0;color:#315244}
+/* end hm-partner-benefit-switch */
 </style>
 <script src="config.js"></script>
 <script src="/telegram-login-polling.js?v=1"></script>
@@ -2405,7 +2419,7 @@
         <h2>Покупка за минуту</h2>
         <img class="mascot-checkout" src="/images/mascot/checkout-v2-clean.webp" alt="" width="600" height="383" loading="lazy" decoding="async">
       </div>
-      <div class="form-group"><label>Телефон *</label><input type="tel" id="oPhone" placeholder="+7 (900) 000-00-00" oninput="formatPhone(this); scheduleCheckoutTelegramOffer(); onFirstPurchasePromoContextChange();" onblur="liveValidatePhone(this); checkLoyaltyByPhone(); showCheckoutTelegramOffer(); validateFirstPurchasePromo();" autocomplete="new-password"></div>
+      <div class="form-group"><label>Телефон *</label><input type="tel" id="oPhone" placeholder="+7 (900) 000-00-00" oninput="formatPhone(this); scheduleCheckoutTelegramOffer(); onFirstPurchasePromoContextChange(); scheduleCatalogBenefitQuote();" onblur="cancelCatalogBenefitQuote(); liveValidatePhone(this); checkLoyaltyByPhone(); showCheckoutTelegramOffer(); validateFirstPurchasePromo();" autocomplete="new-password"></div>
       <div id="loyalty-msg" style="font-size:.82rem;margin:-.6rem 0 1rem;min-height:1.1em;color:#2D7D46;"></div>
       <div class="form-group">
         <label id="first-purchase-promo-label">Промокод (если есть)</label>
@@ -2455,7 +2469,7 @@
         </div>
       </div>
 
-      <div id="oPartnerBenefitWrap" hidden style="background:#edf5ee;border:1px solid #c5daca;border-radius:10px;padding:12px;margin:10px 0"><label for="oPartnerBenefit" style="display:block;font-weight:700;margin-bottom:6px;color:#0a4a38">Выберите выгоду для себя</label><select id="oPartnerBenefit" onchange="onCatalogBenefitChange()" style="width:100%;font-size:16px"><option value="">Скидка «Своим» 15%</option><option value="reward">Вознаграждение по моему тарифу</option></select><p style="font-size:13px;margin:8px 0 0;color:#315244">Скидка или вознаграждение грумера — только один вариант. Вознаграждение владельца по действующим правилам.</p></div>
+      <div id="oPartnerBenefitHome"><div id="oPartnerBenefitWrap" class="hm-benefit-wrap" hidden><div id="oPartnerBenefitTitle" class="hm-benefit-title">Выберите вариант покупки</div><input type="hidden" id="oPartnerBenefit" value=""><div class="hm-benefit-choices" role="group" aria-labelledby="oPartnerBenefitTitle"><button type="button" class="hm-benefit-choice" id="oPartnerBenefitDiscount" aria-pressed="true" onclick="chooseCatalogBenefit(0)"><strong>Своим −15%</strong><small>Для себя</small></button><button type="button" class="hm-benefit-choice" id="oPartnerBenefitReward" aria-pressed="false" onclick="chooseCatalogBenefit(1)"><strong>Вознаграждение</strong><small>Для клиента</small></button></div><p class="hm-benefit-note">Только один вариант. Вознаграждение владельца — по действующим правилам.</p></div></div>
       <input type="hidden" id="oComment" value="">
       <div class="form-group" style="margin-bottom:.9rem;">
         <label style="display:flex;align-items:flex-start;gap:.6rem;cursor:pointer;font-weight:400;color:var(--text);font-size:.82rem;">
@@ -2477,6 +2491,7 @@
         <span style="font-size:1.1rem;flex-shrink:0;">🔒</span>
         <span>Оплата проходит в защищённой форме ЮKassa. Доступные способы оплаты покажет ЮKassa; платёжные данные не передаются на наш сервер.</span>
       </div>
+      <div id="oPartnerBenefitPay"></div>
       <p class="checkout-vpn-notice" style="background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>
       <button class="submit-btn" id="pay-btn" onclick="launchYooKassaPayment()" style="display:flex;align-items:center;justify-content:center;gap:.6rem;">
         <span>Оплатить</span><span id="pay-amount" style="opacity:.85;font-weight:400;font-size:.9rem;"></span>
@@ -2950,20 +2965,67 @@ function updateFirstPurchasePromoNotice(code) {
   if (note) note.textContent = p.checkoutNotice();
 }
 
-function onCatalogBenefitChange(){
-  const input=document.getElementById('oFirstPurchasePromo');
-  if(document.getElementById('oPartnerBenefit')?.value==='reward'&&input)input.value='';
-  void validateFirstPurchasePromo();
+// hm-benefit-switch-controller
+let catalogBenefitLocked=false,catalogBenefitTimer=null;
+function setCatalogBenefitValue(value){
+  const field=document.getElementById('oPartnerBenefit');
+  if(!field)return;
+  field.value=value==='reward'?'reward':'';
+  document.getElementById('oPartnerBenefitDiscount')?.setAttribute('aria-pressed',String(field.value===''));
+  document.getElementById('oPartnerBenefitReward')?.setAttribute('aria-pressed',String(field.value==='reward'));
 }
-function resetCatalogBenefit(){
+function setCatalogBenefitLocked(locked){
+  catalogBenefitLocked=!!locked;
+  for(const id of ['oPartnerBenefitDiscount','oPartnerBenefitReward']){
+    const button=document.getElementById(id);if(button)button.disabled=catalogBenefitLocked;
+  }
+}
+function moveCatalogBenefit(toPayment){
+  const wrap=document.getElementById('oPartnerBenefitWrap'),target=document.getElementById(toPayment?'oPartnerBenefitPay':'oPartnerBenefitHome');
+  if(wrap&&target&&wrap.parentElement!==target)target.appendChild(wrap);
+}
+function cancelCatalogBenefitQuote(){
+  if(catalogBenefitTimer!==null){clearTimeout(catalogBenefitTimer);catalogBenefitTimer=null;}
+}
+function scheduleCatalogBenefitQuote(){
+  cancelCatalogBenefitQuote();
+  const field=document.getElementById('oPhone'),advisor=document.getElementById('oGroomerSelect')?.value||'';
+  if(!field||!validatePhone(field.value)||!/^\d+$/.test(advisor))return;
+  const epoch=checkoutFormEpoch,value=field.value;
+  catalogBenefitTimer=setTimeout(()=>{
+    catalogBenefitTimer=null;
+    if(epoch===checkoutFormEpoch&&!checkoutStepRun&&!checkoutLaunchRunning&&field===document.getElementById('oPhone')&&field.value===value&&document.getElementById('oGroomerSelect')?.value===advisor&&document.getElementById('modal-step-1')?.style.display!=='none'&&document.getElementById('checkoutModal')?.classList.contains('open'))void validateFirstPurchasePromo();
+  },350);
+}
+async function chooseCatalogBenefit(reward){
   const field=document.getElementById('oPartnerBenefit'),wrap=document.getElementById('oPartnerBenefitWrap');
-  if(field)field.value='';
+  const value=reward===1?'reward':'';
+  if(!field||!wrap||wrap.hidden||field.value===value||catalogBenefitLocked||checkoutStepRun||checkoutLaunchRunning||window.HvostAndroidPayment?.pending())return;
+  const atPay=document.getElementById('modal-step-2')?.style.display!=='none';
+  const pay=document.getElementById('pay-btn');
+  if(atPay&&(!catalogConfirmationCurrent(catalogConfirmedCheckout)||!pay||pay.disabled||pay.style.display==='none'||document.getElementById('yk-payment-element')?.style.display==='block'))return;
+  cancelCatalogBenefitQuote();
+  setCatalogBenefitValue(value);
+  const input=document.getElementById('oFirstPurchasePromo');
+  if(value==='reward'&&input)input.value='';
+  if(!atPay){await validateFirstPurchasePromo();return;}
+  // Rebuild the same confirmation, not a payment or a new order.
+  const epoch=checkoutFormEpoch;
+  catalogConfirmedCheckout=null;
+  setCatalogBenefitLocked(true);
+  pay.disabled=true;pay.textContent='Проверяем сумму…';
+  await goToPayment();
+  if(epoch===checkoutFormEpoch&&document.getElementById('checkoutModal')?.classList.contains('open')&&!catalogConfirmedCheckout)backToStep1();
+}
+// end hm-benefit-switch-controller
+function resetCatalogBenefit(){
+  cancelCatalogBenefitQuote();
+  setCatalogBenefitValue('');
+  const wrap=document.getElementById('oPartnerBenefitWrap');
   if(wrap)wrap.hidden=true;
 }
 function onFirstPurchasePromoContextChange() {
-  const benefitField=document.getElementById('oPartnerBenefit'),benefitWrap=document.getElementById('oPartnerBenefitWrap');
-  if(benefitField)benefitField.value='';
-  if(benefitWrap)benefitWrap.hidden=true;
+  resetCatalogBenefit();
   discountQuoteSequence++;
   firstPurchasePromoValid = false;
   firstPurchasePromoPersonal = false;
@@ -5725,6 +5787,7 @@ function requireCatalogConfirmation(confirmation) {
 }
 async function goToPayment() {
   if (checkoutStepRun) return;
+  cancelCatalogBenefitQuote();
   const run = {};
   checkoutStepRun = run;
   const btn = document.getElementById('checkout-next-btn');
@@ -5851,6 +5914,8 @@ async function goToPaymentImpl(run) {
   payBtn.disabled = false;
   document.getElementById('pay-amount').textContent = `— ${total} ₽`;
   catalogConfirmedCheckout = { key: catalogPaymentContextKey(), total };
+  moveCatalogBenefit(true);
+  setCatalogBenefitLocked(false);
   document.getElementById('modal-step-1').style.display = 'none';
   document.getElementById('modal-step-2').style.display = 'block';
   document.getElementById('catalogModalProgress')?.setAttribute?.('data-hm-current','pay');
@@ -5859,6 +5924,8 @@ async function goToPaymentImpl(run) {
 function backToStep1() {
   stopCatalogPaymentCountdown();
   catalogConfirmedCheckout = null;
+  moveCatalogBenefit(false);
+  setCatalogBenefitLocked(false);
   document.getElementById('modal-step-1').style.display = 'block';
   document.getElementById('modal-step-2').style.display = 'none';
 }
@@ -6041,6 +6108,7 @@ function buyMoreAfterSuccess() {
 
 let checkoutLaunchRunning=false;
 function openCatalogHostedHandoff(code){
+  setCatalogBenefitLocked(true);
   const api=window.HvostAndroidPayment,href=api?.url(code);
   if(!href)return false;
   const link=document.getElementById('hosted-payment-continue');
@@ -6060,7 +6128,8 @@ function allowCatalogEmergency(event){
   return window.HvostAndroidPayment?.allowEmergency(event,false)!==false;
 }
 async function launchYooKassaPayment(){
-  if(checkoutLaunchRunning)return;
+  if(checkoutLaunchRunning||checkoutStepRun)return;
+  setCatalogBenefitLocked(true);
   const pending=window.HvostAndroidPayment?.pending();
   if(pending){openCatalogHostedHandoff(pending.code);return;}
   checkoutLaunchRunning=true;

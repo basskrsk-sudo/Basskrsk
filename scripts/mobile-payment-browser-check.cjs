@@ -243,7 +243,57 @@ async function checkSeason(browserType,device){
   console.log(device+' / '+browserType.name()+' / seasonal UI boundaries: OK');
  }finally{await context.close();await browser.close();}
 }
+// Real browser rendering of the exact production switch markup and controller.
+// The quote functions are isolated stubs: no payment or external request.
+async function checkBenefitButtons(browserType,device){
+ const browser=await browserType.launch({headless:true});
+ const context=await browser.newContext({...devices[device],serviceWorkers:'block'});
+ try{
+  await context.route('**/*',route=>route.abort());
+  const page=await context.newPage();page.setDefaultTimeout(10000);
+  for(const [file,prefix,fn] of [['index.html','o','chooseCatalogBenefit'],['p.html','qr','chooseQrBenefit'],['miniapp.html','mini','chooseMiniBenefit']]){
+   const html=source(file),id=prefix+'PartnerBenefit';
+   const markup=html.match(new RegExp('<div id="'+id+'Wrap" class="hm-benefit-wrap"[\\s\\S]*?<p class="hm-benefit-note">[^<]*</p></div>'))?.[0];
+   const css=html.slice(html.indexOf('/* hm-partner-benefit-switch */'),html.indexOf('/* end hm-partner-benefit-switch */'));
+   const script=html.slice(html.indexOf('// hm-benefit-switch-controller'),html.indexOf('// end hm-benefit-switch-controller'));
+   assert.ok(markup&&css&&script,file);
+   await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><div id="oPartnerBenefitHome">'+markup+'</div><div id="oPartnerBenefitPay"></div><div id="modal-step-1"></div><div id="modal-step-2" style="display:none"></div><div id="checkoutModal" class="open"></div><button id="pay-btn" type="button">Оплатить</button><input id="oFirstPurchasePromo" value="HV15"><input id="qrPromo" value="HV15"><input id="promoInput" value="HV15"><p id="quote"></p>');
+   await page.addScriptTag({content:"var el=id=>document.getElementById(id),checkoutStepRun=null,checkoutLaunchRunning=false,checkoutFormEpoch=1,catalogConfirmedCheckout=null,QR_PAYMENT_BUSY=false,QR_PAYMENT_PREPARING=false,miniPayRunning=false,state={view:'checkout',paymentUncertain:false};var quoteCount=0;function readPendingQrPayment(){return null}function quote(){quoteCount++;document.getElementById('quote').textContent=document.getElementById("+JSON.stringify(id)+").value==='reward'?'1000':'850';return Promise.resolve(true)}function validateFirstPurchasePromo(){return quote()}function validateQrPromo(){return quote()}function applyPromo(){return quote()}function catalogConfirmationCurrent(v){return !!v}function backToStep1(){document.getElementById('modal-step-2').style.display='none'}async function goToPayment(){await quote();catalogConfirmedCheckout={};setCatalogBenefitLocked(false)}"+script+"\nif("+JSON.stringify(prefix)+"==='mini')document.addEventListener('click',e=>{var t=e.target.closest('[data-hm-benefit]');if(t)void chooseMiniBenefit(t.dataset.hmBenefit==='reward'?1:0)});"});
+   const wrap=page.locator('#'+id+'Wrap'),discount=page.locator('#'+id+'Discount'),reward=page.locator('#'+id+'Reward');
+   assert.equal(await wrap.isVisible(),false,file+' hidden until server quote');
+   await wrap.evaluate(e=>e.hidden=false);
+   assert.equal(await discount.getAttribute('aria-pressed'),'true');
+   assert.equal(await reward.getAttribute('aria-pressed'),'false');
+   assert.equal(await wrap.locator('select').count(),0);
+   const widths=await wrap.evaluate(e=>Array.from(e.querySelectorAll('button'),b=>({width:b.getBoundingClientRect().width,height:b.getBoundingClientRect().height,overflow:b.scrollWidth>b.clientWidth+1})));
+   assert.ok(widths.every(b=>b.height>=44&&b.width>90&&!b.overflow),JSON.stringify(widths));
+   await reward.click();await page.waitForFunction(()=>document.getElementById('quote').textContent==='1000');
+   assert.equal(await reward.getAttribute('aria-pressed'),'true');
+   assert.equal(await discount.getAttribute('aria-pressed'),'false');
+   assert.equal(await page.locator('#'+id).inputValue(),'reward');
+   assert.equal(await page.locator('#'+({o:'oFirstPurchasePromo',qr:'qrPromo',mini:'promoInput'}[prefix])).inputValue(),'');
+   await discount.click();await page.waitForFunction(()=>document.getElementById('quote').textContent==='850');
+   assert.equal(await discount.getAttribute('aria-pressed'),'true');
+   assert.equal(await reward.getAttribute('aria-pressed'),'false');
+   if(prefix==='o'){
+    await page.evaluate(()=>{moveCatalogBenefit(true);catalogConfirmedCheckout={};document.getElementById('modal-step-2').style.display='block'});
+    await reward.click();await page.waitForFunction(()=>document.getElementById('quote').textContent==='1000');
+    assert.equal(await page.locator('#oPartnerBenefitPay #oPartnerBenefitWrap').count(),1);
+    assert.equal(await reward.getAttribute('aria-pressed'),'true');
+    await page.evaluate(()=>{setCatalogBenefitLocked(true)});
+    assert.equal(await discount.isDisabled(),true);
+   }else{
+    await page.evaluate(p=>{if(p==='qr')QR_PAYMENT_PREPARING=true;else miniPayRunning=true;},prefix);
+    await reward.click();
+    assert.equal(await discount.getAttribute('aria-pressed'),'true',file+' cannot change while payment starts');
+   }
+  }
+  console.log(device+' / '+browserType.name()+' / partner benefit mutually exclusive buttons: OK');
+ }finally{await context.close();await browser.close();}
+}
 (async()=>{
+ await checkBenefitButtons(chromium,'Pixel 7');
+ await checkBenefitButtons(webkit,'iPhone 13');
  await checkSeason(chromium,'Pixel 7');
  await checkSeason(webkit,'iPhone 13');
  for(const scenario of ['handoff','rescan']){
