@@ -7,31 +7,11 @@ const { sendJson } = require('./http-utils');
 const { requireAuth } = require('./routes-auth');
 const { hydrateStockMovements } = require('./stock-movement-batch');
 const { trackSync } = require('./runtime-diagnostics');
-const { approveStockMovement, createStockMovement } = require('./stock-inventory-transactions');
+const { approveStockMovement } = require('./stock-inventory-transactions');
 
 function submitStockMovement(req,res,ctx) {
-  const payload=requireAuth(['manager'])(req,res,ctx);
-  if(!payload) return;
-  const {point_id,items,comment}=ctx.body||{};
-  let result;
-  try {
-    result=trackSync('stock_movement_submit',()=>createStockMovement(db,{
-      managerId:payload.id,pointId:point_id,items,comment,
-    }));
-  } catch(error) {
-    console.error('[stock movement] Transaction failed:',error.message);
-    return sendJson(res,500,{error:'Не удалось провести перемещение. Остатки не изменены.'});
-  }
-  if(!result.ok) {
-    if(result.code==='STOCK_UNAVAILABLE') {
-      const item=db.prepare('SELECT p.name,v.weight FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=?').get(result.variantId);
-      return sendJson(res,400,{error:'На складе не хватает «'+
-        (item?item.name+' ('+item.weight+')':'товара #'+result.variantId)+
-        '» — нужно '+result.required+', на складе '+result.available});
-    }
-    return sendJson(res,result.status,{error:result.message});
-  }
-  return sendJson(res,201,result);
+  if(!requireAuth(['manager'])(req,res,ctx))return;
+  return sendJson(res,410,{code:'CENTRAL_WAREHOUSE_RETIRED',error:'Центральный склад закрыт для новых операций. Оформите прямой приход товара на точку.'});
 }
 
 function registerStockMovementRoutes(router) {

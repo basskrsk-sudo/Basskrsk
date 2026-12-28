@@ -1,4 +1,4 @@
-// Administrator-only central warehouse panel inside the Telegram Mini App.
+// Administrator-only reconciliation of historical central warehouse rows.
 // Never keeps a parallel inventory: the server performs every stock operation.
 (function () {
   'use strict';
@@ -15,7 +15,7 @@
     (error?'⚠️ ':'')+esc(text)+'</p>';}
   function layout(inner){
     root.innerHTML='<div class="work-head"><h1>📦 Центральный склад</h1>' +
-      '<p>Управление остатками ХвостМаркета</p></div>' +
+      '<p>Только сверка старых остатков. Новые поставки — непосредственно на точки.</p></div>' +
       '<button class="work-back" data-hm-wh-action="back" type="button">← Кабинет администратора</button>' + inner;
   }
   async function api(url,options){
@@ -35,11 +35,11 @@
     if(!valid()||!state.data)return;
     var item=currentItem();
     var actionNode=document.getElementById('hmWarehouseAction');
-    var action=actionNode?actionNode.value:'add';
+    var action=actionNode?actionNode.value:'decrease';
     var caption=document.getElementById('hmWarehouseCurrent');
     if(caption)caption.textContent=item
       ? 'В наличии: '+Number(item.qty||0).toLocaleString('ru-RU')+' шт.'+
-        (item.can_add?'':' · архивная позиция, пополнение запрещено')
+        ((item.is_active??item.can_add)?'':' · архивная позиция')
       : 'Выберите товар и фасовку';
     var amount=document.getElementById('hmWarehouseAmountWrap');
     var confirm=document.getElementById('hmWarehouseDeleteWrap');
@@ -48,7 +48,7 @@
   }
   function render(confirmation){
     if(!valid()||!state.data)return;
-    var data=state.data,cities=data.cities||[],items=data.items||[];
+    var data=state.data,cities=data.cities||[],items=(data.items||[]).filter(function(x){return x.has_stock;});
     var stocked=items.filter(function(x){return x.has_stock;});
     var units=stocked.reduce(function(n,x){return n+Number(x.qty||0);},0);
     if(!items.some(function(x){return String(x.variant_id)===state.item;}))
@@ -58,12 +58,12 @@
     }).join('');
     var itemsHtml=items.map(function(item){
       return '<option value="'+esc(item.variant_id)+'"'+(String(item.variant_id)===state.item?' selected':'')+'>'+
-        esc(item.product_name+' · '+item.weight+' — '+item.qty+' шт.'+(item.can_add?'':' (архив)'))+'</option>';
+        esc(item.product_name+' · '+item.weight+' — '+item.qty+' шт.'+((item.is_active??item.can_add)?'':' (архив)'))+'</option>';
     }).join('');
     var lines=stocked.slice(0,40).map(function(x){
       return '<div class="work-row"><div><b>'+esc(x.product_name)+'</b><small>'+
-        esc(x.weight+(x.can_add?'':' · архив'))+'</small></div><strong>'+esc(x.qty)+' шт.</strong></div>';
-    }).join('')||'<p class="work-note">Склад пуст. Выберите активный товар и оформите приход.</p>';
+        esc(x.weight+((x.is_active??x.can_add)?'':' · архив'))+'</small></div><strong>'+esc(x.qty)+' шт.</strong></div>';
+    }).join('')||'<p class="work-note">Склад пуст. Новые поставки оформляются непосредственно на точки.</p>';
     var controls='<form id="hmWarehouseForm" class="work-register-form">' +
       '<label class="work-register-label" for="hmWarehouseCity">Город склада</label>' +
       '<select class="work-register-input" id="hmWarehouseCity" required>'+citiesHtml+'</select>' +
@@ -73,7 +73,6 @@
       '<p class="work-note" id="hmWarehouseCurrent"></p>' +
       '<label class="work-register-label" for="hmWarehouseAction">Операция</label>' +
       '<select class="work-register-input" id="hmWarehouseAction">' +
-        '<option value="add">➕ Добавить товар на склад (приход)</option>' +
         '<option value="decrease">➖ Списать количество</option>' +
         '<option value="delete">🗑 Удалить позицию со склада</option></select>' +
       '<div id="hmWarehouseAmountWrap"><label class="work-register-label" for="hmWarehouseAmount">Количество, шт.</label>' +
@@ -91,7 +90,7 @@
       '</strong><span>На выбранном складе</span></div><div class="work-stat"><small>Единиц товара</small><strong>'+
       units.toLocaleString('ru-RU')+'</strong></div></div>'+
       (confirmation?'<div class="work-info">'+esc(confirmation)+'</div>':'')+
-      '<section class="work-surface"><h2>Изменить остаток</h2>'+controls+'</section>'+
+      '<section class="work-surface"><h2>Сверить старый остаток</h2>'+controls+'</section>'+
       '<section class="work-surface"><h2>Текущие остатки</h2>'+lines+'</section>'+
       '<button type="button" class="work-secondary" data-hm-wh-action="reload">↻ Обновить остатки</button>'+
       '<p class="work-quiet">Действия фиксируются с причиной и именем администратора. Другие города и точки не затрагиваются.</p>');
@@ -133,14 +132,13 @@
     var feedback=document.getElementById('hmWarehouseFeedback');
     var button=document.getElementById('hmWarehouseSubmit');
     function fail(text){feedback.innerHTML=msg(text,true);}
-    if(!item||!['add','decrease','delete'].includes(action))return fail('Выберите товар и действие');
+    if(!item||!['decrease','delete'].includes(action))return fail('Доступна только сверка: списание или удаление существующей позиции');
     if(!state.city||!(state.data.cities||[]).some(function(c){return String(c.id)===state.city;}))
       return fail('Выберите действующий город');
     if(reason.length<8||reason.length>500)return fail('Причина должна содержать от 8 до 500 символов');
     if(action!=='delete'&&(!Number.isSafeInteger(qty)||qty<1||qty>100000))
       return fail('Количество должно быть целым числом от 1 до 100 000');
-    if(action==='add'&&!item.can_add)return fail('Архивные товары нельзя пополнять');
-    if(action!=='add'&&!item.has_stock)return fail('Указанной позиции нет на этом складе');
+    if(!item.has_stock)return fail('Указанной позиции нет на этом складе');
     if(action==='decrease'&&qty>Number(item.qty))return fail('Недостаточно товара на складе');
     if(action==='delete'&&(!agreed||!agreed.checked))return fail('Подтвердите удаление позиции со склада');
     state.busy=true;button.disabled=true;feedback.innerHTML=msg('Сохраняем изменение…');

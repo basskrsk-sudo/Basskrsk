@@ -137,7 +137,8 @@ test('both stock APIs use atomic helper; payment creation reuses one order summa
   const checkout=fs.readFileSync(path.join(__dirname,'routes-payment.js'),'utf8');
   assert.match(warehouse,/approveStockMovement\(db,ctx\.params\.id,payload\.login\)/);
   assert.match(alternate,/approveStockMovement\(db,ctx\.params\.id,payload\.login\)/);
-  assert.match(warehouse,/receiveWarehouseStock\(db,/);
+  assert.doesNotMatch(warehouse,/receiveWarehouseStock\(db,/);
+  assert.match(warehouse,/router.post\('\/api\/warehouse\/receipts',retiredNewWarehouseOperation/);
   assert.match(checkout,/RETURNING id,created_at,reservation_expires_at/);
   assert.match(checkout,/return \{id:orderRowId,display_number:displayNumber,created_at:info\.created_at,/);
   assert.match(checkout,/paymentSummary = createReservedOrder\(/);
@@ -206,13 +207,15 @@ test('mandatory audit failure rolls back the new movement and both inventories',
   }finally{db.close();}
 });
 
-test('both POST registrations share the immediate audited handler and manager UI no longer requests approval',()=>{
+test('both old POST registrations reject new transfers; direct point receipts remain the normal manager workflow',()=>{
   const warehouse=fs.readFileSync(path.join(__dirname,'routes-warehouse.js'),'utf8');
   const alternate=fs.readFileSync(path.join(__dirname,'routes-stock-movements.js'),'utf8');
   const manager=fs.readFileSync(path.join(__dirname,'../public/taiga-manager.html'),'utf8');
   for(const source of [warehouse,alternate])
     assert.ok(source.includes("router.post('/api/stock-movements',submitStockMovement)"));
-  assert.ok(alternate.includes('createStockMovement(db,'));
+  assert.ok(!alternate.includes('createStockMovement(db,'));
+  assert.match(alternate,/CENTRAL_WAREHOUSE_RETIRED/);
+  assert.match(alternate,/registerPointReceiptRoutes\(router\)/);
   assert.ok(manager.includes('HvostPointReceipts.open'));
   assert.ok(!manager.includes('ждите проверки администратором'));
 });

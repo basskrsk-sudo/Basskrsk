@@ -138,12 +138,14 @@ test('successful correction keeps the product, shop stock and receipt history in
     .get(variantId,pointId).qty,beforePoint);
 });
 
-test('legacy PUT cannot silently decrease the warehouse quantity', () => {
+test('legacy PUT cannot change central warehouse quantity in either direction', () => {
   for (const role of ['admin','warehouse']) {
     const result = call('PUT','/api/warehouse/stock',role,
       { city_id:cityId,variant_id:variantId,qty:10 });
-    assert.equal(result.status,409);
-    assert.equal(result.payload.current_qty,20);
+    assert.equal(result.status,410);
+    assert.equal(result.payload.code,'CENTRAL_WAREHOUSE_RETIRED');
+    const increase=call('PUT','/api/warehouse/stock',role,{city_id:cityId,variant_id:variantId,qty:99});
+    assert.equal(increase.status,410);
     assert.equal(stock(),20);
   }
   assert.equal(audits().length,1);
@@ -203,4 +205,28 @@ test('audit insertion failure rolls back the quantity change', () => {
 test.after(()=>{
   try { db.close(); } catch (_) {}
   fs.rmSync(temp,{recursive:true,force:true});
+});
+
+
+test('retired central intake, new weekly requests and new warehouse transfers do not write inventory or orders',()=>{
+  const counts=()=>['warehouse_receipts','warehouse_stock_adjustments','restock_requests','stock_movements','orders'].map(table=>db.prepare('SELECT COUNT(*) n FROM '+table).get().n);
+  const old=counts(),before=stock(),pointBefore=db.prepare('SELECT qty FROM stock WHERE variant_id=? AND point_id=?').get(variantId,pointId).qty;
+  const cases=[
+    ['POST','/api/warehouse/receipts','admin',{city_id:cityId,variant_id:variantId,qty:5}],
+    ['POST','/api/warehouse/receipts','warehouse',{city_id:cityId,variant_id:variantId,qty:5}],
+    ['POST','/api/restock-requests','manager',{items:[{variant_id:variantId,qty:5}]}],
+    ['POST','/api/stock-movements','manager',{point_id:pointId,items:[{variant_id:variantId,qty:5}]}]
+  ];
+  for(const [method,url,role,body] of cases){
+    const res=call(method,url,role,body);
+    assert.equal(res.status,410,url);
+    assert.equal(res.payload.code,'CENTRAL_WAREHOUSE_RETIRED',url);
+    assert.notEqual(call(method,url,'customer',body).status,410);
+  }
+  assert.deepEqual(counts(),old);
+  assert.equal(stock(),before);
+  assert.equal(db.prepare('SELECT qty FROM stock WHERE variant_id=? AND point_id=?').get(variantId,pointId).qty,pointBefore);
+  assert.equal(call('GET','/api/warehouse/receipts','admin',{}, {city:cityId}).status,200);
+  assert.ok(routeMap.has('PUT /api/stock-movements/:id/approve'));
+  assert.ok(routeMap.has('POST /api/restock-requests/:id/deliveries'));
 });

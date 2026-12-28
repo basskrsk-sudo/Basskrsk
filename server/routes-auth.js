@@ -73,7 +73,7 @@ function validActiveAdminClaims(payload) {
 }
 
 function registerAuthRoutes(router) {
-  // POST /api/auth/login  { role: 'admin'|'partner'|'manager'|'warehouse', login, password }
+  // POST /api/auth/login. The historical warehouse role can no longer sign in.
   router.post('/api/auth/login', async (req, res, ctx) => {
     const { role, login, password } = ctx.body || {};
     if (!role || !login || !password) {
@@ -93,8 +93,7 @@ function registerAuthRoutes(router) {
       user = db.prepare('SELECT * FROM managers WHERE login = ? AND active = 1').get(login);
       table = 'managers';
     } else if (role === 'warehouse') {
-      user = db.prepare('SELECT * FROM warehouse_keepers WHERE login = ? AND active = 1').get(login);
-      table = 'warehouse_keepers';
+      return sendJson(res,410,{code:'WAREHOUSE_CABINET_RETIRED',error:'Кабинет кладовщика закрыт. Поступление товаров оформляют менеджеры непосредственно на точку.'});
     } else if (role === 'owner') {
       user = db.prepare('SELECT * FROM salon_owners WHERE login = ? AND active = 1').get(login);
       table = 'salon_owners';

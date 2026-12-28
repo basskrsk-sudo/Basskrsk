@@ -1038,13 +1038,8 @@ function registerProductRoutes(router) {
     sendJson(res, 200, { points });
   });
 
-  // PUT /api/products/:id/stock — раньше позволял админу напрямую вписать
-  // любое число в остаток точки, в обход центрального склада. Единственный
-  // разрешённый путь появления товара на точке — через склад: см.
-  // POST /api/warehouse/receipts (приход на склад) и одобрение отчёта
-  // менеджера в /api/stock-movements (перемещение склад → точка). Эндпоинт
-  // оставлен только чтобы не менять сигнатуру API нигде ещё, но больше
-  // ничего не делает.
+  // Direct editing of shop stock is retired. New intake is recorded through
+  // /api/point-receipts, with the historical warehouse ledger kept intact.
   router.put('/api/products/:id/stock', (req, res, ctx) => {
     const payload = requireAuth(['admin'])(req, res, ctx);
     if (!payload) return;

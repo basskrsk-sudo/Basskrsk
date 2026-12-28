@@ -775,7 +775,6 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
           отзывы и партнёрские коммуникации.
         </p>
         <div class="hm-action-grid">
-          <a class="row-btn hm-link-action" href="/gift-admin.html">🎁 Стрижка со вкусом</a>
           <button type="button" class="row-btn" onclick="showSection('news')">📰 Новости</button>
           <button type="button" class="row-btn" onclick="showSection('reviews')">⭐ Отзывы</button>
           <a id="personal-promos-admin-link" href="/personal-promo-admin.html" class="row-btn hm-link-action" style="display:none;">🐾 Для своих −15%</a>
@@ -1620,23 +1619,9 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
     <div id="sec-warehouse" style="display:none;">
       <div class="card" style="margin-bottom:1rem;">
         <div class="card-title">Сверка старого центрального склада</div>
-        <p style="font-size:.82rem;color:var(--muted);margin-bottom:.8rem;line-height:1.5;">Этот раздел сохраняется на переходный период для сверки ранее учтённого товара. Для новых поставок менеджер оформляет прямой приход на точку. Не дублируйте товар, уже учтённый на складе или точке.</p>
+        <p style="font-size:.82rem;color:var(--muted);margin-bottom:.8rem;line-height:1.5;">Центральный склад закрыт для новых поступлений. Здесь доступны только сверка старых остатков и их обоснованное уменьшение. Новые поставки менеджеры оформляют непосредственно на точки.</p>
         <button type="button" class="row-btn" onclick="showSection('restock')">← К пополнению точек</button>
       </div>
-      <details class="card" style="margin-bottom:1rem;">
-        <summary style="cursor:pointer;font-weight:600;">Приход на старый склад · исключение</summary>
-        <p style="font-size:.82rem;color:var(--muted);margin:1rem 0;line-height:1.5;">Используйте только для обоснованного исключения при сверке старой складской схемы. Операция сохраняется в истории приходов.</p>
-        <div id="receipt-form-error" style="display:none;background:#FDECEA;color:#9B2335;font-size:.82rem;padding:.6rem .8rem;border-radius:6px;margin-bottom:.8rem;"></div>
-        <div id="receipt-form-msg" style="display:none;background:#EDF5EE;color:#2D7D46;font-size:.82rem;padding:.6rem .8rem;border-radius:6px;margin-bottom:.8rem;"></div>
-        <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:.7rem;margin-bottom:.8rem;">
-          <select id="rc-variant" class="pm-select"><option value="">— Выберите товар —</option></select>
-          <select id="rc-city" class="pm-select"><option value="">— Город —</option></select>
-          <input type="number" id="rc-qty" min="1" placeholder="Количество, шт">
-        </div>
-        <input type="text" id="rc-note" placeholder="Накладная / комментарий (необязательно)" style="width:100%;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:8px;font-size:.88rem;margin-bottom:.9rem;">
-        <button class="row-btn" style="background:var(--forest);color:#fff;" onclick="submitWarehouseReceipt()">Оприходовать на старый склад</button>
-      </details>
-
       <div class="card">
         <div class="card-title">
           <span>Остаток на центральном складе</span>
@@ -2950,7 +2935,7 @@ body { font-family: 'Inter', sans-serif; background: #F0EDE6; color: var(--text)
 <script src="max-connect.js?v=2"></script>
 <link rel="stylesheet" href="/key-treat-stock.css?v=20261215-full">
 <script src="/key-treat-stock.js?v=20261215-full"></script>
-<script src="admin-navigation.js?v=20261228-winback-retired"></script>
+<script src="admin-navigation.js?v=20261228-warehouse-retired"></script>
 <script src="admin-point.js?v=4"></script>
 <script src="/admin-point-equipment.js?v=20261119"></script>
 <!-- Загружается только после открытия архива отчётов. -->
@@ -5747,74 +5732,6 @@ function renderPointsOverview() {
 }
 
 // ── СКЛАД ──────────────────────────────────────────────────────────
-// ── ПРИХОД ТОВАРА НА ЦЕНТРАЛЬНЫЙ СКЛАД ──────────────────────────────
-// Раньше это делал только кладовщик (роль убрана) через POST
-// /api/warehouse/receipts — сам эндпоинт остался и работает, но формы для
-// него в админке не было вообще, поэтому добавить товар, которого ещё нет
-// на складе выбранного города, было просто негде.
-async function populateReceiptForm() {
-  const variantSel = document.getElementById('rc-variant');
-  if (variantSel && !variantSel.dataset.loaded) {
-    const options = [];
-    adminProducts.forEach(function(p) {
-      p.variants.forEach(function(v) {
-        options.push('<option value="' + v.id + '">' + p.name + ' — ' + v.weight + '</option>');
-      });
-    });
-    variantSel.innerHTML = '<option value="">— Выберите товар —</option>' + options.join('');
-    variantSel.dataset.loaded = '1';
-  }
-  const citySel = document.getElementById('rc-city');
-  if (citySel && !citySel.dataset.loaded) {
-    await loadCitiesIntoSelect('rc-city');
-    citySel.insertAdjacentHTML('afterbegin', '<option value="">— Город —</option>');
-    citySel.value = '';
-    citySel.dataset.loaded = '1';
-  }
-}
-
-async function submitWarehouseReceipt() {
-  const errEl = document.getElementById('receipt-form-error');
-  const msgEl = document.getElementById('receipt-form-msg');
-  errEl.style.display = 'none';
-  msgEl.style.display = 'none';
-
-  const variantId = document.getElementById('rc-variant').value;
-  const cityId = document.getElementById('rc-city').value;
-  const qty = parseInt(document.getElementById('rc-qty').value, 10);
-  const note = document.getElementById('rc-note').value.trim();
-
-  if (!variantId || !cityId || !qty || qty <= 0) {
-    errEl.textContent = 'Выберите товар, город и укажите количество больше нуля.';
-    errEl.style.display = 'block';
-    return;
-  }
-
-  try {
-    const res = await authFetch('/api/warehouse/receipts', {
-      method: 'POST',
-      body: { variant_id: parseInt(variantId, 10), qty, city_id: cityId, supplier_note: note || null },
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      errEl.textContent = data.error || 'Не удалось оприходовать товар.';
-      errEl.style.display = 'block';
-      return;
-    }
-    msgEl.textContent = '✅ Оприходовано. Новый остаток: ' + data.new_qty + ' шт.';
-    msgEl.style.display = 'block';
-    document.getElementById('rc-qty').value = '';
-    document.getElementById('rc-note').value = '';
-    // Если форма и таблица сейчас смотрят на один и тот же город — сразу
-    // обновляем таблицу, чтобы новый приход стал виден без лишнего клика.
-    const filterSel = document.getElementById('warehouse-city-filter');
-    if (filterSel.value === cityId || !filterSel.value) await renderWarehouse();
-  } catch (e) {
-    errEl.textContent = 'Ошибка сети. Попробуйте ещё раз.';
-    errEl.style.display = 'block';
-  }
-}
-
 async function renderWarehouse() {
   const filterSel = document.getElementById('warehouse-city-filter');
   if (!filterSel.dataset.loaded) {

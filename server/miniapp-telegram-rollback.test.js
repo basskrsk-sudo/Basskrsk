@@ -97,6 +97,14 @@ function undoReceiptChanges(source,changes){
 }
 
 function undoFullStock(work,telegram){
+  // Allow exactly the two reviewed central warehouse reconciliation captions.
+  for(const [after,before] of [
+    ['📦 Сверить старые остатки','📦 Добавить или удалить товар'],
+    ['Новые приходы закрыты. Списание и удаление старых позиций фиксируются в журнале; остатки салонов не изменяются.','Приход, списание и удаление складской позиции с записью в журнал. Остатки в салонах не изменяются.']
+  ]){
+    assert.equal(work.split(after).length,2,'Exactly one reviewed warehouse caption');
+    work=work.replace(after,before);
+  }
   function exact(after,before){
     assert.equal(work.split(after).length,2,'Exactly one reviewed stock change: '+after.slice(0,80));
     work=work.replace(after,()=>before);
