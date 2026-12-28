@@ -964,3 +964,27 @@ test('provider identity mismatch after ambiguous creation never attaches, releas
   }finally{gateway.payment=exact;}
   await settlePaid(body);checkPaid(p,body);
 });
+
+test('late successful webhook for a released reservation is not acknowledged as accounted',{timeout:15000},async()=>{
+  const p=await point('stress-late-paid-reconciliation'),body=orderBody(p);
+  assert.equal((await post(body)).status,201);
+  checkReserved(p,body);
+  const before=order(body);
+  // Simulate a legacy/manual release. Never restore stock or charge again
+  // automatically on a contradictory successful provider result.
+  await fixtureWrite(()=>require('./reservations').releaseOrderReservation(before.id,'failed','test legacy release'));
+  assert.equal(order(body).reservation_status,'released');
+  assert.deepEqual(quantities(p),[20,20]);
+  providerStatus(body.orderId,'succeeded');
+  for(let i=0;i<2;i++){
+    const response=await hook(body);
+    assert.equal(response.status,409);
+    assert.match(response.body.error,/требует сверки/);
+  }
+  assert.equal(order(body).status,'failed');
+  assert.equal(order(body).yookassa_payment_id,before.yookassa_payment_id);
+  assert.equal(orderCount(body),1);
+  assert.deepEqual(quantities(p),[20,20]);
+  assert.equal(promoCount(body),0);
+  assert.equal(db.prepare('SELECT orders_count FROM customers WHERE phone=?').get(body.customerPhone.replace(/\D/g,''))?.orders_count||0,0);
+});

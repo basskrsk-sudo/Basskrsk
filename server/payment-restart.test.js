@@ -127,6 +127,14 @@ for(const via of ['same checkout','late webhook']){
     assert.equal((await h.post(next)).body.paid,true);
     assert.equal((await h.stop(next,'SIGTERM')).code,0);
     h.inspect({linked:true,paid:true});assert.equal(h.calls.length,via==='same checkout'?2:1);
+    // Duplicate callbacks also remain harmless across another process start,
+    // not just while the original in-memory request state is available.
+    const third=await h.launch();
+    assert.equal((await h.hook(third)).status,200);
+    assert.equal((await h.poll(third)).body.paid,true);
+    assert.equal((await h.post(third)).body.paid,true);
+    assert.equal((await h.stop(third,'SIGTERM')).code,0);
+    h.inspect({linked:true,paid:true});assert.equal(h.calls.length,via==='same checkout'?2:1);
   });
 }
 test('SIGTERM drains an active payment and the next process uses the committed payment ID',{timeout:60000},async t=>{

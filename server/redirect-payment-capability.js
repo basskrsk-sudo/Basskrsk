@@ -27,6 +27,16 @@ function paymentMatchesOrder(order,payment){
     payment.amount?.currency==='RUB'&&Math.round(Number(payment.amount.value)*100)===Math.round(Number(order.total)*100)&&
     (!order.yookassa_payment_id||payment.id===order.yookassa_payment_id));
 }
+// A provider response is not a license to mutate an unrelated order. Preserve
+// legacy embedded polling (exact linked ID), but require exact amount and
+// metadata on hosted payments and on every previously unlinked callback.
+function assertPaymentIdentity(order,payment,expectedId=order?.yookassa_payment_id){
+  if(!order||typeof payment?.id!=='string'||!payment.id||
+    (expectedId&&payment.id!==expectedId)||
+    ((redirectPaymentPath(order)||!order.yookassa_payment_id)&&!paymentMatchesOrder(order,payment)))
+    throw Error('Несовпадение платежа и заказа');
+}
+
 // A failed, released order may be retried only after the provider confirms
 // cancellation in the explicit retry endpoint. The same predecessor always
 // has one successor, including across tabs, devices and lost responses.
@@ -91,4 +101,4 @@ function hostedContinuationIssue(order,payment,continuation,failure=null,now=Dat
   if(payment.status!=='pending'||payment.paid===true)return null; // Terminal/other states are not missing pending links.
   return 'confirmation_missing';
 }
-module.exports={redirectPaymentPath,safeProviderUrl,paymentMatchesOrder,pendingRedirectUrl,redirectContinuation,paymentTiming,hostedContinuationIssue,retryPaymentCode,retryCheckoutBody};
+module.exports={redirectPaymentPath,safeProviderUrl,paymentMatchesOrder,assertPaymentIdentity,pendingRedirectUrl,redirectContinuation,paymentTiming,hostedContinuationIssue,retryPaymentCode,retryCheckoutBody};

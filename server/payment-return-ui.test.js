@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {assertPaymentIdentity}=require('./redirect-payment-capability');
 
 function source(file, start, end) {
   const text = fs.readFileSync(path.join(__dirname, '../public', file), 'utf8');
@@ -152,7 +153,7 @@ test('both status routes coalesce simultaneous provider reads, but never cache c
     db:{prepare:()=>({get:()=>({...order}),all:()=>[]})},
     yookassa:{isConfigured:()=>true},
     readPolledPaymentStatus:read,
-    redirectPaymentPath:()=>null,redirectContinuation:()=>({}),paymentTiming:()=>({}),
+    redirectPaymentPath:()=>null,redirectContinuation:()=>({}),paymentTiming:()=>({}),assertPaymentIdentity,
     sendJson:(res,status,body)=>{res.status=status;res.body=body;},
     console,
     finalizePaidOrder:()=>{throw Error('pending must not finalize');},
@@ -164,7 +165,7 @@ test('both status routes coalesce simultaneous provider reads, but never cache c
   const second=handlers.get('/api/order-payment-status/:orderCode')({},Object.assign(qr,{setHeader(){}}),{params:{orderCode:'TG-test'}});
   await Promise.resolve();
   assert.equal(providerCalls,1);
-  release({status:'pending'});
+  release({id:'payment-a',status:'pending'});
   await Promise.all([first,second]);
   assert.equal(widget.body.paid,false);
   assert.equal(qr.body.paid,false);
@@ -173,7 +174,7 @@ test('both status routes coalesce simultaneous provider reads, but never cache c
   const third=handlers.get('/api/payment-status/:id')({},widget,{params:{id:'payment-a'}});
   await Promise.resolve();
   assert.equal(providerCalls,2);
-  release({status:'pending'});
+  release({id:'payment-a',status:'pending'});
   await third;
 });
 
@@ -192,14 +193,14 @@ test('payment status polls use narrow order projections and re-read after provid
     database.prepare('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(1,code,'HM-42','pending',0,'active','2999-01-01 00:00:00','p-1','yookassa','https://shop.invalid/p/salon/lung?payment_return='+code,250,'pickup','private-phone','private-name','private-address','private-comment');
     database.exec("INSERT INTO order_items VALUES(1,1,'Lung','50 g',1)");
     const sql=[],handlers=new Map(),hostedIssues=[];
-    let release,finalizations=0;
-    const provider=()=>new Promise(resolve=>{release=resolve;});
+    let release,rejectRead,finalizations=0;
+    const provider=()=>new Promise((resolve,reject)=>{release=resolve;rejectRead=reject;});
     const context=vm.createContext({
       router:{get:(url,fn)=>handlers.set(url,fn)},
       db:{prepare(q){sql.push(q);return database.prepare(q);}},
       yookassa:{isConfigured:()=>true},
       readPolledPaymentStatus:provider,
-      redirectPaymentPath,paymentMatchesOrder,redirectContinuation,paymentTiming,hostedContinuationIssue,
+      redirectPaymentPath,paymentMatchesOrder,redirectContinuation,paymentTiming,hostedContinuationIssue,assertPaymentIdentity,
       hostedPaymentDiagnostics:{record:code=>hostedIssues.push(code)},
       hostedDirectPayment:require('./hosted-direct-payment').createHostedDirectCache(),
       sendJson:(res,status,body)=>{res.status=status;res.body=body;},
@@ -211,7 +212,7 @@ test('payment status polls use narrow order projections and re-read after provid
     const widget={};
     const first=handlers.get('/api/payment-status/:id')({},widget,{params:{id:'p-1'}});
     database.exec("UPDATE orders SET status='paid',reservation_status='consumed' WHERE id=1");
-    release({status:'pending'});
+    release({id:'p-1',status:'pending',metadata:{order_code:code},amount:{currency:'RUB',value:'250.00'}});
     await first;
     assert.equal(widget.body.paid,true);
     assert.equal(widget.body.payment_deadline_ms,null);
@@ -238,6 +239,30 @@ test('payment status polls use narrow order projections and re-read after provid
     assert.equal(mismatch.body.confirmation_url,null);
     assert.equal(mismatch.body.continuation_error,'payment_mismatch');
     assert.deepEqual(hostedIssues,['payment_mismatch']);
+    // Both endpoints must observe a committed webhook even when their own
+    // provider read fails or returns an invalid payment. No stale bank URL.
+    for(const [route,params] of [
+      ['/api/payment-status/:id',{id:'p-1'}],
+      ['/api/order-payment-status/:orderCode',{orderCode:code}]
+    ]){
+      for(const outcome of ['offline','mismatch']){
+        database.exec("UPDATE orders SET status='pending',reservation_status='active' WHERE id=1");
+        sql.length=0;
+        const response={setHeader(){}};
+        const pending=handlers.get(route)({},response,{params});
+        database.exec("UPDATE orders SET status='paid',reservation_status='consumed' WHERE id=1");
+        if(outcome==='offline')rejectRead(Error('provider offline'));
+        else release({id:'unrelated',status:'canceled',metadata:{order_code:code},amount:{currency:'RUB',value:'250.00'}});
+        await pending;
+        assert.equal(response.body.paid,true,route+' '+outcome);
+        assert.equal(response.body.status,'paid');
+        assert.equal(response.body.payment_deadline_ms,null);
+        assert.ok(!response.body.confirmation_url);
+        assert.ok(sql.every(q=>!/\bSELECT\s+\*|customer_phone|customer_name|delivery_address|comment/i.test(q)));
+        assert.equal(sql.filter(q=>q.includes('FROM orders WHERE')).length,2);
+      }
+    }
+    assert.equal(finalizations,0);
     database.exec("UPDATE orders SET status='paid',reservation_status='consumed' WHERE id=1");
     sql.length=0;
     await handlers.get('/api/order-payment-status/:orderCode')({},qr,{params:{orderCode:code}});
@@ -245,7 +270,7 @@ test('payment status polls use narrow order projections and re-read after provid
     assert.equal(qr.body.items[0].name,'Lung');
     assert.equal(sql.length,2,'paid receipt reads only status and item summary');
     assert.doesNotMatch(JSON.stringify(qr.body),/private-/);
-    assert.match(text.slice(text.indexOf("router.post('/api/yookassa-webhook'")),/const fields='id,yookassa_payment_id,status,reservation_status'/);
+    assert.match(text.slice(text.indexOf("router.post('/api/yookassa-webhook'")),/const fields='id,order_code,total,payment_method,payment_return_url,yookassa_payment_id,status,reservation_status'/);
     const finalize=text.slice(text.indexOf('async function finalizePaidOrder('),text.indexOf('const PAYMENT_ACTIVE_RESERVATION_MINUTES'));
     assert.match(finalize,/SELECT id,order_code,status,reservation_status FROM orders/);
     assert.match(finalize,/UPDATE orders SET status = 'paid' WHERE id = \? RETURNING \*/);
