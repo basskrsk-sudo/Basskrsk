@@ -32,3 +32,10 @@ test('YooKassa idempotence key never depends on Date.now', () => {
   const source = fs.readFileSync(path.join(__dirname, 'yookassa.js'), 'utf8');
   assert.match(source, /createHash\('sha256'\)\.update\(String\(orderCode\)\)\.digest\('hex'\)/);
 });
+
+test('same QR payment cannot change the saved partner benefit',()=>{
+ const saved={...order,partner_benefit:'reward'};
+ assert.equal(matchesQrPaymentRetry(saved,items,{...request,personalBenefit:'reward'}),true);
+ assert.equal(matchesQrPaymentRetry(saved,items,request),false);
+ assert.equal(matchesQrPaymentRetry(order,items,{...request,personalBenefit:'reward'}),false);
+});

@@ -37,3 +37,17 @@ test('QR unlisted phone without a promo keeps checkout available',async()=>{
   assert.equal(h.context.QR_PROMO_VALID,false);
   assert.equal(h.fields.qrPromoMsg.textContent,'');
 });
+
+test('QR personal reward quote includes exact advisor and choice without a discount',async()=>{
+ const h=harness('',{valid:true,reward:true,reward_available:true,discount_percent:0});
+ h.fields.advisor={value:'23'};h.fields.qrPartnerBenefit={value:'reward'};h.fields.qrPartnerBenefitWrap={hidden:false};
+ assert.equal(await h.context.validatePromo(false),true);
+ assert.deepEqual(JSON.parse(h.getRequest().options.body),{code:'',phone:'+79001234567',point_id:'dog-style',partner_id:23,benefit:'reward'});
+ assert.equal(h.context.QR_PROMO_VALID,false);assert.equal(h.context.QR_PROMO_PERCENT,0);
+ assert.match(h.fields.qrPromoMsg.textContent,/вознаграждение/);
+});
+test('reward quote cannot silently fall back to discount after an eligibility change',async()=>{
+ const h=harness('',{valid:true,personal:true,discount_percent:15});
+ h.fields.advisor={value:'23'};h.fields.qrPartnerBenefit={value:'reward'};h.fields.qrPartnerBenefitWrap={hidden:false};
+ assert.equal(await h.context.validatePromo(false),false);assert.equal(h.context.QR_PROMO_VALID,false);
+});

@@ -31,7 +31,20 @@ function validatePersonalPhone(db,phone){
   return {valid:true,personal:true,promoCode:MARKER,discountPercent:DISCOUNT,notice:NOTICE,
     normalizedPhone:key,partnerId:null,partnerName:null,pointId:null,pointName:null};
 }
-function selectCheckoutPromo(db,code,phone,pointId,validateFirstPurchase){
+const REWARD_NOTICE='Выбрано вознаграждение грумера по действующему тарифу. Скидка «Своим» не применяется.';
+function rewardAvailable(db,phone,pointId,partnerId){
+  const key=phoneKey(phone);
+  if(!key||!pointId||!['string','number'].includes(typeof partnerId)||!/^\d+$/.test(String(partnerId))||!Number.isSafeInteger(Number(partnerId))||Number(partnerId)<1)return false;
+  const row=db.prepare("SELECT phone FROM partners WHERE id=? AND point_id=? AND active=1 AND partner_type='groomer'").get(Number(partnerId),String(pointId));
+  return !!row&&registeredPhone(row.phone)===key;
+}
+function selectCheckoutPromo(db,code,phone,pointId,validateFirstPurchase,{benefit,partnerId}={}){
+  if(benefit==='reward'){
+    if(!rewardAvailable(db,phone,pointId,partnerId))return {valid:false,error:'Выбор вознаграждения недоступен. Проверьте номер и выбранного грумера.',code:'PERSONAL_PROMO_CHANGED'};
+    return {valid:true,reward:true,personal:false,promoCode:null,discountPercent:0,notice:REWARD_NOTICE,
+      normalizedPhone:phoneKey(phone),partnerId:Number(partnerId),pointId:String(pointId)};
+  }
+  if(benefit!=null&&benefit!==''&&benefit!=='discount')return {valid:false,error:'Проверьте выбранный вариант расчёта.',code:'PERSONAL_PROMO_CHANGED'};
   const automatic=validatePersonalPhone(db,phone);
   if(automatic.valid)return automatic;
   // A stale personal marker or obsolete issued code is not an entitlement.
@@ -39,8 +52,11 @@ function selectCheckoutPromo(db,code,phone,pointId,validateFirstPurchase){
   if(isPersonalPromoCode(code))return {valid:false,error:'Промокод не подходит для этой покупки.'};
   return String(code||'').trim()?validateFirstPurchase(code,phone,pointId):null;
 }
-function assertPersonalPromoSelection(db,validation,phone){
-  if(!!validation?.personal!==validatePersonalPhone(db,phone).valid){
+function assertPersonalPromoSelection(db,validation,phone,{pointId,partnerId}={}){
+  const valid=validation?.reward===true
+    ? validation.partnerId===Number(partnerId)&&validation.pointId===String(pointId)&&rewardAvailable(db,phone,pointId,partnerId)
+    : !!validation?.personal===validatePersonalPhone(db,phone).valid;
+  if(!valid){
     const error=new Error('Условия скидки изменились. Проверьте сумму заказа и подтвердите повторно.');
     error.statusCode=409;error.code='PERSONAL_PROMO_CHANGED';throw error;
   }
@@ -108,4 +124,4 @@ function revokePersonalPromo(db,phone,adminId){
   const automatic=hasAutomaticPartnerPhone(db,key);
   return {phone:key,active:automatic?1:0,automatic};
 }
-module.exports={MARKER,DISCOUNT,phoneKey,isPersonalPromoCode,validatePersonalPhone,selectCheckoutPromo,assertPersonalPromoSelection,listPersonalPromos,normalizeManualFullName,activatePersonalPhone,saveManualFullName,revokePersonalPromo};
+module.exports={MARKER,DISCOUNT,phoneKey,isPersonalPromoCode,hasAutomaticPartnerPhone,rewardAvailable,validatePersonalPhone,selectCheckoutPromo,assertPersonalPromoSelection,listPersonalPromos,normalizeManualFullName,activatePersonalPhone,saveManualFullName,revokePersonalPromo};

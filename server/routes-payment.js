@@ -135,19 +135,21 @@ function tryDecrementStock(pointId, variantId, qty, legacyName, legacyWeight) {
 
 function createReservedOrder(orderData, pricedItems, inventorySource, bonesCustomerId) {
   return withImmediateTransaction(() => {
+    const storedBenefit=orderData.promoValidation?.reward===true?'reward':
+      orderData.promoValidation?.personal?(personalPromo.hasAutomaticPartnerPhone(db,personalPromo.phoneKey(orderData.customerPhone))?'discount_partner':'discount_other'):null;
     const info = db.prepare(`
       INSERT INTO orders
         (order_code, customer_name, customer_lname, customer_phone, customer_email, pickup_point, point_id, partner_id, partner_name, comment,
-         subtotal, discount, total, promo_code, payment_method, needs_delivery, has_custom_item,
+         subtotal, discount, total, promo_code, partner_benefit, payment_method, needs_delivery, has_custom_item,
          fulfillment_type, delivery_address, delivery_fee, referral_code, bones_used, commission_rate, is_partner_self_order, status,
          reservation_status, reservation_expires_at, inventory_source_type, inventory_source_id, payment_return_url)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'active', ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'active', ?, ?, ?, ?)
       RETURNING id,created_at,reservation_expires_at
     `).get(
       orderData.orderId, orderData.customerName, orderData.customerLname || null,
       orderData.customerPhone, orderData.customerEmail || null, orderData.pickupPoint,
       orderData.pointId || null, orderData.partnerId || null, orderData.partnerName || null, orderData.comment || null,
-      orderData.subtotal, orderData.discount || 0, orderData.total, orderData.promoCode || null,
+      orderData.subtotal, orderData.discount || 0, orderData.total, orderData.promoCode || null, storedBenefit,
       orderData.method || 'yookassa', orderData.needsDelivery ? 1 : 0, 0,
       orderData.fulfillmentType, orderData.deliveryAddress || null, orderData.deliveryFee,
       orderData.referralCode || null, orderData.bonesUsed, orderData.commissionRate, orderData.isSelfOrder ? 1 : 0,
@@ -163,8 +165,8 @@ function createReservedOrder(orderData, pricedItems, inventorySource, bonesCusto
     for (const item of pricedItems) {
       insertItem.run(orderRowId, item.variantId, item.name, item.weight, item.price, item.qty);
     }
-    personalPromo.assertPersonalPromoSelection(db,orderData.promoValidation,orderData.customerPhone);
-    if(!orderData.promoValidation?.personal)claimFirstPurchasePromo(orderData.promoValidation, orderRowId);
+    personalPromo.assertPersonalPromoSelection(db,orderData.promoValidation,orderData.customerPhone,{pointId:orderData.pointId,partnerId:orderData.partnerId});
+    if(!orderData.promoValidation?.personal&&!orderData.promoValidation?.reward)claimFirstPurchasePromo(orderData.promoValidation, orderRowId);
     reserveForOrder(orderRowId, inventorySource, pricedItems, bonesCustomerId, orderData.bonesUsed, orderData.physicalStockConfirmation);
     return {id:orderRowId,display_number:displayNumber,created_at:info.created_at,
       reservation_expires_at:info.reservation_expires_at};
@@ -449,7 +451,7 @@ function registerPaymentRoutes(router) {
       customerName, customerLname, pickupPoint, pointId, partnerId, comment,
       promoCode, cartItems,
       fulfillmentType, cityId, referralCode, bonesUsed,
-      confirmationMode, returnPath, advisorSelection, physicalStockConfirmation,
+      confirmationMode, returnPath, advisorSelection, physicalStockConfirmation, personalBenefit,
     } = ctx.body || {};
 
     if (!orderId || typeof amount !== 'number' || !customerPhone ||
@@ -466,7 +468,7 @@ function registerPaymentRoutes(router) {
     if (existingOrder) {
       const existingItems = db.prepare('SELECT variant_id, qty FROM order_items WHERE order_id = ?').all(existingOrder.id);
       if (!matchesQrPaymentRetry(existingOrder, existingItems, {
-        customerPhone, pointId, amount, cartItems, confirmationMode, returnPath,
+        customerPhone, pointId, amount, cartItems, confirmationMode, returnPath, personalBenefit,
       })) {
         return sendJson(res, 409, {
           code: 'PAYMENT_RETRY_MISMATCH',
@@ -590,13 +592,13 @@ function registerPaymentRoutes(router) {
     }
     const authoritativeFulfillment = 'pickup';
     const authoritativeDeliveryFee = 0;
-    let promoValidation = personalPromo.selectCheckoutPromo(db,promoCode,customerPhone,pointId,validateFirstPurchasePromo);
+    let promoValidation = personalPromo.selectCheckoutPromo(db,promoCode,customerPhone,pointId,validateFirstPurchasePromo,{benefit:personalBenefit,partnerId:advisorSelection==='self'?null:partnerId});
     let promoDiscount = 0;
     if (promoValidation) {
       if (!promoValidation.valid) {
         return sendJson(res, 409, {
           error: promoValidation.error,
-          code: 'FIRST_PURCHASE_PROMO_INVALID',
+          code: promoValidation.code||'FIRST_PURCHASE_PROMO_INVALID',
         });
       }
       // Use this validation's authoritative rate, not a hard-coded 20%.
@@ -626,6 +628,8 @@ function registerPaymentRoutes(router) {
       });
     }
     const authoritativePartnerId = attribution.id;
+    if(promoValidation?.reward&&!personalPromo.rewardAvailable(db,customerPhone,pointId,authoritativePartnerId))
+      return sendJson(res,409,{code:'PERSONAL_PROMO_CHANGED',error:'Выбор вознаграждения изменился. Проверьте заказ.'});
     const selectedPartnerName = attribution.name;
     if (attribution.source && attribution.source.startsWith('auto_')) {
       console.log('[create-payment] Заказ ' + orderId +

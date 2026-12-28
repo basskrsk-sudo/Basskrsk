@@ -82,7 +82,7 @@ test('Mini App only resubmits the same payment after explicit physical-stock con
  for(const hasNote of [false,true])for(const scenario of ['yes','no','network']){
   const calls=[],views=[],results=[],remembered=[],cleared=[],noted=[];
   const fields={buyerName:{value:'Test'},buyerPhone:{value:'+79990001122'},advisorSelect:{value:'self'},promoInput:{value:''},payButton:{}};
-  const state={verified:true,pointId:'salon',cart:[{variantId:1,qty:2}],email:'',pendingCode:'',paymentUncertain:false};
+  const state={verified:true,view:'checkout',pointId:'salon',cart:[{variantId:1,qty:2}],email:'',pendingCode:'',paymentUncertain:false};
   const code='TMA-1795670000000-abcdef1234567890';
   const error=Object.assign(Error('Stock mismatch'),{code:'STOCK_CONFIRMATION_REQUIRED',details:{pointId:'salon',items:[{variantId:1,requestedQty:2,name:'Test'}]}});
   const context={state,window:{HvostAndroidPayment:{hosted:()=>true,newCode:()=>code,remember:(id,flow,body)=>remembered.push({id,flow,body}),clear:id=>cleared.push(id),...(hasNote?{note:(id,data)=>noted.push({id,data})}:{})},HvostPhysicalStock:{resolve:async(data,body)=>{
@@ -197,4 +197,16 @@ test('Mini App phone quote applies discount without replacing payment inputs and
   calls[0].reject(Error('Late error'));assert.equal(await old,false);
   assert.equal(state.promoValid,true);assert.equal(state.promoInfo.personal,true);
   assert.equal(updates.length,1);
+});
+
+test('Mini App does not submit if partner benefit changes during stock refresh',async()=>{
+ const payment=html.slice(html.indexOf('async function payImpl()'),html.indexOf('function showCheckoutError('));
+ const fields={buyerName:{value:'Test'},buyerPhone:{value:'+79990001122'},advisorSelect:{value:'23'},promoInput:{value:''},payButton:{},miniPartnerBenefit:{value:'reward'},miniPartnerBenefitWrap:{hidden:false}};
+ const state={verified:true,view:'checkout',pointId:'salon',cart:[{variantId:1,qty:2}],email:'',pendingCode:'',paymentUncertain:false};
+ const errors=[];
+ const ctx={state,window:{HvostAndroidPayment:{hosted:()=>true}},currentPoint:()=>({id:'salon',name:'Salon'}),el:id=>fields[id],
+  cleanPhone:x=>x,applyPromo:async()=>true,reloadStock:async()=>{fields.miniPartnerBenefit.value='';return true;},checkoutTotal:()=>500,money:String,
+  api:async()=>assert.fail('never submit changed choice'),showCheckoutError:msg=>errors.push(msg),toast(){},Date,Math};
+ vm.createContext(ctx);vm.runInContext(payment,ctx);await ctx.payImpl();
+ assert.match(errors[0],/Данные заказа изменились/);assert.equal(fields.payButton.disabled,false);assert.equal(state.pendingCode,'');
 });

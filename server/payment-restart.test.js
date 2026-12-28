@@ -15,15 +15,16 @@ function deadline(p,ms,label){
   let timer;
   return Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),ms);})]).finally(()=>clearTimeout(timer));
 }
-function harness(t,{deposit=false}={}){
+function harness(t,{deposit=false,benefit=null}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-payment-restart-'));
   const all=[],calls=[],errors=[],ledger=new Map();
   let hold=null,seed=true;
   const code='TG-'+Date.now()+'-1234567890abcdef';
-  const body={orderId:code,amount:680,customerPhone:'+79990001234',customerName:'Test customer',
+  const expectedTotal=benefit==='reward'?800:680;
+  const body={orderId:code,amount:expectedTotal,customerPhone:'+79990001234',customerName:'Test customer',
     pickupPoint:'restart-salon',pointId:'restart-salon',partnerId:1,method:'yookassa',
     fulfillmentType:'pickup',confirmationMode:'redirect',returnPath:'/p/restart-salon/restart-lung',
-    promoCode:'HV15',bonesUsed:0,cartItems:[{variantId:1,qty:2},{variantId:2,qty:1}]};
+    promoCode:'HV15',...(benefit?{personalBenefit:benefit}:{}),bonesUsed:0,cartItems:[{variantId:1,qty:2},{variantId:2,qty:1}]};
   const key=createHash('sha256').update(code).digest('hex');
   function handle(child,m){
     const reply=(data,status=200)=>{if(child.connected)child.send({type:'gateway-result',id:m.id,body:data,status},()=>{});};
@@ -31,7 +32,7 @@ function harness(t,{deposit=false}={}){
       if(m.method==='POST'&&m.path==='/v3/payments'){
         calls.push({key:m.key,body:m.body});
         assert.equal(m.key,key);assert.equal(m.body.metadata.order_code,code);
-        assert.deepEqual(m.body.amount,{value:'680.00',currency:'RUB'});
+        assert.deepEqual(m.body.amount,{value:expectedTotal.toFixed(2),currency:'RUB'});
         let row=ledger.get(key);
         if(row)assert.deepEqual(m.body,row.body,'same idempotency key and exact provider body after restart');
         else{
@@ -51,7 +52,7 @@ function harness(t,{deposit=false}={}){
       env:{PATH:process.env.PATH||'',HOME:dir,TZ:'UTC',DATA_DIR:dir,NODE_ENV:'test',
         TOKEN_SECRET:'restart-fixture-only',PUBLIC_URL:'https://restart.invalid',YOOKASSA_SHOP_ID:'restart-fixture',
         YOOKASSA_SECRET_KEY:'synthetic-only',HM_RESTART_FIXTURE:'1',HM_RESTART_SEED:seed?'1':'0',
-        HM_RESTART_HOLD_PAID_ACK:holdPaidAck?'1':'0',HM_RESTART_DEPOSIT:deposit?'1':'0',HM_RESTART_DEPOSIT_RECOVER:recoverDeposit?'1':'0'}});
+        HM_RESTART_HOLD_PAID_ACK:holdPaidAck?'1':'0',HM_RESTART_BENEFIT:benefit||'',HM_RESTART_DEPOSIT:deposit?'1':'0',HM_RESTART_DEPOSIT_RECOVER:recoverDeposit?'1':'0'}});
     seed=false;let stderr='';
     child.stderr.on('data',data=>{stderr=(stderr+data).slice(-6000);});
     child.once('error',error=>ready.reject(error));
@@ -74,7 +75,7 @@ function harness(t,{deposit=false}={}){
       req.on('error',reject);req.setTimeout(15000,()=>req.destroy(Error('Fixture HTTP timed out')));req.end(payload||undefined);
     });
   }
-  const post=p=>request(p,'POST','/api/create-payment',body);
+  const post=(p,patch={})=>request(p,'POST','/api/create-payment',{...body,...patch});
   const poll=p=>request(p,'GET','/api/order-payment-status/'+code);
   const hook=p=>request(p,'POST','/api/yookassa-webhook',{object:{id:'restart-payment-1'}});
   const resume=p=>request(p,'POST','/api/redirect-payment/'+code+'/resume',{});
@@ -87,16 +88,18 @@ function harness(t,{deposit=false}={}){
     // Inspect only after the child exited: no second active writer.
     const db=new DatabaseSync(path.join(dir,'taiga.db'),{readOnly:true});
     try{
-      const rows=db.prepare('SELECT id,status,total,discount,reservation_status,yookassa_payment_id FROM orders WHERE order_code=?').all(code);
+      const rows=db.prepare('SELECT id,status,total,discount,reservation_status,yookassa_payment_id,partner_benefit,promo_code,commission_rate FROM orders WHERE order_code=?').all(code);
       assert.equal(rows.length,1);const row=rows[0];
-      assert.equal(row.status,paid?'paid':'pending');assert.equal(row.total,680);assert.equal(row.discount,120);
+      assert.equal(row.status,paid?'paid':'pending');assert.equal(row.total,expectedTotal);assert.equal(row.discount,800-expectedTotal);
+      assert.equal(row.partner_benefit,benefit==='discount'?'discount_partner':benefit);
+      if(benefit){assert.equal(row.promo_code,benefit==='discount'?'SVOI15':null);assert.equal(row.commission_rate,benefit==='discount'?0:0.15);}
       assert.equal(row.reservation_status,paid?'consumed':'active');
       assert.equal(row.yookassa_payment_id,linked?'restart-payment-1':null);
       assert.deepEqual(db.prepare('SELECT qty FROM stock WHERE point_id=? ORDER BY variant_id').all('restart-salon').map(r=>r.qty),[18,19]);
       assert.equal(db.prepare('SELECT count(*) n FROM order_items WHERE order_id=?').get(row.id).n,2);
-      assert.equal(db.prepare('SELECT count(*) n FROM first_purchase_point_promo_claims WHERE order_id=?').get(row.id).n,1);
+      assert.equal(db.prepare('SELECT count(*) n FROM first_purchase_point_promo_claims WHERE order_id=?').get(row.id).n,benefit?0:1);
       const customer=db.prepare('SELECT orders_count,total_spent FROM customers WHERE phone=?').get('79990001234');
-      if(paid){assert.equal(customer.orders_count,1);assert.equal(customer.total_spent,680);}
+      if(paid){assert.equal(customer.orders_count,1);assert.equal(customer.total_spent,expectedTotal);}
       else assert.ok(!customer||customer.orders_count===0);
       if(depositState){
         const job=db.prepare('SELECT state FROM partner_deposit_auto_jobs WHERE order_id=?').get(row.id);
@@ -206,3 +209,26 @@ test('paid commit retains automatic deposit work across SIGKILL before the worke
  assert.equal((await h.stop(again,'SIGTERM')).code,0);
  h.inspect({linked:true,paid:true,depositState:'settled'});assert.equal(h.calls.length,1);
 });
+
+for(const benefit of ['discount','reward']){
+ test('groomer '+benefit+' persists through real checkout transaction and process restart',{timeout:60000},async t=>{
+  const h=harness(t,{benefit}),first=await h.launch();
+  if(benefit==='reward'){
+   const rejected=await h.post(first,{customerPhone:'+79990009999'});
+   assert.equal(rejected.status,409);assert.equal(rejected.body.code,'PERSONAL_PROMO_CHANGED');assert.equal(h.calls.length,0);
+  }
+  const created=await h.post(first);
+  assert.equal(created.status,201,JSON.stringify(created.body));assert.equal(h.calls.length,1);
+  assert.equal((await h.stop(first,'SIGTERM')).code,0);
+  h.inspect({linked:true});
+  const next=await h.launch();
+  const changed=await h.post(next,{personalBenefit:benefit==='reward'?'discount':'reward'});
+  assert.equal(changed.status,409);assert.equal(changed.body.code,'PAYMENT_RETRY_MISMATCH');
+  const recovered=await h.post(next);assert.equal(recovered.status,200,JSON.stringify(recovered.body));
+  assert.equal(recovered.body.payment_id,'restart-payment-1');assert.equal(h.calls.length,1);
+  h.markPaid();assert.equal((await h.hook(next)).status,200);assert.equal((await h.hook(next)).status,200);
+  assert.equal((await h.poll(next)).body.paid,true);
+  assert.equal((await h.stop(next,'SIGTERM')).code,0);
+  h.inspect({linked:true,paid:true});assert.equal(h.calls.length,1);
+ });
+}

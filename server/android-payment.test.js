@@ -55,7 +55,7 @@ test('Android detection, opaque IDs, tab-local request, matching cleanup and Tel
 });
 function harness(responses,withSnapshot=false,ua='Android Chrome',extra={}){
  const h=helper(ua,{}, {confirm:extra.confirm}),els={},events={},requests=[];
- const document={hidden:false,getElementById(id){return els[id]||(els[id]={hidden:true,disabled:false,textContent:'',href:'',focus(){},select(){}});},addEventListener:(name,fn)=>events[name]=fn};
+ const document={hidden:false,getElementById(id){return els[id]||(els[id]={hidden:true,disabled:false,textContent:'',href:'',focus(){},select(){},setAttribute(name,value){this[name]=value;}});},addEventListener:(name,fn)=>events[name]=fn};
  h.window.addEventListener=(name,fn)=>events[name]=fn;
  const body={orderId:code,confirmationMode:'redirect',bonesUsed:0,cartItems:[{variantId:1,qty:2}],...extra.body};
  h.api.remember(code,'qr',withSnapshot?body:null);
@@ -391,7 +391,7 @@ test('Checkout uses one prominent concise VPN notice per visible screen and keep
  }
  assert.match(source('max-miniapp.html'),/max-miniapp\.js\?v=20261212-vpn/);
  assert.match(source('miniapp.html'),/miniapp-reliability\.js\?v=20261212-vpn/);
- assert.match(source('pay.html'),/payment-handoff\.js\?v=20261228-resume-existing/);
+ assert.match(source('pay.html'),/payment-handoff\.js\?v=20261228-benefit-choice/);
 });
 
 
@@ -790,4 +790,19 @@ test('explicit resume verifies attached payment again and cannot create another 
   response={...payment,status:'canceled'};await invoke();assert.deepEqual(released,[1]);assert.equal(get().reservation_expires_at,oldExpiry);
   response=payment;changeDuringRead=true;await invoke();assert.equal(get().status,'paid');assert.equal(get().reservation_expires_at,oldExpiry);assert.equal(wake.length,1);
  }finally{db.close();}
+});
+
+test('three checkout steps follow verified state, never infer success from expiry',async()=>{
+ const h=harness([{data:{status:'pending',confirmation_url:payment.confirmation.confirmation_url}},{data:{status:'pending',reservation_expired:true,can_recover:false}},{data:{status:'paid',paid:true,return_path:'/p/salon/lung?payment_return='+code}}]);
+ await flush();assert.equal(h.els.handoffCheckoutSteps['data-hm-current'],'pay');
+ h.els.check.onclick();await flush();
+ assert.equal(h.els.handoffCheckoutSteps['data-hm-current'],'check');
+ h.els.check.onclick();await flush();
+ assert.equal(h.els.handoffCheckoutSteps['data-hm-current'],'paid');
+ assert.ok(h.requests.every(r=>r.method==='GET'));
+});
+test('cancellation and unknown status never mark checkout complete',async()=>{
+ const h=harness([{status:404},{data:{status:'failed',return_path:'/p/salon/lung?payment_return='+code}}],true);
+ await flush();assert.equal(h.els.handoffCheckoutSteps['data-hm-current'],'unknown');
+ h.els.check.onclick();await flush();assert.equal(h.els.handoffCheckoutSteps['data-hm-current'],'failed');
 });

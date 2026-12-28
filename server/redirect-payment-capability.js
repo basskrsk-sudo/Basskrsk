@@ -56,7 +56,7 @@ function retryCheckoutBody(order,items){
     customerPhone:order.customer_phone,customerEmail:order.customer_email,customerName:order.customer_name,
     customerLname:order.customer_lname,pickupPoint:order.pickup_point,pointId:order.point_id,
     partnerId:order.partner_id,advisorSelection:order.partner_id?null:'self',comment:order.comment,
-    promoCode:order.promo_code,referralCode:order.referral_code,bonesUsed:Number(order.bones_used||0),
+    promoCode:order.promo_code,...(order.partner_benefit==='reward'?{personalBenefit:'reward'}:{}),referralCode:order.referral_code,bonesUsed:Number(order.bones_used||0),
     fulfillmentType:order.fulfillment_type,deliveryAddress:order.delivery_address,
     cityId:order.fulfillment_type==='home_delivery'?order.inventory_source_id:null,
     cartItems:items.map(i=>({variantId:i.variant_id,qty:i.qty}))};
