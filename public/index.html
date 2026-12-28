@@ -14,6 +14,25 @@
      Так сбой внешнего скрипта не создаёт заказ, который клиент не может оплатить. -->
 <link rel="preconnect" href="https://yookassa.ru">
 <style>
+/* hm-checkout-progress-v1: offline-safe presentation only */
+.hm-checkout-progress{box-sizing:border-box;margin:0 0 16px;padding:12px 8px;background:#f4f8f4;border:1px solid #d5e4d8;border-radius:12px;color:#0a4a38;text-align:center;min-width:0}
+.hm-checkout-caption{font-size:13px;font-weight:750;line-height:1.35;margin:0 0 10px}
+.hm-checkout-progress .hm-checkout-list{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px}
+.hm-checkout-progress .hm-checkout-list li{position:relative;display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0;margin:0;padding:0;font-size:clamp(10px,2.9vw,13px);line-height:1.25;color:#51675c;overflow-wrap:anywhere}
+.hm-checkout-list li:not(:last-child)::after{content:"";position:absolute;top:14px;left:calc(50% + 17px);width:calc(100% - 32px);height:2px;background:#ccd9cf;border-radius:2px}
+.hm-checkout-progress .hm-checkout-dot{position:relative;z-index:1;display:grid;place-items:center;box-sizing:border-box;width:30px;height:30px;border:1px solid #91a99a;border-radius:50%;background:#fff;color:#345a48;font:700 14px/1 system-ui,sans-serif}
+.hm-checkout-list li.hm-step-done .hm-checkout-dot,.hm-checkout-list li.hm-step-current .hm-checkout-dot{background:#0a4a38;border-color:#0a4a38;color:#fff}
+.hm-checkout-list li.hm-step-done::after{background:#0a4a38}
+.hm-checkout-list li.hm-step-current .hm-checkout-dot{outline:2px solid #b8d5c1;outline-offset:2px}
+.hm-checkout-list li.hm-step-current,.hm-checkout-list li.hm-step-done{color:#0a4a38;font-weight:700}
+.hm-checkout-list li.hm-step-await .hm-checkout-dot{border:2px dashed #9b6b22;color:#754d14;background:#fff8e9}
+.hm-checkout-progress[data-hm-stage="failed"] .hm-step-current .hm-checkout-dot{background:#895023;border-color:#895023;outline-color:#e4c6a9}
+.hm-checkout-progress[data-hm-stage="paid"]{background:#e8f4eb}
+.hm-checkout-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.hm-checkout-steps[data-hm-current]>.hm-checkout-progress{display:none}
+.hm-checkout-steps[data-hm-current="form"]>.hm-checkout-progress[data-hm-stage="form"],.hm-checkout-steps[data-hm-current="pay"]>.hm-checkout-progress[data-hm-stage="pay"],.hm-checkout-steps[data-hm-current="check"]>.hm-checkout-progress[data-hm-stage="check"],.hm-checkout-steps[data-hm-current="paid"]>.hm-checkout-progress[data-hm-stage="paid"],.hm-checkout-steps[data-hm-current="failed"]>.hm-checkout-progress[data-hm-stage="failed"],.hm-checkout-steps[data-hm-current="unknown"]>.hm-checkout-progress[data-hm-stage="unknown"],.hm-checkout-steps[data-hm-current="testpaid"]>.hm-checkout-progress[data-hm-stage="testpaid"],.hm-checkout-steps[data-hm-current="refunded"]>.hm-checkout-progress[data-hm-stage="refunded"]{display:block}
+.hm-checkout-steps[data-hm-current="hidden"]{display:none}
+
   :root {
     --forest:   #0A4A38;
     --deep:     #0D5C46;
@@ -2377,17 +2396,11 @@
   <div class="modal" style="position:relative;">
     <button class="modal-close" onclick="closeModal()">×</button>
 
-    <!-- Индикатор шагов -->
-    <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:1.5rem;">
-      <div id="step-dot-1" style="width:28px;height:28px;border-radius:50%;background:var(--deep);color:#fff;display:flex;align-items:center;justify-content:center;font-size:.8rem;font-weight:700;flex-shrink:0;">1</div>
-      <div style="flex:1;height:2px;background:var(--border);border-radius:2px;"><div id="step-line" style="height:100%;width:0%;background:var(--deep);border-radius:2px;transition:width .4s;"></div></div>
-      <div id="step-dot-2" style="width:28px;height:28px;border-radius:50%;background:var(--border);color:var(--muted);display:flex;align-items:center;justify-content:center;font-size:.8rem;font-weight:700;flex-shrink:0;transition:.3s;">2</div>
-    </div>
-
     <div class="hm-new-year-note"><span aria-hidden="true">❄</span> С Новым годом! 🐾 <span aria-hidden="true">✦</span></div>
 
     <!-- ШАГ 1: контакты + точка -->
     <div id="modal-step-1">
+      <div class="hm-checkout-progress" data-hm-stage="form"><div class="hm-checkout-caption">Шаг 1 из 3 · Оформление</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">1</span><span>Оформление</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div>
       <div class="checkout-mascot-row">
         <h2>Покупка за минуту</h2>
         <img class="mascot-checkout" src="/images/mascot/checkout-v2-clean.webp" alt="" width="600" height="383" loading="lazy" decoding="async">
@@ -2456,6 +2469,7 @@
 
     <!-- ШАГ 2: итог перед оплатой -->
     <div id="modal-step-2" style="display:none;">
+      <div id="catalogModalProgress" class="hm-checkout-steps" data-hm-current="pay"><div class="hm-checkout-progress" data-hm-stage="pay"><div class="hm-checkout-caption">Шаг 2 из 3 · Оплата</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div><div class="hm-checkout-progress" data-hm-stage="check"><div class="hm-checkout-caption">Шаг 3 из 3 · Проверяем оплату</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-await"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата<span class="hm-checkout-sr"> — ожидает подтверждения</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div><div class="hm-checkout-progress" data-hm-stage="failed"><div class="hm-checkout-caption">Шаг 2 из 3 · Оплата не завершена</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div></div>
       <h2 style="margin-bottom:1.25rem;">Подтверждение и оплата</h2>
       <div id="order-summary-modal" style="background:var(--cream);border-radius:var(--radius);padding:1rem;margin-bottom:1.2rem;font-size:.88rem;line-height:1.8;"></div>
       <div style="background:#FDF3DC;border-radius:var(--radius);padding:.9rem 1rem;margin-bottom:1.4rem;font-size:.83rem;color:var(--deep);display:flex;gap:.7rem;align-items:flex-start;">
@@ -2466,6 +2480,7 @@
       <button class="submit-btn" id="pay-btn" onclick="launchYooKassaPayment()" style="display:flex;align-items:center;justify-content:center;gap:.6rem;">
         <span>Оплатить</span><span id="pay-amount" style="opacity:.85;font-weight:400;font-size:.9rem;"></span>
       </button>
+      <p style="font-size:.84rem;line-height:1.5;margin:10px 0;color:var(--muted);text-align:center;">Подтвердите платёж в банке и вернитесь к заказу. Товар можно забрать после подтверждения оплаты.</p>
       <a id="hosted-payment-continue" class="submit-btn" style="display:none;text-align:center;text-decoration:none;margin-top:.8rem" rel="noreferrer">Проверить и продолжить оплату →</a>
       <details style="font-size:.82rem;margin-top:.7rem;color:var(--muted)"><summary style="min-height:44px;padding:12px 0;cursor:pointer">Экстренная оплата при сбое</summary><p>Только если предыдущий платёж не начат или точно отменён. Резервный магазин может не учитывать скидки и бонусы.</p><a href="https://pay.хвостмаркет.рф/" rel="noreferrer" onclick="return allowCatalogEmergency(event)" style="display:block;width:fit-content;margin:10px auto 0;padding:10px 8px;min-height:44px;font-size:13px;font-weight:500;color:#76511f;text-decoration:underline;text-align:center">Открыть резервный магазин</a></details>
       <div id="catalog-payment-countdown" role="timer" aria-live="off" style="display:none;justify-content:space-between;align-items:center;gap:.75rem;background:#eef6ef;color:var(--deep);border:1px solid #cfe3d2;border-radius:var(--radius);padding:.8rem 1rem;margin:.8rem 0;font-size:.85rem;font-weight:650;">
@@ -2486,6 +2501,7 @@
 <!-- СТРАНИЦА УСПЕШНОЙ ОПЛАТЫ -->
 <div class="page" id="page-payment-result">
   <div style="max-width:560px;margin:0 auto;padding:80px 5vw;text-align:center;">
+    <div id="catalogCheckoutSteps" class="hm-checkout-steps" data-hm-current="check"><div class="hm-checkout-progress" data-hm-stage="check"><div class="hm-checkout-caption">Шаг 3 из 3 · Проверяем оплату</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-await"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата<span class="hm-checkout-sr"> — ожидает подтверждения</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div><div class="hm-checkout-progress" data-hm-stage="pay"><div class="hm-checkout-caption">Шаг 2 из 3 · Оплата</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div><div class="hm-checkout-progress" data-hm-stage="failed"><div class="hm-checkout-caption">Шаг 2 из 3 · Оплата не завершена</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-current" aria-current="step"><span class="hm-checkout-dot" aria-hidden="true">2</span><span>Оплата</span></li><li class="hm-step-future"><span class="hm-checkout-dot" aria-hidden="true">3</span><span>Подтверждение</span></li></ol></div></div>
     <div style="font-size:3rem;margin-bottom:1rem;">⏳</div>
     <h1 id="payment-result-title" style="color:var(--deep);margin-bottom:1rem;">Подтверждаем оплату…</h1>
     <p id="payment-result-message" style="color:var(--muted);line-height:1.8;">Проверяем статус заказа на сервере. Дождитесь результата.</p>
@@ -2496,6 +2512,7 @@
 </div>
 <div class="page" id="page-success">
   <div style="max-width:560px;margin:0 auto;padding:80px 5vw;text-align:center;">
+    <div class="hm-checkout-progress" data-hm-stage="paid"><div class="hm-checkout-caption">Все 3 шага выполнены</div><ol class="hm-checkout-list" role="list" aria-label="Этапы покупки"><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оформление<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Оплата<span class="hm-checkout-sr"> — выполнено</span></span></li><li class="hm-step-done"><span class="hm-checkout-dot" aria-hidden="true">✓</span><span>Подтверждение<span class="hm-checkout-sr"> — выполнено</span></span></li></ol></div>
     <span class="hm-success-mascot"><img class="mascot-success" src="/images/mascot/purchase-success-v2.webp" alt="Довольный хаски на четырёх лапах рядом с пакетом покупок" width="640" height="601" loading="lazy" decoding="async"></span>
     <h1 style="color:var(--deep);margin-bottom:1rem;">Оплата прошла!</h1>
     <p id="success-subtitle" style="color:var(--muted);line-height:1.8;margin-bottom:1.4rem;">Товар оплачен — заберите его из минимаркета самостоятельно.</p>
@@ -5808,9 +5825,7 @@ async function goToPaymentImpl(run) {
   catalogConfirmedCheckout = { key: catalogPaymentContextKey(), total };
   document.getElementById('modal-step-1').style.display = 'none';
   document.getElementById('modal-step-2').style.display = 'block';
-  document.getElementById('step-dot-2').style.background = 'var(--deep)';
-  document.getElementById('step-dot-2').style.color = '#fff';
-  document.getElementById('step-line').style.width = '100%';
+  document.getElementById('catalogModalProgress')?.setAttribute?.('data-hm-current','pay');
 }
 
 function backToStep1() {
@@ -5818,9 +5833,6 @@ function backToStep1() {
   catalogConfirmedCheckout = null;
   document.getElementById('modal-step-1').style.display = 'block';
   document.getElementById('modal-step-2').style.display = 'none';
-  document.getElementById('step-dot-2').style.background = 'var(--border)';
-  document.getElementById('step-dot-2').style.color = 'var(--muted)';
-  document.getElementById('step-line').style.width = '0%';
 }
 
 let ykCheckoutInstance = null;
@@ -6295,6 +6307,7 @@ async function launchYooKassaPaymentImpl() {
 
     const showFailedPayment = function() {
       if (paymentUiFinished) return;
+      document.getElementById('catalogModalProgress')?.setAttribute?.('data-hm-current','failed');
       paymentUiFinished = true;
       stopCatalogPaymentCountdown();
       stopPaymentStatusPolling();
@@ -6322,6 +6335,7 @@ async function launchYooKassaPaymentImpl() {
     };
 
     checkout.on('success', async function() {
+      document.getElementById('catalogModalProgress')?.setAttribute?.('data-hm-current','check');
       stopCatalogPaymentCountdown();
       if (reservationNote) {
         reservationNote.textContent = '⏳ Подтверждаем успешную оплату на сервере. Не закрывайте страницу…';
@@ -6332,6 +6346,7 @@ async function launchYooKassaPaymentImpl() {
 
     // Provider UI events are not authoritative about cancellation.
     const showAwaitingStatus = function(message) {
+      document.getElementById('catalogModalProgress')?.setAttribute?.('data-hm-current','check');
       widgetBox.style.display='none';
       if(reservationNote){reservationNote.textContent=message;reservationNote.style.display='block';}
       if(recheck){recheck.style.display='block';recheck.onclick=refreshPaymentStatus;}
@@ -6398,6 +6413,7 @@ async function handleRedirectPaymentReturn() {
   // повторять проверку платежа, а не возвращать покупателя на главную.
   closeModal();
   showPage('payment-result');
+  document.getElementById('catalogCheckoutSteps')?.setAttribute?.('data-hm-current','check');
   document.getElementById('payment-result-title').textContent = 'Подтверждаем оплату…';
   document.getElementById('payment-result-message').textContent = 'Проверяем статус заказа ' + orderCode + ' на сервере. Дождитесь результата.';
   const retryButton = document.getElementById('payment-result-retry');
@@ -6442,12 +6458,14 @@ async function handleRedirectPaymentReturn() {
         window.HvostAndroidPayment.followRetry(orderCode,data.retry_order_code,data.return_path);return;
       }
       if(res.ok&&data.status==='pending'&&(data.confirmation_url||data.reservation_expired)&&window.HvostAndroidPayment?.codeValid(orderCode)){
+        document.getElementById('catalogCheckoutSteps')?.setAttribute?.('data-hm-current','pay');
         document.getElementById('payment-result-title').textContent='Платёж ещё не завершён';
         document.getElementById('payment-result-message').textContent='Проверьте статус или продолжите тот же платёж. Повторную покупку создавать не нужно.';
         retryButton.style.display='inline-flex';retryButton.textContent=data.can_resume_existing===false?'Проверить этот заказ':'Продолжить этот платёж';retryButton.onclick=()=>window.HvostAndroidPayment.go(orderCode);return;
       }
       if (res.ok && ['failed', 'cancelled', 'canceled'].includes(data.status)) {
         if(!window.HvostAndroidPayment?.codeValid(data.retry_order_code))window.HvostAndroidPayment?.clear(orderCode);
+        document.getElementById('catalogCheckoutSteps')?.setAttribute?.('data-hm-current','failed');
         document.getElementById('payment-result-title').textContent = 'Оплата не завершена';
         document.getElementById('payment-result-message').textContent = 'Платёж отменён. Можно открыть каталог и попробовать оплатить заново.';
         if(window.HvostAndroidPayment?.codeValid(data.retry_order_code)&&window.HvostAndroidPayment.codeValid(orderCode)){

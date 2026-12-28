@@ -11,6 +11,8 @@
   // Only explicit validation failures known to occur before creating a payment.
   var editCodes=['ORDER_TOTAL_CHANGED','FIRST_PURCHASE_PROMO_INVALID','STOCK_UNAVAILABLE','STOCK_CONFIRMATION_REQUIRED','VARIANT_NOT_FOUND','VARIANT_INACTIVE','POINT_UNAVAILABLE','ADVISOR_SELECTION_ERROR','ADVISOR_SELECTION_REQUIRED','PARTNER_POINT_MISMATCH','INVALID_QUANTITY','INVALID_CATALOG_PRICE','AMBIGUOUS_VARIANT','EMPTY_CART','TOO_MANY_LINES','CUSTOM_ITEM_NOT_ALLOWED','INVALID_ORDER_TOTAL','SELF_ORDER_BONES_FORBIDDEN'];
   function show(id,on){var node=el(id);if(node)node.hidden=!on;}
+  // Pure presentation, including compatibility with an older cached pay.html.
+  function progress(stage){el('handoffCheckoutSteps')?.setAttribute?.('data-hm-current',stage);}
   function showDirect(on){var node=el('directPage');if(node&&valid){node.href='/api/redirect-payment/'+encodeURIComponent(code)+'/direct';node.hidden=!on;}}
   function safePath(path){
     try{
@@ -69,6 +71,7 @@
     // The provider decides whether this existing payment can still be paid.
     // No continuation after expiry, explicit 404, mismatch or terminal status.
     if(!canRetainBankLink())return false;
+    progress('check');
     el('title').textContent='Не удалось обновить статус';
     el('message').textContent='Можно открыть ранее полученную ссылку на этот же платёж до истечения времени. Если деньги уже списаны, не платите повторно — проверьте статус. Если основная кнопка оплаты не сработала, откройте оплату в новой вкладке или скопируйте ссылку.';
     return true;
@@ -78,6 +81,7 @@
     show('paymentCountdown',false);show('paymentExpiredHint',false);
   }
   function showExpired(data){
+    progress('check');
     clearBankLink();showDirect(false);show('recover',false);
     // A cached client/server may omit this flag; the existing resume POST
     // still independently verifies the same payment before reopening.
@@ -107,6 +111,7 @@
     });
   }
   function error(message){
+    progress('unknown');
     stopCountdown();
     retryMode=null;show('retry',false);show('dismissOrder',false);
     clearBankLink();showDirect(valid);show('recover',false);show('result',false);
@@ -139,12 +144,14 @@
       else window.HvostAndroidPayment.clear(code);
       showDirect(false);show('emergencyLink',!data.paid&&!retryTarget&&data.emergency_allowed===true);show('emergencyHelp',!data.paid&&!retryTarget);
       show('hm-paid-mascot',data.paid===true);
+      progress(data.paid===true?'paid':'failed');
       el('title').textContent=data.paid?'✅ Оплата подтверждена':'Платёж отменён';
       el('message').textContent=data.paid?'Оплата проверена на сервере. Откройте заказ, чтобы увидеть результат.':retryTarget?'Этот платёж не состоялся. Можно повторить оплату сохранённого заказа.':'Этот платёж не состоялся. Можно вернуться к покупке.';
       if(path&&!retryCreated){el('result').href=path;show('result',true);}
       show('check',false);show('browserHelp',false);show('foot',false);
       return;
     }
+    progress(link&&data.status==='pending'&&data.reservation_expired!==true?'pay':data.status==='pending'?'check':'unknown');
     el('title').textContent=link?'Заказ готов к оплате':'Проверяем платёж';
     el('message').textContent=link?'На защищённой странице ЮKassa выберите СБП и свой банк или оплату картой. После оплаты вернитесь сюда.':
       'Подтверждения пока нет. Если вы уже оплатили в банке, не платите повторно — проверьте этот заказ.';
@@ -220,6 +227,7 @@
             var probe=await request('/api/order-payment-status/'+encodeURIComponent(code));
             if(probe.status===404){
               clearRejected(body,p);finished=true;
+              progress('form');
               el('title').textContent='Проверьте заказ';
               el('message').textContent=data.error||'Изменились условия заказа.';
               el('result').href=p;el('result').textContent='Вернуться к покупке →';
@@ -273,6 +281,7 @@
     finished=true;queuedCheck=false;retryMode=null;retryTarget=null;stopCountdown();clearBankLink();
     for(var id of ['dismissOrder','recover','retry','check','browserHelp','vpnNotice','emergencyHelp','foot'])show(id,false);
     showDirect(false);
+    progress('hidden');
     el('title').textContent='Заказ убран из списка';
     el('message').textContent='Удалена только запись в этом браузере. Платёж не отменён. Если обнаружите списание, обратитесь в поддержку.';
     var p='/';try{if(retryPath)p=new URL(retryPath,location.origin).pathname;}catch(_){}

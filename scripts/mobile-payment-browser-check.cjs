@@ -83,6 +83,10 @@ async function run(browserType,device,scenario){
    await page.waitForURL(origin+orderPath);
    await page.locator('#payLink').waitFor({state:'visible'});
    assert.equal(await page.locator('#payLink').getAttribute('href'),bank);
+   assert.equal(await page.locator('#handoffCheckoutSteps').getAttribute('data-hm-current'),'pay');
+   assert.equal(await page.locator('.hm-checkout-progress:visible .hm-step-done').count(),1);
+   assert.equal(await page.locator('.hm-checkout-progress:visible [aria-current="step"]').count(),1);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
    assert.equal(await page.locator('#hm-paid-mascot').getAttribute('hidden'),'');
    await page.locator('#payLink').click();
    await page.waitForURL(bank);
@@ -92,6 +96,8 @@ async function run(browserType,device,scenario){
    await page.locator('#result').waitFor({state:'visible'});
    assert.equal(await page.locator('#payLink').isVisible(),false);
    assert.equal(await page.locator('#hm-paid-mascot').getAttribute('hidden'),null);
+   assert.equal(await page.locator('#handoffCheckoutSteps').getAttribute('data-hm-current'),'paid');
+   assert.equal(await page.locator('.hm-checkout-progress:visible .hm-step-done').count(),3);
    assert.equal(createCalls.length,1);
    assert.ok(statusCalls>=2);
   }else{
@@ -107,6 +113,8 @@ async function run(browserType,device,scenario){
    await reopened.locator('#retryQrPayment').click();
    await reopened.waitForURL(origin+orderPath);
    await reopened.locator('#recover').waitFor({state:'visible'});
+   assert.equal(await reopened.locator('#handoffCheckoutSteps').getAttribute('data-hm-current'),'unknown');
+   assert.equal(await reopened.locator('.hm-checkout-progress:visible .hm-step-done').count(),0);
    assert.equal(createCalls.length,1,'status lookup must not POST');
    await reopened.locator('#recover').click();
    await reopened.locator('#payLink').waitFor({state:'visible'});

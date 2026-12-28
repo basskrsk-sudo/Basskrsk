@@ -22,7 +22,7 @@ function catalogContext(status) {
     URL, console, AbortController,
     window: { location: { href: 'https://example.test/?payment_return=TG-test' } },
     document: { getElementById(id) {
-      if (!elements.has(id)) elements.set(id, { style: {}, textContent: '', innerHTML: '' });
+      if (!elements.has(id)) elements.set(id, { style: {}, textContent: '', innerHTML: '', setAttribute(name,value){this[name]=value;} });
       return elements.get(id);
     } },
     closeModal() {}, showPage(id) { pages.push(id); },
@@ -83,6 +83,7 @@ test('задержка подтверждения оставляет экран 
   assert.deepEqual(pages, ['payment-result']);
   assert.equal(elements.get('payment-result-retry').style.display, 'inline-flex');
   assert.equal(elements.get('payment-result-title').textContent, 'Платёж ещё обрабатывается');
+  assert.equal(elements.get('catalogCheckoutSteps')['data-hm-current'],'check');
 });
 
 test('отменённый платёж не показывает экран успешной оплаты', async () => {
@@ -90,6 +91,7 @@ test('отменённый платёж не показывает экран у�
   await context.handleRedirectPaymentReturn();
   assert.deepEqual(pages, ['payment-result']);
   assert.equal(elements.get('payment-result-title').textContent, 'Оплата не завершена');
+  assert.equal(elements.get('catalogCheckoutSteps')['data-hm-current'],'failed');
 });
 
 test('QR возврат проверяет оплату даже после продажи последней единицы', async () => {
