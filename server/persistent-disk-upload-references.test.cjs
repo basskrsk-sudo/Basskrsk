@@ -177,7 +177,7 @@ test('reviewed media audit hashes only exact manifest paths; missing, same-size 
  const {verifyReviewedMedia}=require('./persistent-disk-upload-references.cjs'),{createHash}=require('node:crypto');
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'hm-reviewed-media-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const dir=path.join(root,'uploads');await fs.mkdir(dir);
- const raw=Buffer.from('synthetic fixed bytes'),other=Buffer.from('synthetic other byte');
+ const raw=Buffer.from('synthetic fixed bytes'),other=Buffer.from('synthetic other bytes');
  assert.equal(raw.length,other.length);
  const entry=(name)=>({name,bytes:raw.length,sha256:createHash('sha256').update(raw).digest('hex')});
  const p=['product-0000000000000001.webp','product-0000000000000002.webp','product-0000000000000003.webp','product-0000000000000004.webp'].map(entry);
