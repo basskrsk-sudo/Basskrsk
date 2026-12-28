@@ -224,6 +224,19 @@ async function postClubMaxMessage(chatId, html) {
   }
 }
 
+// Published edits reuse the existing authenticated MAX API, not a relay
+// or a second sending path. Construct only on a moderator's first request.
+let publishedClubEditor;
+function getPublishedClubEditor(){
+  const editor=require('./partner-club-max-edit');
+  publishedClubEditor??=editor.createPublishedEditor({
+    db,isModerator:chat=>require('./routes-partner-club').isMaxClubModerator(chat),
+    currentGroup:()=>require('./partner-club-max').configured()?.chat_id,
+    provider:editor.createProvider(maxApi)
+  });
+  return publishedClubEditor;
+}
+
 // Private previews are confirmed against the explicitly linked dialog.
 async function sendClubMaxReview(chatId,html,attachments){
   try{
@@ -320,6 +333,7 @@ function buildMaxHelp(chatId) {
     '/support_history номер — история переписки; /support_close номер — закрыть обращение.',
     'Подтверждение отчёта об остатках — кнопкой в боте.',
   ];
+  if(hasOwnerTools)lines.push('', '/clubhistory — история опубликованных сообщений MAX (модератор клуба); /clubedit ID — изменить текст после предпросмотра; /clubeditcheck ID — проверить результат.');
   if(hasOwnerTools)lines.push('', '/usageaudit — суммарное использование функций за всё время и 30 дней (только чтение).');
   if(hasOwnerTools)lines.push('', '/deposit ID — состояние депозита; /deposit ID on или off — режим точки.');
   if(hasOwnerTools)lines.push('', '/payouts — выплаты по точкам; /debts — вся задолженность. Следующая страница: /payouts 2 или /debts 2.');
@@ -497,6 +511,22 @@ async function processUpdate(update) {
     const callbackId = callback.callback_id || update.callback_id;
     // Reserve moderation is handled only by its isolated cloud receiver.
     if(typeof payload==='string'&&payload.startsWith('rclub:'))return;
+    if(require('./partner-club-max-edit').isCallback(payload)){
+      const recipient=message.recipient,actor=callback.user?.user_id;
+      const ownDialog=recipient?.chat_type==='dialog'&&actor!=null&&callback.user?.is_bot!==true&&
+        recipient.user_id!=null&&String(actor)===String(recipient.user_id)&&
+        String(recipient.chat_id)===String(chatId)&&
+        (typeof actor!=='number'||Number.isSafeInteger(actor))&&
+        (typeof chatId!=='number'||Number.isSafeInteger(chatId))&&
+        require('./routes-partner-club').isMaxClubModerator(chatId);
+      if(!ownDialog)return;
+      // Acknowledge the button before the provider reads and possible edit.
+      await answerMaxCallback(callbackId,'Запрос принят. Проверяю публикацию.',false);
+      const result=await getPublishedClubEditor().callback(chatId,actor,payload);
+      if(result?.message&&require('./routes-partner-club').isMaxClubModerator(chatId))
+        await sendMaxMessage(chatId,result.message,result.attachments);
+      return;
+    }
     if(/^club:(?:send|edit|reject|reroll):\d+:[a-f0-9]{16}$/.test(String(payload||''))){
       const club=require('./routes-partner-club');
       const recipient=message.recipient;
@@ -663,6 +693,18 @@ async function processUpdate(update) {
     }catch{
       await sendMaxMessage(chatId,'Резервный клуб: проверка не удалась. Настройки не изменены.');
     }
+    return;
+  }
+  // Published-edit commands must never become task or support messages.
+  if(require('./partner-club-max-edit').isCommand(cleaned)){
+    if(contactType!=='dialog'||!senderId||!chatId||update.message.sender?.is_bot===true||
+      (typeof chatId==='number'&&!Number.isSafeInteger(chatId))||
+      (typeof senderId==='number'&&!Number.isSafeInteger(senderId)))return;
+    const club=require('./routes-partner-club');
+    if(!club.isMaxClubModerator(chatId))return;
+    const result=await getPublishedClubEditor().command(chatId,senderId,cleaned);
+    if(result?.message&&club.isMaxClubModerator(chatId))
+      await sendMaxMessage(chatId,result.message,result.attachments);
     return;
   }
   // Club commands are private to the configured super-admin. Group IDs

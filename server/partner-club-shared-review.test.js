@@ -185,6 +185,84 @@ test('automatic shared sale retries rejected Telegram preview only, then parks; 
    club.stopPartnerClubWorker();tgPreviewMode='sent';global.setTimeout=oldSet;global.clearTimeout=oldClear;Date.now=oldNow;
  }
 });
+test('published MAX editor: real private command, same message PUT, one-use approval, immutable Telegram receipt',async()=>{
+ const initial='Исходная публикация',changed='Исправленный текст';
+ const id=800001,mid='mid.published-test',actor='71';
+ db.prepare("INSERT OR REPLACE INTO partner_club_max_config(id,chat_id,title) VALUES(1,?,?)").run(MG,'Test');
+ db.prepare("INSERT INTO partner_club_max_delivery(event_id,chat_id,message_html,state,mid) VALUES(?,?,?,'sent',?)").run(id,MG,initial,mid);
+ const original=global.fetch,requests=[];let current=initial;
+ const timestamp=Date.now()-10000;
+ const message={sender:{user_id:999,is_bot:true},recipient:{chat_type:'chat',chat_id:MG},timestamp,body:{mid,text:initial}};
+ global.fetch=async(url,opt={})=>{
+  const u=new URL(String(url)),method=opt.method||'GET',body=opt.body?JSON.parse(opt.body):null;
+  requests.push({path:u.pathname,method,query:u.search,body});
+  assert.equal(u.origin,'https://platform-api2.max.ru');
+  if(method==='GET'&&u.pathname==='/me')return {ok:true,json:async()=>({user_id:999,is_bot:true})};
+  if(method==='GET'&&u.pathname==='/messages/'+mid)return {ok:true,json:async()=>({...message,body:{mid,text:current}})};
+  if(method==='PUT'){
+   assert.equal(u.pathname,'/messages');assert.equal(u.searchParams.get('message_id'),mid);
+   assert.deepEqual(body,{text:changed,notify:false});
+   current=body.text;return {ok:true,json:async()=>({success:true})};
+  }
+  if(method==='POST'&&u.pathname==='/messages'){assert.equal(u.searchParams.get('chat_id'),M);return {ok:true,json:async()=>({message:{body:{mid:'private-preview'}}})};}
+  if(method==='POST'&&u.pathname==='/answers')return {ok:true,json:async()=>({success:true})};
+  assert.fail('Unexpected provider request: '+method+' '+u.pathname);
+ };
+ const command=(text,chat=M,type='dialog')=>max.processUpdate({update_type:'message_created',message:{sender:{user_id:actor,is_bot:false},recipient:{chat_type:type,chat_id:chat},body:{text,mid:'private-command'}}});
+ const callback=(payload,chat=M,recipientActor=actor)=>max.processUpdate({update_type:'message_callback',callback:{payload,callback_id:'private-callback',user:{user_id:actor,is_bot:false}},message:{recipient:{chat_type:'dialog',chat_id:chat,user_id:recipientActor}}});
+ try{
+  await command('/clubhistory',MG,'chat');await command('/clubhistory','999');
+  assert.equal(requests.length,0);
+  await command('/clubhistory');
+  const history=requests.find(x=>x.body?.text?.includes('Опубликовано в партнёрской'));
+  assert.ok(history);assert.ok(history.body.attachments[0].payload.buttons.flat().some(b=>b.payload==='clubedit:open:'+id));
+  await callback('clubedit:open:'+id);
+  assert.ok(requests.some(x=>x.body?.text?.includes(initial)&&x.body.text.includes('/clubedit '+id)));
+  await command('/clubedit '+id+' '+changed);
+  const preview=requests.find(x=>x.body?.text?.includes('Новый текст публикации #'+id));
+  const confirm=preview.body.attachments[0].payload.buttons[0][0].payload;
+  assert.equal(requests.filter(x=>x.method==='PUT').length,0);
+  await callback(confirm,M,'72');assert.equal(requests.filter(x=>x.method==='PUT').length,0);
+  await Promise.all([callback(confirm),callback(confirm)]);
+  assert.equal(requests.filter(x=>x.method==='PUT').length,1);assert.equal(current,changed);
+  await callback(confirm);assert.equal(requests.filter(x=>x.method==='PUT').length,1);
+  assert.deepEqual({...db.prepare('SELECT message_html,state,mid FROM partner_club_max_delivery WHERE event_id=?').get(id)},{message_html:initial,state:'sent',mid});
+  assert.equal(db.prepare("SELECT state FROM partner_club_max_edits WHERE event_id=?").get(id).state,'applied');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM partner_club_tg_delivery WHERE event_id=?").get(id).n,0);
+ }finally{global.fetch=original;}
+});
+test('published edit refuses expired, wrong-owner, changed-original, and uncertain replay',async()=>{
+ const {DatabaseSync}=require('node:sqlite');
+ const {createProvider,createPublishedEditor}=require('./partner-club-max-edit');
+ const local=new DatabaseSync(':memory:');
+ local.exec("CREATE TABLE partner_club_max_delivery(event_id INTEGER PRIMARY KEY,chat_id TEXT,mid TEXT,message_html TEXT,state TEXT,updated_at TEXT)");
+ local.prepare("INSERT INTO partner_club_max_delivery VALUES(1,?,?,?,'sent',CURRENT_TIMESTAMP)").run(MG,'mid.unit','old');
+ let at=Date.now(),clock=at,owner=999,group=MG,text='old',rev=0,mode='uncertain',edits=0,seq=0;
+ const provider=createProvider(async(route,opt)=>{
+  if(route==='/me')return {user_id:999,is_bot:true};
+  if(route==='/messages/mid.unit')return {sender:{user_id:owner,is_bot:true},recipient:{chat_type:'chat',chat_id:group},timestamp:at,body:{mid:'mid.unit',text,markup:[{type:'strong',from:0,length:rev}]}};
+  assert.equal(route,'/messages?message_id=mid.unit');assert.equal(opt.method,'PUT');edits++;
+  if(mode==='uncertain')throw Error('timeout');text=JSON.parse(opt.body).text;return {success:true};
+ });
+ const editor=createPublishedEditor({db:local,isModerator:chat=>chat===M,currentGroup:()=>MG,provider,now:()=>clock,token:()=> (++seq).toString(16).padStart(32,'0')});
+ const command=s=>editor.command(M,'71',s),choose=r=>r.attachments[0].payload.buttons[0][0].payload,apply=p=>editor.callback(M,'71',p);
+ try{
+  owner=123;assert.equal((await command('/clubedit 1 new')).ok,false);owner=999;
+  group='-123';assert.equal((await command('/clubedit 1 new')).ok,false);group=MG;
+  clock=at+7*86400000;assert.equal((await command('/clubedit 1 new')).ok,false);clock=at+1;
+  const first=choose(await command('/clubedit 1 new'));rev++;
+  assert.equal((await apply(first)).ok,false);assert.equal(edits,0);
+  const second=choose(await command('/clubedit 1 new'));
+  assert.equal((await editor.callback(M,'72',second)).ok,false);
+  assert.equal((await apply(second)).ok,false);assert.equal(edits,1);
+  assert.equal((await apply(second)).ok,false);assert.equal(edits,1);
+  assert.equal((await command('/clubedit 1 another')).ok,false);
+  assert.equal((await command('/clubeditcheck 1')).ok,false);assert.equal(edits,1);
+  text='new';assert.equal((await command('/clubeditcheck 1')).ok,true);assert.equal(edits,1);
+  clock+=2000;mode='applied';const third=choose(await command('/clubedit 1 final'));
+  assert.equal((await apply(third)).ok,true);assert.equal(edits,2);assert.equal(text,'final');
+ }finally{local.close();}
+});
 test.after(()=>{
  tg.sendToChat=old.tg;max.postClubMaxMessage=old.max;max.sendClubMaxReview=old.review;max.getClubMaxChat=old.chat;global.fetch=old.fetch;
  db.close();fs.rmSync(dir,{recursive:true,force:true});
