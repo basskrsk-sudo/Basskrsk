@@ -584,7 +584,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
               <div class="kpi-value" style="color:var(--red-text)" id="st-out">—</div>
             </div>
           </div>
-          <button onclick="submitRestockSignal()" style="width:100%;margin-top:1rem;background:var(--forest);color:#fff;border:none;border-radius:var(--r);padding:.65rem;font-size:.84rem;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">
+          <button id="restock-signal-button" disabled onclick="submitRestockSignal()" style="width:100%;margin-top:1rem;background:var(--forest);color:#fff;border:none;border-radius:var(--r);padding:.65rem;font-size:.84rem;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">
             Запросить пополнение стойки
           </button>
           <div id="restock-signal-msg" style="margin-top:.5rem;font-size:.8rem;"></div>
@@ -826,31 +826,54 @@ let PRICES   = [];
 let MY_STOCK = [];
 const MAX_STOCK  = 20;
 
-async function loadMyStock() {
-  if (myPointId) {
-    // Есть привязка к реальной точке — показываем остаток именно на ней,
-    // а не сумму по всем точкам сразу.
-    const res = await authFetch('/api/partners/me/stock');
-    const data = await res.json();
-    const rows = data.stock || [];
-    PRODUCTS = rows.map(r => r.product_name + ' (' + r.weight + ')');
-    PRICES   = rows.map(r => r.price);
-    MY_STOCK = rows.map(r => r.qty);
-    window._restockVariantIds = rows.map(r => r.variant_id); // для формы сигнала о нехватке
-    return;
+// Stock is independent of the financial dashboard and is loaded only on demand.
+let stockRead=null,stockEpoch=0,stockReady=false;
+function clearStockView(message){
+  stockReady=false;
+  PRODUCTS=[]; PRICES=[]; MY_STOCK=[]; window._restockVariantIds=[];
+  for(const id of ['st-total-pos','st-shelf-val','st-low','st-out'])document.getElementById(id).textContent='—';
+  document.getElementById('stock-bars').textContent=message;
+  document.getElementById('stock-tbody-full').replaceChildren();
+  document.getElementById('restock-signal-button').disabled=true;
+  document.getElementById('restock-signal-msg').textContent='';
+}
+function resetStockState(){
+  stockEpoch++;stockRead=null;
+  clearStockView('Откройте раздел, чтобы загрузить остатки.');
+}
+async function loadMyStock(token,point){
+  if(!token||!point)return null;
+  if(stockRead?.token===token&&stockRead.point===point)return stockRead.promise;
+  const read={token,point,promise:(async()=>{
+    const res=await authFetch('/api/partners/me/stock');
+    if(!res.ok)throw Error('stock_request_failed');
+    const data=await res.json();
+    if(!Array.isArray(data.stock))throw Error('stock_response_invalid');
+    return data.stock;
+  })()};
+  stockRead=read;
+  try{return await read.promise;}
+  finally{if(stockRead===read)stockRead=null;}
+}
+async function renderStock(){
+  const token=getPartnerToken(),point=myPointId,request=++stockEpoch;
+  const current=()=>!!token&&getPartnerToken()===token&&myPointId===point&&currentSec==='stock'&&stockEpoch===request;
+  clearStockView(point?'Загрузка остатков…':'Точка не подключена к складскому учёту. Обратитесь к менеджеру.');
+  if(!token||!point)return;
+  try{
+    const rows=await loadMyStock(token,point);
+    if(!current())return;
+    PRODUCTS=rows.map(r=>r.product_name+' ('+r.weight+')');
+    PRICES=rows.map(r=>r.price);
+    MY_STOCK=rows.map(r=>r.qty);
+    window._restockVariantIds=rows.map(r=>r.variant_id);
+    renderStockData();
+    stockReady=true;
+    document.getElementById('restock-signal-button').disabled=!rows.some(r=>r.variant_id);
+    if(!rows.length)document.getElementById('stock-bars').textContent='На точке пока нет учтённых товаров.';
+  }catch{
+    if(current())clearStockView('Не удалось загрузить остатки. Откройте раздел ещё раз.');
   }
-  // Точка ещё не подключена к складскому учёту (старые демо-партнёры) —
-  // показываем общий каталог как раньше, просто для наглядности интерфейса.
-  const res = await fetch('/api/products');
-  const data = await res.json();
-  const list = data.products || [];
-  PRODUCTS = list.map(p => p.name);
-  PRICES   = list.map(p => p.variants[0] ? p.variants[0].price : 0);
-  MY_STOCK = list.map(p => p.variants.reduce((s, v) => {
-    const stockVals = Object.values(v.stock || {});
-    return s + stockVals.reduce((a, b) => a + b, 0);
-  }, 0));
-  window._restockVariantIds = [];
 }
 
 async function submitRestockSignal() {
@@ -860,6 +883,8 @@ async function submitRestockSignal() {
     msgEl.style.color = '#9B2335';
     return;
   }
+  if(!stockReady){msgEl.textContent='Сначала загрузите актуальные остатки.';return;}
+  const token=getPartnerToken(),point=myPointId;
   const inputs = document.querySelectorAll('.restock-need-input');
   const items = [];
   inputs.forEach(function(inp) {
@@ -873,6 +898,7 @@ async function submitRestockSignal() {
   }
   const res = await authFetch('/api/partners/me/restock-signal', { method: 'POST', body: { items: items } });
   const data = await res.json();
+  if(getPartnerToken()!==token||myPointId!==point||currentSec!=='stock')return;
   if (!res.ok) {
     msgEl.textContent = data.error || 'Не удалось отправить запрос.';
     msgEl.style.color = '#9B2335';
@@ -1158,6 +1184,7 @@ async function saveReferrerPayoutMethod(){
 }
 async function onPartnerLoginSuccess(data) {
   setPartnerToken(data.token);
+  resetStockState();
   myPointId = data.user.point_id || null;
   currentUser.id   = data.user.partner_code;
   currentUser.name = data.user.full_name;
@@ -1199,8 +1226,6 @@ async function onPartnerLoginSuccess(data) {
     if (data.user.city_id) customerUrl.searchParams.set('city', data.user.city_id);
     customerLinkEl.textContent = customerUrl.toString();
   }
-
-  await loadMyStock();
 
   document.getElementById('sb-name').textContent = currentUser.name || 'Партнёр';
   const avatar = document.getElementById('sb-avatar');
@@ -1366,6 +1391,7 @@ function showLoginError(msg){
 }
 
 function doLogout(){
+  resetStockState();
   chartViewSequence++;
   window.HvostCabinetCharts?.reset();
   window.HvostGroomerMaxLogin?.stop();
@@ -1400,7 +1426,7 @@ function setPeriod(p,btn){
   currentPeriod=p;
   document.querySelectorAll('.period-btn').forEach(b=>b.classList.remove('active'));
   btn.classList.add('active');
-  renderSec(currentSec);
+  if(currentSec!=='stock')renderSec(currentSec);
 }
 function renderSec(id){
   if(id==='home')     renderHome();
@@ -1530,7 +1556,7 @@ async function renderEarnings(){
 }
 
 // ── STOCK ────────────────────────────────────────────────────────────
-function renderStock(){
+function renderStockData(){
   const low=MY_STOCK.filter(q=>q>0&&q<=3).length;
   const out=MY_STOCK.filter(q=>q===0).length;
   const shelfVal=MY_STOCK.reduce((s,q,i)=>s+q*PRICES[i],0);

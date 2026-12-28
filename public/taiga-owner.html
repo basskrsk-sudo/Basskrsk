@@ -288,6 +288,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
         <p style="font-size:.85rem;color:var(--muted);line-height:1.6;margin-bottom:.8rem;">Фото, описание и ссылки на соцсети — увидят покупатели на публичной странице вашей точки.</p>
         <div id="owner-salon-error" style="display:none;background:#FDECEA;color:#9B2335;font-size:.82rem;padding:.6rem .8rem;border-radius:6px;margin-bottom:.8rem;"></div>
         <div id="owner-salon-msg" style="display:none;background:#EDF5EE;color:#2D7D46;font-size:.82rem;padding:.6rem .8rem;border-radius:6px;margin-bottom:.8rem;"></div>
+        <fieldset id="owner-salon-editor" disabled style="border:0;padding:0;margin:0;min-width:0;">
         <div style="margin-bottom:.8rem;">
           <label style="display:block;font-size:.78rem;font-weight:600;color:var(--text);margin-bottom:.3rem;">Слоган (до 120 символов)</label>
           <input type="text" id="owner-salon-tagline" maxlength="120" placeholder="Например: Груминг с любовью к каждой собаке" style="width:100%;padding:.6rem .8rem;border:1.5px solid var(--border);border-radius:8px;font-size:.88rem;">
@@ -313,6 +314,7 @@ body{font-family:'Inter',sans-serif;background:#F0EDE6;color:var(--text);font-si
         </label>
         <div id="owner-salon-link" style="display:none;font-size:.82rem;margin-bottom:.9rem;"></div>
         <button class="row-btn" style="background:var(--amber);color:#fff;" onclick="saveOwnerSalonPage()">Сохранить</button>
+        </fieldset>
       </div>
       </div>
 
@@ -385,6 +387,7 @@ async function doLogin() {
 
 function doLogout() {
   clearToken();
+  resetOwnerSalon();
   document.getElementById('owner-payout-mode').textContent='';
   document.getElementById('app').style.display = 'none';
   document.getElementById('login-screen').style.display = 'flex';
@@ -392,12 +395,14 @@ function doLogout() {
 }
 
 function showOwnerTab(id) {
+  ownerActiveTab=id;
   document.querySelectorAll('[data-owner-panel]').forEach(function(panel) {
     panel.classList.toggle('active', panel.dataset.ownerPanel === id);
   });
   document.querySelectorAll('[data-owner-tab]').forEach(function(button) {
     button.classList.toggle('active', button.dataset.ownerTab === id);
   });
+  if(id==='salon')void loadOwnerSalonPage();
 }
 
 function fmtMoney(n) { return Math.round(n).toLocaleString('ru-RU') + ' ₽'; }
@@ -439,29 +444,67 @@ function copyOwnerRefLink(button) { return copyOwnerReferralText('owner-ref-link
 // ── СТРАНИЦА САЛОНА (публичная реклама на сайте) ────────────────────
 let myOwnerPointId = null;
 let currentOwnerSalonPage = null;
+let ownerActiveTab='overview',ownerSessionEpoch=0,ownerSalonReady=false,ownerSalonInFlight=null;
 
-async function loadOwnerSalonPage() {
-  if (!myOwnerPointId) return;
-  SalonPhotoGallery.init('owner-salon', {
-    inputId: 'owner-salon-photo-files', gridId: 'owner-salon-photo-grid', statusId: 'owner-salon-photo-status',
-    errorId: 'owner-salon-error', getPointId: () => myOwnerPointId, authFetch,
-  });
-  try {
-    const res = await authFetch('/api/points/' + myOwnerPointId + '/salon-page');
-    const data = await res.json();
-    if (!res.ok) return;
-    currentOwnerSalonPage = data.point;
-  } catch (e) {
-    return;
+function resetOwnerSalon(){
+  ownerSessionEpoch++;ownerSalonInFlight=null;ownerSalonReady=false;
+  myOwnerPointId=null;currentOwnerSalonPage=null;
+  document.getElementById('owner-salon-editor').disabled=true;
+  for(const id of ['owner-salon-tagline','owner-salon-description','owner-salon-instagram','owner-salon-vk','owner-salon-website','owner-salon-photo-files'])
+    document.getElementById(id).value='';
+  document.getElementById('owner-salon-published').checked=false;
+  document.getElementById('owner-salon-photo-grid').replaceChildren();
+  for(const id of ['owner-salon-error','owner-salon-msg','owner-salon-link','owner-salon-photo-status']){
+    const el=document.getElementById(id);el.textContent='';el.style.display='none';
   }
-  document.getElementById('owner-salon-tagline').value = currentOwnerSalonPage.salon_tagline || '';
-  document.getElementById('owner-salon-description').value = currentOwnerSalonPage.salon_description || '';
-  SalonPhotoGallery.set('owner-salon', currentOwnerSalonPage.salon_photo_urls, currentOwnerSalonPage.salon_photo_url);
-  document.getElementById('owner-salon-instagram').value = currentOwnerSalonPage.salon_instagram || '';
-  document.getElementById('owner-salon-vk').value = currentOwnerSalonPage.salon_vk || '';
-  document.getElementById('owner-salon-website').value = currentOwnerSalonPage.salon_website || '';
-  document.getElementById('owner-salon-published').checked = !!currentOwnerSalonPage.salon_page_published;
-  updateOwnerSalonLink();
+}
+
+async function loadOwnerSalonPage(){
+  const point=myOwnerPointId,token=getToken(),epoch=ownerSessionEpoch;
+  if(!point||!token||ownerActiveTab!=='salon'||ownerSalonReady)return;
+  if(ownerSalonInFlight)return ownerSalonInFlight;
+  const current=()=>getToken()===token&&myOwnerPointId===point&&ownerSessionEpoch===epoch;
+  const errEl=document.getElementById('owner-salon-error'),msgEl=document.getElementById('owner-salon-msg');
+  const editor=document.getElementById('owner-salon-editor');
+  editor.disabled=true;errEl.style.display='none';
+  msgEl.textContent='Загрузка страницы салона…';msgEl.style.display='block';
+  const task=(async()=>{
+    try{
+      const res=await authFetch('/api/points/'+encodeURIComponent(point)+'/salon-page');
+      const data=await res.json();
+      if(!current())return;
+      if(!res.ok||!data.point||typeof data.point!=='object')throw Error('salon_load_failed');
+      currentOwnerSalonPage=data.point;
+      // Bind gallery requests to this account and point, including delayed uploads.
+      SalonPhotoGallery.init('owner-salon',{
+        inputId:'owner-salon-photo-files',gridId:'owner-salon-photo-grid',statusId:'owner-salon-photo-status',
+        errorId:'owner-salon-error',getPointId:()=>current()?point:null,
+        authFetch:async(url,options)=>{
+          if(!current())throw Error('Сессия изменилась');
+          const response=await authFetch(url,options);
+          if(!current())throw Error('Сессия изменилась');
+          return response;
+        }
+      });
+      document.getElementById('owner-salon-tagline').value=currentOwnerSalonPage.salon_tagline||'';
+      document.getElementById('owner-salon-description').value=currentOwnerSalonPage.salon_description||'';
+      SalonPhotoGallery.set('owner-salon',currentOwnerSalonPage.salon_photo_urls,currentOwnerSalonPage.salon_photo_url);
+      document.getElementById('owner-salon-instagram').value=currentOwnerSalonPage.salon_instagram||'';
+      document.getElementById('owner-salon-vk').value=currentOwnerSalonPage.salon_vk||'';
+      document.getElementById('owner-salon-website').value=currentOwnerSalonPage.salon_website||'';
+      document.getElementById('owner-salon-published').checked=!!currentOwnerSalonPage.salon_page_published;
+      updateOwnerSalonLink();
+      ownerSalonReady=true;editor.disabled=false;msgEl.style.display='none';
+    }catch{
+      if(current()){
+        currentOwnerSalonPage=null;ownerSalonReady=false;editor.disabled=true;
+        msgEl.style.display='none';errEl.textContent='Не удалось загрузить страницу салона. Откройте вкладку ещё раз.';errEl.style.display='block';
+      }
+    }
+  })();
+  ownerSalonInFlight=task;
+  try{return await task;}
+  finally{if(ownerSalonInFlight===task)ownerSalonInFlight=null;}
 }
 
 function updateOwnerSalonLink() {
@@ -480,7 +523,9 @@ async function saveOwnerSalonPage() {
   const msgEl = document.getElementById('owner-salon-msg');
   errEl.style.display = 'none';
   msgEl.style.display = 'none';
-  if (!myOwnerPointId) return;
+  if (!myOwnerPointId||!ownerSalonReady) return;
+  const token=getToken(),point=myOwnerPointId,epoch=ownerSessionEpoch;
+  const current=()=>getToken()===token&&myOwnerPointId===point&&ownerSessionEpoch===epoch;
 
   const payload = {
     salon_tagline: document.getElementById('owner-salon-tagline').value.trim(),
@@ -493,8 +538,9 @@ async function saveOwnerSalonPage() {
   };
 
   try {
-    const res = await authFetch('/api/points/' + myOwnerPointId + '/salon-page', { method: 'PUT', body: payload });
+    const res = await authFetch('/api/points/' + encodeURIComponent(point) + '/salon-page', { method: 'PUT', body: payload });
     const data = await res.json();
+    if(!current())return;
     if (!res.ok) {
       errEl.textContent = data.error || 'Не удалось сохранить.';
       errEl.style.display = 'block';
@@ -506,12 +552,15 @@ async function saveOwnerSalonPage() {
     msgEl.style.display = 'block';
     updateOwnerSalonLink();
   } catch (e) {
+    if(!current())return;
     errEl.textContent = 'Ошибка сети. Попробуйте ещё раз.';
     errEl.style.display = 'block';
   }
 }
 
 async function showApp() {
+  resetOwnerSalon();
+  showOwnerTab('overview');
   document.getElementById('login-screen').style.display = 'none';
   document.getElementById('app').style.display = 'block';
   const modeToken=getToken();
@@ -563,10 +612,14 @@ async function loadOwnerTelegramConnect() {
 }
 
 async function loadDashboard() {
+  const token=getToken(),epoch=ownerSessionEpoch;
+  const current=()=>!!token&&getToken()===token&&ownerSessionEpoch===epoch;
   try {
     const res = await authFetch('/api/owner/dashboard');
+    if(!current())return;
     if (res.status === 401) { doLogout(); return; }
     const data = await res.json();
+    if(!current())return;
 
     if (data.noPoint) {
       document.getElementById('no-point-state').style.display = 'block';
@@ -577,9 +630,10 @@ async function loadDashboard() {
     document.getElementById('no-point-state').style.display = 'none';
     document.getElementById('dashboard-content').style.display = 'block';
     myOwnerPointId = data.point.id;
-    loadOwnerSalonPage();
+    if(ownerActiveTab==='salon')void loadOwnerSalonPage();
 
     const cityName = await getCityName(data.point.city_id);
+    if(!current())return;
     document.getElementById('topbar-point').textContent = '📍 ' + (cityName ? cityName + ' — ' : '') + data.point.name + (data.point.addr ? ', ' + data.point.addr : '');
 
     document.getElementById('stat-total-revenue').textContent = fmtMoney(data.totals.revenue);
