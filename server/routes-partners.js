@@ -634,15 +634,10 @@ function registerPartnerRoutes(router) {
     } });
   });
 
-  // GET /api/partners/me/tier-progress — сколько осталось до следующего
-  // уровня комиссии (по выручке за 30 дней или числу рефералов).
+  // Explicit retirement response for cached groomer pages.
   router.get('/api/partners/me/tier-progress', (req, res, ctx) => {
-    const payload = requireAuth(['partner'])(req, res, ctx);
-    if (!payload) return;
-    const { getTierProgress } = require('./partner-tiers');
-    const progress = getTierProgress(payload.id);
-    if (!progress) return sendJson(res, 404, { error: 'Не найдено' });
-    sendJson(res, 200, progress);
+    if (!requireAuth(['partner'])(req, res, ctx)) return;
+    return sendJson(res,410,{code:'PARTNER_TIERS_RETIRED',error:'Автоматические уровни отключены. Действующая ставка сохраняется.'});
   });
 
   // GET /api/partners/me/stock — остатки на своей точке (только если включён складской учёт)

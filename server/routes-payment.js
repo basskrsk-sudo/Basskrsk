@@ -7,7 +7,6 @@
 
 const db = require('./db');
 const { trackAsync } = require('./runtime-diagnostics');
-const {automaticTierReviewEnabled}=require('./partner-tier-policy');
 const {enqueuePaidClubSale,signalPaidClubSaleQueued}=require('./partner-club-sale-outbox');
 const { readExpiredReservationsBatch } = require('./reservation-cleanup-reader');
 const { readSharedReservationExpiry, invalidatePendingOrderSnapshot } = require('./pending-order-snapshot');
@@ -108,25 +107,6 @@ function resolveOrderCommission(pointId, partnerId, advisorSelection) {
   return partner ? partner.commission_rate : null;
 }
 
-// Определяет, чей уровень нужно проверить после этого заказа: если клиент
-// явно выбрал грумера — только его; иначе, если на точке всего один активный
-// партнёр — его (без неоднозначности); если несколько без явного выбора —
-// никого не трогаем (не с кем однозначно связать эту продажу).
-async function checkPartnerTierForOrder(pointId, partnerId) {
-  // Guard before even resolving the sole groomer or loading the tier engine.
-  if(!automaticTierReviewEnabled())return;
-  const { checkAndUpgradePartnerTier } = require('./partner-tiers');
-  if (partnerId) {
-    await checkAndUpgradePartnerTier(partnerId);
-    return;
-  }
-  if (!pointId) return;
-  const solePartner = db.prepare(
-    'SELECT id FROM partners WHERE point_id = ? AND active = 1 LIMIT 2'
-  ).all(pointId);
-  if (solePartner.length === 1) await checkAndUpgradePartnerTier(solePartner[0].id);
-}
-
 // Check the actual point in the database; historical pending orders can
 // still finish after a point is archived.
 function tryDecrementStock(pointId, variantId, qty, legacyName, legacyWeight) {
@@ -191,7 +171,7 @@ function createReservedOrder(orderData, pricedItems, inventorySource, bonesCusto
 }
 
 async function runPaidOrderSideEffects(order, items) {
-  // Start the notices independently of bonus/tier network calls.
+  // Start the notices independently of bonus network calls.
   // Each formatter and sender belongs to its own promise so a sync failure
   // in one channel cannot prevent delivery through the other channels.
   // Telegram and the business email use the same rendered order details.
@@ -221,8 +201,6 @@ async function runPaidOrderSideEffects(order, items) {
     try{await checkAndPayManagerBonus(order.point_id);}
     catch(e){console.error('[paid-order] checkAndPayManagerBonus упал:',e);}
   }
-  try{await checkPartnerTierForOrder(order.point_id,order.partner_id);}
-  catch(e){console.error('[paid-order] checkPartnerTierForOrder упал:',e);}
   await notify;
 }
 
