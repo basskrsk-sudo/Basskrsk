@@ -2444,7 +2444,7 @@
         </div>
         <div class="form-group" id="oGroomerWrap" style="display:none;">
           <label>Кто посоветовал товар? *</label>
-          <select id="oGroomerSelect" onchange="setFieldError('oGroomerSelect', '')">
+          <select id="oGroomerSelect" onchange="setFieldError('oGroomerSelect', ''); onFirstPurchasePromoContextChange(); validateFirstPurchasePromo()">
             <option value="">— Выберите —</option>
             <option value="self">Выбрал всё сам</option>
           </select>
@@ -2455,6 +2455,7 @@
         </div>
       </div>
 
+      <div id="oPartnerBenefitWrap" hidden style="background:#edf5ee;border:1px solid #c5daca;border-radius:10px;padding:12px;margin:10px 0"><label for="oPartnerBenefit" style="display:block;font-weight:700;margin-bottom:6px;color:#0a4a38">Выберите выгоду для себя</label><select id="oPartnerBenefit" onchange="onCatalogBenefitChange()" style="width:100%;font-size:16px"><option value="">Скидка «Своим» 15%</option><option value="reward">Вознаграждение по моему тарифу</option></select><p style="font-size:13px;margin:8px 0 0;color:#315244">Скидка или вознаграждение грумера — только один вариант. Вознаграждение владельца по действующим правилам.</p></div>
       <input type="hidden" id="oComment" value="">
       <div class="form-group" style="margin-bottom:.9rem;">
         <label style="display:flex;align-items:flex-start;gap:.6rem;cursor:pointer;font-weight:400;color:var(--text);font-size:.82rem;">
@@ -2949,7 +2950,20 @@ function updateFirstPurchasePromoNotice(code) {
   if (note) note.textContent = p.checkoutNotice();
 }
 
+function onCatalogBenefitChange(){
+  const input=document.getElementById('oFirstPurchasePromo');
+  if(document.getElementById('oPartnerBenefit')?.value==='reward'&&input)input.value='';
+  void validateFirstPurchasePromo();
+}
+function resetCatalogBenefit(){
+  const field=document.getElementById('oPartnerBenefit'),wrap=document.getElementById('oPartnerBenefitWrap');
+  if(field)field.value='';
+  if(wrap)wrap.hidden=true;
+}
 function onFirstPurchasePromoContextChange() {
+  const benefitField=document.getElementById('oPartnerBenefit'),benefitWrap=document.getElementById('oPartnerBenefitWrap');
+  if(benefitField)benefitField.value='';
+  if(benefitWrap)benefitWrap.hidden=true;
   discountQuoteSequence++;
   firstPurchasePromoValid = false;
   firstPurchasePromoPersonal = false;
@@ -2980,22 +2994,29 @@ async function validateFirstPurchasePromo(showEmptyError = false) {
     return !code && !showEmptyError;
   }
   const pickupPointId = document.getElementById('oPickupSelect')?.value || '';
+  const advisor=document.getElementById('oGroomerSelect')?.value||'';
+  const benefit=document.getElementById('oPartnerBenefit')?.value||'';
   const key = code + ':' + digits.slice(-10) + ':' + pickupPointId + ':' +
-    (firstPurchasePromoOffer()?.percent(undefined, code) || 20);
+    (firstPurchasePromoOffer()?.percent(undefined, code) || 20)+':'+advisor+':'+benefit;
   const current=()=>sequence===discountQuoteSequence&&epoch===checkoutFormEpoch&&
     document.getElementById('oFirstPurchasePromo')===codeInput&&document.getElementById('oPhone')===phoneInput&&
     codeInput.value.trim().toUpperCase()===code&&phoneInput.value.replace(/\D/g,'')===digits&&
-    (document.getElementById('oPickupSelect')?.value||'')===pickupPointId;
+    (document.getElementById('oPickupSelect')?.value||'')===pickupPointId&&
+    (document.getElementById('oGroomerSelect')?.value||'')===advisor&&(document.getElementById('oPartnerBenefit')?.value||'')===benefit;
   try {
-    const data = await readCheckoutJson('/api/personal-promo/validate',{requestOptions:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone,point_id:pickupPointId})}});
+    const data = await readCheckoutJson('/api/personal-promo/validate',{requestOptions:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,phone,point_id:pickupPointId,...(/^\d+$/.test(advisor)?{partner_id:Number(advisor)}:{}),...(benefit==='reward'?{benefit}:{})})}});
     if(!current())return false;
     lastCheckedFirstPurchasePromoKey = key;
-    firstPurchasePromoValid = !!data.valid;
+    const benefitWrap=document.getElementById('oPartnerBenefitWrap');
+    if(benefitWrap)benefitWrap.hidden=data.reward_available!==true;
+    const rewardConfirmed=benefit==='reward'&&data.valid===true&&data.reward===true&&data.reward_available===true;
+    if(benefit==='reward'&&!rewardConfirmed){firstPurchasePromoValid=false;firstPurchasePromoPersonal=false;firstPurchasePromoPercent=0;if(msg){msg.textContent=data.error||'Не удалось подтвердить выбор вознаграждения. Проверьте данные.';msg.style.color='#9B2335';}if(benefitWrap)benefitWrap.hidden=false;renderBonesBlock();return false;}
+    firstPurchasePromoValid = !!data.valid&&!data.reward;
     firstPurchasePromoPersonal = !!data.personal && !!data.valid;
     firstPurchasePromoPercent = data.valid ? data.discount_percent : 0;
     firstPurchasePromoPartnerName = data.valid ? (data.partner_name || data.point_name || '') : '';
     if (msg) {
-      msg.textContent = data.valid
+      msg.textContent = rewardConfirmed ? '✓ Выбрано вознаграждение по тарифу, без скидки' : data.valid
         ? (data.personal ? '✓ Скидка «Для своих» −15% применена автоматически' : '✓ Скидка ' + data.discount_percent + '% применена' + ((data.partner_name || data.point_name) ? ' · ' + (data.partner_name || data.point_name) : ''))
         : code || showEmptyError ? '⚠ ' + (data.error || 'Введите промокод') : '';
       msg.style.color = data.valid ? '#2D7D46' : '#9B2335';
@@ -5374,6 +5395,7 @@ async function openModal() {
   isCurrentOrderSelfOrder = false;
   document.getElementById('checkoutModal').classList.add('open');
   backToStep1();          // всегда открываем со свежего шага 1, а не с прошлого состояния
+  resetCatalogBenefit();
   resetCheckoutForm();    // подстраховка: браузер иногда подставляет старые значения обратно после JS-сброса
   loyaltyPercent = 0;
   lastKnownOrdersCount = 0;
@@ -5402,6 +5424,7 @@ async function openModal() {
   document.getElementById('loyalty-msg').textContent = '';
   renderBonesBlock();
   await prefillCheckoutFromAccount();
+  if(checkoutPhoneDigits().length>=10)void validateFirstPurchasePromo();
 }
 function closeModal() {
   stopCatalogPaymentCountdown();
@@ -5509,7 +5532,9 @@ function onPickupSelectChange() {
   syncPickupHiddenField();
   setCheckoutStepError('');
   onFirstPurchasePromoContextChange();
-  checkPointGroomers(sel.value);
+  const selectedPoint=sel.value;
+  const epoch=checkoutFormEpoch;
+  Promise.resolve(checkPointGroomers(selectedPoint)).then(ready=>{if(ready&&epoch===checkoutFormEpoch&&sel.value===selectedPoint&&checkoutPhoneDigits().length>=10)void validateFirstPurchasePromo();});
 }
 
 // Клиент обязательно указывает, кто посоветовал товар, либо явно выбирает
@@ -5666,7 +5691,7 @@ function setCheckoutStepError(msg) {
 }
 function checkoutInputKey() {
   return JSON.stringify([checkoutFormEpoch, fulfillmentType,
-    ...['oPhone','oEmail','oPickupSelect','oPickupOther','oGroomerSelect','oFirstPurchasePromo'].map(id => document.getElementById(id)?.value || ''),
+    ...['oPhone','oEmail','oPickupSelect','oPickupOther','oGroomerSelect','oFirstPurchasePromo','oPartnerBenefit'].map(id => document.getElementById(id)?.value || ''),
     document.getElementById('oConsentPD').checked,
     cart.map(i => [i.variantId,i.qty,i.price])]);
 }
@@ -5755,11 +5780,13 @@ async function goToPaymentImpl(run) {
     if (checkoutStepRun === run) setCheckoutStepError('Данные заказа изменились. Проверьте их и нажмите «Перейти к оплате» ещё раз.');
   };
   const promoInput = document.getElementById('oFirstPurchasePromo');
+  const benefitWasVisible=document.getElementById('oPartnerBenefitWrap')?.hidden===false;
   if (promoInput && !(await validateFirstPurchasePromo())) {
     if (checkoutStepRun === run) setCheckoutStepError('Не удалось проверить скидку. Проверьте номер и промокод, если он указан, затем повторите.');
     return;
   }
   if (!stillCurrent()) { changed(); return; }
+  if(!benefitWasVisible&&document.getElementById('oPartnerBenefitWrap')?.hidden===false){setCheckoutStepError('Для вашей покупки доступен выбор скидки или вознаграждения. Проверьте вариант и продолжите.');return;}
 
   // Сохраняем корректный номер уже при переходе к оплате: даже если клиент
   // отложит платёж, в следующий раз вводить телефон заново не придётся.
@@ -5809,6 +5836,7 @@ async function goToPaymentImpl(run) {
       📞 ${phone}<br>
       📍 ${escapeHtml(pickupText)}<br>
       ${advisorText ? '🐾 Советник: ' + escapeHtml(advisorText) + '<br>' : ''}
+      ${document.getElementById('oPartnerBenefit')?.value==='reward'?'🤝 Выбрано вознаграждение грумера по тарифу (без скидки «Своим»)<br>':''}
       💳 Оплата через ЮKassa<br>
       ✅ Забрать сразу со стойки
     </div>`;
@@ -6135,6 +6163,7 @@ async function launchYooKassaPaymentImpl() {
         cityId: getCurrentCity(),
         referralCode: referralCodeValid ? document.getElementById('oReferralCode').value.trim().toUpperCase() : null,
         promoCode: firstPurchasePromoValid && !firstPurchasePromoPersonal ? promoInput.value.trim().toUpperCase() : null,
+        ...(document.getElementById('oPartnerBenefit')?.value==='reward'?{personalBenefit:'reward'}:{}),
         confirmationMode,
         cartItems: cart.map((i) => ({ variantId: i.variantId, qty: i.qty })),
       };
@@ -6188,7 +6217,7 @@ async function launchYooKassaPaymentImpl() {
       }
       if(data?.code==='PERSONAL_PROMO_CHANGED'){
         backToStep1();payBtn.disabled=false;payBtn.innerHTML=originalBtnHtml;
-        await validateFirstPurchasePromo();setCheckoutStepError('Условия скидки изменились. Проверьте новый итог.');return;
+        resetCatalogBenefit();await validateFirstPurchasePromo();setCheckoutStepError('Условия скидки изменились. Проверьте новый итог.');return;
       }
       if (data && data.code === 'ORDER_TOTAL_CHANGED' && data.pricing && Array.isArray(data.pricing.items)) {
         const currentByVariant = new Map(cart.map((item) => [item.variantId, item]));
