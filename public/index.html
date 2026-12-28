@@ -2789,36 +2789,45 @@ function showAccountTab(id) {
 
 // Загружает каталог из базы данных (было — захардкоженный массив).
 // Возвращает Promise, чтобы дождаться данных перед первой отрисовкой.
+let productsInFlight = null;
 async function loadProducts() {
-  try {
-    const res = await fetch('/api/products?view=storefront');
-    const data = await res.json();
-    products = (data.products || []).map((p) => ({
-      id: p.id,
-      slug: p.slug,
-      name: p.name,
-      cat: p.category,
-      icon: p.icon,
-      badge: p.badge,
-      img: p.img,
-      desc: p.desc,
-      comp: p.comp,
-      pet_suitability: p.pet_suitability || '',
-      purpose: p.purpose || '',
-      restrictions: p.restrictions || '',
-      review_count: p.review_count || 0,
-      review_avg: p.review_avg || null,
-      sales_count: Number(p.sales_count) || 0,
-      // Случайный, но стабильный на время текущего открытия страницы порядок
-      // для товаров без истории продаж. Повторная отрисовка блока не заставит
-      // карточки внезапно перескакивать местами.
-      featured_fallback_rank: Math.random(),
-      variants: p.variants.map((v) => ({ id: v.id, weight: v.weight, price: v.price, stock: v.stock || {} })),
-    }));
-  } catch (e) {
-    console.error('Не удалось загрузить каталог с сервера:', e);
-    products = [];
-  }
+  // Share only the active read; later catalogue refreshes still fetch fresh stock.
+  if (productsInFlight) return productsInFlight;
+  const request = (async function() {
+    try {
+      const res = await fetch('/api/products?view=storefront');
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data.products)) throw Error('catalog_response_invalid');
+      products = data.products.map((p) => ({
+        id: p.id,
+        slug: p.slug,
+        name: p.name,
+        cat: p.category,
+        icon: p.icon,
+        badge: p.badge,
+        img: p.img,
+        desc: p.desc,
+        comp: p.comp,
+        pet_suitability: p.pet_suitability || '',
+        purpose: p.purpose || '',
+        restrictions: p.restrictions || '',
+        review_count: p.review_count || 0,
+        review_avg: p.review_avg || null,
+        sales_count: Number(p.sales_count) || 0,
+        // Случайный, но стабильный на время текущего открытия страницы порядок
+        // для товаров без истории продаж. Повторная отрисовка блока не заставит
+        // карточки внезапно перескакивать местами.
+        featured_fallback_rank: Math.random(),
+        variants: p.variants.map((v) => ({ id: v.id, weight: v.weight, price: v.price, stock: v.stock || {} })),
+      }));
+    } catch (e) {
+      console.error('Не удалось загрузить каталог с сервера:', e);
+      products = [];
+    }
+  })();
+  productsInFlight = request;
+  try { return await request; }
+  finally { if (productsInFlight === request) productsInFlight = null; }
 }
 
 // На первом экране показываем не абстрактные иллюстрации, а реальные товары
@@ -4150,7 +4159,8 @@ let currentSalonPointId = null;
 
 // ── NAVIGATION ────────────────────────────────────────
 function showPage(id) {
-  if (id !== 'payment-result' && id !== 'success') startBrowsingData();
+  // Account/reset and salon details use their own APIs, not the product catalogue.
+  if (!['payment-result', 'success', 'account', 'salon'].includes(id)) startBrowsingData();
   closeMenu(); // переход по ссылке должен закрывать открытое мобильное меню, а не оставлять его поверх новой страницы
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.getElementById('page-' + id).classList.add('active');
@@ -5317,8 +5327,14 @@ function addToCartQty(p, qty, variant) {
 // с понятным сообщением — не можем угадать актуальную цену за них.
 async function reorderFromHistory(orderCode) {
   const order = accountOrdersCache.find((o) => o.order_code === orderCode);
-  if (!order) return;
-  if (!products.length) await loadProducts();
+  const token = getAccountToken();
+  if (!order || !token) return;
+  // A direct account visit has not loaded the storefront yet. Wait for the
+  // shared bootstrap, including pickup choices and discount settings, once.
+  const alreadyStarted = !!window._browsingDataPromise;
+  await startBrowsingData();
+  if (alreadyStarted && !products.length) await loadProducts();
+  if (getAccountToken() !== token || !accountOrdersCache.includes(order)) return;
 
   let added = 0;
   const skipped = [];
@@ -7691,7 +7707,9 @@ function startBrowsingData() {
     renderFeatured();
     renderCatalog();
     const params = new URLSearchParams(window.location.search);
-    if (!params.has('payment_return') && params.get('page') !== 'account' && !params.has('customer_reset_token')) initFromQR();
+    // Direct salon navigation is handled once by initializeStorefront. Do not
+    // reopen a salon selected while a previously started catalogue is loading.
+    if (!params.has('payment_return') && params.get('page') !== 'account' && !params.has('customer_reset_token') && !params.has('salon')) initFromQR();
   });
   return window._browsingDataPromise;
 }
@@ -7721,9 +7739,13 @@ async function initializeStorefront() {
     showPage('account');
     return;
   }
+  const initialSalon = initialParams.get('salon');
+  if (initialSalon) {
+    await showSalonPage(initialSalon);
+    return;
+  }
   await startBrowsingData();
-  if (initialPage === 'salon' && initialParams.get('salon')) showSalonPage(initialParams.get('salon'));
-  else if (['catalog', 'contacts', 'bones', 'partners', 'salons'].includes(initialPage)) showPage(initialPage);
+  if (['catalog', 'contacts', 'bones', 'partners', 'salons'].includes(initialPage)) showPage(initialPage);
 }
 
 setupDeferredNews();
