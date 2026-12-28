@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {webcrypto}=require('node:crypto');
-const {redirectPaymentPath,redirectContinuation,paymentMatchesOrder,paymentTiming,hostedContinuationIssue,retryPaymentCode,retryCheckoutBody}=require('./redirect-payment-capability');
+const {redirectPaymentPath,redirectContinuation,paymentMatchesOrder,pendingRedirectUrl,paymentTiming,hostedContinuationIssue,retryPaymentCode,retryCheckoutBody}=require('./redirect-payment-capability');
 const {createHostedPaymentDiagnostics,COOLDOWN_MS}=require('./hosted-payment-diagnostics');
 const code='TG-1795194600000-abcdef1234567890';
 const now=Date.parse('2026-11-24T12:00:00Z');
@@ -129,6 +129,8 @@ test('reservation expiry is calculated by the server and does not imply payment 
  assert.equal(expired.reservation_expired,true);
  assert.equal(expired.confirmation_url,null);
  assert.equal(expired.can_recover,false);
+ assert.equal(expired.can_resume_existing,true);
+ assert.equal(expired.retry_order_code,null);
  assert.equal(redirectContinuation(order,payment,now).reservation_expired,false);
  assert.equal(redirectContinuation({...order,status:'paid'},payment,now+6*60000).reservation_expired,false);
 });
@@ -336,7 +338,7 @@ test('server reports only actual active pending link failures, not ordinary canc
  assert.equal(hostedContinuationIssue(order,null,{},'provider_unavailable',now),'provider_unavailable');
  assert.equal(hostedContinuationIssue(order,null,{},'payment_mismatch',now),'payment_mismatch');
  assert.equal(hostedContinuationIssue(order,{...payment,confirmation:null},{},null,now),'confirmation_missing');
- for(const o of [{...order,status:'paid'},{...order,reservation_status:'released'},{...order,yookassa_payment_id:null},{...order,reservation_expires_at:'2026-11-24 11:59:59'},{...order,order_code:'TG-1795194600000'}])
+ for(const o of [{...order,status:'paid'},{...order,reservation_status:'released'},{...order,yookassa_payment_id:null},{...order,order_code:'TG-1795194600000'}])
    assert.equal(hostedContinuationIssue(o,null,{},'provider_unavailable',now),null);
  assert.equal(hostedContinuationIssue(order,{...payment,status:'canceled'},{},null,now),null);
 });
@@ -591,7 +593,7 @@ test('storefront, QR and miniapp expose the same saved-order control and updated
 
 test('expired payment hint follows the timer and precedes the VPN warning',()=>{
  const html=source('pay.html');
- assert.ok(html.includes("<p id=\"paymentExpiredHint\" class=\"payment-expired-hint\" hidden>Время оплаты истекло — нажмите «Повторить оплату».</p>"));
+ assert.ok(html.includes("<p id=\"paymentExpiredHint\" class=\"payment-expired-hint\" hidden>Время на оплату истекло — нажмите «Продолжить этот платёж».</p>"));
  assert.match(html,/id="paymentCountdown"[^>]*>[^\n]*<\/div>\s*<p id="paymentExpiredHint"[^>]*hidden>[^<]+<\/p>\s*<p id="vpnNotice"/);
 });
 test('failed status check hides expired hint when retry is no longer available',async()=>{
@@ -693,4 +695,99 @@ test('explicit list dismissal removes a saved order without changing strict paym
  assert.deepEqual(Array.from(a.orders(),v=>v.code),[d]);
  assert.deepEqual(h.navigations,[]);
  assert.match(source('android-payment.js'),/🗑 Удалить/);
+});
+
+
+test('after 15, 43 and 61 minutes a verified pending attached payment can resume but exposes no expired bank URL',()=>{
+ const original={...order,reservation_expires_at:new Date(now+15*60000).toISOString().slice(0,19).replace('T',' ')};
+ for(const minutes of [15,43,61]){
+  const t=now+minutes*60000,reply=redirectContinuation(original,payment,t);
+  assert.equal(reply.reservation_expired,true);
+  assert.equal(reply.confirmation_url,null);
+  assert.equal(reply.can_resume_existing,true);
+  assert.equal(reply.retry_order_code,null);
+  assert.equal(hostedContinuationIssue(original,payment,reply,null,t),null);
+  for(const [wrong,failure,expected] of [
+    [null,'provider_unavailable','provider_unavailable'],
+    [{...payment,id:'wrong'},'payment_mismatch','payment_mismatch'],
+    [{...payment,confirmation:null},null,'confirmation_missing'],
+    [{...payment,status:'canceled'},null,null],
+    [{...payment,status:'succeeded'},null,null],
+    [{...payment,paid:true},null,null]
+  ]){
+   const r=redirectContinuation(original,wrong,t);
+   assert.equal(r.can_resume_existing,false);
+   assert.equal(r.confirmation_url,null);
+   assert.equal(r.retry_order_code,null);
+   assert.equal(hostedContinuationIssue(original,wrong,r,failure,t),expected);
+  }
+ }
+ assert.equal(pendingRedirectUrl({...original,yookassa_payment_id:null},payment),null);
+ assert.equal(pendingRedirectUrl({...original,reservation_status:'released'},payment),null);
+ assert.equal(pendingRedirectUrl({...original,order_code:'TG-1795194600000'},payment),null);
+ assert.equal(pendingRedirectUrl(original,{...payment,amount:{value:'849.00',currency:'RUB'}}),null);
+ assert.equal(pendingRedirectUrl(original,{...payment,confirmation:{type:'redirect',confirmation_url:'javascript:alert(1)'}}),null);
+ assert.equal(pendingRedirectUrl(original,payment),payment.confirmation.confirmation_url);
+});
+test('expired handoff only resumes the existing order; failed verification offers status check instead',async()=>{
+ const expired={status:'pending',reservation_expired:true,can_resume_existing:true,confirmation_url:null,server_now_ms:now,payment_deadline_ms:now-60000};
+ const renewed={status:'pending',confirmation_url:payment.confirmation.confirmation_url,server_now_ms:now,payment_deadline_ms:now+900000};
+ const h=harness([{data:expired},{data:{status:'checked'}},{data:renewed}],false,'iPhone Safari',{clock:fakeClock()});
+ await flush();assert.equal(h.els.retry.hidden,false);
+ assert.equal(h.els.retry.textContent,'Продолжить этот платёж');
+ assert.equal(h.els.payLink.hidden,true);
+ await h.els.retry.onclick();
+ assert.deepEqual(h.requests.map(r=>r.method),['GET','POST','GET']);
+ assert.equal(h.requests[1].url,'/api/redirect-payment/'+code+'/resume');
+ assert.equal(h.els.payLink.href,payment.confirmation.confirmation_url);
+ assert.equal(h.els.paymentCountdownValue.textContent,'15:00');
+ h.events.pagehide();
+ for(const reason of ['provider_unavailable','payment_mismatch','confirmation_missing']){
+  const g=harness([{data:{...expired,can_resume_existing:false,continuation_error:reason}},{data:expired}],false,'iPhone Safari',{clock:fakeClock()});
+  await flush();assert.equal(g.els.retry.hidden,true);
+  assert.equal(g.els.payLink.hidden,true);assert.equal(g.els.check.hidden,false);
+  assert.match(g.els.message.textContent,/Проверить оплату/);
+  await g.els.retry.onclick();assert.equal(g.requests.length,1);
+  g.els.check.onclick();await flush();
+  assert.equal(g.els.retry.hidden,false);
+  assert.ok(g.requests.every(r=>r.method==='GET'));
+  g.events.pagehide();
+ }
+});
+test('explicit resume verifies attached payment again and cannot create another charge',async()=>{
+ const text=fs.readFileSync(path.join(__dirname,'routes-payment.js'),'utf8');
+ const start=text.indexOf('  const redirectRecoveries=new Map();'),end=text.indexOf("  router.post('/api/redirect-payment/:orderCode/retry'",start);
+ assert.ok(start>=0&&end>start);
+ const {DatabaseSync}=require('node:sqlite');
+ const db=new DatabaseSync(':memory:');
+ try{
+  db.exec('CREATE TABLE orders(id INTEGER PRIMARY KEY,order_code TEXT,status TEXT,reservation_status TEXT,reservation_expires_at TEXT,yookassa_payment_id TEXT,total INTEGER,payment_method TEXT,payment_return_url TEXT)');
+  const oldExpiry='2000-01-01 00:00:00';
+  const reset=()=>{db.exec('DELETE FROM orders');db.prepare('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?)').run(1,code,'pending','active',oldExpiry,payment.id,850,'yookassa',order.payment_return_url);};
+  const get=()=>db.prepare('SELECT * FROM orders WHERE id=1').get();
+  const handlers=new Map(),reads=[],wake=[],finalized=[],released=[];
+  let response=payment,invalidations=0,providerError=false,changeDuringRead=false;
+  const ctx=vm.createContext({
+   router:{post:(url,fn)=>handlers.set(url,fn)},db,
+   redirectPaymentPath,paymentTiming,paymentMatchesOrder,pendingRedirectUrl,
+   yookassa:{getPayment:async id=>{reads.push(id);if(providerError)throw Error('offline');if(changeDuringRead)db.exec("UPDATE orders SET status='paid',reservation_status='consumed' WHERE id=1");return response;},createPayment:()=>assert.fail('never create another payment for attached order')},
+   finalizePaidOrder:async id=>finalized.push(id),releaseFailedOrderAndAlert:id=>released.push(id),cancellationReason:()=>null,
+   PAYMENT_ACTIVE_RESERVATION_MINUTES:15,withImmediateTransaction:fn=>fn(),
+   reservationPaymentBackoff:{clear(){}},invalidatePendingOrderSnapshot:()=>invalidations++,
+   reservationCleanupScheduler:{wakeForExpiry:value=>wake.push(value)},hostedDirectPayment:{remember(){}},
+   sendJson:(res,status,body)=>{res.status=status;res.body=body;},console
+  });
+  vm.runInContext(text.slice(start,end),ctx);
+  const invoke=async()=>{const res={setHeader(){}};await handlers.get('/api/redirect-payment/:orderCode/resume')({},res,{params:{orderCode:code}});return res;};
+  reset();const result=await invoke();assert.equal(result.status,200);
+  assert.equal(get().yookassa_payment_id,payment.id);assert.equal(get().total,850);assert.equal(get().status,'pending');
+  assert.ok(get().reservation_expires_at>oldExpiry);assert.equal(wake.length,1);assert.equal(invalidations,1);
+  const expiry=get().reservation_expires_at;await invoke();assert.equal(get().reservation_expires_at,expiry);assert.equal(reads.length,1);
+  reset();response={...payment,id:'wrong'};assert.equal((await invoke()).status,202);assert.equal(get().reservation_expires_at,oldExpiry);
+  response=payment;providerError=true;assert.equal((await invoke()).status,202);assert.equal(get().reservation_expires_at,oldExpiry);providerError=false;
+  response={...payment,confirmation:null};await invoke();assert.equal(get().reservation_expires_at,oldExpiry);
+  response={...payment,status:'succeeded',paid:true};await invoke();assert.deepEqual(finalized,[1]);assert.equal(get().reservation_expires_at,oldExpiry);
+  response={...payment,status:'canceled'};await invoke();assert.deepEqual(released,[1]);assert.equal(get().reservation_expires_at,oldExpiry);
+  response=payment;changeDuringRead=true;await invoke();assert.equal(get().status,'paid');assert.equal(get().reservation_expires_at,oldExpiry);assert.equal(wake.length,1);
+ }finally{db.close();}
 });

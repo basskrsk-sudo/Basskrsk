@@ -6444,7 +6444,7 @@ async function handleRedirectPaymentReturn() {
       if(res.ok&&data.status==='pending'&&(data.confirmation_url||data.reservation_expired)&&window.HvostAndroidPayment?.codeValid(orderCode)){
         document.getElementById('payment-result-title').textContent='Платёж ещё не завершён';
         document.getElementById('payment-result-message').textContent='Проверьте статус или продолжите тот же платёж. Повторную покупку создавать не нужно.';
-        retryButton.style.display='inline-flex';retryButton.textContent=data.reservation_expired?'Повторить оплату':'Продолжить этот платёж';retryButton.onclick=()=>window.HvostAndroidPayment.go(orderCode);return;
+        retryButton.style.display='inline-flex';retryButton.textContent=data.can_resume_existing===false?'Проверить этот заказ':'Продолжить этот платёж';retryButton.onclick=()=>window.HvostAndroidPayment.go(orderCode);return;
       }
       if (res.ok && ['failed', 'cancelled', 'canceled'].includes(data.status)) {
         if(!window.HvostAndroidPayment?.codeValid(data.retry_order_code))window.HvostAndroidPayment?.clear(orderCode);

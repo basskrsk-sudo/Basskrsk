@@ -19,7 +19,7 @@ const { resolveCheckoutGroomer } = require('./auto-groomer');
 const yookassa = require('./yookassa');
 const { matchesQrPaymentRetry } = require('./qr-payment-retry');
 const { storedQrPaymentArgs } = require('./qr-payment-recovery');
-const { redirectPaymentPath, paymentMatchesOrder, redirectContinuation, paymentTiming, hostedContinuationIssue, retryPaymentCode, retryCheckoutBody } = require('./redirect-payment-capability');
+const { redirectPaymentPath, paymentMatchesOrder, pendingRedirectUrl, redirectContinuation, paymentTiming, hostedContinuationIssue, retryPaymentCode, retryCheckoutBody } = require('./redirect-payment-capability');
 const { hostedPaymentDiagnostics } = require('./hosted-payment-diagnostics');
 const {codeValid:hostedCodeValid,hostedDirectPayment,renderDirectPage,sendPaymentHtml}=require('./hosted-direct-payment');
 const { sendTelegram, buildOrderMessage } = require('./telegram');
@@ -919,8 +919,7 @@ function registerPaymentRoutes(router) {
         if(!paymentMatchesOrder(order,payment))throw Error('Несовпадение платежа и заказа');
         if(payment.status==='succeeded')await finalizePaidOrder(order.id);
         else if(payment.status==='canceled')releaseFailedOrderAndAlert(order.id,cancellationReason(payment));
-        else if(payment.status==='pending'&&payment.paid!==true&&payment.confirmation?.type==='redirect'&&
-          redirectContinuation({...order,reservation_expires_at:'2999-01-01 00:00:00'},payment).confirmation_url){
+        else if(pendingRedirectUrl(order,payment)){
           const nextExpiry=new Date(Date.now()+PAYMENT_ACTIVE_RESERVATION_MINUTES*60000).toISOString().slice(0,19).replace('T',' ');
           const changed=withImmediateTransaction(()=>db.prepare(
             "UPDATE orders SET reservation_expires_at=? WHERE id=? AND status='pending' AND reservation_status='active' AND yookassa_payment_id=? AND reservation_expires_at<=datetime('now')"
