@@ -8,8 +8,11 @@ const SALE_TITLES = new Set(['🐾 Новая покупка!', '🎉 Перва
 
 const REWARD_PREFIX = '💰 Вознаграждение партнёра: ';
 function isRewardLine(line) { return typeof line === 'string' && line.startsWith(REWARD_PREFIX); }
-function saleMessage(title, venueLine, productLine, priceLine, ending, rewardLine) {
-  return [title, '', venueLine, '', productLine, priceLine, ...(rewardLine?[rewardLine]:[]), '', ending].join('\n');
+const PERSONAL_DISCOUNT_LINE='🤝 Приобретено партнёром со скидкой «Своим» (15%)';
+const PERSONAL_DISCOUNT_OTHER='🤝 Покупка со скидкой «Своим» (15%)';
+function isPersonalDiscountLine(line){return line===PERSONAL_DISCOUNT_LINE||line===PERSONAL_DISCOUNT_OTHER;}
+function saleMessage(title, venueLine, productLine, priceLine, ending, rewardLine, personalLine) {
+  return [title, '', venueLine, '', productLine, priceLine, ...(rewardLine?[rewardLine]:[]), ...(isPersonalDiscountLine(personalLine)?[personalLine]:[]), '', ending].join('\n');
 }
 
 // Normalize older, already queued (but unpublished) automatic sale drafts.
@@ -23,10 +26,12 @@ function normalizedAutoSaleMessage(message) {
       !meaningful[3].startsWith('💚 ')) {
     return raw;
   }
-  const rewardLine=isRewardLine(meaningful[4])?meaningful[4]:undefined;
+  let cursor=4;
+  const rewardLine=isRewardLine(meaningful[cursor])?meaningful[cursor++]:undefined;
+  const personalLine=isPersonalDiscountLine(meaningful[cursor])?meaningful[cursor++]:undefined;
   return saleMessage(
     meaningful[0], meaningful[1], meaningful[2], meaningful[3],
-    meaningful.slice(rewardLine?5:4).join('\n'), rewardLine
+    meaningful.slice(cursor).join('\n'), rewardLine, personalLine
   );
 }
 
@@ -35,14 +40,16 @@ function normalizedAutoSaleMessage(message) {
 function withSaleEnding(message, ending) {
   const normalized = normalizedAutoSaleMessage(message);
   const lines = normalized.split('\n');
-  const rewardLine=isRewardLine(lines[6])?lines[6]:undefined;
+  let cursor=6;
+  const rewardLine=isRewardLine(lines[cursor])?lines[cursor++]:undefined;
+  const personalLine=isPersonalDiscountLine(lines[cursor])?lines[cursor++]:undefined;
   if (lines[0] !== '🐾 Новая покупка!' || lines[1] !== '' ||
       !lines[2]?.startsWith('🏪 ') || lines[3] !== '' ||
       !lines[4]?.startsWith('🦴 ') || !lines[5]?.startsWith('💚 ') ||
-      lines[rewardLine?7:6] !== '' || !String(ending||'').trim()) {
+      lines[cursor] !== '' || !String(ending||'').trim()) {
     return null;
   }
-  return saleMessage(lines[0], lines[2], lines[4], lines[5], String(ending), rewardLine);
+  return saleMessage(lines[0], lines[2], lines[4], lines[5], String(ending), rewardLine, personalLine);
 }
 
 function saleMessageHtml(message) {
@@ -62,6 +69,7 @@ function saleMessageHtml(message) {
 
 module.exports = {
   saleMessage,
+  PERSONAL_DISCOUNT_LINE, PERSONAL_DISCOUNT_OTHER,
   normalizedAutoSaleMessage,
   withSaleEnding,
   saleMessageHtml,

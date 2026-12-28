@@ -124,3 +124,13 @@ test('combined reward stays directly after price, including HTML and reroll',()=
   assert.match(saleMessageHtml(changed),/💚 360 ₽\n💰 Вознаграждение партнёра: 72 ₽\n\nНовое поздравление$/);
   assert.equal((changed.match(/Вознаграждение партнёра:/g)||[]).length,1);
 });
+
+test('personal discount annotation survives formatting and reroll',()=>{
+ const {PERSONAL_DISCOUNT_LINE,PERSONAL_DISCOUNT_OTHER}=require('./partner-club-sale-format');
+ for(const label of [PERSONAL_DISCOUNT_LINE,PERSONAL_DISCOUNT_OTHER]){
+  const msg=saleMessage('🐾 Новая покупка!','🏪 Партнёрская точка: «Салон»','🦴 Товар','💚 340 ₽','Финал','💰 Вознаграждение партнёра: 17 ₽',label);
+  assert.equal(normalizedAutoSaleMessage(msg),msg);
+  const changed=withSaleEnding(msg,'Новый финал');assert.equal(changed,msg.replace('Финал','Новый финал'));
+  assert.ok(saleMessageHtml(changed).includes(label));
+ }
+});

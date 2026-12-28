@@ -13,7 +13,8 @@ const { sendJson } = require('./http-utils');
 const { requireSuperAdmin } = require('./routes-auth');
 const { safeMarkdownHtml, htmlFromTelegramEntities } = require('./telegram-formatting');
 const { SALE_ENDINGS, saleEndingAt } = require('./partner-club-sale-endings');
-const { saleMessage, saleMessageHtml, withSaleEnding } = require('./partner-club-sale-format');
+const { saleMessage, saleMessageHtml, withSaleEnding, PERSONAL_DISCOUNT_LINE, PERSONAL_DISCOUNT_OTHER } = require('./partner-club-sale-format');
+const {MARKER,phoneKey,hasAutomaticPartnerPhone}=require('./personal-promo');
 const {salePartnerReward}=require('./partner-club-sale-reward');
 const clubPhotos = require('./partner-club-photo-posts');
 const clubMax = require('./partner-club-max');
@@ -89,7 +90,7 @@ function welcomeNewPoint(point) {
 }
 // Broadcast a new all-time record in a separate moderated partner-club draft.
 // The first eligible customer payment sets the baseline; ties are not records.
-function recordCheckMessage(location,product,total,previous,rewardLine){
+function recordCheckMessage(location,product,total,previous,rewardLine,personalLine){
  return [
    '🏆 Новый рекорд ХвостМаркета по сумме чека!',
    '',
@@ -100,6 +101,7 @@ function recordCheckMessage(location,product,total,previous,rewardLine){
    '💚 Рекордный чек:',
    money(total),
    ...(rewardLine?[rewardLine]:[]),
+   ...(personalLine?[personalLine]:[]),
    '',
    '🥈 Предыдущий рекорд:',
    money(previous),
@@ -110,7 +112,7 @@ function recordCheckMessage(location,product,total,previous,rewardLine){
    '🎉 Поздравляем команду! Вместе устанавливаем новые рекорды! 🐾'
  ].join('\n');
 }
-function queueRecordCheck(order,product,location,config,{draft=queue,deferred=false,rewardLine}={}){
+function queueRecordCheck(order,product,location,config,{draft=queue,deferred=false,rewardLine,personalLine}={}){
  // A demo checkout has no YooKassa payment ID. Do not count test receipts.
  if(!config.record_check || order.is_partner_self_order || !order.yookassa_payment_id)return false;
  const total=Number(order.total);
@@ -122,7 +124,7 @@ function queueRecordCheck(order,product,location,config,{draft=queue,deferred=fa
  const previous=Number(row.previous_max);
  if(!Number.isFinite(previous)||total<=previous)return false;
  return draft('record-check:'+String(order.id),'record_check',
-   recordCheckMessage(location,product,total,previous,rewardLine));
+   recordCheckMessage(location,product,total,previous,rewardLine,personalLine));
 }
 function recordPaidOrder(order,items,demo=false,{config=null,draft=queue,deferred=false}={}){
  if(demo||!order||order.status!=='paid'||order.refund_status==='refunded')return false;
@@ -139,6 +141,9 @@ function recordPaidOrder(order,items,demo=false,{config=null,draft=queue,deferre
    : '🏪 '+venueType(point||{id:order.point_id})+': «'+safeText(point?.name||order.pickup_point||'Точка')+'»';
  // Compute once per deferred paid order; the moderator sees a fixed snapshot.
  const rewardLine=partnerRewardLine(salePartnerReward(db,order));
+ // The persisted marker proves this order used SVOI15. Never expose names
+ // or phone numbers. Manual-only eligibility is not partner registration.
+ const personalLine=order.promo_code===MARKER?(hasAutomaticPartnerPhone(db,phoneKey(order.customer_phone))?PERSONAL_DISCOUNT_LINE:PERSONAL_DISCOUNT_OTHER):undefined;
  let isFirstSale=false;
  let saleQueued=false;
  // First paid CUSTOMER order only. Other paid orders prevent retrospective greetings.
@@ -150,16 +155,16 @@ function recordPaidOrder(order,items,demo=false,{config=null,draft=queue,deferre
      isFirstSale=true;
      const message=saleMessage('🎉 Первая продажа!',location,'🦴 '+product,
        '💚 '+money(order.total),
-       '👏 Поздравляем команду с первым успехом! Отличный старт — дальше больше! 💪🐾',rewardLine);
+       '👏 Поздравляем команду с первым успехом! Отличный старт — дальше больше! 💪🐾',rewardLine,personalLine);
      saleQueued=draft('first-sale:point:'+String(point.id),'first_sale',message);
    }
  }
  if(!isFirstSale && config.sales){
    const message=saleMessage('🐾 Новая покупка!',location,'🦴 '+product,
-     '💚 '+money(order.total),nextSaleEnding(),rewardLine);
+     '💚 '+money(order.total),nextSaleEnding(),rewardLine,personalLine);
    saleQueued=draft('paid:'+order.id,'sales',message);
  }
- const recordQueued=queueRecordCheck(order,product,location,config,{draft,deferred,rewardLine});
+ const recordQueued=queueRecordCheck(order,product,location,config,{draft,deferred,rewardLine,personalLine});
  return saleQueued||recordQueued;
 }
 // Pending jobs are ordered by PAYMENT commit, not order creation ID. When

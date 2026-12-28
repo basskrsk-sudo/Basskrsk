@@ -207,4 +207,20 @@ test('moderator can diagnose an exact paid order and uncertain preview without s
    }finally{db.prepare('UPDATE admins SET max_chat_id=NULL WHERE id=?').run(admin);}
  }finally{telegram.sendToChat=original;}
 });
+test('SVOI15 draft labels registered partner without exposing identity; manual grant stays accurate',()=>{
+ configure({first_sale:false,record_check:false});
+ const partnerPoint='club-reward-point';
+ const id=pending(340,{pointId:partnerPoint});
+ db.prepare("UPDATE orders SET promo_code='SVOI15',discount=60,subtotal=400,customer_phone='79990000001',commission_rate=0 WHERE id=?").run(id);
+ pay(id);club.drainPaidClubSales();
+ const msg=event('paid:'+id).message;
+ assert.match(msg,/Приобретено партнёром со скидкой «Своим» \(15%\)/);
+ assert.match(msg,/Вознаграждение партнёра: 17 ₽/);
+ assert.doesNotMatch(msg,/79990000001|Грумер теста/);
+ const manual=pending(340,{pointId:partnerPoint});
+ db.prepare("UPDATE orders SET promo_code='SVOI15',discount=60,subtotal=400,customer_phone='79990005999',commission_rate=0 WHERE id=?").run(manual);
+ pay(manual);club.drainPaidClubSales();
+ assert.match(event('paid:'+manual).message,/Покупка со скидкой «Своим»/);
+ assert.doesNotMatch(event('paid:'+manual).message,/Приобретено партнёром/);
+});
 test.after(()=>{club.stopPartnerClubWorker();db.close();fs.rmSync(directory,{recursive:true,force:true});});

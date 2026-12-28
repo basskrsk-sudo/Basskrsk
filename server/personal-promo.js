@@ -108,4 +108,4 @@ function revokePersonalPromo(db,phone,adminId){
   const automatic=hasAutomaticPartnerPhone(db,key);
   return {phone:key,active:automatic?1:0,automatic};
 }
-module.exports={MARKER,DISCOUNT,phoneKey,isPersonalPromoCode,validatePersonalPhone,selectCheckoutPromo,assertPersonalPromoSelection,listPersonalPromos,normalizeManualFullName,activatePersonalPhone,saveManualFullName,revokePersonalPromo};
+module.exports={MARKER,DISCOUNT,phoneKey,isPersonalPromoCode,hasAutomaticPartnerPhone,validatePersonalPhone,selectCheckoutPromo,assertPersonalPromoSelection,listPersonalPromos,normalizeManualFullName,activatePersonalPhone,saveManualFullName,revokePersonalPromo};
