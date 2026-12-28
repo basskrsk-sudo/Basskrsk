@@ -45,18 +45,19 @@ function harness(t){
       else throw Error('Unexpected gateway operation '+m.method+' '+m.path);
     }catch(error){errors.push(error);reply({description:'test gateway mismatch'},409);}
   }
-  async function launch(){
-    const ready=deferred(),ended=deferred(),draining=deferred();
+  async function launch({holdPaidAck=false}={}){
+    const ready=deferred(),ended=deferred(),draining=deferred(),paidBeforeAck=deferred();
     const child=fork(childPath,[],{execArgv:[],stdio:['ignore','ignore','pipe','ipc'],
       env:{PATH:process.env.PATH||'',HOME:dir,TZ:'UTC',DATA_DIR:dir,NODE_ENV:'test',
         TOKEN_SECRET:'restart-fixture-only',PUBLIC_URL:'https://restart.invalid',YOOKASSA_SHOP_ID:'restart-fixture',
-        YOOKASSA_SECRET_KEY:'synthetic-only',HM_RESTART_FIXTURE:'1',HM_RESTART_SEED:seed?'1':'0'}});
+        YOOKASSA_SECRET_KEY:'synthetic-only',HM_RESTART_FIXTURE:'1',HM_RESTART_SEED:seed?'1':'0',
+        HM_RESTART_HOLD_PAID_ACK:holdPaidAck?'1':'0'}});
     seed=false;let stderr='';
     child.stderr.on('data',data=>{stderr=(stderr+data).slice(-6000);});
     child.once('error',error=>ready.reject(error));
     child.once('exit',(code,signal)=>{ended.resolve({code,signal,stderr});ready.reject(Error('Fixture exited before ready: '+code+' '+signal+' '+stderr));});
-    child.on('message',m=>{if(m?.type==='ready')ready.resolve(m.port);else if(m?.type==='gateway')handle(child,m);else if(m?.type==='draining')draining.resolve();});
-    const p={child,ended:ended.promise,draining:draining.promise};
+    child.on('message',m=>{if(m?.type==='ready')ready.resolve(m.port);else if(m?.type==='gateway')handle(child,m);else if(m?.type==='draining')draining.resolve();else if(m?.type==='paid-before-ack')paidBeforeAck.resolve();});
+    const p={child,ended:ended.promise,draining:draining.promise,paidBeforeAck:paidBeforeAck.promise};
     all.push(p);
     p.port=await deadline(ready.promise,15000,'Fixture startup timed out');
     return p;
@@ -150,6 +151,28 @@ test('SIGTERM drains an active payment and the next process uses the committed p
   const pending=await h.poll(next);assert.equal(pending.body.status,'pending');assert.ok(pending.body.confirmation_url);
   h.markPaid();assert.equal((await h.hook(next)).status,200);
   assert.equal((await h.poll(next)).body.paid,true);
+  assert.equal((await h.stop(next,'SIGTERM')).code,0);
+  h.inspect({linked:true,paid:true});assert.equal(h.calls.length,1);
+});
+
+test('SIGKILL after durable paid accounting but before webhook HTTP acknowledgement',{timeout:60000},async t=>{
+  const h=harness(t),first=await h.launch({holdPaidAck:true});
+  const created=await h.post(first);
+  assert.equal(created.status,201,JSON.stringify(created.body));
+  assert.equal(h.calls.length,1);
+  h.markPaid();
+  // The fixture holds only the acknowledgement after the actual route has
+  // committed the sale. Kill the real process before the provider sees 200.
+  const unacknowledged=h.hook(first).then(()=>false,()=>true);
+  await deadline(first.paidBeforeAck,10000,'Paid commit before webhook acknowledgement was not observed');
+  assert.equal((await h.stop(first,'SIGKILL')).signal,'SIGKILL');
+  assert.equal(await unacknowledged,true,'webhook connection must close without an acknowledgement');
+  h.inspect({linked:true,paid:true});
+  const next=await h.launch();
+  assert.equal((await h.hook(next)).status,200);
+  assert.equal((await h.hook(next)).status,200);
+  assert.equal((await h.poll(next)).body.paid,true);
+  assert.equal((await h.post(next)).body.paid,true);
   assert.equal((await h.stop(next,'SIGTERM')).code,0);
   h.inspect({linked:true,paid:true});assert.equal(h.calls.length,1);
 });

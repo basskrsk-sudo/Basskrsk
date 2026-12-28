@@ -972,7 +972,8 @@ test('late successful webhook for a released reservation is not acknowledged as 
   const before=order(body);
   // Simulate a legacy/manual release. Never restore stock or charge again
   // automatically on a contradictory successful provider result.
-  await fixtureWrite(()=>require('./reservations').releaseOrderReservation(before.id,'failed','test legacy release'));
+  const released=await fixtureWrite(()=>require('./reservations').releaseOrderReservationInTransaction(before.id,'failed','test legacy release'));
+  assert.equal(released.released,true);
   assert.equal(order(body).reservation_status,'released');
   assert.deepEqual(quantities(p),[20,20]);
   providerStatus(body.orderId,'succeeded');
