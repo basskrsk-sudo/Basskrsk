@@ -74,8 +74,6 @@ const { registerMiniAppTaskRoutes, ensureTaskAccountBindings } = require('./rout
 const { registerMiniAppManagerMessageRoutes } = require('./miniapp-manager-messages');
 const { registerOperationsRoutes } = require('./routes-operations');
 const { registerSiteHealthRoutes, startHealthWatcher, stopHealthWatcher, setStaticCacheStatsReader } = require('./site-health');
-const {maintenanceGate}=require('./maintenance-gate');
-const {automaticTierReviewEnabled,dailyTierReviewEnabled}=require('./partner-tier-policy');
 const { registerPointLaunchRoutes } = require('./routes-point-launch');
 const { registerPointEquipmentRoutes } = require('./routes-point-equipment');
 const { registerPartnerClubRoutes } = require('./routes-partner-club');
@@ -89,9 +87,6 @@ ensureTaskAccountBindings();
 // в /data и при необходимости восстанавливаются до запуска HTTP-сервера.
 require('./salon-page-storage').initializeSalonPagePersistence();
 
-// Daily tier timer is owned by the HTTP server lifecycle.
-let partnerTierReviewTimer = null;
-let partnerTierReviewEnabled=false;
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const hostedPayTemplate=fs.readFileSync(path.join(PUBLIC_DIR,'pay.html'),'utf8');
@@ -385,9 +380,6 @@ installGracefulShutdown(server, {
     require('./new-product-broadcast').stopBroadcastWorker();
     require('./backup').stopBackups();
     stopHealthWatcher();
-    partnerTierReviewEnabled=false;
-    if (partnerTierReviewTimer) clearTimeout(partnerTierReviewTimer);
-    partnerTierReviewTimer = null;
   },
 });
 
@@ -410,34 +402,6 @@ server.listen(PORT, () => {
     // Never block HTTP startup or replace an unrelated subscription.
     void maxBot.ensureMaxWebhookUpdates().catch(error =>
       console.warn('MAX webhook startup check:', error.message));
-  }
-
-  // All automatic tier reviews are suspended unless explicitly enabled.
-  // The legacy daily opt-in alone cannot restart a suspended feature.
-  if (dailyTierReviewEnabled()) {
-    const { checkAllPartnerTiers } = require('./partner-tiers');
-    partnerTierReviewEnabled=true;
-    const scheduleTierReview=delay=>{
-      if(!partnerTierReviewEnabled)return;
-      partnerTierReviewTimer=setTimeout(async()=>{
-        partnerTierReviewTimer=null;
-        if(!partnerTierReviewEnabled)return;
-        const release=maintenanceGate.tryAcquire('tier_review');
-        if(!release){scheduleTierReview(5*60*1000);return;}
-        try{await checkAllPartnerTiers();}
-        catch(e){console.warn('Ошибка ежесуточной проверки уровней:',e.message);}
-        finally{
-          release();
-          scheduleTierReview(24*60*60*1000);
-        }
-      },delay);
-      partnerTierReviewTimer.unref?.();
-    };
-    scheduleTierReview(24*60*60*1000);
-  } else {
-    console.log(automaticTierReviewEnabled()
-      ? 'Ежесуточная проверка уровней партнёров отключена; проверки по событиям включены.'
-      : 'Автоматические проверки уровней партнёров отключены (включая события продаж).');
   }
 
   // Retired Win-back routes respond 410; no scans or marketing deliveries.
