@@ -240,3 +240,115 @@ test('catalog automatic quote ignores delayed previous number, recognizes listed
   const b=ctx.validateFirstPurchasePromo();await flush();calls[4].reply({valid:true,personal:true,discount_percent:15});await b;
   calls[3].fail();assert.equal(await stale,false);assert.equal(ctx.getFirstPurchasePromoDiscount(1000),150);
 });
+
+
+function browsingFixture(search=''){
+  const calls=[],visits=[],renders=[];
+  let location={search};
+  const ctx=vm.createContext({
+    window:{location},URLSearchParams,console,
+    loadProducts:async()=>calls.push('products'),
+    loadSitePoints:async()=>calls.push('points'),
+    loadSiteCities:async()=>calls.push('cities'),
+    loadDiscountSettings:async()=>calls.push('discounts'),
+    renderHeroProductExamples:()=>renders.push('hero'),
+    renderFeatured:()=>renders.push('featured'),
+    renderCatalog:()=>renders.push('catalog'),
+    initFromQR:()=>visits.push('qr'),
+    showPage:id=>visits.push(id),
+    showSalonPage:async code=>visits.push('salon:'+code),
+    handleRedirectPaymentReturn:async()=>visits.push('payment-return')
+  });
+  vm.runInContext(slice('function startBrowsingData()', 'function setupDeferredNews()')+
+    slice('async function initializeStorefront()', 'setupDeferredNews();'),ctx);
+  return {ctx,calls,visits,renders,location};
+}
+
+test('direct account, password reset and salon links do not bootstrap unrelated shop data',async()=>{
+  for(const [search,expected] of [
+    ['?page=account&open_orders=1','account'],
+    ['?customer_reset_token=example','account'],
+    ['?page=salon&salon=point-a','salon:point-a'],
+    ['?salon=point-a','salon:point-a']
+  ]){
+    const f=browsingFixture(search);
+    await f.ctx.initializeStorefront();
+    assert.deepEqual(f.visits,[expected]);
+    assert.deepEqual(f.calls,[]);
+    assert.deepEqual(f.renders,[]);
+    assert.equal(f.ctx.window._browsingDataPromise,undefined);
+    assert.equal(!!f.ctx.window._openOrdersAfterAccountLogin,search.includes('open_orders=1'));
+    f.location.search='?page=catalog';
+    await Promise.all([f.ctx.startBrowsingData(),f.ctx.startBrowsingData()]);
+    assert.deepEqual(f.calls,['products','points','cities','discounts']);
+    assert.equal(f.visits.filter(v=>v.startsWith('salon:')).length,expected.startsWith('salon:')?1:0);
+  }
+  const go=slice('function showPage(id) {','function toggleMenu()');
+  assert.match(go,/\['payment-result', 'success', 'account', 'salon'\]\.includes\(id\)/);
+});
+
+test('ordinary catalogue and payment-return paths retain their existing initialization',async()=>{
+  const catalog=browsingFixture('?page=catalog&ref=point-a');
+  await catalog.ctx.initializeStorefront();
+  assert.deepEqual(catalog.calls,['products','points','cities','discounts']);
+  assert.deepEqual(catalog.visits,['qr','catalog']);
+  const payment=browsingFixture('?payment_return=order-code');
+  await payment.ctx.initializeStorefront();
+  await payment.ctx.window._browsingDataPromise;
+  assert.deepEqual(payment.visits,['payment-return']);
+  assert.deepEqual(payment.calls,['products','points','cities','discounts']);
+});
+
+test('a catalogue already loading does not reopen a newly selected salon',async()=>{
+  const f=browsingFixture('');
+  const pending=f.ctx.startBrowsingData();
+  f.location.search='?page=salon&salon=point-a';
+  await pending;
+  assert.deepEqual(f.visits,[]);
+  assert.deepEqual(f.calls,['products','points','cities','discounts']);
+});
+
+test('catalogue reads share in-flight work, not old stock; failed responses can retry',async()=>{
+  const calls=[];
+  const ctx=vm.createContext({console:{error(){}},Math,products:[],
+    fetch:url=>new Promise(resolve=>calls.push({url,resolve}))});
+  vm.runInContext(slice('let productsInFlight = null;','// На первом экране показываем'),ctx);
+  const a=ctx.loadProducts(),b=ctx.loadProducts();
+  assert.equal(calls.length,1);
+  calls[0].resolve({ok:true,json:async()=>({products:[{id:1,name:'Товар',variants:[{id:2,price:250,stock:{point:2}}]}]})});
+  await Promise.all([a,b]);
+  assert.equal(ctx.products[0].variants[0].stock.point,2);
+  const fresh=ctx.loadProducts();
+  assert.equal(calls.length,2);
+  calls[1].resolve({ok:true,json:async()=>({products:[{id:1,variants:[{id:2,price:250,stock:{point:1}}]}]})});
+  await fresh;
+  assert.equal(ctx.products[0].variants[0].stock.point,1);
+  const failed=ctx.loadProducts();
+  calls[2].resolve({ok:false,json:async()=>({products:[{id:3,variants:[]}]})});await failed;
+  assert.equal(ctx.products.length,0);
+  const retry=ctx.loadProducts();
+  assert.equal(calls.length,4);
+  calls[3].resolve({ok:true,json:async()=>({products:[]})});await retry;
+});
+
+test('repeat order from a direct account visit waits for storefront data and ignores a replaced session',async()=>{
+  const order={order_code:'old-order',items:[{name:'Товар',weight:'50 г',qty:2}]};
+  const variant={id:2,weight:'50 г',price:250},added=[],pages=[];
+  let token='first',loads=0,resolve;
+  const ctx=vm.createContext({
+    accountOrdersCache:[order],products:[],window:{},checkoutOrigin:'',
+    getAccountToken:()=>token,
+    startBrowsingData:()=>{loads++;return new Promise(r=>resolve=r);},
+    loadProducts:()=>{throw Error('must not fetch twice');},
+    addToCartQty:(p,qty,v)=>added.push({qty,price:v.price}),
+    productVariants:p=>p.variants,trackGoal(){},showToast(){},pluralRu:()=> 'товар',showPage:id=>pages.push(id)
+  });
+  vm.runInContext(slice('async function reorderFromHistory(orderCode)', 'function updateCartCount()'),ctx);
+  const first=ctx.reorderFromHistory('old-order');
+  assert.equal(loads,1);assert.equal(added.length,0);
+  token='second';resolve();await first;assert.equal(added.length,0);
+  const second=ctx.reorderFromHistory('old-order');
+  ctx.products=[{name:'Товар',variants:[variant]}];resolve();await second;
+  assert.equal(loads,2);assert.equal(added.length,1);assert.equal(added[0].qty,2);assert.equal(added[0].price,250);
+  assert.deepEqual(pages,['cart']);
+});
