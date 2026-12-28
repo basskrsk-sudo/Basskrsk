@@ -1585,6 +1585,8 @@
           <div class="form-group"><label>Фамилия</label><input type="text" id="acc-profile-lname" placeholder="Иванов"></div>
         </div>
         <div class="form-group"><label>Email</label><input type="email" id="acc-profile-email" placeholder="ivan@example.ru"></div>
+        <details id="account-pet-profile" style="border-top:1px solid var(--border);padding:.8rem 0;margin:.8rem 0;">
+          <summary style="cursor:pointer;font-weight:600;color:var(--deep);margin-bottom:.8rem;">Данные питомца (необязательно)</summary>
         <div class="form-row">
           <div class="form-group"><label>Кличка питомца</label><input type="text" id="acc-profile-pet-name" placeholder="Джек"></div>
           <div class="form-group"><label>Дата рождения питомца</label><input type="date" id="acc-profile-pet-birthday"></div>
@@ -1606,6 +1608,7 @@
           <textarea id="acc-profile-pet-notes" rows="2" placeholder="Аллергии, что не любит, на что хорошо реагирует..."></textarea>
         </div>
         <div style="font-size:.78rem;color:var(--muted);margin-bottom:1rem;line-height:1.5;">🦴 За кличку и породу питомца начислим 150 косточек — можно сразу потратить хоть на первом заказе. 🎂 А в день рождения питомца дарим кэшбэк 15% косточками — просто оформите заказ в этот день, косточки начислятся автоматически после оплаты. Дата рождения — по желанию, на бонус за анкету не влияет.</div>
+        </details>
         <button class="btn-outline" style="background:var(--deep);color:#fff;border:none;" onclick="saveAccountProfile()">Сохранить</button>
       </div>
 
@@ -1705,54 +1708,6 @@
 
     <div style="text-align:center;">
       <button class="btn-primary" onclick="showPage('account')">Открыть мой баланс →</button>
-    </div>
-  </div>
-</div>
-
-<!-- ═══════════════ РЕГИСТРАЦИЯ КЛИЕНТА ═══════════════ -->
-<div class="page" id="page-register">
-  <div class="sec" style="max-width:520px;">
-    <div class="sec-head">
-      <h2>📝 Регистрация</h2>
-      <p>Подтвердите телефон — и сразу получите доступ к личному кабинету. Заполните анкету питомца — получите 150 🦴 на баланс, можно потратить хоть на первом заказе.</p>
-    </div>
-
-    <!-- Шаг 1: нужно сначала войти (через Telegram или по паролю на странице аккаунта) -->
-    <div id="reg-step-phone" style="background:var(--white);border-radius:12px;padding:1.75rem;box-shadow:var(--shadow);">
-      <div style="display:flex;align-items:center;gap:.6rem;margin-bottom:1.2rem;">
-        <div style="width:28px;height:28px;border-radius:50%;background:var(--deep);color:#fff;display:flex;align-items:center;justify-content:center;font-size:.8rem;font-weight:700;flex-shrink:0;">1</div>
-        <h3 style="font-size:1.05rem;color:var(--deep);">Войдите, чтобы продолжить</h3>
-      </div>
-      <p style="font-size:.85rem;color:var(--muted);margin-bottom:1.2rem;line-height:1.6;">Подтвердите, что это ваш номер — через Telegram (быстрее всего) или по паролю, если он уже есть. После входа сразу вернётесь сюда, к анкете питомца.</p>
-      <button class="btn-primary" style="width:100%;background:#2AABEE;" onclick="goToAccountFromRegister()">✈️ Войти и продолжить →</button>
-    </div>
-
-    <!-- Шаг 2: анкета питомца -->
-    <div id="reg-step-pet" style="display:none;background:var(--white);border-radius:12px;padding:1.75rem;box-shadow:var(--shadow);">
-      <div style="display:flex;align-items:center;gap:.6rem;margin-bottom:1.2rem;">
-        <div style="width:28px;height:28px;border-radius:50%;background:var(--deep);color:#fff;display:flex;align-items:center;justify-content:center;font-size:.8rem;font-weight:700;flex-shrink:0;">2</div>
-        <h3 style="font-size:1.05rem;color:var(--deep);">Анкета питомца — 🦴 150 косточек</h3>
-      </div>
-      <div id="reg-pet-error" style="display:none;background:#FDECEA;color:#9B2335;font-size:.82rem;padding:.6rem .8rem;border-radius:6px;margin-bottom:.8rem;"></div>
-      <p style="font-size:.85rem;color:var(--muted);margin-bottom:1rem;">Кличка и порода — обязательны для бонуса. Дата рождения — по желанию, на бонус не влияет, но подарит скидку 15% в этот день каждый год.</p>
-      <div class="form-row">
-        <div class="form-group"><label>Кличка питомца *</label><input type="text" id="reg-pet-name" placeholder="Барон"></div>
-        <div class="form-group"><label>Порода *</label><input type="text" id="reg-pet-breed" placeholder="Лабрадор"></div>
-      </div>
-      <div class="form-group"><label>Дата рождения питомца (по желанию)</label><input type="date" id="reg-pet-birthday"></div>
-      <button class="btn-primary" style="width:100%;" onclick="submitRegisterPet()">Получить 150 🦴 →</button>
-      <button onclick="finishRegistration()" style="width:100%;margin-top:.6rem;background:none;border:none;color:var(--muted);font-size:.82rem;cursor:pointer;text-decoration:underline;">Пропустить — заполню позже в кабинете</button>
-    </div>
-
-    <!-- Шаг 3: готово -->
-    <div id="reg-step-done" style="display:none;background:var(--white);border-radius:12px;padding:2rem;box-shadow:var(--shadow);text-align:center;">
-      <div style="font-size:3rem;margin-bottom:.5rem;">✅</div>
-      <h3 style="font-size:1.2rem;color:var(--deep);margin-bottom:.5rem;">Готово!</h3>
-      <p id="reg-done-text" style="font-size:.9rem;color:var(--muted);margin-bottom:1.5rem;">Вы зарегистрированы и вошли в личный кабинет.</p>
-      <div style="display:flex;gap:.7rem;justify-content:center;flex-wrap:wrap;">
-        <button class="btn-primary" onclick="showPage('catalog')">Смотреть каталог →</button>
-        <button class="btn-outline" style="border-color:var(--deep);color:var(--deep);" onclick="showPage('account')">Мой кабинет</button>
-      </div>
     </div>
   </div>
 </div>
@@ -2657,6 +2612,15 @@
 // ── DATA ──────────────────────────────────────────────
 let products = [];
 let accountOrdersCache = []; // заказы клиента из личного кабинета — нужны для кнопки "Заказать снова"
+// The old registration entry now uses the single authenticated profile form.
+function revealPendingPetProfile(){
+  if(!window._openPetProfileAfterLogin||!getAccountToken())return false;
+  window._openPetProfileAfterLogin=false;
+  if(window._openOrdersAfterAccountLogin)return false;
+  showAccountTab('profile');
+  document.getElementById('account-pet-profile').open=true;
+  return true;
+}
 function showAccountTab(id) {
   document.querySelectorAll('[data-account-panel]').forEach(function(panel) {
     panel.classList.toggle('active', panel.dataset.accountPanel === id);
@@ -3490,86 +3454,6 @@ async function saveAccountProfile() {
   }
 }
 
-// ── РЕГИСТРАЦИЯ КЛИЕНТА (перед первым заказом) ──────────────────────────
-// Раньше телефон подтверждался кодом из SMS прямо в этом визарде; теперь
-// подтверждение телефона идёт через уже существующий вход на странице
-// аккаунта (Telegram или пароль) — не дублируем логику, просто отправляем
-// туда и возвращаем обратно после успешного входа (см. renderAccountPage).
-async function resetRegisterPage() {
-  document.getElementById('reg-step-phone').style.display = 'block';
-  document.getElementById('reg-step-pet').style.display = 'none';
-  document.getElementById('reg-step-done').style.display = 'none';
-  document.getElementById('reg-pet-error').style.display = 'none';
-  document.getElementById('reg-pet-name').value = '';
-  document.getElementById('reg-pet-breed').value = '';
-  document.getElementById('reg-pet-birthday').value = '';
-
-  const token = getAccountToken();
-  if (!token) return;
-  try {
-    const res = await fetch('/api/customer/me', { headers: { 'Authorization': 'Bearer ' + token } });
-    if (!res.ok) return; // токен протух — оставляем визард с шага 1
-    const data = await res.json();
-    const c = data.customer;
-    if (c.pet_name && c.pet_breed) {
-      // Анкета уже заполнена раньше — показываем сразу итог, а не просим заново.
-      document.getElementById('reg-done-text').textContent = 'Вы уже зарегистрированы и вошли в личный кабинет.';
-      document.getElementById('reg-step-phone').style.display = 'none';
-      document.getElementById('reg-step-done').style.display = 'block';
-    } else {
-      // Телефон уже подтверждён раньше — сразу к анкете, шаг входа не нужен.
-      document.getElementById('reg-step-phone').style.display = 'none';
-      document.getElementById('reg-step-pet').style.display = 'block';
-    }
-  } catch (e) { /* сеть подвела — оставляем визард с шага 1, не страшно */ }
-}
-
-// Запоминаем намерение вернуться сюда и уходим на страницу входа —
-// renderAccountPage() после успешного входа сам вернёт обратно.
-function goToAccountFromRegister() {
-  window._returnToRegisterAfterLogin = true;
-  showPage('account');
-}
-
-async function submitRegisterPet() {
-  const petName = document.getElementById('reg-pet-name').value.trim();
-  const petBreed = document.getElementById('reg-pet-breed').value.trim();
-  const petBirthday = document.getElementById('reg-pet-birthday').value;
-  const errEl = document.getElementById('reg-pet-error');
-  errEl.style.display = 'none';
-  if (!petName || !petBreed) {
-    errEl.textContent = 'Укажите кличку и породу — без них 150 косточек не начислим.';
-    errEl.style.display = 'block';
-    return;
-  }
-  const token = getAccountToken();
-  if (!token) { errEl.textContent = 'Сессия истекла, начните заново.'; errEl.style.display = 'block'; return; }
-  try {
-    const res = await fetch('/api/customer/me', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
-      body: JSON.stringify({ pet_name: petName, pet_breed: petBreed, pet_birthday: petBirthday }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      errEl.textContent = data.error || 'Не удалось сохранить анкету.'; errEl.style.display = 'block'; return;
-    }
-    document.getElementById('reg-done-text').textContent = data.bonesAwarded > 0
-      ? 'Вы зарегистрированы, вошли в личный кабинет и получили 🦴 ' + data.bonesAwarded + ' косточек — можно потратить хоть на первом заказе.'
-      : 'Вы зарегистрированы и вошли в личный кабинет.';
-    document.getElementById('reg-step-pet').style.display = 'none';
-    document.getElementById('reg-step-done').style.display = 'block';
-    if (data.bonesAwarded > 0) showToast('🦴 +' + data.bonesAwarded + ' косточек за анкету питомца!');
-  } catch (e) {
-    errEl.textContent = 'Ошибка сети. Попробуйте ещё раз.'; errEl.style.display = 'block';
-  }
-}
-
-function finishRegistration() {
-  document.getElementById('reg-done-text').textContent = 'Вы зарегистрированы и вошли в личный кабинет. Анкету питомца можно заполнить позже в кабинете.';
-  document.getElementById('reg-step-pet').style.display = 'none';
-  document.getElementById('reg-step-done').style.display = 'block';
-}
-
 async function saveAccountPassword() {
   const newPassword = document.getElementById('acc-new-password').value;
   const msgEl = document.getElementById('account-password-msg');
@@ -3673,6 +3557,7 @@ async function renderAccountPage() {
   if (!token) {
     guestView.style.display = 'block';
     loggedView.style.display = 'none';
+    document.getElementById('account-pet-profile').open=false;
     updateAccountNavButton(null);
     const authStart = document.getElementById('account-auth-start');
     const tgWaiting = document.getElementById('account-tg-step-waiting');
@@ -3687,18 +3572,11 @@ async function renderAccountPage() {
 
   try {
     const meRes = await fetch('/api/customer/me', { headers: { 'Authorization': 'Bearer ' + token } });
+    if(getAccountToken()!==token)return;
     if (!meRes.ok) { logoutAccount(); return; } // токен истёк/недействителен — обратно к форме входа
     const meData = await meRes.json();
+    if(getAccountToken()!==token)return;
     const c = meData.customer;
-
-    // Пришли сюда из мастера регистрации питомца (goToAccountFromRegister) —
-    // после успешного входа сразу возвращаемся туда, не задерживаясь на
-    // обычном виде личного кабинета.
-    if (window._returnToRegisterAfterLogin) {
-      window._returnToRegisterAfterLogin = false;
-      showPage('register');
-      return;
-    }
 
     guestView.style.display = 'none';
     loggedView.style.display = 'block';
@@ -3714,6 +3592,7 @@ async function renderAccountPage() {
     document.getElementById('acc-profile-pet-breed').value = c.pet_breed || '';
     document.getElementById('acc-profile-pet-size').value = c.pet_size || '';
     document.getElementById('acc-profile-pet-notes').value = c.pet_notes || '';
+    revealPendingPetProfile();
     document.getElementById('account-profile-msg').textContent = '';
     document.getElementById('acc-new-password').value = '';
     document.getElementById('account-password-msg').textContent = '';
@@ -3991,6 +3870,13 @@ let currentSalonPointId = null;
 
 // ── NAVIGATION ────────────────────────────────────────
 function showPage(id) {
+  // Keep old bonus/registration buttons working without a second wizard.
+  if(id==='register'){
+    window._openPetProfileAfterLogin=true;
+    id='account';
+  }else if(id!=='account'){
+    window._openPetProfileAfterLogin=false;
+  }
   // Account/reset and salon details use their own APIs, not the product catalogue.
   if (!['payment-result', 'success', 'account', 'salon'].includes(id)) startBrowsingData();
   closeMenu(); // переход по ссылке должен закрывать открытое мобильное меню, а не оставлять его поверх новой страницы
@@ -4036,7 +3922,6 @@ function showPage(id) {
   if (id === 'contacts') renderPointsMap();
   if (id === 'account') renderAccountPage();
   if (id === 'about' && !('IntersectionObserver' in window)) loadPublicNews();
-  if (id === 'register') resetRegisterPage();
   if (id === 'salons') renderSalonsDirectory();
   if (id === 'partners') {
     renderPartnerWorkingPoints();
@@ -7419,8 +7304,9 @@ async function initializeStorefront() {
     return;
   }
   const initialPage = initialParams.get('page');
-  if (initialPage === 'account' || initialParams.has('customer_reset_token')) {
+  if (initialPage === 'account' || initialPage === 'register' || initialParams.has('customer_reset_token')) {
     if (initialParams.get('open_orders') === '1') window._openOrdersAfterAccountLogin = true;
+    if(initialPage==='register'&&!initialParams.has('customer_reset_token')) window._openPetProfileAfterLogin=true;
     showPage('account');
     return;
   }

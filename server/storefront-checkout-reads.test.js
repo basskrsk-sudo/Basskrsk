@@ -267,6 +267,8 @@ function browsingFixture(search=''){
 test('direct account, password reset and salon links do not bootstrap unrelated shop data',async()=>{
   for(const [search,expected] of [
     ['?page=account&open_orders=1','account'],
+    ['?page=register','account'],
+    ['?page=register&customer_reset_token=example','account'],
     ['?customer_reset_token=example','account'],
     ['?page=salon&salon=point-a','salon:point-a'],
     ['?salon=point-a','salon:point-a']
@@ -278,6 +280,7 @@ test('direct account, password reset and salon links do not bootstrap unrelated 
     assert.deepEqual(f.renders,[]);
     assert.equal(f.ctx.window._browsingDataPromise,undefined);
     assert.equal(!!f.ctx.window._openOrdersAfterAccountLogin,search.includes('open_orders=1'));
+    assert.equal(!!f.ctx.window._openPetProfileAfterLogin,search==='?page=register');
     f.location.search='?page=catalog';
     await Promise.all([f.ctx.startBrowsingData(),f.ctx.startBrowsingData()]);
     assert.deepEqual(f.calls,['products','points','cities','discounts']);
@@ -351,4 +354,53 @@ test('repeat order from a direct account visit waits for storefront data and ign
   ctx.products=[{name:'Товар',variants:[variant]}];resolve();await second;
   assert.equal(loads,2);assert.equal(added.length,1);assert.equal(added[0].qty,2);assert.equal(added[0].price,250);
   assert.deepEqual(pages,['cart']);
+});
+
+
+test('legacy registration and bonus buttons open only the authenticated profile, with no shop bootstrap',()=>{
+  const selected=[],tabs=[],pages=[],requests=[];
+  const details={open:false};
+  let token=null;
+  const node={classList:{add(){},remove(){},toggle(){}}};
+  const ctx=vm.createContext({
+    window:{location:{href:'https://example.test/'},history:{replaceState(){}},scrollTo(){}},
+    URL,getAccountToken:()=>token,
+    document:{querySelectorAll:()=>[],getElementById:id=>{
+      if(id==='account-pet-profile')return details;
+      if(id==='page-account'||id==='page-catalog')pages.push(id);
+      return node;
+    }},
+    closeMenu(){},startBrowsingData(){requests.push('shop');},renderAccountPage(){selected.push('account');},
+    showAccountTab:id=>tabs.push(id),updateCatalogPointGate(){},renderCatalog(){},
+    currentCatalogPointFilter:'existing',currentSalonPointId:null,
+  });
+  vm.runInContext(slice('function showPage(id) {','function toggleMenu()')+
+    slice('function revealPendingPetProfile(){','function showAccountTab(id) {'),ctx);
+  ctx.showPage('register');
+  assert.deepEqual(selected,['account']);assert.deepEqual(pages,['page-account']);
+  assert.deepEqual(requests,[]);assert.equal(ctx.window._openPetProfileAfterLogin,true);
+  assert.equal(ctx.revealPendingPetProfile(),false);assert.equal(details.open,false);
+  token='authorized';assert.equal(ctx.revealPendingPetProfile(),true);
+  assert.deepEqual(tabs,['profile']);assert.equal(details.open,true);
+  assert.equal(ctx.window._openPetProfileAfterLogin,false);
+  assert.equal(ctx.revealPendingPetProfile(),false);
+  ctx.showPage('register');ctx.showPage('catalog');
+  assert.equal(ctx.window._openPetProfileAfterLogin,false);
+  assert.equal(ctx.revealPendingPetProfile(),false);
+  ctx.window._openOrdersAfterAccountLogin=true;ctx.showPage('register');
+  assert.equal(ctx.revealPendingPetProfile(),false);
+  assert.deepEqual(tabs,['profile']);
+});
+test('pet questionnaire is a single optional form and still submits all stored data and honors the bonus',()=>{
+  assert.doesNotMatch(html,/resetRegisterPage|goToAccountFromRegister|submitRegisterPet|finishRegistration|_returnToRegisterAfterLogin|id="page-register"|id="reg-step-/);
+  assert.match(html,/<details id="account-pet-profile"[^>]*>[\s\S]*?Данные питомца \(необязательно\)/);
+  for(const name of ['name','birthday','breed','size','notes']){
+    assert.equal((html.match(new RegExp('id="acc-profile-pet-'+name+'"','g'))||[]).length,1);
+    assert.match(html,new RegExp("getElementById\\('acc-profile-pet-"+name+"'\\)\\.value = c\\.pet_"+name));
+  }
+  const save=slice('async function saveAccountProfile() {','async function saveAccountPassword() {');
+  assert.match(save,/pet_name: petName, pet_birthday: petBirthday,\s*pet_breed: petBreed, pet_size: petSize, pet_notes: petNotes/);
+  assert.match(save,/data\.bonesAwarded > 0/);
+  assert.match(html,/150 косточек/);
+  assert.match(html,/15% кэшбэком косточками/);
 });
