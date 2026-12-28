@@ -171,3 +171,63 @@ test('new hash command is distinct, private, and only returns group numbers',asy
  assert.match(replies[0][1],/Страховочная копия страниц: проверена/);
  assert.match(replies[0][1],/Удалять/);
 });
+
+
+test('reviewed media audit hashes only exact manifest paths; missing, same-size changes and symlinks remain distinct',async t=>{
+ const {verifyReviewedMedia}=require('./persistent-disk-upload-references.cjs'),{createHash}=require('node:crypto');
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'hm-reviewed-media-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const dir=path.join(root,'uploads');await fs.mkdir(dir);
+ const raw=Buffer.from('synthetic fixed bytes'),other=Buffer.from('synthetic other byte');
+ assert.equal(raw.length,other.length);
+ const entry=(name)=>({name,bytes:raw.length,sha256:createHash('sha256').update(raw).digest('hex')});
+ const p=['product-0000000000000001.webp','product-0000000000000002.webp','product-0000000000000003.webp','product-0000000000000004.webp'].map(entry);
+ const s=[entry('salon-demo-0000000000000001.webp')];
+ const productManifest={version:1,bucket:require('./public-media-redirect.cjs').BUCKET,files:p};
+ const salonManifest={version:1,bucket:require('./salon-media-delivery.cjs').BUCKET,files:s};
+ await fs.writeFile(path.join(dir,p[0].name),raw);
+ await fs.writeFile(path.join(dir,p[1].name),other);
+ await fs.writeFile(path.join(dir,'private.webp'),raw);
+ await fs.symlink(path.join(dir,'private.webp'),path.join(dir,p[3].name));
+ await fs.writeFile(path.join(dir,s[0].name),Buffer.alloc(raw.length+1));
+ const opened=[],io={lstat:fs.lstat,open:async(file,flags)=>{opened.push(path.basename(file));return fs.open(file,flags);}};
+ const opts={productManifest,salonManifest,io,clock:()=>0};
+ const report=await verifyReviewedMedia(root,opts);
+ assert.deepEqual(report.groups.products,{expected:4,expectedBytes:4*raw.length,matched:1,matchedBytes:raw.length,missing:1,mismatched:1,unconfirmed:1,unchecked:0});
+ assert.deepEqual(report.groups.salons,{expected:1,expectedBytes:raw.length,matched:0,matchedBytes:0,missing:0,mismatched:1,unconfirmed:0,unchecked:0});
+ assert.equal(report.complete,false);assert.equal(report.bytesRead,2*raw.length);
+ assert.deepEqual(opened,[p[0].name,p[1].name]);
+ assert.doesNotMatch(JSON.stringify(report),/product-0|salon-demo|private\.webp|sha256/);
+ assert.equal(await fs.readFile(path.join(dir,'private.webp'),'utf8'),raw.toString());
+ const blocked=await verifyReviewedMedia(root,{...opts,allow:()=>false,io:{lstat:()=>assert.fail('no disk access')}});
+ assert.equal(blocked.blocked,true);assert.equal(blocked.groups.products.unchecked,4);
+ const limited=await verifyReviewedMedia(root,{...opts,clock:(()=>{let n=0;return ()=>n++?5000:0;})(),io:{lstat:()=>assert.fail('no disk access')}});
+ assert.equal(limited.limited,true);assert.equal(limited.complete,false);
+ await fs.unlink(path.join(dir,p[3].name));await fs.writeFile(path.join(dir,p[3].name),raw);
+ await fs.writeFile(path.join(dir,p[1].name),raw);await fs.writeFile(path.join(dir,p[2].name),raw);
+ opened.length=0;
+ const complete=await verifyReviewedMedia(root,{...opts,scope:'products'});
+ assert.equal(complete.complete,true);assert.equal(complete.groups.products.matched,4);assert.equal(complete.groups.salons,undefined);
+ assert.equal(complete.bytesRead,4*raw.length);
+ assert.equal(opened.length,4);
+});
+
+test('manifest hash audit remains private, supports scoped retries and does not authorize removal',async()=>{
+ const {handleMaxOwnerDiskInventory}=require('./max-owner-disk-inventory.cjs');
+ const message={recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}};
+ const database={rows:[{id:7,role:'super'}],prepare(){return {all:id=>id==='88111'?this.rows:[]};}};
+ const replies=[],scopes=[];
+ const opts={database,run:()=>assert.fail('ordinary inventory not needed'),runMedia:async scope=>{
+  scopes.push(scope);return {state:'ok',result:{scope,at:0,groups:{products:{expected:1,expectedBytes:123,matched:1,matchedBytes:123,missing:0,mismatched:0,unconfirmed:0,unchecked:0}},bytesRead:123,complete:true,readOnly:true}};
+ }};
+ const reply=async(...args)=>replies.push(args);
+ assert.equal((await handleMaxOwnerDiskInventory({...message,recipient:{chat_id:'88111',chat_type:'chat'}},'/diskplan media',reply,opts)).denied,true);
+ assert.equal(scopes.length,0);
+ await handleMaxOwnerDiskInventory(message,'/diskplan media',reply,opts);
+ await handleMaxOwnerDiskInventory(message,'/diskplan media products',reply,opts);
+ await handleMaxOwnerDiskInventory(message,'/diskplan media salons',reply,opts);
+ assert.deepEqual(scopes,['all','products','salons']);
+ assert.match(replies[0][1],/Совпали SHA-256: 1/);
+ assert.match(replies[0][1],/не разрешает удалять/);
+ assert.equal((await handleMaxOwnerDiskInventory(message,'/diskplan media',reply,{...opts,runMedia:async()=>{database.rows=[];return {state:'failed'};}})).denied,true);
+ assert.equal(replies.length,3);
+});

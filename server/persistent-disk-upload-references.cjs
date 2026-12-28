@@ -266,6 +266,89 @@ async function compareDuplicates(root,files,{allow=()=>true,clock=()=>performanc
  return result;
 }
 
+// Read-only comparison against the exact two reviewed cloud manifests.
+// Never use names from a request, directory listing or runtime registry.
+// A hash match is not permission to remove a live fallback.
+async function verifyReviewedMedia(root,{scope='all',allow=()=>true,clock=()=>performance.now(),io=fs,
+ productManifest=require('./public-media-manifest.json'),salonManifest=require('./salon-media-manifest.json')}={}){
+ if(!path.isAbsolute(root)||root===path.parse(root).root||!['all','products','salons'].includes(scope))throw Error('Invalid media audit scope');
+ const {constants}=require('node:fs'),{createHash}=require('node:crypto');
+ const MAX_COUNT=80,MAX_ONE=2*1024*1024,MAX_TOTAL=8*1024*1024,MAX_MS=4000;
+ const manifests={
+  products:require('./public-media-redirect.cjs').parseManifest(productManifest),
+  salons:require('./salon-media-delivery.cjs').parseManifest(salonManifest)
+ };
+ const groups={},entries=[];
+ for(const [kind,map] of Object.entries(manifests)){
+  if(scope!=='all'&&scope!==kind)continue;
+  const items=[...map.values()];
+  groups[kind]={expected:items.length,expectedBytes:items.reduce((n,f)=>n+f.bytes,0),matched:0,matchedBytes:0,missing:0,mismatched:0,unconfirmed:0,unchecked:items.length};
+  for(const entry of items)entries.push({kind,...entry});
+ }
+ const result={scope,at:Date.now(),groups,bytesRead:0,complete:false,blocked:false,limited:false,readOnly:true};
+ const start=clock();
+ const proceed=()=>{
+  if(!allow()){result.blocked=true;return false;}
+  if(clock()-start>=MAX_MS){result.limited=true;return false;}
+  return true;
+ };
+ if(!proceed())return result;
+ const directory=path.join(root,'uploads'),rootStat=await io.lstat(root);
+ if(!rootStat.isDirectory()||rootStat.isSymbolicLink()||!proceed())return result;
+ const dirStat=await io.lstat(directory);
+ if(!dirStat.isDirectory()||dirStat.isSymbolicLink()||!proceed())return result;
+ const sameDir=(a,b)=>a.isDirectory()&&b.isDirectory()&&!b.isSymbolicLink()&&a.dev===b.dev&&a.ino===b.ino;
+ async function checkDirectory(){
+  if(!proceed())return false;
+  const currentRoot=await io.lstat(root);
+  if(!sameDir(rootStat,currentRoot)||!proceed())return false;
+  const current=await io.lstat(directory);
+  return sameDir(dirStat,current)&&proceed();
+ }
+ let reserved=0,attempted=0;
+ for(const f of entries){
+  if(!proceed())break;
+  if(attempted>=MAX_COUNT||f.bytes>MAX_ONE||reserved+f.bytes>MAX_TOTAL){result.limited=true;break;}
+  if(!await checkDirectory())break;
+  attempted++;reserved+=f.bytes;
+  const group=groups[f.kind],file=path.join(directory,f.name);
+  let handle,verdict='unconfirmed';
+  try{
+   let metadata;
+   try{metadata=await io.lstat(file);}
+   catch(error){
+    if(error.code==='ENOENT'&&await checkDirectory())verdict='missing';
+    else throw error;
+   }
+   if(metadata){
+    if(!metadata.isFile()||metadata.isSymbolicLink()||!proceed())throw Error('Unsafe or changed file');
+    if(metadata.size!==f.bytes)verdict='mismatched';
+    else{
+     handle=await io.open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+     const before=await handle.stat();
+     if(!sameFile(metadata,before)||!proceed())throw Error('Changed before reading');
+     const buf=Buffer.allocUnsafe(Math.min(64*1024,f.bytes)),digest=createHash('sha256');let n=0;
+     while(n<f.bytes){
+      if(!proceed())throw Error('Audit stopped');
+      const {bytesRead}=await handle.read(buf,0,Math.min(buf.length,f.bytes-n),n);
+      if(bytesRead<=0)throw Error('Short read');
+      n+=bytesRead;result.bytesRead+=bytesRead;digest.update(buf.subarray(0,bytesRead));
+     }
+     if(!proceed())throw Error('Audit stopped');
+     const after=await handle.stat(),current=await io.lstat(file);
+     if(!sameFile(before,after)||!sameFile(before,current)||!await checkDirectory())throw Error('Changed after reading');
+     verdict=digest.digest('hex')===f.sha256?'matched':'mismatched';
+    }
+   }
+  }catch{verdict='unconfirmed';}
+  finally{if(handle)try{await handle.close();}catch{verdict='unconfirmed';}}
+  group[verdict]++;group.unchecked--;
+  if(verdict==='matched')group.matchedBytes+=f.bytes;
+ }
+ result.complete=!result.blocked&&!result.limited&&proceed()&&Object.values(groups).every(g=>g.unchecked===0&&g.unconfirmed===0);
+ return result;
+}
+
 function readDatabase(source,files,root){
  const {DatabaseSync}=require('node:sqlite');
  const db=new DatabaseSync(source,{readOnly:true});
@@ -305,4 +388,4 @@ async function auditUploadReferences(root,{source,allow=()=>true,collect=collect
  return {...base,...result,complete:result.complete&&!limited&&!skipped&&!errors,
   ...(duplicates?{duplicates}:{})};
 }
-module.exports={auditUploadReferences,collectCandidates,references,canonicalName,readDatabase,compareDuplicates,workerRead,LABELS,MAX_FILES};
+module.exports={auditUploadReferences,collectCandidates,references,canonicalName,readDatabase,compareDuplicates,verifyReviewedMedia,workerRead,LABELS,MAX_FILES};

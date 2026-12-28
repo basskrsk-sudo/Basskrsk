@@ -288,3 +288,39 @@ using exclusive creation, never overwriting changed bytes, and clears the
 plan marker only after confirmation. Block shared mode deactivation while
 any release plan or released document remains. No new credentials, accounts,
 buckets, timers or changes to payment.
+
+
+## Reviewed media source verification after audit #157 (2026-12-28)
+
+Owner inventory at 21:30:54 Krasnoyarsk: 11.45 MiB logical total,
+SQLite and journals 6.90 MiB; uploads 4.54 MiB / 68 files, zero local
+expense documents (all 18 verified and released). Audit #157 / run
+52317392113 reverified 33 public product objects (1,030,386 bytes)
+and actual signed delivery of 29 published salon objects (3,250,964
+bytes, 9 galleries). No runtime gallery objects or new upload tests
+were observed. The audit was read-only; it does not prove billing
+headroom, local source digests, availability of unpublished uploads,
+or uninterrupted delivery.
+
+The new private linked-super-admin /diskplan media command compares
+only exact reviewed product and salon manifest names, expected lengths
+and SHA-256 against direct local upload files. Bounded async read-only
+operations: at most 80 files, 2 MiB per file, 8 MiB reserved total,
+64 KiB chunks, four-second deadline, no symlinks, fixed directory and
+file identity checks, existing cached health admission and shared
+inventory slot, no DB scan, network, automatic scheduling or mutation.
+Separate products/salons scopes permit a smaller repeat; each has the
+existing ten-minute cooldown. Report aggregate matches, missing,
+different and unconfirmed files, not paths or hashes. A cold/expired
+shared salon signer in /cloudstatus is distinguished from missing
+configuration; live gallery delivery is still checked separately.
+
+The existing 62 local fallbacks remain essential during cloud failure
+or expired signing credentials. No source removal is authorized by
+this verification. Unknown/archived product images and unpublished
+salon photos remain local; never publish them to the product bucket.
+Before any source release, separately review independent recovery and
+fallback policy, actual consumer coverage, and budget. Keep SQLite and
+checkout on Amvera. Do not add a new account, key, bucket or paid
+operation, change the existing cloud mode, or disable released expense
+downloads.

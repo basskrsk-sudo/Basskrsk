@@ -2,7 +2,7 @@
 const path=require('node:path');
 const {maxOwnerIdentity,mayReadMaxOwnerReport}=require('./report-access');
 const {inspectPersistentDisk,createInventoryRunner,OTHER_UPLOAD_TYPES}=require('./persistent-disk-inventory.cjs');
-const {auditUploadReferences,LABELS:UPLOAD_REF_LABELS}=require('./persistent-disk-upload-references.cjs');
+const {auditUploadReferences,verifyReviewedMedia,LABELS:UPLOAD_REF_LABELS}=require('./persistent-disk-upload-references.cjs');
 const labels={
   database:'Основная SQLite',journal:'Журналы SQLite (не удалять)',
   restore_pending:'Файлы текущего восстановления (не трогать)',
@@ -127,6 +127,29 @@ function renderUploadReferences({state,result:r,readiness}){
   ].join('\n');
 }
 
+function renderMediaVerification({state,result:r,readiness}){
+ if(state==='blocked')return 'Сверка облачных фото пока недоступна.\n'+renderReadiness(readiness);
+ if(state==='busy')return 'Замер уже выполняется.';
+ if(state==='cooldown')return 'Повторный замер ограничен: не чаще одного раза за 10 минут.';
+ if(state==='timeout')return 'Сверка остановлена по таймауту. Файлы не изменены.';
+ if(state==='failed'||!r)return 'Не удалось прочитать проверенные манифесты и локальные файлы. Ничего не изменено.';
+ return [
+  'ХвостМаркет · сверка локальных фото с облачными манифестами',
+  'Замер: '+new Date(r.at).toLocaleString('ru-RU',{timeZone:'Asia/Krasnoyarsk'})+' (Красноярск)'+(state==='cached'?' · сохранённый результат':''),
+  ...Object.entries(r.groups).flatMap(([kind,g])=>[
+   '',(kind==='products'?'Товары':'Салоны')+': '+g.expected+' · '+mib(g.expectedBytes)+'.',
+   'Совпали SHA-256: '+g.matched+' · '+mib(g.matchedBytes)+'.',
+   'Нет локального файла: '+g.missing+'. Отличаются размер или SHA-256: '+g.mismatched+'.',
+   'Не подтверждены: '+g.unconfirmed+'. Не проверены: '+g.unchecked+'.'
+  ]),
+  'Прочитано: '+mib(r.bytesRead)+'.',
+  ...(r.complete?['Сверка завершена.']:['Сверка неполная: '+(r.blocked?'закрыт защитный допуск':r.limited?'достигнут лимит времени или объёма':'часть файлов недоступна или изменялась')+'. При необходимости отдельно /diskplan media products или /diskplan media salons.']),
+  'Только два ранее проверенных манифеста. Новые и неопубликованные фото не проверялись.',
+  'Облачная доступность и возможность восстановления отдельно проверяются аудитом. Совпадение не разрешает удалять локальные резервные копии.',
+  'Имена и контрольные суммы не выводятся. Нет запросов в облако, записей в SQLite, публикации или удаления.'
+ ].join('\n');
+}
+
 function allow(){return require('./site-health').canInspectPersistentStorage();}
 function readInspectionStatus(){return require('./site-health').persistentStorageInspectionStatus();}
 const root=()=>path.resolve(process.env.DATA_DIR||path.join(__dirname,'..','data'));
@@ -142,6 +165,10 @@ const refsRunner=createInventoryRunner({allow:canStart,describeBlock:readInspect
  scan:()=>withScanSlot(()=>auditUploadReferences(root(),{source:path.resolve(require('./db').DB_PATH),allow}))});
 const hashesRunner=createInventoryRunner({allow:canStart,describeBlock:readInspectionStatus,timeoutMs:8000,
  scan:()=>withScanSlot(()=>auditUploadReferences(root(),{source:path.resolve(require('./db').DB_PATH),allow,hash:true}))});
+const mediaRunners=Object.fromEntries(['all','products','salons'].map(scope=>[scope,
+ createInventoryRunner({allow:canStart,describeBlock:readInspectionStatus,timeoutMs:5000,
+  scan:()=>withScanSlot(()=>verifyReviewedMedia(root(),{scope,allow}))})]));
+const runMediaVerification=scope=>mediaRunners[scope]();
 function renderCompaction(r){
  const reasons={blocked:'Защитный допуск закрыт; повторите после стабилизации.',
   key_pending:'Ожидаем штатного успешного бэкапа ключа восстановления SQLite. Новых ключей не требуется.',
@@ -193,7 +220,7 @@ async function runPreview(identity,authorize){
  return withScanSlot(()=>require('./max-owner-jpeg-preview.cjs').previewDuplicateJpeg(root(),{
   source:path.resolve(require('./db').DB_PATH),chatId:identity.chatId,allow,authorize}));
 }
-async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,runRefs=refsRunner,runHashes=hashesRunner,compact=runCompaction,preview=runPreview,status=readInspectionStatus}={}){
+async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,runRefs=refsRunner,runHashes=hashesRunner,runMedia=runMediaVerification,compact=runCompaction,preview=runPreview,status=readInspectionStatus}={}){
   const identity=maxOwnerIdentity(message,database);
   if(!identity)return {ok:false,denied:true};
   const authorize=()=>mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database);
@@ -209,16 +236,18 @@ async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=r
   }
   const action=/^\/diskplan compact(?:\s+(verify|restore))?$/i.exec(command);
   const archive=/^\/diskplan archive(?:\s+remove\s+([a-f0-9]{24}))?$/i.exec(command);
-  const text=archive?renderCompaction(await compact(archive[1]?'remove':'archive',authorize,archive[1]?.toLowerCase())):
+  const media=/^\/diskplan media(?:\s+(products|salons))?$/i.exec(command);
+  const text=media?renderMediaVerification(await runMedia(media[1]?.toLowerCase()||'all')):
+    archive?renderCompaction(await compact(archive[1]?'remove':'archive',authorize,archive[1]?.toLowerCase())):
     action?renderCompaction(await compact(action[1]?.toLowerCase()||'compact',authorize)):
     /^\/diskplan refs hash$/i.test(command)?renderUploadReferences(await runHashes()):
     /^\/diskplan refs$/i.test(command)?renderUploadReferences(await runRefs()):
     /^\/diskplan$/i.test(command)?renderInventory(await run()):
     /^\/diskplan status$/i.test(command)?'ХвостМаркет · допуск к инвентаризации\n'+renderReadiness(status()):
       /^\/diskplan qr$/i.test(command)?'QR-аналитика на Amvera отключена. Статистика — только в Яндекс Метрике.':
-      'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan refs hash — сверка совпадающих размеров, /diskplan archive — закрытый архив без изменения файлов, затем удаление по коду архива; /diskplan compact — уплотнение, /diskplan photo — получить один исходный JPEG в личный MAX, /diskplan status — причина допуска без замера.';
+      'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan refs hash — сверка совпадающих размеров, /diskplan media — сверка SHA-256 известных облачных фото (только чтение), /diskplan archive — закрытый архив без изменения файлов, затем удаление по коду архива; /diskplan compact — уплотнение, /diskplan photo — получить один исходный JPEG в личный MAX, /diskplan status — причина допуска без замера.';
   if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return {ok:false,denied:true};
   await reply(identity.chatId,text);
   return {ok:true};
 }
-module.exports={handleMaxOwnerDiskInventory,renderInventory,renderReadiness,renderUploadReferences,renderCompaction};
+module.exports={handleMaxOwnerDiskInventory,renderInventory,renderReadiness,renderUploadReferences,renderMediaVerification,renderCompaction};
