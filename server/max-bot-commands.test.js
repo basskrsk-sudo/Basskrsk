@@ -55,8 +55,8 @@ test('MAX official slash-command registration matches the implemented entry poin
   assert.deepEqual(request.body.commands.map(x=>x.name),['start','help','support','tasks','stock','2gis','contact','payouts','debts','app']);
   assert.ok(request.body.commands.every(x=>x.description.length<=128));
 });
-test('help command lists actual commands with buttons only for permitted roles',()=>{
-  const allowed=bot.buildMaxHelp('88001');
+test('help command lists actual commands with buttons only for permitted roles',async()=>{
+  const allowed=await bot.buildMaxHelp('88001');
   assert.match(allowed.text,/\/help/);
   assert.match(allowed.text,/\/tasks/);
   assert.match(allowed.text,/\/stock/);
@@ -66,7 +66,7 @@ test('help command lists actual commands with buttons only for permitted roles',
   assert.equal(appButton.type,'open_app');
   assert.equal(appButton.web_app,'mock-max-help-bot');
   assert.equal(appButton.payload,'staff_and_catalog');
-  const guest=bot.buildMaxHelp('88002');
+  const guest=await bot.buildMaxHelp('88002');
   assert.match(guest.text,/привязанный MAX-аккаунт/);
   assert.equal(guest.attachments[0].payload.buttons.length,2);
   assert.equal(guest.attachments[0].payload.buttons[0][0].payload,'support:start');
@@ -163,25 +163,29 @@ test('MAX retired monthly and operational PDF commands never invoke report build
     assert.ok(calls.every(x=>x.url==='https://platform-api2.max.ru/messages?chat_id=88111'&&/удалены/.test(x.body.text)));
   }finally{db.prepare('DELETE FROM admins WHERE id=?').run(id);}
 });
-test('MAX owner help uses only the linked active super-admin, without a Telegram link',()=>{
+test('MAX owner help uses only the linked active super-admin, without a Telegram link',async()=>{
   const id=db.prepare('INSERT INTO admins(login,password_hash,role,active,max_chat_id) VALUES(?,?,?,?,?)').run('max-owner-help','hash','super',1,'88111').lastInsertRowid;
   try{
-    assert.doesNotMatch(bot.buildMaxHelp('88111').text,/\/ownerpdf/);
-    assert.doesNotMatch(bot.buildMaxHelp('88111').text,/\/ownerpdf gdlabels/);
-    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerpdf/);
-    assert.doesNotMatch(bot.buildMaxHelp('88111').text,/\/ownerops/);
-    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/ownerops/);
-    assert.match(bot.buildMaxHelp('88111').text,/\/diskplan/);
-    assert.match(bot.buildMaxHelp('88111').text,/\/expensecloud status/);
-    assert.match(bot.buildMaxHelp('88111').text,/\/cloudstatus/);
-    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/cloudstatus/);
-    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/expensecloud/);
-    assert.match(bot.buildMaxHelp('88111').text,/\/payouts/);
-    assert.match(bot.buildMaxHelp('88111').text,/\/debts/);
-    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/payouts|\/debts/);
-    assert.doesNotMatch(bot.buildMaxHelp('88111').text,/\/archivecleanup/);
-    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/archivecleanup/);
-    assert.doesNotMatch(bot.buildMaxHelp('88001').text,/\/diskplan/);
+    const owner=await bot.buildMaxHelp('88111'),staff=await bot.buildMaxHelp('88001');
+    assert.doesNotMatch(owner.text,/\/ownerpdf/);
+    assert.doesNotMatch(owner.text,/\/ownerpdf gdlabels/);
+    assert.doesNotMatch(staff.text,/\/ownerpdf/);
+    assert.doesNotMatch(owner.text,/\/ownerops/);
+    assert.doesNotMatch(staff.text,/\/ownerops/);
+    assert.match(owner.text,/\/diskplan/);
+    assert.match(owner.text,/\/expensecloud status/);
+    assert.match(owner.text,/\/cloudstatus/);
+    assert.doesNotMatch(staff.text,/\/cloudstatus/);
+    assert.doesNotMatch(staff.text,/\/expensecloud/);
+    assert.match(owner.text,/\/payouts/);
+    assert.match(owner.text,/\/debts/);
+    assert.doesNotMatch(staff.text,/\/payouts|\/debts/);
+    assert.doesNotMatch(owner.text,/\/archivecleanup/);
+    assert.doesNotMatch(staff.text,/\/archivecleanup/);
+    assert.doesNotMatch(staff.text,/\/diskplan/);
+    db.prepare('UPDATE admins SET active=0 WHERE id=?').run(id);
+    const revoked=await bot.buildMaxHelp('88111');
+    assert.doesNotMatch(revoked.text,/\/diskplan|\/payouts|\/cloudstatus/);
   }finally{db.prepare('DELETE FROM admins WHERE id=?').run(id);}
 });
 
@@ -233,4 +237,25 @@ test('MAX cloud status routes only to its private owner handler',async()=>{
   const calls=await recordMax(async()=>bot.processUpdate({update_type:'message_created',message:{body:{text:'/cloudstatus'},recipient:{chat_id:'88111',chat_type:'dialog'},sender:{user_id:'99111',is_bot:false}}}));
   assert.deepEqual(commands,['/cloudstatus']);assert.equal(calls.length,1);
  }finally{mod.handleMaxOwnerCloudStatus=original;}
+});
+
+test('unavailable menu permission read shows only generic controls, never stale privileged flags',async()=>{
+ const denied=await bot.buildMaxHelp('88111',{read:async()=>null});
+ assert.match(denied.text,/Проверка прав сейчас недоступна/);
+ assert.doesNotMatch(denied.text,/\/diskplan|\/payouts|\/cloudstatus/);
+ assert.deepEqual(denied.attachments[0].payload.buttons.map(row=>row[0].payload),['support:start','staff_and_catalog']);
+ const failed=await bot.buildMaxHelp('88111',{read:async()=>{throw Error('synthetic timeout');}});
+ assert.deepEqual(failed,denied);
+});
+
+test('awaited menu snapshot closes its reader before the next database mutation, including the rollback-journal fixture',async()=>{
+ const menu=await bot.buildMaxHelp('88001');
+ assert.ok(menu.attachments[0].payload.buttons.some(row=>row[0].payload==='menu:stock'));
+ // A fresh fixture also supports SQLite's default DELETE journal.
+ // Do not switch a live database or weaken busy/locking policy for a test.
+ const before=db.prepare('SELECT full_name FROM managers WHERE id=?').get(managerId).full_name;
+ try{
+  db.prepare('UPDATE managers SET full_name=? WHERE id=?').run('Updated test manager',managerId);
+  assert.equal(db.prepare('SELECT full_name FROM managers WHERE id=?').get(managerId).full_name,'Updated test manager');
+ }finally{db.prepare('UPDATE managers SET full_name=? WHERE id=?').run(before,managerId);}
 });

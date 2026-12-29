@@ -374,3 +374,24 @@ worker pool, background task, database mutation, public route or cloud
 resource. The shared access reader's single active worker and 2.5-second
 deadline remain unchanged. Other synchronous calls (help menu, mutations
 and payment processing) remain outside this limited stage.
+
+
+## Follow-up: MAX help menu access snapshot (2026-12-29)
+
+The live /help, /menu and ordinary /start menu no longer performs its
+task, stock and owner capability queries on the main event loop.
+Reuse the existing on-demand authorization worker and its exact single
+active slot, 2.5-second caller deadline and actual-exit lifecycle. Read
+the three menu flags in one read-only SQLite connection and transaction;
+return only booleans, no names, phone numbers, scopes or record IDs.
+The stock resolver is extracted verbatim into a pure database-argument
+helper used by the existing stock approval/report logic and the menu.
+The current legacy phone and role checks are preserved; no grant cache.
+On failure, invalid dialog identifier or contention render generic help
+with support/app controls only and an explicit temporary-unavailable
+notice. The menu is not an authorization token: all actual stock,
+task, owner, financial and mutation handlers keep their own checks.
+No new background job, cloud resource, storage write or schema change.
+This isolates the menu-building reads, not all other support or task
+dispatch paths. CI covers ordinary role-specific buttons, revocation,
+scope equivalence and shared worker timeout/late-result behavior.

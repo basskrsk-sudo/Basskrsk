@@ -201,3 +201,16 @@ test('MAX webhook consumes /stock then sends report only after callback confirma
     assert.equal(db.prepare('SELECT status FROM max_point_stock_approvals WHERE id=?').get(pending.id).status,'done');
   } finally{global.fetch=original}
 });
+
+test('menu worker preserves current stock-scope decisions and task flags without booting or writing the live database',async()=>{
+ const {readMaxMenuAccess}=require('./report-access-reader.cjs');
+ const {linkedMaxSuperAdmin}=require('./report-access');
+ for(const id of ['700001','700002','700003','700004','700005','700006','799999']){
+  const expected={
+   hasTasks:!!db.prepare('SELECT 1 FROM task_assignees WHERE active=1 AND max_chat_id=? LIMIT 1').get(id),
+   hasStock:!!stock.resolveMaxStockAccess(id),
+   hasOwnerTools:!!linkedMaxSuperAdmin(id,db)
+  };
+  assert.deepEqual(await readMaxMenuAccess(require('node:path').resolve(db.DB_PATH),id),expected);
+ }
+});
