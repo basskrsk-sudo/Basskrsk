@@ -357,3 +357,20 @@ availability during provider storage incidents. Full CI includes real
 read-only SQLite tests, simulated stall and late exit, role revocation,
 ambiguous binding and handler-level pre-reply revalidation. Production
 memory and actual timings require observation after a controlled release.
+
+
+## Follow-up: usage audit authorization (2026-12-29)
+
+The existing on-demand /usageaudit already calculates its aggregate report
+in a separate read-only SQLite worker. Move its initial authorization and
+pre-reply revalidation to the same current-permission reader introduced by
+PR #744. This covers the normal report, busy/cooldown messages, closed
+health gate and failure messages. Do not start a report if authorization
+is denied or unconfirmed; discard a completed report when the account
+is revoked, ambiguous or the final authorization cannot be verified.
+Preserve the existing one-minute cooldown, single-flight report worker,
+health guard, exact aggregate queries and private MAX delivery. No new
+worker pool, background task, database mutation, public route or cloud
+resource. The shared access reader's single active worker and 2.5-second
+deadline remain unchanged. Other synchronous calls (help menu, mutations
+and payment processing) remain outside this limited stage.

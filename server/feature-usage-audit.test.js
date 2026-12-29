@@ -67,12 +67,12 @@ test('only authorized personal owner requests run; guard, single flight and revo
   allow:()=>allowed,source:()=>'/fake',read:()=>{reads++;return new Promise(r=>resolve=r);},clock:()=>now});
  a.deepEqual(await handler('other',reply),{denied:true});a.equal(reads,0);a.equal(replies.length,0);
  await handler('owner',reply);a.match(replies.at(-1).text,/допуск/);a.equal(reads,0);
- allowed=true;const pending=handler('owner',reply);a.equal(reads,1);
+ allowed=true;const pending=handler('owner',reply);await new Promise(setImmediate);a.equal(reads,1);
  await handler('owner',reply);a.match(replies.at(-1).text,/уже выполняется/);a.equal(reads,1);
  const db=new DatabaseSync(':memory:');fixture(db);const r=query(db);db.close();
  stillAuthorized=false;resolve(r);a.deepEqual(await pending,{denied:true});a.equal(replies.length,2);
  stillAuthorized=true;await handler('owner',reply);a.match(replies.at(-1).text,/не чаще/);
- now+=60001;const next=handler('owner',reply);resolve(r);await next;
+ now+=60001;const next=handler('owner',reply);await new Promise(setImmediate);resolve(r);await next;
  a.match(replies.at(-1).text,/аудит использования функций/);a.equal(reads,2);
 });
 test('MAX command uses the existing owner access check and does not add a timer or public API',()=>{
@@ -82,4 +82,41 @@ test('MAX command uses the existing owner access check and does not add a timer 
  a.match(bot,/if\(hasOwnerTools\)lines\.push\('', '\/usageaudit/);
  const source=fs.readFileSync(path.join(__dirname,'feature-usage-audit.js'),'utf8');
  a.match(source,/readOnly:true/);a.doesNotMatch(source,/setInterval|router\.(?:get|post|put|delete)\(/);
+});
+
+test('usage audit reads committed permissions through the shared asynchronous access path, including refusal and revocation before reply',async()=>{
+ const {createMaxOwnerReader}=require('./report-access-reader.cjs');
+ const {createMaxOwnerReadAccess}=require('./report-access');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-usage-access-'));
+ const file=path.join(dir,'source.db');
+ const db=new DatabaseSync(file);
+ try{
+  db.exec("PRAGMA journal_mode=WAL;CREATE TABLE admins(id INTEGER PRIMARY KEY,role TEXT,active INTEGER,max_chat_id TEXT);INSERT INTO admins VALUES(1,'super',1,'12345'),(2,'admin',1,'22222')");
+  fixture(db);
+  const readOwner=createMaxOwnerReader();
+  const readAccess=createMaxOwnerReadAccess(chatId=>readOwner(file,chatId));
+  const msg=(chat='12345',type='dialog')=>({recipient:{chat_id:chat,chat_type:type},sender:{user_id:'98765',is_bot:false}});
+  const replies=[],reply=async(chat,text)=>replies.push({chat,text});
+  let allowed=false,now=1000,reads=0,revoke=false;
+  const handler=createHandler({readAccess,allow:()=>allowed,source:()=>file,clock:()=>now,read:async source=>{
+   reads++;
+   const report=await readUsage(source);
+   if(revoke)db.exec("UPDATE admins SET active=0 WHERE id=1");
+   return report;
+  }});
+  a.deepEqual(await handler(msg('22222'),reply),{denied:true});
+  a.deepEqual(await handler(msg('12345','chat'),reply),{denied:true});
+  a.equal(reads,0);a.equal(replies.length,0);
+  a.deepEqual(await handler(msg(),reply),{ok:true});
+  a.match(replies[0].text,/допуск/);a.equal(reads,0);
+  allowed=true;
+  a.deepEqual(await handler(msg(),reply),{ok:true});
+  a.match(replies[1].text,/аудит использования функций/);
+  a.equal(reads,1);
+  now+=60001;revoke=true;
+  a.deepEqual(await handler(msg(),reply),{denied:true});
+  a.equal(reads,2);a.equal(replies.length,2);
+  a.deepEqual(await handler(msg(),reply),{denied:true});
+  a.equal(reads,2);
+ }finally{db.close();fs.rmSync(dir,{recursive:true,force:true});}
 });

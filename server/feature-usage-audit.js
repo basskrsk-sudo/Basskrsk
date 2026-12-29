@@ -3,7 +3,7 @@
 // data export or access to the primary SQLite connection for statistics.
 const {Worker,isMainThread,parentPort,workerData}=require('node:worker_threads');
 const {waitForWorkerResult}=require('./worker-result-lifecycle');
-const {maxOwnerIdentity,mayReadMaxOwnerReport}=require('./report-access');
+const {maxOwnerReadAccess}=require('./report-access');
 const {NET_PAID_REVENUE_SQL}=require('./net-paid-revenue');
 const RECENT="datetime('now','-30 days')";
 function query(database){
@@ -110,16 +110,18 @@ function render(r){
   ].join('\n');
 }
 function createHandler({
-  identity=maxOwnerIdentity,authorized=mayReadMaxOwnerReport,
+  readAccess=maxOwnerReadAccess(),
+  identity=message=>readAccess.identify(message),
+  authorized=(chatId,userId,who,message)=>readAccess.recheck(message,who),
   allow=()=>require('./site-health').canInspectPersistentStorage(),
   source=()=>require('./db').DB_PATH,read=readUsage,clock=Date.now,
 }={}){
   let busy=false,last=null;
   return async(message,reply)=>{
-    const who=identity(message);
+    const who=await identity(message);
     if(!who)return {denied:true};
     const send=async text=>{
-      if(!authorized(who.chatId,who.userId,who))return {denied:true};
+      if(!await authorized(who.chatId,who.userId,who,message))return {denied:true};
       await reply(who.chatId,text);return {ok:true};
     };
     if(busy)return send('Аудит уже выполняется. Повторный запуск не нужен.');
