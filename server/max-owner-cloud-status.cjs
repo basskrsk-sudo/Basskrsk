@@ -1,6 +1,6 @@
 'use strict';
 // Cached/configuration status only. No provider requests, probes or backup jobs.
-const {maxOwnerIdentity,mayReadMaxOwnerReport}=require('./report-access');
+const {maxOwnerIdentity,mayReadMaxOwnerReport,maxOwnerReadAccess}=require('./report-access');
 const {storageCredentials}=require('./salon-media-delivery.cjs');
 const {salonMirrorEnabled}=require('./salon-media-upload.cjs');
 const {productMediaUploadEnabled}=require('./public-media-upload.cjs');
@@ -51,13 +51,14 @@ function renderCloudStatus({env=process.env,registryReady=runtimePublicMediaRead
   'Не удаляйте локальные копии до подтверждения доставки и восстановления. Ключи и файлы не выводятся.',
  ].join('\n');
 }
-async function handleMaxOwnerCloudStatus(message,command,reply,{database,shared=existingCloud,render=()=>renderCloudStatus({
+async function handleMaxOwnerCloudStatus(message,command,reply,{database,shared=existingCloud,readAccess=maxOwnerReadAccess(database),render=()=>renderCloudStatus({
  backup:require('./backup').getBackupRuntimeStatus('cached')
 })}={}){
- const identity=maxOwnerIdentity(message,database);
+ const readOnly=/^\/cloudstatus$/i.test(command);
+ const identity=readOnly?await readAccess.identify(message):maxOwnerIdentity(message,database);
  if(!identity)return {ok:false,denied:true};
  const authorize=()=>mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database);
- if(!authorize())return {ok:false,denied:true};
+ if(!readOnly&&!authorize())return {ok:false,denied:true};
  let result;
  try{
   if(/^\/cloudstatus on$/i.test(command)){
@@ -69,7 +70,7 @@ async function handleMaxOwnerCloudStatus(message,command,reply,{database,shared=
   }else result=/^\/cloudstatus$/i.test(command)?render():'Команды: /cloudstatus, /cloudstatus on, /cloudstatus off';
  }
  catch{result='Не удалось прочитать состояние облачных настроек. Файлы не изменены.';}
- if(!authorize())return {ok:false,denied:true};
+ if(readOnly?!(await readAccess.recheck(message,identity)):!authorize())return {ok:false,denied:true};
  await reply(identity.chatId,result);return {ok:true};
 }
 module.exports={renderCloudStatus,handleMaxOwnerCloudStatus,describeSalonDelivery};

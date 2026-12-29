@@ -34,17 +34,52 @@ function linkedMaxSuperAdmin(chatId,database=require('./db')){
   ).all(id);
   return rows.length===1&&rows[0].role==='super'?String(rows[0].id):null;
 }
-function maxOwnerIdentity(message,database=require('./db')){
+function maxOwnerMessageIdentity(message){
   const recipient=message?.recipient,sender=message?.sender;
   if(recipient?.chat_type!=='dialog'||!sender||sender.is_bot===true)return null;
   const chatId=maxOwnerId(recipient.chat_id),userId=maxOwnerId(sender.user_id);
-  if(!chatId||!userId)return null;
-  const adminId=linkedMaxSuperAdmin(chatId,database);
-  return adminId?{chatId,userId,adminId}:null;
+  return chatId&&userId?{chatId,userId}:null;
+}
+function maxOwnerIdentity(message,database=require('./db')){
+  const identity=maxOwnerMessageIdentity(message);
+  if(!identity)return null;
+  const adminId=linkedMaxSuperAdmin(identity.chatId,database);
+  return adminId?{...identity,adminId}:null;
 }
 function mayReadMaxOwnerReport(chatId,userId,identity,database=require('./db')){
   return !!identity&&maxOwnerId(chatId)===identity.chatId&&maxOwnerId(userId)===identity.userId&&
     linkedMaxSuperAdmin(chatId,database)===identity.adminId;
+}
+// Read-only commands can verify current committed permissions without
+// blocking the main Node event loop on /data. Do not use this helper as a
+// substitute for the synchronous guards surrounding existing mutations.
+function createMaxOwnerReadAccess(read){
+  async function current(chatId){
+    try{return maxOwnerId(await read(chatId));}catch{return null;}
+  }
+  return {
+    async identify(message){
+      const ids=maxOwnerMessageIdentity(message);
+      if(!ids)return null;
+      const adminId=await current(ids.chatId);
+      return adminId?{...ids,adminId}:null;
+    },
+    async recheck(message,identity){
+      const ids=maxOwnerMessageIdentity(message);
+      if(!ids||!identity||ids.chatId!==identity.chatId||ids.userId!==identity.userId||
+         !maxOwnerId(identity.adminId))return false;
+      return await current(ids.chatId)===identity.adminId;
+    },
+  };
+}
+const liveReadAccess=createMaxOwnerReadAccess(chatId=>
+  require('./report-access-reader.cjs').readMaxOwnerAdmin(
+    require('node:path').resolve(require('./db').DB_PATH),chatId));
+function maxOwnerReadAccess(database){
+  // Explicit injected databases are retained for existing in-memory tests
+  // and embedders. The live MAX handlers do not pass a database here.
+  return database===undefined?liveReadAccess:
+    createMaxOwnerReadAccess(chatId=>linkedMaxSuperAdmin(chatId,database));
 }
 function assigneeByTelegram(chatId){
   if(!chatId)return null;
@@ -54,4 +89,4 @@ function assigneeByTelegram(chatId){
   ).get(String(chatId));
 }
 
-module.exports={adminCanReadSales,mayReadOwnerReport,linkedMaxSuperAdmin,maxOwnerIdentity,mayReadMaxOwnerReport,assigneeByTelegram};
+module.exports={adminCanReadSales,mayReadOwnerReport,maxOwnerId,linkedMaxSuperAdmin,maxOwnerIdentity,mayReadMaxOwnerReport,createMaxOwnerReadAccess,maxOwnerReadAccess,assigneeByTelegram};
