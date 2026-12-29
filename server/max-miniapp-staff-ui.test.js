@@ -521,8 +521,8 @@ test('manager sale QR uses canonical product routing and MAX-only lazy entry',as
  assert.equal(build().pathname,'/q/p/point-a/lung');
  assert.equal(build().hostname,new URL('https://qr.хвостмаркет.рф').hostname);
  independent=false;await context.window.TAIGA_QR.load();
- assert.equal(build().pathname,'/p/point-a/lung');
- assert.equal(build().hostname,new URL('https://хвостмаркет.рф').hostname);
+ assert.equal(context.window.TAIGA_QR.isIndependent(),false);
+ assert.throws(build,/не активирован/);
  assert.throws(()=>context.window.HvostManagerSaleQr.purchaseURL({product:()=> 'http://example.test'},'a','b'));
 });
 

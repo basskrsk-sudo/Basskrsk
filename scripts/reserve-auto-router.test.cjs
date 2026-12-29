@@ -51,7 +51,8 @@ test('both QR cabinets share one fixed route, switch only on explicit boolean, n
  a.throws(()=>qr.product('P1','abc'));await qr.load();
  a.equal(qr.product('sir-barsik','корм'),'https://qr.хвостмаркет.рф/q/p/sir-barsik/%D0%BA%D0%BE%D1%80%D0%BC');
  const direct=await qrConfig({independent:false});await direct.load();
- a.equal(direct.product('P1','abc'),'https://хвостмаркет.рф/p/P1/abc');
+ a.equal(direct.isIndependent(),false);
+ a.throws(()=>direct.product('P1','abc'),/не активирован/);
  const invalid=await qrConfig({independent:'true'});await a.rejects(invalid.load());a.equal(invalid.isLoaded(),false);
  for(const f of ['public/admin-qr.js','public/taiga-manager.html']){
    const s=fs.readFileSync(f,'utf8');

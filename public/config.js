@@ -41,7 +41,6 @@ window.TAIGA_CONFIG = {
 // flag is set only after the independent hostname, TLS and both routes pass.
 // No remote destination is trusted from an API response.
 window.TAIGA_QR = (() => {
-  const MAIN = 'https://хвостмаркет.рф';
   const INDEPENDENT = 'https://qr.хвостмаркет.рф/q';
   let active = null;
   let pending = null;
@@ -62,14 +61,15 @@ window.TAIGA_QR = (() => {
       return pending;
     },
     isLoaded() { return active !== null; },
+    isIndependent() { return active === true; },
     product(point, item) {
-      if (active === null) throw Error('QR route not loaded');
+      if (active !== true) throw Error('Выпуск товарных QR временно недоступен: независимый маршрут не активирован.');
       const encode = value => encodeURIComponent(value).replace(/'/g, '%27');
-      return (active ? INDEPENDENT : MAIN) + '/p/' + encode(point) + '/' + encode(item);
+      return INDEPENDENT + '/p/' + encode(point) + '/' + encode(item);
     },
     status() {
       return active === true ? 'Товарные QR: независимый адрес qr.хвостмаркет.рф (резервируемый)' :
-        active === false ? 'Товарные QR: прямой адрес хвостмаркет.рф — резервное переключение не подключено; не печатайте новую партию до активации.' :
+        active === false ? 'Товарные QR: выпуск приостановлен до активации независимого маршрута. Ранее напечатанные этикетки не изменены.' :
         'Маршрут товарных QR не проверен. Обновите страницу.';
     }
   };

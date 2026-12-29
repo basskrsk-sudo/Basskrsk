@@ -123,6 +123,12 @@ function qrGenerate() {
   const cityFilter    = document.getElementById('qr-sel-city').value;
   const pointFilter   = document.getElementById('qr-sel-point').value;
   const productFilter = document.getElementById('qr-sel-product').value;
+  if ((productFilter !== '__sample__') && !window.TAIGA_QR.isIndependent()) {
+    qrGenerated = [];
+    document.getElementById('qr-stats-row').textContent = window.TAIGA_QR.status();
+    document.getElementById('qr-grid').textContent = 'Новые товарные QR не выпускаются: независимый маршрут не активирован. Не печатайте прямые ссылки на основной сайт.';
+    return;
+  }
   const qrSize         = parseInt(document.getElementById('qr-sel-size').value);
 
   // Сначала сужаем по городу (если выбран), затем — по конкретной точке
