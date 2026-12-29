@@ -13,3 +13,43 @@ test('only linked private super admin can request reports',async()=>{
  await handle(message,'/payouts',send,options);await handle(message,'/debts',send,options);
  assert.deepEqual(calls,[true,false]);assert.equal(sent.length,2);
 });
+
+test('MAX point report refuses closed storage and rechecks access after asynchronous calculation',async()=>{
+ const message={recipient:{chat_id:'123',chat_type:'dialog'},sender:{user_id:'456'}};
+ let authorized=true,calls=0;
+ const database={prepare:()=>({all:()=>authorized?[{id:1,role:'super'}]:[]})},sent=[];
+ const send=async(id,t)=>sent.push(t);
+ await handle(message,'/payouts',send,{database,allow:()=>false,read:async()=>{calls++;return {status:'ok',text:'not allowed'};}});
+ assert.equal(calls,0);assert.match(sent[0],/допуск.*закрыт/);
+ await handle(message,'/debts',send,{database,read:async()=>{calls++;authorized=false;return {status:'ok',text:'private amounts'};}});
+ assert.equal(calls,1);assert.equal(sent.length,1);
+ authorized=true;
+ await handle(message,'/debts',send,{database,read:async()=>({status:'timeout'})});
+ assert.match(sent[1],/слишком долго/);assert.doesNotMatch(sent[1],/Всего:/);
+});
+test('payout worker keeps its slot until actual exit, rejects late and malformed results',async()=>{
+ const {EventEmitter}=require('node:events');
+ const {createMaxPayoutReader}=require('./max-payout-reader.cjs');
+ const workers=[],metrics=[];
+ class FakeWorker extends EventEmitter{constructor(file,options){super();this.options=options;workers.push(this);}}
+ const read=createMaxPayoutReader({WorkerClass:FakeWorker,timeoutMs:30,record:(name,ms)=>metrics.push([name,ms])});
+ const source=require('node:path').resolve('fixture.db'),now=new Date();
+ const first=read(source,now,{monthly:true,page:2});
+ assert.deepEqual(workers[0].options.env,{});
+ assert.equal(workers[0].options.workerData.monthly,true);
+ assert.equal(workers[0].options.workerData.page,2);
+ assert.deepEqual(await read(source,now),{status:'busy'});
+ assert.deepEqual(await first,{status:'timeout'});
+ workers[0].emit('message',{text:'late'});
+ assert.deepEqual(await read(source,now),{status:'busy'});
+ assert.equal(workers.length,1);
+ workers[0].emit('exit',0);
+ const next=read(source,now);
+ workers[1].emit('message',{text:'valid page'});workers[1].emit('exit',0);
+ assert.deepEqual(await next,{status:'ok',text:'valid page'});
+ const invalid=read(source,now);
+ workers[2].emit('message',{text:'extra',amount:10});workers[2].emit('exit',0);
+ assert.deepEqual(await invalid,{status:'error'});
+ assert.deepEqual(metrics.map(x=>x[0]),['max_payout_read','max_payout_read_timeout','max_payout_read','max_payout_read_ok','max_payout_read','max_payout_read_error']);
+ assert.ok(metrics.every(x=>Number.isFinite(x[1])&&x[1]>=0));
+});

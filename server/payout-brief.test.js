@@ -53,6 +53,19 @@ addItem.run(order3,'Лёгкое говяжье','50 г',250,2);
 const snapshotBefore=db.prepare("SELECT COUNT(*) AS n FROM partner_payouts").get().n;
 const report=collectPayoutBrief(new Date('2026-10-25T13:00:00Z'));
 
+test('read-only MAX worker returns the exact existing point report for both periods',async()=>{
+  const {readMaxPayoutPage}=require('./max-payout-reader.cjs');
+  const {formatPage}=require('./max-payout-report');
+  const now=new Date('2026-10-25T13:00:00Z');
+  const ledgerBefore=db.prepare('SELECT COUNT(*) AS n FROM partner_payouts').get().n;
+  for(const monthly of [true,false]){
+    const expected=formatPage(collectPayoutBrief(now,{monthly}),monthly?'payouts':'debts',1);
+    const actual=await readMaxPayoutPage(db.DB_PATH,now,{monthly,page:1});
+    assert.deepEqual(actual,{status:'ok',text:expected});
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM partner_payouts').get().n,ledgerBefore);
+});
+
 test('same person groomer+manager receives one statement and other same-name groomer stays separate',()=>{
   assert.equal(report.people.length,3);
   const dual=report.people.find(p=>p.roles.includes('partner')&&p.roles.includes('manager'));
@@ -335,12 +348,21 @@ test('order items are read once in bounded batches, not once per order or recipi
         };
         return stmt;
       };
-      try{return {report:collectPayoutBrief(now,options),itemQueries};}
+      try{return {report:options.pointSummary?require('./payout-brief').collectPayoutPointSummary(db,now,options):collectPayoutBrief(now,options),itemQueries};}
       finally{db.prepare=prepare;}
     }
     const brief=measure({monthly:true,summaryOnly:true});
     assert.equal(brief.itemQueries.length,0);
     const detailed=measure({monthly:true});
+    const {format}=require('./max-payout-report');
+    for(const monthly of [true,false]){
+      const projected=measure({monthly,pointSummary:true}),full=measure({monthly});
+      assert.equal(projected.itemQueries.length,0);
+      assert.deepEqual(format(projected.report),format(full.report));
+      assert.deepEqual(projected.report.people.map(p=>p.period),full.report.people.map(p=>p.period));
+      assert.deepEqual(projected.report.role_totals,full.report.role_totals);
+      assert.equal(projected.report.held_orders,full.report.held_orders);
+    }
     const seen=detailed.itemQueries.flat();
     assert.ok(detailed.itemQueries.length<=5,'260 orders plus the small fixture need at most five reads');
     assert.ok(detailed.itemQueries.every(batch=>batch.length<=128&&batch.length>0));

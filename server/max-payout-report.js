@@ -1,5 +1,5 @@
 'use strict';
-const {maxOwnerIdentity,mayReadMaxOwnerReport}=require('./report-access');
+const {maxOwnerReadAccess}=require('./report-access');
 const money=n=>Number(n||0).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
 const clean=s=>String(s||'Без точки').replace(/[\r\n]/g,' ').slice(0,100);
 function format(report){
@@ -27,20 +27,41 @@ function format(report){
  for(const line of lines){if(page.length+line.length+1>2600){pages.push(page);page='';}page+=(page?'\n':'')+line;}
  if(page)pages.push(page);return pages;
 }
+function formatPage(report,command,page=1){
+ const pages=format(report),n=Math.min(page,pages.length);
+ return pages[n-1]+'\n\nСтраница '+n+'/'+pages.length+(n<pages.length?' · далее /'+command+' '+(n+1):'');
+}
 let busy=false;
-async function handle(message,command,send,{database,collect,now=()=>new Date()}={}){
+async function handle(message,command,send,options={}){
  const match=String(command).match(/^\/(payouts|debts)(?:\s+([1-9]\d{0,5}))?$/i);
  if(!match)return false;
- const identity=maxOwnerIdentity(message,database);if(!identity)return true;
- const reply=async text=>{if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,text);};
+ const {database,collect,now=()=>new Date()}=options;
+ const access=options.readAccess||maxOwnerReadAccess(database);
+ const identity=await access.identify(message);if(!identity)return true;
+ const reply=async text=>{if(await access.recheck(message,identity))await send(identity.chatId,text);};
  if(busy){await reply('Расчёт уже выполняется. Повторите запрос позже.');return true;}
+ const allow=options.allow||(()=>database!==undefined||typeof collect==='function'||require('./site-health').canInspectPersistentStorage());
+ const kind=match[1].toLowerCase(),monthly=kind==='payouts',page=Number(match[2]||1);
  busy=true;
  try{
-  const report=(collect||require('./payout-brief').collectPayoutBrief)(now(),{monthly:match[1].toLowerCase()==='payouts'});
-  const pages=format(report),n=Math.min(Number(match[2]||1),pages.length);
-  await reply(pages[n-1]+'\n\nСтраница '+n+'/'+pages.length+(n<pages.length?' · далее /'+match[1].toLowerCase()+' '+(n+1):''));
- }catch{await reply('Не удалось сформировать расчёт. Повторите позже.');}
- finally{busy=false;}
+  let text;
+  try{
+   if(!allow())text='Расчёт пока недоступен: защитный допуск SQLite /data закрыт. Проверьте /diskplan status. Новых замеров не запускали.';
+   else{
+    const stamp=now();
+    const read=options.read||(collect?async()=>({status:'ok',text:formatPage(await collect(stamp,{monthly}),kind,page)}):
+     database!==undefined?async()=>({status:'ok',text:formatPage(require('./payout-brief').collectPayoutPointSummary(database,stamp,{monthly}),kind,page)}):
+     ()=>require('./max-payout-reader.cjs').readMaxPayoutPage(
+      require('node:path').resolve(require('./db').DB_PATH),stamp,{monthly,page}));
+    const result=await read(stamp,{monthly,page});
+    if(result?.status==='ok'&&typeof result.text==='string'&&result.text.length>0&&result.text.length<=2800)text=result.text;
+    else if(result?.status==='busy')text='Предыдущий расчёт ещё выполняется. Повторный запуск не нужен.';
+    else if(result?.status==='timeout')text='Хранилище отвечает слишком долго. Суммы не сформированы. Повторите позже.';
+    else text='Не удалось сформировать расчёт. Повторите позже.';
+   }
+  }catch{text='Не удалось сформировать расчёт. Повторите позже.';}
+  await reply(text);
+ }finally{busy=false;}
  return true;
 }
-module.exports={format,handle};
+module.exports={format,formatPage,handle};
