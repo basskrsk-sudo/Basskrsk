@@ -28,6 +28,20 @@ jobs:
           node --check public/admin-qr.js
           node --test edge/qr-root/decision.test.cjs scripts/product-qr-protection.test.cjs
           python3 -m py_compile scripts/qr-root-live-audit.py
+  nginx-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install local test proxy if absent
+        run: command -v nginx || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends nginx; }
+      - name: Exercise actual TLS proxy against isolated loopback fixtures
+        run: node --test edge/qr-root/nginx.integration.test.cjs
   public-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 4

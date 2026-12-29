@@ -147,9 +147,11 @@ test('five optional admin modules are not requested at login; QR implementation 
   });
   vm.runInContext(read('config.js'),qrContext);
   vm.runInContext(qr,qrContext);
-  assert.throws(()=>qrContext.qrBuildURL('point-1','item-2','city-1'),/QR route not loaded/);
+  assert.throws(()=>qrContext.qrBuildURL('point-1','item-2','city-1'),/не активирован/);
   await qrContext.window.TAIGA_QR.load();
-  assert.equal(qrContext.qrBuildURL('point-1','item-2','city-1'),'https://хвостмаркет.рф/p/point-1/item-2');
+  assert.equal(qrContext.window.TAIGA_QR.isIndependent(),false);
+  assert.throws(()=>qrContext.qrBuildURL('point-1','item-2','city-1'),/не активирован/);
+  assert.equal(qrContext.qrBuildURL('point-1','__sample__','city-1'),'https://хвостмаркет.рф/api/sample-qr/scan?point=point-1');
   independent=true;
   await qrContext.window.TAIGA_QR.load();
   assert.equal(qrContext.qrBuildURL('point-1','item-2','city-1'),'https://qr.хвостмаркет.рф/q/p/point-1/item-2');

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 MAIN="хвостмаркет.рф".encode("idna").decode()
 LEGACY="тайга-корм.рф".encode("idna").decode()
 QR="qr."+MAIN
+GATEWAY="d5dq1bmrrc88057n5bub.wnq2w1o5.apigw.yandexcloud.net"
 PAY="pay."+MAIN
 ORIGIN="tajga-basskrsk.msk1.amvera.tech"
 POINT="/p/test-point/test-product"
@@ -22,8 +23,10 @@ CHECKS=[
  ("main_live",MAIN,"/api/live",None,"live"),
  ("origin_live",ORIGIN,"/api/live",None,"live"),
  ("origin_canonical_host",ORIGIN,"/api/live",MAIN,"live"),
- ("legacy_path",LEGACY,POINT,None,"redirect"),
- ("legacy_query",LEGACY,OLD,None,"redirect"),
+ ("legacy_path",LEGACY,POINT,None,"browser"),
+ ("legacy_query",LEGACY,OLD,None,"browser"),
+ ("technical_gateway_status",GATEWAY,"/q/status",None,"target"),
+ ("technical_gateway_path",GATEWAY,"/q"+POINT,None,"redirect"),
  ("independent_status",QR,"/q/status",None,"target"),
  ("independent_path",QR,"/q"+POINT,None,"redirect"),
  ("reserve_form",PAY,"/",None,"form"),
@@ -53,6 +56,10 @@ def probe(item):
     if kind=="target" and data.get("target") in {"main","reserve","hold","check"}:result["target"]=data["target"];result["ok"]=data.get("ok") is True
     if kind=="live":result["live"]=res.status==200 and data.get("status")=="ok"
    except (ValueError,TypeError,AttributeError):result["json"]="unconfirmed"
+  if kind=="browser":
+   body=res.read(131073).decode("utf-8",errors="replace")
+   result["routingScriptPresent"]="router.js" in body
+   result["legacyBrowserPage"]=res.status in (200,404) and result["routingScriptPresent"]
   if kind=="form":
    body=res.read(131073).decode("utf-8",errors="replace")
    result["formAvailable"]=res.status==200 and "Резервная оплата" in body and 'action="/pay"' in body and 'name="point"' in body and "ТЕСТОВЫЙ МАГАЗИН" not in body
@@ -69,7 +76,7 @@ if __name__=="__main__":
  # Run main probes serially: do not create a burst against a sick Amvera.
  # DNS runs separately; no GET is followed to a product or payment service.
  with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-  lookup=pool.submit(lambda:[dns(h) for h in (MAIN,LEGACY,QR,PAY,ORIGIN)])
+  lookup=pool.submit(lambda:[dns(h) for h in (MAIN,LEGACY,QR,PAY,ORIGIN,GATEWAY)])
   checks=[probe(c) for c in CHECKS]
   addresses=lookup.result()
  print("QR ROOT AUDIT: "+json.dumps({"readOnly":True,"paymentsCreated":0,"redirectsFollowed":0,"dns":addresses,"checks":checks,"actualOutageSimulated":False},ensure_ascii=False),flush=True)
