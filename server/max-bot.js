@@ -637,7 +637,7 @@ async function processUpdate(update) {
     return;
   }
   if(/^\/deposit(?:\s|$)/i.test(cleaned)){
-    await require('./max-deposit-report').handle(update.message,cleaned,sendMaxMessage,db);
+    await require('./max-deposit-report').handle(update.message,cleaned,sendMaxMessage);
     return;
   }
   if(/^\/(?:payouts|debts)(?:\s|$)/i.test(cleaned)){
