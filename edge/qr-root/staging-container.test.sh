@@ -14,7 +14,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$domain" \
  -addext "subjectAltName=DNS:$domain" -keyout "$tmp/tls/privkey.pem" -out "$tmp/tls/fullchain.pem" >/dev/null 2>&1
 sudo chown -R 1000:1000 "$tmp/tls"
 sudo chmod 700 "$tmp/tls"
-sudo chmod 600 "$tmp/tls/"*.pem
+# The runner cannot expand a glob inside the UID-1000-only directory.
+sudo chmod 600 "$tmp/tls/privkey.pem" "$tmp/tls/fullchain.pem"
 docker build -t hm-qr-edge:ci -f edge/qr-root/Dockerfile .
 docker run -d --name "$name" --network none \
  --add-host tajga-basskrsk.msk1.amvera.tech:127.0.0.1 \
