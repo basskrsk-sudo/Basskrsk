@@ -54,3 +54,46 @@ class Tests(unittest.TestCase):
     def test_wildcard_record_preserved(self):
         root=ROOTS[0]
         self.assertIn(("*."+root+".","A"),zone_records([{"name":"*."+root+".","type":"A","data":["192.0.2.1"]}],root))
+
+
+    def test_qr_dns_distinguishes_absent_correct_and_conflicting_records(self):
+        ns={"ns1.example.net.","ns2.example.net."}
+        def lookup_for(cname=None,a=None,conflict=False):
+            def lookup(name,typ,server=None):
+                if typ=="NS":return {"values":ns,"ttl":300}
+                if conflict and name==QR_NAME and typ=="CNAME" and server=="ns2.example.net.":return {"values":{"different.example.net."},"ttl":60}
+                value=cname if (name,typ)==(QR_NAME,"CNAME") else a if (name,typ)==(QR_NAME,"A") else None
+                if (name,typ)==(QR_CHALLENGE,"TXT"):value="private-test-value"
+                return {"values":{value} if value else set(),"ttl":60}
+            return lookup
+        self.assertEqual(qr_dns(lookup_for())["state"],"absent")
+        report=qr_dns(lookup_for(fqdn(QR_HOST)))
+        self.assertEqual(report["state"],"gateway_cname")
+        self.assertTrue(report["challengeTxtPresent"])
+        self.assertNotIn("private-test-value",json.dumps(report))
+        self.assertEqual(qr_dns(lookup_for(a="192.0.2.1"))["state"],"occupied")
+        self.assertFalse(qr_dns(lookup_for(fqdn(QR_HOST),conflict=True))["agreement"])
+
+    def test_qr_certificates_accept_only_exact_and_matching_wildcard(self):
+        now=dt.datetime(2026,12,29,tzinfo=dt.timezone.utc)
+        c={"id":"a"*20,"folderId":FOLDER,"status":"ISSUED","notAfter":"2027-02-01T00:00:00Z"}
+        report=qr_certificates([{**c,"domains":[QR_NAME]},{**c,"id":"b"*20,"domains":["*."+QR_ROOT]},
+            {**c,"id":"c"*20,"domains":[QR_ROOT]},{**c,"id":"d"*20,"domains":["*.qr."+QR_ROOT]}],now)
+        self.assertEqual(report["count"],2)
+        self.assertTrue(report["usable"])
+        self.assertFalse(qr_certificates([{**c,"domains":[QR_NAME],"status":"VALIDATING"}],now)["usable"])
+        self.assertFalse(qr_certificates([{**c,"domains":[QR_NAME],"notAfter":"2026-12-30T00:00:00Z"}],now)["usable"])
+
+    def test_qr_gateway_exact_identity_and_domain_attachment(self):
+        g={"id":QR_ID,"folderId":FOLDER,"domain":QR_HOST,"status":"ACTIVE","attachedDomains":[]}
+        self.assertFalse(qr_gateway(lambda _:g)["customDomainAttached"])
+        attached={**g,"attachedDomains":[{"domain":QR_NAME,"enabled":True,"certificateId":"a"*20}]}
+        self.assertTrue(qr_gateway(lambda _:attached)["customDomainEnabled"])
+        with self.assertRaises(ValueError):qr_gateway(lambda _:{**g,"domain":"wrong.example.net"})
+        with self.assertRaises(ValueError):qr_gateway(lambda _:{**g,"id":"b"*20})
+
+    def test_qr_zone_exists_but_delegation_is_not_assumed(self):
+        z={"folderId":FOLDER,"id":"z"*20,"zone":fqdn(QR_ROOT),"publicVisibility":{}}
+        self.assertFalse(qr_zone([z],{"nameservers":["ns1.example.net."]})["authoritativeInCloud"])
+        self.assertTrue(qr_zone([z],{"nameservers":["ns1.yandexcloud.net.","ns2.yandexcloud.net."]})["authoritativeInCloud"])
+        self.assertFalse(qr_zone([],{"nameservers":[]})["authoritativeInCloud"])
