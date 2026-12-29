@@ -1,29 +1,33 @@
 'use strict';
-// A single on-demand, read-only MAX payout calculation. No app startup,
+// A single on-demand, read-only MAX financial report. No app startup,
 // migration, environment credentials, payment actions or cached report.
 // The caller deadline is NOT cancellation of native filesystem I/O.
 const path=require('node:path');
 const {performance}=require('node:perf_hooks');
 const {Worker,isMainThread,workerData,parentPort}=require('node:worker_threads');
-const TIMEOUT_MS=8000,MAX_PAGE=999999,MAX_TEXT=2800;
+const TIMEOUT_MS=8000,MAX_PAGE=999999,MAX_TEXT=2800,MAX_DEPOSIT_TEXT=8192;
 function validSource(source){
  return typeof source==='string'&&path.isAbsolute(source)&&source!==path.parse(source).root&&!source.includes('\0');
 }
 function validPage(page){return Number.isSafeInteger(page)&&page>=1&&page<=MAX_PAGE;}
-function readCommittedPage({source,at,monthly,page}){
- if(!validSource(source)||typeof at!=='string'||!Number.isFinite(Date.parse(at))||typeof monthly!=='boolean'||!validPage(page))return null;
+function validDeposit(deposit){return deposit===null||require('./max-deposit-report').validRead(deposit);}
+function readCommittedPage({source,at,monthly,page,deposit=null}){
+ if(!validSource(source)||typeof at!=='string'||!Number.isFinite(Date.parse(at))||typeof monthly!=='boolean'||!validPage(page)||!validDeposit(deposit))return null;
  let db,text=null;
  try{
   const {DatabaseSync}=require('node:sqlite');
-  const {collectPayoutPointSummary}=require('./payout-brief');
-  const {formatPage}=require('./max-payout-report');
   db=new DatabaseSync(source,{readOnly:true});
   db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN');
-  text=formatPage(collectPayoutPointSummary(db,new Date(at),{monthly}),monthly?'payouts':'debts',page);
+  if(deposit)text=require('./max-deposit-report').formatRead(db,deposit);
+  else{
+   const {collectPayoutPointSummary}=require('./payout-brief');
+   const {formatPage}=require('./max-payout-report');
+   text=formatPage(collectPayoutPointSummary(db,new Date(at),{monthly}),monthly?'payouts':'debts',page);
+  }
   db.exec('COMMIT');
  }catch{text=null;}
  finally{if(db)try{db.close();}catch{text=null;}}
- return typeof text==='string'&&text.length>0&&text.length<=MAX_TEXT?text:null;
+ return typeof text==='string'&&text.length>0&&text.length<=(deposit?MAX_DEPOSIT_TEXT:MAX_TEXT)?text:null;
 }
 if(!isMainThread&&workerData?.kind==='max-payout-read'){
  parentPort.postMessage({text:readCommittedPage(workerData)});
@@ -31,22 +35,23 @@ if(!isMainThread&&workerData?.kind==='max-payout-read'){
 function createMaxPayoutReader({WorkerClass=Worker,timeoutMs=TIMEOUT_MS,record=require('./runtime-diagnostics').recordOperation}={}){
  if(!Number.isFinite(timeoutMs)||timeoutMs<=0||timeoutMs>TIMEOUT_MS)throw Error('Invalid payout read deadline');
  let active=false;
- return function read(source,now,{monthly=false,page=1}={}){
+ return function read(source,now,{monthly=false,page=1,deposit=null}={}){
   if(active)return Promise.resolve({status:'busy'});
-  if(!validSource(source)||!(now instanceof Date)||!Number.isFinite(now.getTime())||typeof monthly!=='boolean'||!validPage(page))return Promise.resolve({status:'error'});
+  if(!validSource(source)||!(now instanceof Date)||!Number.isFinite(now.getTime())||typeof monthly!=='boolean'||!validPage(page)||!validDeposit(deposit))return Promise.resolve({status:'error'});
+  const maxText=deposit?MAX_DEPOSIT_TEXT:MAX_TEXT,metric=deposit?'max_deposit_read':'max_payout_read';
   active=true;
   const started=performance.now();
   function result(status,text){
    const elapsed=performance.now()-started;
    // Fixed names and durations only, never amounts, names or paths.
-   try{record('max_payout_read',elapsed);record('max_payout_read_'+status,elapsed);}catch{}
+   try{record(metric,elapsed);record(metric+'_'+status,elapsed);}catch{}
    return status==='ok'?{status,text}:{status};
   }
   return new Promise(resolve=>{
    let worker;
    try{
     worker=new WorkerClass(__filename,{
-     workerData:{kind:'max-payout-read',source,at:now.toISOString(),monthly,page},
+     workerData:{kind:'max-payout-read',source,at:now.toISOString(),monthly,page,deposit},
      env:{},execArgv:['--disable-warning=ExperimentalWarning'],
      resourceLimits:{maxOldGenerationSizeMb:64,maxYoungGenerationSizeMb:8,stackSizeMb:2},
     });
@@ -59,7 +64,7 @@ function createMaxPayoutReader({WorkerClass=Worker,timeoutMs=TIMEOUT_MS,record=r
    worker.on('message',message=>{
     if(received||!message||Object.keys(message).length!==1||
        !Object.prototype.hasOwnProperty.call(message,'text')||
-       (message.text!==null&&(typeof message.text!=='string'||!message.text.length||message.text.length>MAX_TEXT))){
+       (message.text!==null&&(typeof message.text!=='string'||!message.text.length||message.text.length>maxText))){
      invalid=true;return;
     }
     received=true;text=message.text;
@@ -77,4 +82,5 @@ function createMaxPayoutReader({WorkerClass=Worker,timeoutMs=TIMEOUT_MS,record=r
  };
 }
 const readMaxPayoutPage=createMaxPayoutReader();
-module.exports={createMaxPayoutReader,readMaxPayoutPage,TIMEOUT_MS};
+const readMaxDepositPage=(source,deposit)=>readMaxPayoutPage(source,new Date(),{deposit});
+module.exports={createMaxPayoutReader,readMaxPayoutPage,readMaxDepositPage,TIMEOUT_MS};

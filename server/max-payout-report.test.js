@@ -53,3 +53,24 @@ test('payout worker keeps its slot until actual exit, rejects late and malformed
  assert.deepEqual(metrics.map(x=>x[0]),['max_payout_read','max_payout_read_timeout','max_payout_read','max_payout_read_ok','max_payout_read','max_payout_read_error']);
  assert.ok(metrics.every(x=>Number.isFinite(x[1])&&x[1]>=0));
 });
+
+test('deposit read shares the same single-flight slot with payout reports',async()=>{
+ const {EventEmitter}=require('node:events');
+ const {createMaxPayoutReader}=require('./max-payout-reader.cjs');
+ const workers=[],metrics=[];
+ class FakeWorker extends EventEmitter{constructor(file,options){super();this.options=options;workers.push(this);}}
+ const read=createMaxPayoutReader({WorkerClass:FakeWorker,timeoutMs:30,record:(name,ms)=>metrics.push(name)});
+ const source=require('node:path').resolve('fixture.db'),now=new Date(),deposit={kind:'history',point:'salon-one',page:2};
+ const first=read(source,now,{deposit});
+ assert.deepEqual(workers[0].options.workerData.deposit,deposit);
+ assert.deepEqual(await read(source,now),{status:'busy'});
+ assert.deepEqual(await first,{status:'timeout'});
+ assert.deepEqual(await read(source,now,{deposit}),{status:'busy'});
+ workers[0].emit('exit',0);
+ const next=read(source,now);
+ assert.deepEqual(await read(source,now,{deposit}),{status:'busy'});
+ workers[1].emit('message',{text:'ok'});workers[1].emit('exit',0);
+ assert.deepEqual(await next,{status:'ok',text:'ok'});
+ assert.deepEqual(await read(source,now,{deposit:{...deposit,page:0}}),{status:'error'});
+ assert.deepEqual(metrics,['max_deposit_read','max_deposit_read_timeout','max_payout_read','max_payout_read_ok']);
+});

@@ -1,7 +1,88 @@
 'use strict';
-const {maxOwnerIdentity,mayReadMaxOwnerReport}=require('./report-access');
+const {maxOwnerIdentity,mayReadMaxOwnerReport,maxOwnerReadAccess}=require('./report-access');
 const {openLedger,poolState}=require('./partner-deposit-ledger');
-async function handle(message,command,send,database=require('./db')){
+const HELP='Депозиты: /deposit ID_точки — статус и остатки. /deposit ID_точки on или off — включить или выключить режим. /deposit ID_точки history — история операций. Для уже переведённого аванса: /deposit ID credit partner|owner ID_получателя сумма ID_перевода confirmed. Команда не переводит деньги. Для расчёта зачёта: /deposit ID settle partner|owner ID_получателя.';
+function parseRead(command){
+ const history=String(command).match(/^\/deposit\s+([^\s]{1,160})\s+history(?:\s+([1-9]\d{0,5}))?$/i);
+ if(history)return {kind:'history',point:history[1],page:Number(history[2]||1)};
+ const match=String(command).match(/^\/deposit(?:\s+([^\s]{1,160}))?$/i);
+ return match?(match[1]?{kind:'status',point:match[1],page:1}:{kind:'help'}):null;
+}
+function validRead(query){
+ return !!query&&['status','history'].includes(query.kind)&&typeof query.point==='string'&&
+  /^[^\s\x00-\x1f\x7f]{1,160}$/u.test(query.point)&&Number.isSafeInteger(query.page)&&
+  query.page>=1&&query.page<=999999&&(query.kind!=='status'||query.page===1);
+}
+function formatRead(database,query){
+ if(!validRead(query))throw Error('Invalid deposit read');
+ const {point,page,kind}=query;
+ const row=kind==='status'?database.prepare('SELECT id,name FROM points WHERE id=?').get(point):null;
+ if(kind==='status'&&!row)return 'Точка не найдена.';
+ // Never initialize the ledger or hide a missing/incomplete schema on a
+ // read-only request. The existing financial writers own initialization.
+ const tables=new Set(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('partner_deposit_points','partner_deposit_entries','partner_deposit_links')").all().map(r=>r.name));
+ if(!tables.size)return 'Реестр депозитов ещё не инициализирован. Остатки не рассчитаны; данные не изменены.';
+ if(kind==='history'){
+  if(!tables.has('partner_deposit_entries'))throw Error('Incomplete deposit ledger');
+  const rows=database.prepare('SELECT operation_id,role,account_id,amount_kopecks,actor_id,created_at FROM partner_deposit_entries WHERE point_id=? ORDER BY created_at DESC,operation_id DESC LIMIT 21 OFFSET ?').all(point,(page-1)*20);
+  const lines=['История депозитов · точка '+point+' · стр. '+page];
+  for(const entry of rows.slice(0,20))lines.push(entry.created_at+' UTC · '+entry.role+' #'+entry.account_id+' · '+(entry.amount_kopecks/100).toFixed(2)+' ₽ · '+entry.operation_id);
+  if(!rows.length)lines.push('Нет операций.');
+  if(rows.length>20)lines.push('Далее: /deposit '+point+' history '+(page+1));
+  return lines.join('\n');
+ }
+ if(tables.size!==3)throw Error('Incomplete deposit ledger');
+ const enabled=database.prepare('SELECT enabled FROM partner_deposit_points WHERE point_id=?').get(point)?.enabled===1;
+ const rows=database.prepare('SELECT role,account_id,SUM(amount_kopecks) AS balance FROM partner_deposit_entries WHERE point_id=? GROUP BY role,account_id ORDER BY role,account_id LIMIT 51').all(point);
+ const lines=['Депозиты · '+String(row.name).replace(/[\r\n]/g,' ').slice(0,100),'Режим: '+(enabled?'включён':'выключен')];
+ const seen=new Set();for(const item of rows.slice(0,50)){const pool=poolState(database,point,item.role,item.account_id),key=pool.link_id?'link:'+pool.link_id:item.role+':'+item.account_id;if(seen.has(key))continue;seen.add(key);lines.push((pool.link_id?'Грумер + владелец':item.role==='partner'?'Грумер':'Владелец')+' #'+item.account_id+' — '+(pool.balance/100).toLocaleString('ru-RU',{minimumFractionDigits:2})+' ₽');}
+ if(rows.length>50)lines.push('Показаны первые 50 счетов.');
+ return lines.join('\n');
+}
+function splitReadText(text){
+ if(typeof text!=='string'||!text.length||text.length>8192)throw Error('Invalid deposit report');
+ const parts=[];let current='';
+ for(const line of text.split('\n')){
+  if(line.length>2800)throw Error('Invalid report line');
+  if(current&&current.length+line.length+1>2800){parts.push(current);current='';}
+  current+=(current?'\n':'')+line;
+ }
+ if(current)parts.push(current);
+ return parts;
+}
+async function handleRead(message,query,send,database,options){
+ const access=options.readAccess||maxOwnerReadAccess(database);
+ const identity=await access.identify(message);if(!identity)return false;
+ const reply=async text=>{
+  for(const part of splitReadText(text)){
+   if(!await access.recheck(message,identity))return;
+   await send(identity.chatId,part);
+  }
+ };
+ if(query.kind==='help'){await reply(HELP);return true;}
+ const allow=options.allow||(()=>database!==undefined||require('./site-health').canInspectPersistentStorage());
+ let text;
+ try{
+  if(!validRead(query))text='Некорректный запрос депозитов.';
+  else if(!allow())text='Просмотр депозитов пока недоступен: защитный допуск SQLite /data закрыт. Проверьте /diskplan status. Новых замеров не запускали.';
+  else{
+   const read=options.read||(database!==undefined?async q=>({status:'ok',text:formatRead(database,q)}):
+    q=>require('./max-payout-reader.cjs').readMaxDepositPage(require('node:path').resolve(require('./db').DB_PATH),q));
+   const result=await read(query);
+   if(result?.status==='ok'){splitReadText(result.text);text=result.text;}
+   else if(result?.status==='busy')text='Другой финансовый отчёт ещё выполняется. Повторный запуск не нужен.';
+   else if(result?.status==='timeout')text='Хранилище отвечает слишком долго. Остатки не рассчитаны. Повторите позже.';
+   else text=query.kind==='history'?'Не удалось получить историю.':'Не удалось получить состояние депозитов.';
+  }
+ }catch{text=query.kind==='history'?'Не удалось получить историю.':'Не удалось получить состояние депозитов.';}
+ await reply(text);
+ return true;
+}
+async function handle(message,command,send,database,options={}){
+ const query=parseRead(command);
+ if(query)return handleRead(message,query,send,database,options);
+ // Keep the existing synchronous authority and financial mutation path.
+ database=database===undefined?require('./db'):database;
  const identity=maxOwnerIdentity(message,database);
  if(!identity)return false;
  const settlement=String(command).match(/^\/deposit\s+([^\s]{1,160})\s+settle\s+(partner|owner)\s+([1-9]\d{0,8})(?:\s+([a-f0-9]{64})\s+confirmed)?$/i);
@@ -38,20 +119,6 @@ async function handle(message,command,send,database=require('./db')){
   }catch{await send(identity.chatId,'Аванс не зарегистрирован или ответ не доставлен. Проверьте историю перед повтором; используйте тот же идентификатор перевода.');}
   return true;
  }
- const history=String(command).match(/^\/deposit\s+([^\s]{1,160})\s+history(?:\s+([1-9]\d{0,5}))?$/i);
- if(history){
-  try{
-   openLedger(database);
-   const page=Number(history[2]||1);
-   const rows=database.prepare('SELECT operation_id,role,account_id,amount_kopecks,actor_id,created_at FROM partner_deposit_entries WHERE point_id=? ORDER BY created_at DESC,operation_id DESC LIMIT 21 OFFSET ?').all(history[1],(page-1)*20);
-   const lines=['История депозитов · точка '+history[1]+' · стр. '+page];
-   for(const row of rows.slice(0,20))lines.push(row.created_at+' UTC · '+row.role+' #'+row.account_id+' · '+(row.amount_kopecks/100).toFixed(2)+' ₽ · '+row.operation_id);
-   if(!rows.length)lines.push('Нет операций.');
-   if(rows.length>20)lines.push('Далее: /deposit '+history[1]+' history '+(page+1));
-   if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,lines.join('\n'));
-  }catch{if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,'Не удалось получить историю.');}
-  return true;
- }
  const mode=String(command).match(/^\/deposit\s+([^\s]{1,160})\s+(on|off)$/i);
  if(mode){
   if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return true;
@@ -61,23 +128,6 @@ async function handle(message,command,send,database=require('./db')){
   }catch{await send(identity.chatId,'Не удалось изменить режим точки.');}
   return true;
  }
- const match=String(command).match(/^\/deposit(?:\s+([^\s]{1,160}))?$/i);
- if(!match)return false;
- const reply=async text=>{
-  if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,text);
- };
- if(!match[1]){await reply('Депозиты: /deposit ID_точки — статус и остатки. /deposit ID_точки on или off — включить или выключить режим. /deposit ID_точки history — история операций. Для уже переведённого аванса: /deposit ID credit partner|owner ID_получателя сумма ID_перевода confirmed. Команда не переводит деньги. Для расчёта зачёта: /deposit ID settle partner|owner ID_получателя.');return true;}
- try{
-  const point=match[1];
-  const row=database.prepare('SELECT id,name FROM points WHERE id=?').get(point);
-  if(!row){await reply('Точка не найдена.');return true;}
-  const ledger=openLedger(database);
-  const rows=database.prepare('SELECT role,account_id,SUM(amount_kopecks) AS balance FROM partner_deposit_entries WHERE point_id=? GROUP BY role,account_id ORDER BY role,account_id LIMIT 51').all(point);
-  const lines=['Депозиты · '+String(row.name).replace(/[\r\n]/g,' ').slice(0,100),'Режим: '+(ledger.enabled(point)?'включён':'выключен')];
-  const seen=new Set();for(const item of rows.slice(0,50)){const pool=poolState(database,point,item.role,item.account_id),key=pool.link_id?'link:'+pool.link_id:item.role+':'+item.account_id;if(seen.has(key))continue;seen.add(key);lines.push((pool.link_id?'Грумер + владелец':item.role==='partner'?'Грумер':'Владелец')+' #'+item.account_id+' — '+(pool.balance/100).toLocaleString('ru-RU',{minimumFractionDigits:2})+' ₽');}
-  if(rows.length>50)lines.push('Показаны первые 50 счетов.');
-  await reply(lines.join('\n'));
- }catch{await reply('Не удалось получить состояние депозитов.');}
- return true;
+ return false;
 }
-module.exports={handle};
+module.exports={handle,parseRead,validRead,formatRead};

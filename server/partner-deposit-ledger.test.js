@@ -89,3 +89,50 @@ test('audit correction is source capped, shared, atomic and idempotent',()=>{
  assert.equal(db.prepare('SELECT count(*) n FROM partner_deposit_voids').get().n,2);
  }finally{db.close();}
 });
+
+test('MAX deposit status and history use committed read-only data, including shared balances',async()=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'max-deposit-read-')),source=path.join(dir,'test.db');
+ const db=new DatabaseSync(source);
+ try{
+  const {readMaxDepositPage}=require('./max-payout-reader.cjs');
+  const {formatRead}=require('./max-deposit-report');
+  db.exec("CREATE TABLE points(id TEXT PRIMARY KEY,name TEXT); CREATE TABLE partners(id INTEGER PRIMARY KEY,point_id TEXT); CREATE TABLE salon_owners(id INTEGER PRIMARY KEY,point_id TEXT); INSERT INTO points VALUES('a','Тестовая точка'); INSERT INTO partners VALUES(1,'a'); INSERT INTO salon_owners VALUES(2,'a');");
+  const status={kind:'status',point:'a',page:1};
+  const empty=await readMaxDepositPage(source,status);
+  assert.equal(empty.status,'ok');assert.match(empty.text,/не инициализирован/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'partner_deposit_%'").get().n,0);
+  const ledger=openLedger(db);
+  ledger.setEnabled('a',true);ledger.linkPerson('a',1,2,1);
+  ledger.recordAdvance({operationId:'advance:a',point:'a',role:'partner',recipient:1,kopecks:300000,actor:1});
+  ledger.recordAdvance({operationId:'advance:b',point:'a',role:'owner',recipient:2,kopecks:50000,actor:1});
+  ledger.recordRepayment({operationId:'repayment:a',point:'a',role:'owner',recipient:2,kopecks:10000,actor:1});
+  const expected=formatRead(db,status),actual=await readMaxDepositPage(source,status);
+  assert.deepEqual(actual,{status:'ok',text:expected});
+  assert.match(actual.text,/Грумер \+ владелец/);
+  assert.match(actual.text,/3[\s\u00a0]400,00 ₽/);
+  assert.equal(actual.text.split('Грумер + владелец').length,2);
+  const history={kind:'history',point:'a',page:1};
+  assert.deepEqual(await readMaxDepositPage(source,history),{status:'ok',text:formatRead(db,history)});
+  ledger.setEnabled('a',false);
+  assert.match((await readMaxDepositPage(source,status)).text,/выключен/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM partner_deposit_entries').get().n,3);
+  assert.equal(ledger.balance('a','partner',1),340000);
+ }finally{db.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('MAX deposit read rechecks rights, rejects groups and closed storage, never initializes the ledger',async()=>{
+ const {handle}=require('./max-deposit-report');
+ const message={recipient:{chat_id:'123',chat_type:'dialog'},sender:{user_id:'456'}};
+ let active=true,reads=0;
+ const database={prepare:()=>({all:()=>active?[{id:1,role:'super'}]:[]})},sent=[];
+ const send=async(id,t)=>sent.push(t),read=async()=>{reads++;active=false;return {status:'ok',text:'private balance'};};
+ await handle({...message,recipient:{chat_id:'123',chat_type:'chat'}},'/deposit a',send,database,{read});
+ assert.equal(reads,0);
+ await handle(message,'/deposit a history',send,database,{allow:()=>false,read});
+ assert.equal(reads,0);assert.match(sent[0],/допуск.*закрыт/);
+ await handle(message,'/deposit a',send,database,{read});
+ assert.equal(reads,1);assert.equal(sent.length,1);
+ active=true;
+ await handle(message,'/deposit a history',send,database,{read:async()=>({status:'busy'})});
+ assert.match(sent[1],/финансовый отчёт/);
+});
