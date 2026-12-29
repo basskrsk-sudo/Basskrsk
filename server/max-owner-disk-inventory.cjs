@@ -1,6 +1,6 @@
 'use strict';
 const path=require('node:path');
-const {maxOwnerIdentity,mayReadMaxOwnerReport}=require('./report-access');
+const {maxOwnerIdentity,mayReadMaxOwnerReport,maxOwnerReadAccess}=require('./report-access');
 const {inspectPersistentDisk,createInventoryRunner,OTHER_UPLOAD_TYPES}=require('./persistent-disk-inventory.cjs');
 const {auditUploadReferences,verifyReviewedMedia,LABELS:UPLOAD_REF_LABELS}=require('./persistent-disk-upload-references.cjs');
 const labels={
@@ -220,8 +220,11 @@ async function runPreview(identity,authorize){
  return withScanSlot(()=>require('./max-owner-jpeg-preview.cjs').previewDuplicateJpeg(root(),{
   source:path.resolve(require('./db').DB_PATH),chatId:identity.chatId,allow,authorize}));
 }
-async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,runRefs=refsRunner,runHashes=hashesRunner,runMedia=runMediaVerification,compact=runCompaction,preview=runPreview,status=readInspectionStatus}={}){
-  const identity=maxOwnerIdentity(message,database);
+async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=runner,runRefs=refsRunner,runHashes=hashesRunner,runMedia=runMediaVerification,compact=runCompaction,preview=runPreview,status=readInspectionStatus,readAccess=maxOwnerReadAccess(database)}={}){
+  // Exact read-only allowlist. Archive, preview and restore retain their
+  // existing synchronous checks before each sensitive operation.
+  const readOnly=/^\/diskplan(?:\s+(?:status|qr|refs(?:\s+hash)?|media(?:\s+(?:products|salons))?))?$/i.test(command);
+  const identity=readOnly?await readAccess.identify(message):maxOwnerIdentity(message,database);
   if(!identity)return {ok:false,denied:true};
   const authorize=()=>mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database);
   if(/^\/diskplan photo$/i.test(command)){
@@ -246,7 +249,7 @@ async function handleMaxOwnerDiskInventory(message,command,reply,{database,run=r
     /^\/diskplan status$/i.test(command)?'ХвостМаркет · допуск к инвентаризации\n'+renderReadiness(status()):
       /^\/diskplan qr$/i.test(command)?'QR-аналитика на Amvera отключена. Статистика — только в Яндекс Метрике.':
       'Команды: /diskplan — замер, /diskplan refs — назначение JPEG/WebP, /diskplan refs hash — сверка совпадающих размеров, /diskplan media — сверка SHA-256 известных облачных фото (только чтение), /diskplan archive — закрытый архив без изменения файлов, затем удаление по коду архива; /diskplan compact — уплотнение, /diskplan photo — получить один исходный JPEG в личный MAX, /diskplan status — причина допуска без замера.';
-  if(!mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))return {ok:false,denied:true};
+  if(readOnly?!(await readAccess.recheck(message,identity)):!authorize())return {ok:false,denied:true};
   await reply(identity.chatId,text);
   return {ok:true};
 }

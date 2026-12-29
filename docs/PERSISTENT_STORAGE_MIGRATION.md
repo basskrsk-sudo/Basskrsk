@@ -324,3 +324,36 @@ fallback policy, actual consumer coverage, and budget. Keep SQLite and
 checkout on Amvera. Do not add a new account, key, bucket or paid
 operation, change the existing cloud mode, or disable released expense
 downloads.
+
+
+## First isolation of MAX owner read authorization (2026-12-29)
+
+Production storage incident evidence: SQLite synchronous `sqlite_all`
+at `report-access.js:34` took 7607 ms in an event-loop stall, with
+almost no process CPU and a fast /tmp probe. This identifies a blocking
+operation, not the underlying cause of Amvera storage latency. Product
+and salon media source verification after release confirmed 62/62
+matching SHA-256; no local image removal is authorized.
+
+Only `/cloudstatus` and the read-only `/diskplan`, status, qr, refs,
+refs hash and media (all/products/salons) commands now resolve MAX
+super-admin authority using one on-demand, read-only SQLite worker.
+The worker uses the same fixed active/role/unique-dialog query, no
+app boot, no provider credentials, no writes, and no cached grants.
+It opens the live database rather than a potentially stale copy.
+Private-dialog and sender validation are unchanged; authority and
+binding are checked afresh immediately before a reply. Failure, timeout,
+ambiguity or contention denies access; the caller can retry. The
+2.5-second caller deadline never releases a stalled worker's single-flight
+slot until actual exit. Late results do not authorize any future request.
+No new background schedule or cloud resource is introduced.
+
+The existing synchronous guards for archive/restore/remove, file
+attachments, settings changes, financial mutations and other commands
+remain unchanged. Do not use the read-only access helper to replace
+those transaction-adjacent checks. This is a bounded first step, not
+a fix for every synchronous SQLite call or a guarantee of checkout
+availability during provider storage incidents. Full CI includes real
+read-only SQLite tests, simulated stall and late exit, role revocation,
+ambiguous binding and handler-level pre-reply revalidation. Production
+memory and actual timings require observation after a controlled release.
