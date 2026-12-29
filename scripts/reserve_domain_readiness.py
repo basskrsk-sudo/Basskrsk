@@ -10,13 +10,16 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 
 from reserve_rollout_preflight import (FOLDER,FUNCTIONS,GATEWAYS,MAIN_HOSTS,PAY_HOST,QR_ID,
-    cloud_list,by_name,checkout_gateway,domains,spec,route_info,private_access,public_state,valid_id)
+    cloud_list,by_name,checkout_gateway,domains,spec,route_info,private_access,public_state,valid_id,QR_HOST)
 from reserve_live_activation import REPAIR_TAG,TRIGGER_ID,CALLER_ID,TRIGGERS,timer_matches,timer_rule,timer_result
 from reserve_scanner_release import TAGS,MANUAL_TAG,CONTACT_TAG,compatible,worker_tag,worker_status_ok,worker_ready_for
 
 DNS="https://dns.api.cloud.yandex.net/dns/v1/zones"
 CERT="https://certificate-manager.api.cloud.yandex.net/certificate-manager/v1/certificates"
 ROOTS=tuple(sorted(MAIN_HOSTS))
+QR_ROOT=PAY_HOST.removeprefix('pay.')
+QR_NAME='qr.'+QR_ROOT
+QR_CHALLENGE='_acme-challenge.'+QR_NAME
 HOST_RE=re.compile(r"(?=.{1,253}$)(?:[a-z0-9_][a-z0-9_-]{0,62}\.)*[a-z0-9][a-z0-9-]{0,62}\.?$")
 TYPES={"A","AAAA","CNAME","MX","TXT","CAA","NS","SRV","ANAME"}
 
@@ -216,6 +219,94 @@ def reserve(request,get,public,now):
             "mainDomainsAttached":sorted(domains(q[0])&MAIN_HOSTS),"paymentCreationTested":False}
 
 
+def qr_dns(lookup=dig):
+    """Query every authoritative NS for just the new QR and ACME names.
+    Do not export arbitrary TXT content or modify existing zone records."""
+    delegation=lookup(QR_ROOT,"NS")
+    if not delegation or not 1<=len(delegation["values"])<=4:
+        return {"nameservers":[],"agreement":False,"state":"unconfirmed"}
+    ns=sorted(delegation["values"])
+    keys=[(QR_NAME,"A"),(QR_NAME,"AAAA"),(QR_NAME,"CNAME"),
+          (QR_CHALLENGE,"CNAME"),(QR_CHALLENGE,"TXT"),(QR_NAME,"CAA")]
+    def run(task):
+        name,typ,server=task
+        return (name,typ),lookup(name,typ,server)
+    results={}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for key,row in pool.map(run,[(n,t,s) for n,t in keys for s in ns]):
+            results.setdefault(key,[]).append(row)
+    agreed={}
+    for key,rows in results.items():
+        if all(r is not None for r in rows) and len({frozenset(r["values"]) for r in rows})==1:
+            agreed[key]=rows[0]["values"]
+    complete=len(agreed)==len(keys)
+    cname=agreed.get((QR_NAME,"CNAME"),set())
+    addresses=bool(agreed.get((QR_NAME,"A")) or agreed.get((QR_NAME,"AAAA")))
+    challenge=agreed.get((QR_CHALLENGE,"CNAME"),set())
+    return {"nameservers":ns,"agreement":complete,
+        "state":("gateway_cname" if cname=={fqdn(QR_HOST)} and not addresses else
+                 "occupied" if cname or addresses else "absent") if complete else "unconfirmed",
+        "qrCname":sorted(cname),"addressRecordsPresent":addresses,
+        "challengeCname":sorted(challenge),
+        "challengeTxtPresent":bool(agreed.get((QR_CHALLENGE,"TXT"))),
+        "caaPresent":bool(agreed.get((QR_NAME,"CAA")))}
+
+
+def qr_certificates(rows,now):
+    """Only certificates covering this exact name or its one-level wildcard.
+    No certificate contents, private keys or unrelated certificate names."""
+    found=[]
+    for c in rows:
+        names=c.get("domains",[])
+        if not isinstance(names,list):continue
+        matched=set()
+        for name in names:
+            if not isinstance(name,str):continue
+            if name.startswith("*."):
+                if fqdn(name[2:])==fqdn(QR_ROOT):matched.add("wildcard")
+            elif fqdn(name)==fqdn(QR_NAME):matched.add("exact")
+        if not matched:continue
+        need(c.get("folderId")==FOLDER and valid_id(c.get("id")))
+        days=None
+        try:days=int((dt.datetime.fromisoformat(c["notAfter"].replace("Z","+00:00"))-now).total_seconds()//86400)
+        except (KeyError,ValueError,TypeError):pass
+        state=c.get("status")
+        if state not in {"ISSUED","RENEWING","VALIDATING","INVALID","REVOKED","RENEWAL_FAILED"}:state="unknown"
+        found.append({"id":c["id"],"coverage":sorted(matched),"status":state,"daysRemaining":days,
+            "usable":state in {"ISSUED","RENEWING"} and days is not None and days>=7 and not c.get("incompleteChain")})
+    return {"count":len(found),"usable":any(c["usable"] for c in found),"candidates":found}
+
+
+def qr_gateway(get):
+    g=get(GATEWAYS+"/"+QR_ID)
+    need(g.get("id")==QR_ID and g.get("folderId")==FOLDER)
+    actual=fqdn(g.get("domain"))
+    need(actual==fqdn(QR_HOST))
+    entries=g.get("attachedDomains",[])
+    need(isinstance(entries,list) and len(entries)<=50 and all(isinstance(d,dict) and isinstance(d.get("domain"),str) for d in entries))
+    matches=[d for d in entries if fqdn(d["domain"])==fqdn(QR_NAME)]
+    need(len(matches)<=1)
+    item=matches[0] if matches else {}
+    cert=item.get("certificateId")
+    if cert is not None:need(valid_id(cert))
+    return {"active":g.get("status")=="ACTIVE","technicalHostname":actual.rstrip("."),
+        "customDomainAttached":bool(matches),"customDomainEnabled":item.get("enabled") is True,
+        "certificateId":cert,"otherAttachedDomains":len(entries)-len(matches)}
+
+
+def qr_zone(zones,public_dns):
+    matches=[z for z in zones if fqdn(z.get("zone"))==fqdn(QR_ROOT) and "publicVisibility" in z]
+    need(len(matches)<=1)
+    if not matches:return {"status":"public_zone_missing","authoritativeInCloud":False}
+    z=matches[0];need(z.get("folderId")==FOLDER and valid_id(z.get("id")))
+    nameservers=public_dns.get("nameservers",[])
+    # Public Cloud DNS uses these provider NS. Zone existence alone does
+    # not establish delegation or permission to write.
+    delegated=bool(nameservers) and set(nameservers)=={"ns1.yandexcloud.net.","ns2.yandexcloud.net."}
+    return {"status":"public_zone_present","zoneId":z["id"],"authoritativeInCloud":delegated,
+        "writePermissionTested":False}
+
+
 def audit(request,public,lookup=dig):
     now=dt.datetime.now(dt.timezone.utc)
     get=lambda url:request(url,label="Read-only cloud inspection")
@@ -227,6 +318,15 @@ def audit(request,public,lookup=dig):
     print("Reserve heartbeat readback: "+json.dumps(report["reserve"],sort_keys=True),flush=True)
     certs=safe(lambda:bounded_rows(get(CERT+"?"+urlencode({"folderId":FOLDER,"pageSize":"100","view":"BASIC"})),"certificates",100))
     zones=safe(lambda:bounded_rows(get(DNS+"?"+urlencode({"folderId":FOLDER,"pageSize":"100"})),"dnsZones",100))
+    # Keep QR-specific evidence independent of older reserve-release pins.
+    qdns=safe(lambda:qr_dns(lookup))
+    qr={"name":QR_NAME,"dns":qdns,"gateway":safe(lambda:qr_gateway(get)),
+        "certificates":safe(lambda:qr_certificates(certs,now)) if isinstance(certs,list) else certs,
+        "cloudDNS":safe(lambda:qr_zone(zones,qdns)) if isinstance(zones,list) else zones,
+        "dnsChanged":False,"certificatesChanged":False,"gatewayChanged":False,
+        "productionRootChanged":False,"paymentsCreated":0}
+    report["qrSubdomain"]=qr
+    print("QR subdomain readiness: "+json.dumps(qr,sort_keys=True),flush=True)
     for root in ROOTS:
         name=fqdn(root);entry={}
         obs=authoritative(root,lookup)
