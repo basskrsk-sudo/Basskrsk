@@ -311,13 +311,15 @@ async function sendMaxMiniApp(chatId) {
     keyboard);
 }
 
-function buildMaxHelp(chatId) {
-  const id = String(chatId == null ? '' : chatId);
-  const hasTasks = !!db.prepare(
-    'SELECT 1 FROM task_assignees WHERE active=1 AND max_chat_id=? LIMIT 1'
-  ).get(id);
-  const hasStock = !!pointStock().resolveMaxStockAccess(id);
-  const hasOwnerTools=!!require('./report-access').linkedMaxSuperAdmin(id,db);
+async function buildMaxHelp(chatId,{
+  read= id=>require('./report-access-reader.cjs').readMaxMenuAccess(require('node:path').resolve(db.DB_PATH),id)
+}={}) {
+  let access=null;
+  try{access=await read(chatId);}catch{}
+  return renderMaxHelp(access);
+}
+function renderMaxHelp(access){
+  const hasTasks=access?.hasTasks===true,hasStock=access?.hasStock===true,hasOwnerTools=access?.hasOwnerTools===true;
   const lines = [
     '🐾 ХвостМаркет · команды MAX',
     '',
@@ -340,6 +342,7 @@ function buildMaxHelp(chatId) {
   if(hasOwnerTools)lines.push('', '/diskplan — объём файлов /data для планирования переноса (только при нормальной работе хранилища).', '/diskplan status — причина ограничения, без нового замера диска.', '/diskplan refs — сопоставить JPEG/WebP с известными полями базы без чтения фото.', '/diskplan refs hash — дополнительно сверить контрольные суммы файлов с одинаковым точным размером.', '/diskplan media — сверить локальные копии с проверенными облачными манифестами (только чтение).', '/diskplan compact — только после бэкапа ключа и проверки лимита Яндекса: архив и уплотнение четырёх одинаковых JPEG.', '/diskplan photo — получить один исходный JPEG из четырёх одинаковых в личный чат.', '/diskplan archive — архивировать четыре проверенных JPEG без изменения файлов, затем удалить по коду архива.');
   if(hasOwnerTools)lines.push('', '/cloudstatus — настройки облачных хранилищ; /cloudstatus on — подключить существующий ключ после проверки лимита; /cloudstatus off — отключить общий режим.');
   if(hasOwnerTools)lines.push('', '/expensecloud status — состояние закрытых копий документов расходов.', '/expensecloud copy — копирование небольшой партии после проверки свободного лимита.', '/expensecloud verify — проверка восстановления из облака без выдачи файлов в чат.', '/expensecloud prepare — подготовить освобождение проверенных локальных копий; /expensecloud release — после свежего бэкапа плана; /expensecloud restore — вернуть локальные копии.');
+  if(!access)lines.push('', 'Проверка прав сейчас недоступна. Показаны общие команды; повторите /help после восстановления связи.');
   const buttons = [];
   buttons.push([{ type: 'callback', text: '🆘 Написать в поддержку', payload: 'support:start' }]);
   if (hasTasks) buttons.push([{ type: 'callback', text: '📋 Мои поручения', payload: 'menu:tasks' }]);
@@ -355,7 +358,7 @@ function buildMaxHelp(chatId) {
 }
 async function sendMaxHelp(chatId) {
   if (!chatId) return;
-  const help = buildMaxHelp(chatId);
+  const help = await buildMaxHelp(chatId);
   await sendMaxMessage(chatId, help.text, help.attachments);
 }
 async function requestMaxStock(chatId, selection) {

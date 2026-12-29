@@ -9,33 +9,60 @@ const TIMEOUT_MS=2500;
 function validSource(source){
  return typeof source==='string'&&path.isAbsolute(source)&&source!==path.parse(source).root&&!source.includes('\0');
 }
-function readCommittedOwner(source,chatId){
- if(!validSource(source)||!maxOwnerId(chatId))return null;
- let db,adminId=null;
+function menuChatId(value){
+ if(typeof value==='number'&&!Number.isSafeInteger(value))return null;
+ if(typeof value!=='string'&&typeof value!=='number')return null;
+ const id=String(value);
+ return /^\d{1,20}$/.test(id)?id:null;
+}
+function chatFor(mode,value){
+ return mode==='owner'?maxOwnerId(value):mode==='menu'?menuChatId(value):null;
+}
+function validMenu(value){
+ const keys=['hasTasks','hasStock','hasOwnerTools'];
+ return !!value&&typeof value==='object'&&Object.keys(value).length===keys.length&&
+  keys.every(k=>Object.prototype.hasOwnProperty.call(value,k)&&typeof value[k]==='boolean');
+}
+function readCommittedAccess(source,chatId,mode){
+ if(!validSource(source)||!chatFor(mode,chatId))return null;
+ let db,result=null;
  try{
   const {DatabaseSync}=require('node:sqlite');
   db=new DatabaseSync(source,{readOnly:true});
-  // The exact existing SQL checks active role, chat binding and ambiguity.
-  adminId=maxOwnerId(linkedMaxSuperAdmin(chatId,db));
- }catch{adminId=null;}
- finally{if(db)try{db.close();}catch{adminId=null;}}
- return adminId;
+  // No schema initialization, credentials, or writes. Menu flags are
+  // resolved together in a single committed read snapshot.
+  if(mode==='menu'){
+   db.exec('PRAGMA query_only=ON; BEGIN');
+   const hasTasks=!!db.prepare('SELECT 1 FROM task_assignees WHERE active=1 AND max_chat_id=? LIMIT 1').get(chatId);
+   const hasStock=!!require('./max-stock-access.cjs').resolveStockAccess(chatId,db);
+   const hasOwnerTools=!!linkedMaxSuperAdmin(chatId,db);
+   db.exec('COMMIT');
+   result={hasTasks,hasStock,hasOwnerTools};
+  }else{
+   // Exact existing active role, chat binding and ambiguity check.
+   result=maxOwnerId(linkedMaxSuperAdmin(chatId,db));
+  }
+ }catch{result=null;}
+ finally{if(db)try{db.close();}catch{result=null;}}
+ return result;
 }
 if(!isMainThread&&workerData?.kind==='max-owner-access-read'){
- parentPort.postMessage({adminId:readCommittedOwner(workerData.source,workerData.chatId)});
+ const mode=workerData.mode;
+ const result=readCommittedAccess(workerData.source,workerData.chatId,mode);
+ parentPort.postMessage(mode==='menu'?{menu:result}:{adminId:result});
 }
 function createMaxOwnerReader({WorkerClass=Worker,timeoutMs=TIMEOUT_MS}={}){
  if(!Number.isFinite(timeoutMs)||timeoutMs<=0||timeoutMs>TIMEOUT_MS)throw Error('Invalid owner read deadline');
  let active=false;
- return function read(source,chatId){
-  const id=maxOwnerId(chatId);
+ return function read(source,chatId,mode='owner'){
+  const id=chatFor(mode,chatId);
   if(active||!validSource(source)||!id)return Promise.resolve(null);
   active=true;
   return new Promise(resolve=>{
    let worker;
    try{
     worker=new WorkerClass(__filename,{
-     workerData:{kind:'max-owner-access-read',source,chatId:id},
+     workerData:{kind:'max-owner-access-read',source,chatId:id,mode},
      // No provider secrets or app startup in the diagnostic isolate.
      env:{},execArgv:['--disable-warning=ExperimentalWarning'],
      resourceLimits:{maxOldGenerationSizeMb:16,maxYoungGenerationSizeMb:4,stackSizeMb:2},
@@ -47,12 +74,17 @@ function createMaxOwnerReader({WorkerClass=Worker,timeoutMs=TIMEOUT_MS}={}){
     settled=true;clearTimeout(timer);resolve(result);
    };
    worker.on('message',message=>{
+    const key=mode==='menu'?'menu':'adminId';
     if(received||!message||Object.keys(message).length!==1||
-       !Object.prototype.hasOwnProperty.call(message,'adminId')||
-       (message.adminId!==null&&(typeof message.adminId!=='string'||!maxOwnerId(message.adminId)))){
+       !Object.prototype.hasOwnProperty.call(message,key)){
      invalid=true;return;
     }
-    received=true;value=message.adminId;
+    const candidate=message[key];
+    if(candidate!==null&&(mode==='menu'?!validMenu(candidate):
+       typeof candidate!=='string'||!maxOwnerId(candidate))){
+     invalid=true;return;
+    }
+    received=true;value=candidate;
    });
    worker.once('error',()=>{invalid=true;finish(null);});
    worker.once('exit',code=>{
@@ -68,4 +100,5 @@ function createMaxOwnerReader({WorkerClass=Worker,timeoutMs=TIMEOUT_MS}={}){
  };
 }
 const readMaxOwnerAdmin=createMaxOwnerReader();
-module.exports={createMaxOwnerReader,readMaxOwnerAdmin,TIMEOUT_MS};
+const readMaxMenuAccess=(source,chatId)=>readMaxOwnerAdmin(source,chatId,'menu');
+module.exports={createMaxOwnerReader,readMaxOwnerAdmin,readMaxMenuAccess,TIMEOUT_MS};

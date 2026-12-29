@@ -117,3 +117,32 @@ test('read-only MAX status and inventory recheck the actual committed permission
  assert.equal((await handleMaxOwnerCloudStatus(m,'/cloudstatus off',reply,{database:db,readAccess:neverAsync,shared})).ok,true);
  assert.equal(mutations,2);
 });
+
+test('menu shares the exact owner reader slot and rejects mixed, malformed and late responses',async()=>{
+ const workers=[];
+ class FakeWorker extends EventEmitter{
+  constructor(file,options){super();this.options=options;workers.push(this);}
+  unref(){}
+ }
+ const read=createMaxOwnerReader({WorkerClass:FakeWorker,timeoutMs:40});
+ const source=path.resolve('fixture.db'),flags={hasTasks:true,hasStock:false,hasOwnerTools:true};
+ const first=read(source,'12345','menu');
+ assert.equal(workers[0].options.workerData.mode,'menu');
+ assert.equal(await read(source,'12345'),null);
+ assert.equal(await first,null);
+ assert.equal(await read(source,'12345','menu'),null);
+ assert.equal(workers.length,1);
+ workers[0].emit('message',{menu:flags});workers[0].emit('exit',0);
+ const owner=read(source,'12345');
+ workers[1].emit('message',{menu:flags});workers[1].emit('exit',0);
+ assert.equal(await owner,null);
+ const menu=read(source,'12345','menu');
+ workers[2].emit('message',{menu:flags});workers[2].emit('exit',0);
+ assert.deepEqual(await menu,flags);
+ const malformed=read(source,'12345','menu');
+ workers[3].emit('message',{menu:{...flags,hasStock:1}});workers[3].emit('exit',0);
+ assert.equal(await malformed,null);
+ assert.equal(await read(source,'-100','menu'),null);
+ assert.equal(await read(source,'12345','arbitrary'),null);
+ assert.equal(workers.length,4);
+});
