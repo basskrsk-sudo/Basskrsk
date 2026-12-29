@@ -1,0 +1,39 @@
+name: QR root ingress audit and candidate
+on:
+  pull_request:
+    paths:
+      - 'edge/qr-root/**'
+      - 'scripts/qr-root-live-audit.py'
+      - 'scripts/product-qr-protection.test.cjs'
+      - 'public/config.js'
+      - 'public/admin-qr.js'
+      - 'public/taiga-manager.html'
+      - '.github/workflows/qr-root-ingress-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check public/config.js
+          node --check public/admin-qr.js
+          node --test edge/qr-root/decision.test.cjs scripts/product-qr-protection.test.cjs
+          python3 -m py_compile scripts/qr-root-live-audit.py
+  public-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record actual public DNS and HTTPS without mutation
+        run: python3 scripts/qr-root-live-audit.py
