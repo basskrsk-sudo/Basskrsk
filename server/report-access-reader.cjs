@@ -3,6 +3,7 @@
 // Timeout bounds the caller, not native filesystem I/O. Never start a
 // second reader until the real worker exits, and never cache a permission.
 const path=require('node:path');
+const {performance}=require('node:perf_hooks');
 const {Worker,isMainThread,workerData,parentPort}=require('node:worker_threads');
 const {maxOwnerId,linkedMaxSuperAdmin}=require('./report-access');
 const TIMEOUT_MS=2500;
@@ -55,10 +56,18 @@ if(!isMainThread&&workerData?.kind==='max-owner-access-read'){
 function createMaxOwnerReader({WorkerClass=Worker,timeoutMs=TIMEOUT_MS}={}){
  if(!Number.isFinite(timeoutMs)||timeoutMs<=0||timeoutMs>TIMEOUT_MS)throw Error('Invalid owner read deadline');
  let active=false;
- return function read(source,chatId,mode='owner'){
+ const stats={worker_starts:0,worker_exits:0,owner_starts:0,menu_starts:0,busy:0,timeouts:0,failed:0,confirmed:0,unconfirmed:0,last_ms:null,max_ms:0};
+ function read(source,chatId,mode='owner'){
   const id=chatFor(mode,chatId);
-  if(active||!validSource(source)||!id)return Promise.resolve(null);
+  if(!validSource(source)||!id)return Promise.resolve(null);
+  if(active){stats.busy++;return Promise.resolve(null);}
   active=true;
+  const started=performance.now();
+  function record(outcome){
+   stats[outcome]++;
+   stats.last_ms=Math.max(0,Math.round(performance.now()-started));
+   stats.max_ms=Math.max(stats.max_ms,stats.last_ms);
+  }
   return new Promise(resolve=>{
    let worker;
    try{
@@ -68,11 +77,13 @@ function createMaxOwnerReader({WorkerClass=Worker,timeoutMs=TIMEOUT_MS}={}){
      env:{},execArgv:['--disable-warning=ExperimentalWarning'],
      resourceLimits:{maxOldGenerationSizeMb:16,maxYoungGenerationSizeMb:4,stackSizeMb:2},
     });
-   }catch{active=false;resolve(null);return;}
+   }catch{active=false;record('failed');resolve(null);return;}
+   stats.worker_starts++;
+   stats[mode==='menu'?'menu_starts':'owner_starts']++;
    let settled=false,received=false,invalid=false,value=null,timer;
-   const finish=result=>{
+   const finish=(result,outcome)=>{
     if(settled)return;
-    settled=true;clearTimeout(timer);resolve(result);
+    settled=true;clearTimeout(timer);record(outcome);resolve(result);
    };
    worker.on('message',message=>{
     const key=mode==='menu'?'menu':'adminId';
@@ -87,19 +98,22 @@ function createMaxOwnerReader({WorkerClass=Worker,timeoutMs=TIMEOUT_MS}={}){
     }
     received=true;value=candidate;
    });
-   worker.once('error',()=>{invalid=true;finish(null);});
+   worker.once('error',()=>{invalid=true;finish(null,'failed');});
    worker.once('exit',code=>{
-    active=false;
-    finish(code===0&&received&&!invalid?value:null);
+    active=false;stats.worker_exits++;
+    if(code!==0||!received||invalid)finish(null,'failed');
+    else finish(value,value===null?'unconfirmed':'confirmed');
    });
    // Do not terminate a possibly blocked native call and open another
    // connection. Ignore every late result; keep the single-flight slot
    // until the actual exit event (even after error or caller deadline).
-   timer=setTimeout(()=>finish(null),timeoutMs);
+   timer=setTimeout(()=>finish(null,'timeouts'),timeoutMs);
    worker.unref?.();
   });
- };
+ }
+ read.snapshot=()=>({...stats,in_flight:active});
+ return read;
 }
 const readMaxOwnerAdmin=createMaxOwnerReader();
 const readMaxMenuAccess=(source,chatId)=>readMaxOwnerAdmin(source,chatId,'menu');
-module.exports={createMaxOwnerReader,readMaxOwnerAdmin,readMaxMenuAccess,TIMEOUT_MS};
+module.exports={createMaxOwnerReader,readMaxOwnerAdmin,readMaxMenuAccess,maxAccessReadStats:readMaxOwnerAdmin.snapshot,TIMEOUT_MS};

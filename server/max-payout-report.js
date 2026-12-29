@@ -1,5 +1,5 @@
 'use strict';
-const {maxOwnerIdentity,mayReadMaxOwnerReport}=require('./report-access');
+const {maxOwnerReadAccess}=require('./report-access');
 const money=n=>Number(n||0).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
 const clean=s=>String(s||'Без точки').replace(/[\r\n]/g,' ').slice(0,100);
 function format(report){
@@ -28,15 +28,15 @@ function format(report){
  if(page)pages.push(page);return pages;
 }
 let busy=false;
-async function handle(message,command,send,{database,collect,now=()=>new Date()}={}){
+async function handle(message,command,send,{database,collect,now=()=>new Date(),readAccess=maxOwnerReadAccess(database)}={}){
  const match=String(command).match(/^\/(payouts|debts)(?:\s+([1-9]\d{0,5}))?$/i);
  if(!match)return false;
- const identity=maxOwnerIdentity(message,database);if(!identity)return true;
- const reply=async text=>{if(mayReadMaxOwnerReport(identity.chatId,identity.userId,identity,database))await send(identity.chatId,text);};
+ const identity=await readAccess.identify(message);if(!identity)return true;
+ const reply=async text=>{if(await readAccess.recheck(message,identity))await send(identity.chatId,text);};
  if(busy){await reply('Расчёт уже выполняется. Повторите запрос позже.');return true;}
  busy=true;
  try{
-  const report=(collect||require('./payout-brief').collectPayoutBrief)(now(),{monthly:match[1].toLowerCase()==='payouts'});
+  const report=(collect||require('./payout-brief').collectPayoutPointSummary)(now(),{monthly:match[1].toLowerCase()==='payouts'});
   const pages=format(report),n=Math.min(Number(match[2]||1),pages.length);
   await reply(pages[n-1]+'\n\nСтраница '+n+'/'+pages.length+(n<pages.length?' · далее /'+match[1].toLowerCase()+' '+(n+1):''));
  }catch{await reply('Не удалось сформировать расчёт. Повторите позже.');}

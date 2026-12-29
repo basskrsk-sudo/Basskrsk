@@ -487,3 +487,26 @@ test('closed network payout histories make no request; reopening reads fresh dat
   calls[3].resolve({ok:true,json:async()=>({payouts:[]})});await retry;
   assert.equal(renders.length,2);
 });
+
+test('MAX point summary preserves exactly the old formatted payouts and debts without reading order_items',()=>{
+ const {collectPayoutPointSummary}=require('./payout-brief');
+ const {format}=require('./max-payout-report');
+ const when=new Date('2026-10-25T13:00:00Z');
+ for(const monthly of [false,true]){
+  const expected=format(collectPayoutBrief(when,{monthly}));
+  const prepare=db.prepare,sqls=[];
+  db.prepare=function(sql){sqls.push(sql);return prepare.call(this,sql);};
+  try{
+   const compact=collectPayoutPointSummary(when,{monthly});
+   assert.deepEqual(format(compact),expected);
+   assert.ok(sqls.length>0);
+   assert.ok(!sqls.some(sql=>/\border_items\b/i.test(sql)),'compact MAX report must not load line items');
+   assert.ok(compact.people.length>0);
+   for(const p of compact.people){
+    assert.equal(p.selection_key,undefined);
+    assert.equal(p.period,undefined);
+    for(const s of p.statements)assert.equal(s.sales,undefined);
+   }
+  }finally{db.prepare=prepare;}
+ }
+});

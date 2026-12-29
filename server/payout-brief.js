@@ -192,7 +192,7 @@ function formatSale(account,order,getItems){
 }
 
 const {isPayable,planCommission,planCommissionFromCorrections}=require('./commission-refunds');
-function roleStatement(account,getItems,detail=true,cycle=null,batch=null){
+function roleStatement(account,getItems,detail=true,cycle=null,batch=null,pointsOnly=false){
   const pending=(batch?batch.orders.get(account.id):pendingOrders(account)).filter(o=>payoutPeriodPart(o.created_at,cycle)!=='future');
   const eligible=pending.filter(isPayable);
   if(detail)getItems.prefetch(eligible.map(order=>order.id));
@@ -225,7 +225,7 @@ function roleStatement(account,getItems,detail=true,cycle=null,batch=null){
     refund_orders:returned.map(o=>({order_id:o.id,order_code:o.order_code,original_total:o.original_total,refunded_amount:o.return_amount,net:o.total,commission:o.commission_amount})),
     held_orders:plan.review.length,held_order_ids:plan.review.map(o=>o.order_id),
     held_amount:plan.review.reduce((sum,o)=>sum+Math.max(0,o.paid_commission-o.recovered),0),refund_review:plan.review,
-    points:detail?groupedPoints(account,eligible):[],
+    points:(detail||pointsOnly)?groupedPoints(account,eligible):[],
     sales:detail?eligible.map(order=>({...formatSale(account,order,getItems),...(cycle?{period_part:payoutPeriodPart(order.created_at,cycle)}:{})})).sort((a,b)=>
       String(a.created_at||'').localeCompare(String(b.created_at||'')) || a.order_id-b.order_id):[],
     bonuses,
@@ -365,10 +365,11 @@ function formatMoment(iso){
   return new Intl.DateTimeFormat('ru-RU',{timeZone:'Asia/Krasnoyarsk',day:'2-digit',
     month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(iso));
 }
-function collectPayoutBrief(now=new Date(),{recipientKey=null,summaryOnly=false,monthly=false}={}){
+function collectPayoutReport(now=new Date(),{recipientKey=null,summaryOnly=false,monthly=false}={},pointsOnly=false){
   const cycle=monthly?monthlyPayoutPeriod(now):null;
   let entries=[];
-  const getItems=createOrderItemReader();
+  const getItems=pointsOnly?null:createOrderItemReader();
+  const detail=!recipientKey&&!summaryOnly&&!pointsOnly;
   const allAccounts=accounts();
   // Preserve original role and account ordering. Do not cache financial data
   // across requests or keep all unpaid orders in a single unbounded batch.
@@ -380,7 +381,7 @@ function collectPayoutBrief(now=new Date(),{recipientKey=null,summaryOnly=false,
       const batch={orders:readUnpaidOrderBatch(db,role,ids),
         corrections:readCorrectionBatch(db,role,ids),
         bonuses:getPendingBonusesBatch(db,role,ids)};
-      if(!recipientKey&&!summaryOnly){
+      if(detail){
         const orderIds=[];
         for(const orders of batch.orders.values())for(const order of orders){
           if(isPayable(order)&&payoutPeriodPart(order.created_at,cycle)!=='future')orderIds.push(order.id);
@@ -388,7 +389,7 @@ function collectPayoutBrief(now=new Date(),{recipientKey=null,summaryOnly=false,
         getItems.prefetch(orderIds);
       }
       for(const account of group){
-        const statement=roleStatement(account,getItems,!recipientKey&&!summaryOnly,cycle,batch);
+        const statement=roleStatement(account,getItems,detail,cycle,batch,pointsOnly);
         if(statement.total>0||statement.held_orders||statement.refund_carried)entries.push({account,statement});
       }
     }
@@ -416,6 +417,21 @@ function collectPayoutBrief(now=new Date(),{recipientKey=null,summaryOnly=false,
     role_totals,identities_to_verify,payout_method_groups:payoutMethodGroups(people),
     note:'Справка предварительная. Выплаты не отмечены. Возвраты учитываются автоматически; исторические выплаты без подтверждённой ставки выделены отдельно. Суммы до налоговых удержаний.',
   };
+}
+function collectPayoutBrief(now=new Date(),options={}){
+  return collectPayoutReport(now,options);
+}
+// Only the fields consumed by the point-summary formatter in MAX.
+// Deliberately omit sale lines, personal periods and confirmation keys:
+// this compact projection must never serve as a payout approval or PDF.
+function collectPayoutPointSummary(now=new Date(),{monthly=false}={}){
+  const r=collectPayoutReport(now,{monthly},true);
+  return {generated_at:r.generated_at,period:r.period,total:r.total,bonus:r.bonus,
+    role_totals:r.role_totals,held_orders:r.held_orders,identities_to_verify:r.identities_to_verify,
+    people:r.people.map(p=>({name:p.name,statements:p.statements.map(s=>({
+      role_label:s.role_label,total:s.total,points:s.points,
+      bonuses:s.bonuses.map(b=>({point:b.point,amount:b.amount}))
+    }))}))};
 }
 function monthlyBreakdownLines(person){
   if(!person.monthly&&!person.period?.key)return [];
@@ -558,6 +574,6 @@ function buildPayoutBriefCsv(report){
     '',report.total,'Все получатели',''].map(csvCell).join(';'));
   return '\uFEFF'+rows.join('\r\n')+'\r\n';
 }
-module.exports={collectPayoutBrief,formatPayoutBriefMessage,buildPayoutBriefCsv,
+module.exports={collectPayoutBrief,collectPayoutPointSummary,formatPayoutBriefMessage,buildPayoutBriefCsv,
   groupStatements,groupRecipientEntries,identitiesToVerify,recipientKeyForAccounts,sameRecipient,normalizePhone,namesCompatible,money,clean,
   formatRecipientPayoutMessage,formatSaleDateTime,personPeriod,itemListLabel,monthlyPayoutPeriod,monthlyBreakdownLines,payoutMethodGroups,payoutMethodDescription};

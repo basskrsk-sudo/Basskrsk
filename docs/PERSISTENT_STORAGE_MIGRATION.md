@@ -395,3 +395,32 @@ No new background job, cloud resource, storage write or schema change.
 This isolates the menu-building reads, not all other support or task
 dispatch paths. CI covers ordinary role-specific buttons, revocation,
 scope equivalence and shared worker timeout/late-result behavior.
+
+
+## Follow-up: compact MAX payout summaries and access reader telemetry (2026-12-29)
+
+MAX /payouts and /debts require totals by point and role, not the
+historical line items used in individual reports. Collect an explicit
+point-only projection using the existing identical order/commission,
+refund, bonus, recipient grouping and point aggregation logic. Skip
+all order_items queries and sale line formatting for this projection;
+do not include confirmation keys or personal report periods. Full
+reports, PDFs, CSV, payout confirmations and mutations keep their
+existing path. Tests compare the actual formatted MAX pages for both
+monthly and all-time reports on the real fixture with returns, bonuses
+and multiple roles and verify that no order_items query is issued.
+MAX read-only report authorization uses the shared bounded read
+worker before calculation and immediately before sending. The financial
+aggregation itself is still synchronous; do not claim complete
+isolation or measured production speedup.
+
+Add RAM-only counters to the existing shared access reader:
+native starts/exits, modes, busy, timeout, failure, confirmed and
+unconfirmed results, bounded caller durations, and active-slot state.
+A late native exit is counted but cannot replace a caller timeout or
+authorize a request. No extra timer, worker, disk write or sensitive
+identity information is collected. Expose counters only in the
+existing authenticated admin system health and monitoring page.
+These are per-process metrics, not a measure of SQLite native I/O
+completion time or peak RAM. Observe them together with existing
+container memory and event-loop history before increasing worker use.

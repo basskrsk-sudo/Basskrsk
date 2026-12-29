@@ -146,3 +146,36 @@ test('menu shares the exact owner reader slot and rejects mixed, malformed and l
  assert.equal(await read(source,'12345','arbitrary'),null);
  assert.equal(workers.length,4);
 });
+
+test('access worker metrics count deadlines only once and distinguish native exit from caller completion',async()=>{
+ const workers=[];
+ class FakeWorker extends EventEmitter{
+  constructor(){super();workers.push(this);}
+  unref(){}
+ }
+ const read=createMaxOwnerReader({WorkerClass:FakeWorker,timeoutMs:35});
+ const source=path.resolve('fixture.db');
+ const first=read(source,'12345');
+ assert.equal(await read(source,'12345','menu'),null);
+ assert.equal(await first,null);
+ assert.equal(read.snapshot().timeouts,1);
+ assert.equal(read.snapshot().worker_starts,1);
+ assert.equal(read.snapshot().worker_exits,0);
+ assert.equal(read.snapshot().busy,1);
+ assert.equal(read.snapshot().in_flight,true);
+ workers[0].emit('message',{adminId:'1'});workers[0].emit('exit',0);
+ assert.equal(read.snapshot().timeouts,1);
+ assert.equal(read.snapshot().confirmed,0);
+ assert.equal(read.snapshot().worker_exits,1);
+ assert.equal(read.snapshot().in_flight,false);
+ const menu=read(source,'12345','menu');
+ workers[1].emit('message',{menu:{hasTasks:false,hasStock:false,hasOwnerTools:false}});
+ workers[1].emit('exit',0);await menu;
+ assert.equal(read.snapshot().confirmed,1);
+ assert.equal(read.snapshot().menu_starts,1);
+ assert.equal(read.snapshot().owner_starts,1);
+ assert.ok(read.snapshot().max_ms>=read.snapshot().last_ms);
+ const copy=read.snapshot();copy.timeouts=99;
+ assert.equal(read.snapshot().timeouts,1);
+ assert.doesNotMatch(JSON.stringify(read.snapshot()),/12345|fixture\.db/);
+});

@@ -4465,6 +4465,11 @@ async function renderSystemHealth() {
         ? (info.cpu_throttle.throttled_periods_pct==null?'Сбор начат':n(info.cpu_throttle.throttled_periods_pct)+'% периодов')
         : 'Нет данных','cgroup: '+(info.cpu_throttle?.throttled_ms==null?'—':n(info.cpu_throttle.throttled_ms)+' мс задержки')],
     ];
+    const accessReads=info.max_access_reads;
+    if(accessReads)values.push(['Проверки доступа MAX',n(accessReads.worker_starts)+' запусков · '+(accessReads.in_flight?'занят':'свободен'),
+      'Завершилось потоков: '+n(accessReads.worker_exits)+'; таймаутов: '+n(accessReads.timeouts)+
+      '; занято: '+n(accessReads.busy)+'; ошибок: '+n(accessReads.failed)+
+      '; максимум ожидания: '+(accessReads.last_ms==null?'—':n(accessReads.max_ms)+' мс')+'. С текущего запуска.']);
     const maintenance=info.maintenance||{};
     const maintenanceNames={backup:'Создание снимка базы',tier_review:'Пересчёт уровней',health_io:'Диагностика диска',owner_month_report:'Месячный отчёт собственникам',payout_period_preview:'Предварительный расчёт вознаграждений'};
     values.push(['Фоновые операции',maintenanceNames[maintenance.active?.name]||'Свободно',

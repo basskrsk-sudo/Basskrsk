@@ -146,6 +146,10 @@ test('only active admin can inspect process metrics and in-memory event history'
   assert.ok(Number.isInteger(r.data.health_read_workers.combined_batches));
   assert.ok(r.data.health_read_workers.active_workers<=1);
   assert.ok(r.data.health_read_workers.pending_reads<=2);
+  assert.ok(Number.isInteger(r.data.max_access_reads.worker_starts));
+  assert.ok(Number.isInteger(r.data.max_access_reads.timeouts));
+  assert.equal(typeof r.data.max_access_reads.in_flight,'boolean');
+  assert.equal((await call('/api/live')).data.max_access_reads,undefined);
   assert.equal(r.data.hosted_payment_diagnostics.retention,'process');
   assert.equal(r.data.hosted_payment_diagnostics.alert_cooldown_ms,900000);
   assert.ok(Number.isInteger(r.data.checkout_diagnostics.worker_starts));

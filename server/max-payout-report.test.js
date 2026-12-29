@@ -13,3 +13,15 @@ test('only linked private super admin can request reports',async()=>{
  await handle(message,'/payouts',send,options);await handle(message,'/debts',send,options);
  assert.deepEqual(calls,[true,false]);assert.equal(sent.length,2);
 });
+
+test('MAX payout read rechecks current owner access before sending a financial report',async()=>{
+ const message={recipient:{chat_id:'123',chat_type:'dialog'},sender:{user_id:'456'}};
+ let allowed=true,reads=0;
+ const readAccess={identify:async()=>({chatId:'123',userId:'456',adminId:'1'}),
+  recheck:async()=>allowed};
+ const sent=[];
+ await handle(message,'/payouts',async(id,text)=>sent.push(text),{readAccess,
+  collect:()=>{reads++;allowed=false;return report;}});
+ assert.equal(reads,1);
+ assert.deepEqual(sent,[]);
+});
