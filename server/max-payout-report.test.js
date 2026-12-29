@@ -74,3 +74,24 @@ test('deposit read shares the same single-flight slot with payout reports',async
  assert.deepEqual(await read(source,now,{deposit:{...deposit,page:0}}),{status:'error'});
  assert.deepEqual(metrics,['max_deposit_read','max_deposit_read_timeout','max_payout_read','max_payout_read_ok']);
 });
+
+test('stock reports share the payout and deposit worker slot',async()=>{
+ const {EventEmitter}=require('node:events');
+ const {createMaxPayoutReader}=require('./max-payout-reader.cjs');
+ const workers=[],metrics=[];
+ class FakeWorker extends EventEmitter{constructor(file,options){super();this.options=options;workers.push(this);}}
+ const read=createMaxPayoutReader({WorkerClass:FakeWorker,timeoutMs:30,record:name=>metrics.push(name)});
+ const source=require('node:path').resolve('fixture.db'),now=new Date();
+ const stock={kind:'report',chatId:'123',selection:{kind:'summary',page:1}};
+ const first=read(source,now,{stock});
+ assert.deepEqual(workers[0].options.workerData.stock,stock);
+ assert.deepEqual(await read(source,now,{deposit:{kind:'status',point:'a',page:1}}),{status:'busy'});
+ assert.deepEqual(await first,{status:'timeout'});
+ assert.deepEqual(await read(source,now),{status:'busy'});
+ workers[0].emit('exit',0);
+ const next=read(source,now,{stock});
+ workers[1].emit('message',{text:'ok'});workers[1].emit('exit',0);
+ assert.deepEqual(await next,{status:'ok',text:'ok'});
+ assert.deepEqual(await read(source,now,{stock:{...stock,chatId:'bad'}}),{status:'error'});
+ assert.deepEqual(metrics,['max_stock_read','max_stock_read_timeout','max_stock_read','max_stock_read_ok']);
+});

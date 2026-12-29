@@ -484,14 +484,21 @@ async function handleContactMessage(message) {
 
 
 async function deliverApprovedStock(chatId, selection) {
-  const access=pointStock().resolveMaxStockAccess(chatId);
-  if (!access) throw new Error('Нет доступа к остаткам');
-  const pages=selection.kind==='summary'
-    ?[pointStock().formatSummary(pointStock().stockSummary(access,selection.page))]
-    :pointStock().formatDetail(pointStock().stockDetail(access,selection.pointId));
+  if(typeof chatId==='number'&&!Number.isSafeInteger(chatId))throw Error('Invalid stock chat');
+  const source=require('node:path').resolve(db.DB_PATH),id=String(chatId);
+  const {readMaxStockPage}=require('./max-payout-reader.cjs');
+  const {decodeReport}=require('./max-stock-report-read.cjs');
+  const allowed=()=>require('./site-health').canInspectPersistentStorage();
+  if(!allowed())throw Error('Stock storage gate closed');
+  const result=await readMaxStockPage(source,{kind:'report',chatId:id,selection});
+  if(result?.status!=='ok')throw Error('Stock report unavailable');
+  const {pages,proof}=decodeReport(result.text,selection);
   for (const message of pages) {
+    if(!allowed())throw Error('Stock storage gate closed');
+    const check=await readMaxStockPage(source,{kind:'verify',chatId:id,selection,proof});
+    if(check?.status!=='ok'||check.text!=='authorized')throw Error('Stock access changed or unavailable');
     const sent=await sendMaxMessage(chatId,message);
-    if (sent?.ok===false) throw new Error(sent.error||'MAX не принял сообщение');
+    if (sent?.ok===false) throw new Error('MAX did not accept stock message');
   }
 }
 

@@ -166,6 +166,8 @@ test('long detailed stock is split into MAX-safe messages',()=>{
 
 test('MAX webhook consumes /stock then sends report only after callback confirmation',async()=>{
   const sent=[],responses=[];
+  const health=require('./site-health'),originalGate=health.canInspectPersistentStorage;
+  health.canInspectPersistentStorage=()=>true;
   const original=global.fetch;
   global.fetch=async(url,options={})=>{
     const payload=options.body?JSON.parse(options.body):{};
@@ -199,7 +201,7 @@ test('MAX webhook consumes /stock then sends report only after callback confirma
     assert.match(output,/Собачий стиль/);
     assert.doesNotMatch(output,/Чужой салон/);
     assert.equal(db.prepare('SELECT status FROM max_point_stock_approvals WHERE id=?').get(pending.id).status,'done');
-  } finally{global.fetch=original}
+  } finally{global.fetch=original;health.canInspectPersistentStorage=originalGate;}
 });
 
 test('menu worker preserves current stock-scope decisions and task flags without booting or writing the live database',async()=>{
@@ -213,4 +215,51 @@ test('menu worker preserves current stock-scope decisions and task flags without
   };
   assert.deepEqual(await readMaxMenuAccess(require('node:path').resolve(db.DB_PATH),id),expected);
  }
+});
+
+test('stock worker reproduces existing report and refuses stale point assignment or role access',async()=>{
+ const {readMaxStockPage}=require('./max-payout-reader.cjs');
+ const {decodeReport}=require('./max-stock-report-read.cjs');
+ const source=path.resolve(db.DB_PATH),chatId='700001',now=new Date('2026-11-10T03:00:00Z');
+ const read=q=>readMaxStockPage(source,{chatId,...q},now);
+ const summary={kind:'summary',page:1};
+ const result=await read({kind:'report',selection:summary});
+ assert.equal(result.status,'ok');
+ const report=decodeReport(result.text,summary);
+ assert.deepEqual(report.pages,[stock.formatSummary(stock.stockSummary(stock.resolveMaxStockAccess(chatId),1,now))]);
+ assert.deepEqual(report.proof.points,['max-stock-a','max-stock-b']);
+ assert.deepEqual(await read({kind:'verify',selection:summary,proof:report.proof}),{status:'ok',text:'authorized'});
+ const detail={kind:'detail',pointId:'max-stock-a'};
+ const one=decodeReport((await read({kind:'report',selection:detail})).text,detail);
+ assert.deepEqual(one.pages,stock.formatDetail(stock.stockDetail(stock.resolveMaxStockAccess(chatId),detail.pointId,now)));
+ const before=db.prepare('SELECT COUNT(*) AS n FROM max_point_stock_approvals').get().n;
+ try{
+  db.prepare('UPDATE points SET manager_id=? WHERE id=?').run(mgr2,'max-stock-a');
+  assert.deepEqual(await read({kind:'verify',selection:detail,proof:one.proof}),{status:'ok',text:'denied'});
+  assert.deepEqual(await read({kind:'verify',selection:summary,proof:report.proof}),{status:'ok',text:'denied'});
+  assert.equal((await read({kind:'report',selection:detail})).status,'error');
+  db.prepare('UPDATE managers SET active=0 WHERE id=?').run(mgr1);
+  assert.notDeepEqual(await read({kind:'verify',selection:summary,proof:report.proof}),{status:'ok',text:'authorized'});
+ }finally{
+  db.prepare('UPDATE points SET manager_id=? WHERE id=?').run(mgr1,'max-stock-a');
+  db.prepare('UPDATE managers SET active=1 WHERE id=?').run(mgr1);
+ }
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM max_point_stock_approvals').get().n,before);
+});
+test('MAX stock confirmation with closed storage gate marks report failed and reveals no stock',async()=>{
+ const bot=require('./max-bot'),health=require('./site-health'),originalGate=health.canInspectPersistentStorage,originalFetch=global.fetch;
+ const sent=[];
+ health.canInspectPersistentStorage=()=>false;
+ global.fetch=async(url,options={})=>{
+  if(String(url).includes('/messages?'))sent.push(JSON.parse(options.body));
+  return {ok:true,status:200,json:async()=>({message:{ok:true}})};
+ };
+ try{
+  const request=stock.requestStockApproval('700001',{kind:'detail',pointId:'max-stock-a'});
+  await bot.processUpdate({update_type:'message_callback',message:{recipient:{chat_id:'700001'}},
+    callback:{payload:'stk:yes:'+request.id,callback_id:'stock-closed-gate',user:{user_id:'75123'}}});
+  assert.equal(db.prepare('SELECT status FROM max_point_stock_approvals WHERE id=?').get(request.id).status,'failed');
+  assert.match(sent.at(-1).text,/Остатки получить не удалось/);
+  assert.doesNotMatch(sent.map(x=>x.text).join('\n'),/Лёгкое говяжье|Барсик/);
+ }finally{health.canInspectPersistentStorage=originalGate;global.fetch=originalFetch;}
 });
