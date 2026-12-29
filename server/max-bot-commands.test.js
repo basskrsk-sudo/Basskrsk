@@ -247,3 +247,15 @@ test('unavailable menu permission read shows only generic controls, never stale 
  const failed=await bot.buildMaxHelp('88111',{read:async()=>{throw Error('synthetic timeout');}});
  assert.deepEqual(failed,denied);
 });
+
+test('awaited menu snapshot closes its reader before the next database mutation, including the rollback-journal fixture',async()=>{
+ const menu=await bot.buildMaxHelp('88001');
+ assert.ok(menu.attachments[0].payload.buttons.some(row=>row[0].payload==='menu:stock'));
+ // A fresh fixture also supports SQLite's default DELETE journal.
+ // Do not switch a live database or weaken busy/locking policy for a test.
+ const before=db.prepare('SELECT full_name FROM managers WHERE id=?').get(managerId).full_name;
+ try{
+  db.prepare('UPDATE managers SET full_name=? WHERE id=?').run('Updated test manager',managerId);
+  assert.equal(db.prepare('SELECT full_name FROM managers WHERE id=?').get(managerId).full_name,'Updated test manager');
+ }finally{db.prepare('UPDATE managers SET full_name=? WHERE id=?').run(before,managerId);}
+});

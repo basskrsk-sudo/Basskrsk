@@ -42,10 +42,10 @@ function tgSends(events){return events.filter(x=>x.url.includes('api.telegram.or
 function maxSends(events){return events.filter(x=>x.url.includes('platform-api2.max.ru/messages?chat_id='));}
 let tgTicketId,maxTicketId;
 
-test('both bots expose /support and reject spoofed access to admin tickets',()=>{
+test('both bots expose /support and reject spoofed access to admin tickets',async()=>{
   assert.ok(telegram.TELEGRAM_BOT_COMMANDS.some(x=>x.command==='support'));
   assert.ok(maxBot.MAX_BOT_COMMANDS.some(x=>x.name==='support'));
-  assert.ok(maxBot.buildMaxHelp('88002').attachments[0].payload.buttons
+  assert.ok((await maxBot.buildMaxHelp('88002')).attachments[0].payload.buttons
     .some(row=>row[0].payload==='support:start'));
   assert.equal(support.activeAdmin('telegram','9188202'),false);
   assert.equal(support.activeAdmin('telegram','9188101'),true);

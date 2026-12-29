@@ -28,13 +28,14 @@ function readCommittedAccess(source,chatId,mode){
  let db,result=null;
  try{
   const {DatabaseSync}=require('node:sqlite');
+  const resolveStock=mode==='menu'?require('./max-stock-access.cjs').resolveStockAccess:null;
   db=new DatabaseSync(source,{readOnly:true});
   // No schema initialization, credentials, or writes. Menu flags are
   // resolved together in a single committed read snapshot.
   if(mode==='menu'){
    db.exec('PRAGMA query_only=ON; BEGIN');
    const hasTasks=!!db.prepare('SELECT 1 FROM task_assignees WHERE active=1 AND max_chat_id=? LIMIT 1').get(chatId);
-   const hasStock=!!require('./max-stock-access.cjs').resolveStockAccess(chatId,db);
+   const hasStock=!!resolveStock(chatId,db);
    const hasOwnerTools=!!linkedMaxSuperAdmin(chatId,db);
    db.exec('COMMIT');
    result={hasTasks,hasStock,hasOwnerTools};
