@@ -1,0 +1,12 @@
+**
+!edge/
+!edge/qr-root/
+!edge/qr-root/Dockerfile
+!edge/qr-root/decision.cjs
+!edge/qr-root/nginx.conf
+!edge/qr-root/primary.inc
+!edge/qr-root/stage-entrypoint.sh
+!edge/qr-root/stage-nginx.conf
+!edge/qr-root/stage-health.cjs
+!scripts/
+!scripts/reserve-qr-redirect.cjs

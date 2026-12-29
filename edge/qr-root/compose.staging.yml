@@ -1,0 +1,23 @@
+# Private staging by default. Does not publish the real root domain.
+services:
+  qr-edge:
+    build:
+      context: ../..
+      dockerfile: edge/qr-root/Dockerfile
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - type: bind
+        source: ${HM_EDGE_TLS_DIR:?Set the absolute path to the TLS directory}
+        target: /etc/hm-edge/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 256m
+    restart: "no"

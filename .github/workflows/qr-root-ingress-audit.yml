@@ -42,6 +42,27 @@ jobs:
         run: command -v nginx || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends nginx; }
       - name: Exercise actual TLS proxy against isolated loopback fixtures
         run: node --test edge/qr-root/nginx.integration.test.cjs
+  staging-bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate staging config and test isolated container
+        run: |
+          bash -n edge/qr-root/stage-entrypoint.sh edge/qr-root/staging-check.sh edge/qr-root/staging-container.test.sh
+          HM_EDGE_TLS_DIR=/tmp/unused docker compose -f edge/qr-root/compose.staging.yml config --quiet
+          bash edge/qr-root/staging-container.test.sh
+      - name: Assemble only approved runtime and staging files
+        run: |
+          tar -czf "$RUNNER_TEMP/hm-qr-root-staging.tar.gz" edge/qr-root/{README.md,Dockerfile,Dockerfile.dockerignore,decision.cjs,nginx.conf,primary.inc,stage-entrypoint.sh,stage-nginx.conf,stage-health.cjs,compose.staging.yml,staging-check.sh} scripts/reserve-qr-redirect.cjs
+          tar -tzf "$RUNNER_TEMP/hm-qr-root-staging.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hm-qr-root-staging
+          path: ${{ runner.temp }}/hm-qr-root-staging.tar.gz
+          retention-days: 7
   public-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 4
