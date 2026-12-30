@@ -225,14 +225,39 @@ def read_public(path):
     finally:
         c.close()
 
-def html_identity(body, expected):
-    # Only a final newline / CRLF conversion is tolerated. No HTML parser,
-    # whitespace folding, script removal, marker-only acceptance or arbitrary
-    # injected provider markup. UTF-8 bytes otherwise remain exact.
+# Observed on the fixed synthetic public test site in run 52684347085.
+# This is the exact 662-byte insertion following the '<' of </body>,
+# including the next '<'. It contains the provider's analytics pixel
+# and attribution badge. Recognize it for identity checks ONLY. Never
+# execute, upload, remove it from the page, or weaken the source CSP.
+HOST67_INSERTION_BYTES = 662
+HOST67_INSERTION_SHA256 = "e4a12d130250f27ef4e89108fc6b472bda5459104cefb501c5fb724aa275523e"
+
+def html_match_kind(body, expected):
     def normalize(data):
         data = data.replace(b"\r\n", b"\n")
         return data[:-1] if data.endswith(b"\n") else data
-    return normalize(body) == normalize(expected)
+    b, e = normalize(body), normalize(expected)
+    if body == expected:
+        return "exact"
+    if b == e:
+        return "newlines"
+    # Allow only the hash-pinned insertion at the exact end-of-body slot.
+    # No marker-only acceptance, HTML parsing or arbitrary script removal.
+    # Never authorize a write if any other original byte changed.
+    close = e.rfind(b"</body>")
+    if close < 0 or e.count(b"</body>") != 1 or len(b) != len(e) + HOST67_INSERTION_BYTES:
+        return "mismatch"
+    i = close + 1
+    end = i + HOST67_INSERTION_BYTES
+    if b[:i] != e[:i] or b[end:] != e[i:]:
+        return "mismatch"
+    if hashlib.sha256(b[i:end]).hexdigest() != HOST67_INSERTION_SHA256:
+        return "mismatch"
+    return "known_provider_insertion"
+
+def html_identity(body, expected):
+    return html_match_kind(body, expected) != "mismatch"
 
 def html_diagnostic(body, expected, profile):
     # Never print HTML or customer data. Hashes of the publicly served static
@@ -242,7 +267,7 @@ def html_diagnostic(body, expected, profile):
         expected_sha256=hashlib.sha256(expected).hexdigest(),
         received_crlf=body.count(b"\r\n"), expected_crlf=expected.count(b"\r\n"),
         received_final_lf=body.endswith(b"\n"), expected_final_lf=expected.endswith(b"\n"),
-        exact=body==expected, newline_equivalent=html_identity(body, expected))
+        exact=body==expected, identity_kind=html_match_kind(body, expected))
 
 def public_probe(profile="probe", strict_html=False):
     files = profile_files(profile)
