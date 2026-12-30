@@ -18,6 +18,17 @@ class HealthHotfixTests(unittest.TestCase):
         base=Path(__file__).parent
         for name in h.BLOBS:
             raw=(base/("reserve-auto-router.cjs" if name=="index.js" else name)).read_bytes()
+            # Performance releases must not widen the exact historical hotfix allowlist.
+            if name in ("index.js","reserve-ydb-store.cjs"):
+                reviews=json.loads((base/"fixtures/reserve-ydb-budget-review.json").read_text(encoding="utf-8"))
+                review=reviews[name]
+                self.assertEqual(h.git_blob(raw),review["after"])
+                with self.assertRaises(SystemExit):h.verify_runtime(name,raw)
+                for after,before in review["hunks"]:
+                    after=after.encode("utf-8");before=before.encode("utf-8")
+                    self.assertEqual(raw.count(after),1)
+                    raw=raw.replace(after,before,1)
+                self.assertEqual(h.git_blob(raw),review["before"])
             if name=="build-emergency-payment.cjs":
                 # Ordinary future release, not the old incident hotfix.
                 review=json.loads((base/"fixtures/reserve-checkout-progress-review.json").read_text(encoding="utf-8"))

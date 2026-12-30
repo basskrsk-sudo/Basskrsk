@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {captured,reconcileWindow,timerMessage,timerShape,createHandler,TRIGGER_ID,RELEASE}=require('./reserve-live-entry.cjs');
+const {captured,reconcileWindow,timerMessage,timerShape,createHandler,writeCompletion,TRIGGER_ID,RELEASE}=require('./reserve-live-entry.cjs');
 const {CATALOG_BUCKET}=require('./build-emergency-payment.cjs');
 const start=Date.parse('2026-12-10T10:00:00Z'),now=start+600000;
 const payment=(i,delta={})=>({id:'payment-id-'+i,status:'succeeded',test:false,paid:true,created_at:new Date(start).toISOString(),captured_at:new Date(start+1000+i).toISOString(),recipient:{account_id:'1409606'},amount:{currency:'RUB',value:'90.00'},metadata:{source:'hvostmarket_emergency_v2',emergency_order:'EM-'+i.toString(16).padStart(32,'0'),point_id:'salon',partner_id:'7',advisor_source:'auto_single',items:'[["1",1,9000]]',catalog_version:'a'.repeat(24)},...delta});
@@ -34,14 +34,14 @@ test('timer validates exact folder, envelope, payload and timestamp; HTTP cannot
 
 function fixture(){
  const at=now,rows=new Map();
- let providers=0,sends=0,opens=0;
+ let providers=0,sends=0,opens=0,completionWrites=0;
  const event={messages:[{event_metadata:{event_type:'yandex.cloud.events.serverless.triggers.TimerMessage',folder_id:'b1ga2ubagm7oghmjb5i1',created_at:new Date(at).toISOString()},details:{trigger_id:TRIGGER_ID,payload:'reserve-payment-maintenance-v1'}}]};
  const env={YOOKASSA_SHOP_ID:'1409606',YOOKASSA_SECRET_KEY:'live_fixture',EMERGENCY_ENABLED:'1',EMERGENCY_EXPECT_TEST:'0',RESERVE_LIVE_MAINTENANCE:'1',RESERVE_NOTIFICATION_OUTBOX:'1',RESERVE_CATALOG_BUCKET:CATALOG_BUCKET,RESERVE_YDB_ENDPOINT:'grpcs://ydb.serverless.yandexcloud.net:2135',RESERVE_YDB_DATABASE:'/ru-central1/'+'a'.repeat(20)+'/etn61avdo771bma82st2',RESERVE_MAINTENANCE_SINCE:String(start),RESERVE_MAINTENANCE_TRIGGER:TRIGGER_ID,RESERVE_MAINTENANCE_RELEASE:RELEASE,RESERVE_RUNTIME_DIGEST:'a'.repeat(64),EMERGENCY_MAX_BOT_TOKEN:'fixture-token',EMERGENCY_MAX_CHAT_ID:'-701',EMERGENCY_MAX_PRIVATE_USER_ID:'702',EMERGENCY_MAX_PRIVATE_BOT_ID:'703'};
  const deps={env,clock:()=>at,
-   openResource:async()=>{opens++;return {pool:{withSessionRetry:async()=>{throw Error('unexpected query');}},typed:{utf8:v=>v},decode:x=>x.rows,read:async k=>rows.get(k)??null,write:async(k,v)=>rows.set(k,v),known:async()=>new Map(),repository:{testNamespace:false,readCursor:async()=>null,listPending:async()=>({keys:[],more:false})}};},
+   openResource:async()=>{opens++;return {pool:{withSessionRetry:async()=>{throw Error('unexpected query');}},typed:{utf8:v=>v},decode:x=>x.rows,read:async k=>rows.get(k)??null,write:async(k,v)=>rows.set(k,v),writeCompletion:async(trace,heartbeat)=>{completionWrites++;rows.set('maintenance:reserve:timer-trace:v2',trace);rows.set('maintenance:reserve:timer:v1',heartbeat);},known:async()=>new Map(),repository:{testNamespace:false,readCursor:async()=>null,listPending:async()=>({keys:[],more:false})}};},
    call:async(c,path,body)=>{providers++;assert.equal(body,undefined);assert.equal(c.shop,'1409606');assert.ok(path.startsWith('/payments?'));return {type:'list',items:[]};},
    notify:async()=>{sends++;throw Error('unexpected send');}};
- return {event,deps,rows,counts:()=>({providers,sends,opens})};
+ return {event,deps,rows,counts:()=>({providers,sends,opens,completionWrites})};
 }
 const status=async h=>JSON.parse((await h({action:'reserve-maintenance-status'},{})).body);
 test('documented raw timer, JSON string, bytes and bounded duplicate batch execute one maintenance window and persist release-bound success',async()=>{
@@ -60,7 +60,7 @@ test('documented raw timer, JSON string, bytes and bounded duplicate batch execu
    assert.equal(s.trace.stage,'done');
    assert.equal(s.trace.at,s.heartbeat.at);
    assert.ok(Object.values(s.trace.shape).every(Boolean));
-   assert.equal(f.counts().providers,1);assert.equal(f.counts().sends,0);
+   assert.equal(f.counts().providers,1);assert.equal(f.counts().sends,0);assert.equal(f.counts().completionWrites,1);
  }
 });
 test('wrong exact trigger, wrong payload, mixed batch and stale events fail raw invocation, keep safe trace and never create heartbeat',async()=>{
@@ -94,4 +94,28 @@ test('serialized HTTP requests never enter raw timer path and a wrong release gu
  const bad=createHandler({...f.deps,env:{...f.deps.env,RESERVE_MAINTENANCE_TRIGGER:'b'.repeat(20)}});
  await assert.rejects(bad(f.event,{}),{message:'reserve_timer_configuration'});
  assert.equal(f.counts().opens,0);
+});
+
+test('completion is one exact atomic upsert and invalid pairs never reach YDB',async()=>{
+ const calls=[],query=async(sql,params)=>calls.push({sql,params});
+ const trace={v:2,release:RELEASE,at:now,stage:'done',shape:{}};
+ const heartbeat={v:2,release:RELEASE,at:now,stage:'done',ok:true,complete:true};
+ await writeCompletion(query,trace,heartbeat);
+ assert.equal(calls.length,1);
+ assert.match(calls[0].sql,/UPSERT INTO reserve_events \(event_key,payload\) VALUES \(\$t,\$tv\),\(\$h,\$hv\);$/);
+ assert.equal(calls[0].params.$t,'maintenance:reserve:timer-trace:v2');
+ assert.equal(calls[0].params.$h,'maintenance:reserve:timer:v1');
+ assert.deepEqual(JSON.parse(calls[0].params.$tv),trace);
+ assert.deepEqual(JSON.parse(calls[0].params.$hv),heartbeat);
+ for(const invalid of [{...heartbeat,at:now+1},{...heartbeat,release:'wrong'},{...heartbeat,stage:'poll_failed'}])
+   await assert.rejects(writeCompletion(query,trace,invalid));
+ assert.equal(calls.length,1);
+});
+test('failed atomic completion never asserts success; failed trace is retained and durable cursor survives',async()=>{
+ const f=fixture(),open=f.deps.openResource;
+ const h=createHandler({...f.deps,openResource:async()=>({...await open(),writeCompletion:async()=>{throw Error('YDB unavailable');}})});
+ await assert.rejects(h(f.event,{}),/reserve_timer_heartbeat_write/);
+ const s=await status(h);
+ assert.equal(s.heartbeat,null);assert.equal(s.trace.stage,'heartbeat_failed');
+ assert.equal(f.rows.has('maintenance:reserve:captured-through:v1'),true);
 });

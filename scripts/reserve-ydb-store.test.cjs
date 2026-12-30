@@ -127,3 +127,21 @@ test('period reconciliation looks up only exact live keys in one bounded paramet
  const broken={withSessionRetry:fn=>fn({executeQuery:async()=>({resultSets:[]})})};
  await assert.rejects(lookupJournalPresence(broken,typed,[key]),/Unexpected query result/);
 });
+
+test('server-side plan cache preserves SDK transaction defaults, retry and fresh results',async()=>{
+ const {cachedQueryPool}=require('./reserve-ydb-store.cjs');
+ const calls=[],settings={keepInCache:true,idempotent:false};
+ let sessions=0;
+ const pool={withSessionRetry:async fn=>{sessions++;return fn({executeQuery:async(...args)=>{calls.push(args);return {sequence:calls.length};}});}};
+ const cached=cachedQueryPool(pool,settings),sql='DECLARE $key AS Utf8; SELECT event_key FROM reserve_events WHERE event_key=$key;';
+ const first={ $key:'paid:payment-123456'},second={ $key:'paid:payment-654321'};
+ assert.deepEqual(await cached.withSessionRetry(s=>s.executeQuery(sql,first)),{sequence:1});
+ assert.deepEqual(await cached.withSessionRetry(s=>s.executeQuery(sql,second)),{sequence:2});
+ assert.equal(sessions,2);
+ assert.deepEqual(calls,[[sql,first,undefined,settings],[sql,second,undefined,settings]]);
+ for(const invalid of [{keepInCache:false,idempotent:false},{keepInCache:true,idempotent:true},{}])
+   assert.throws(()=>cachedQueryPool(pool,invalid));
+ const error=new Error('storage offline');
+ const failed=cachedQueryPool({withSessionRetry:fn=>fn({executeQuery:async()=>{throw error;}})},settings);
+ await assert.rejects(failed.withSessionRetry(s=>s.executeQuery(sql,first)),e=>e===error);
+});
