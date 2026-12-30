@@ -5,6 +5,7 @@ on:
       - 'edge/host67-dns-incident/**'
       - 'scripts/dns_incident_plan.py'
       - 'scripts/test_dns_incident_plan.py'
+      - 'scripts/test_dns_incident_readiness.py'
       - 'scripts/dns-incident-readiness.py'
       - '.github/workflows/dns-incident-readiness.yml'
   workflow_dispatch:
@@ -21,6 +22,7 @@ jobs:
       - run: |
           node --test edge/host67-dns-incident/incident.test.cjs
           python3 scripts/test_dns_incident_plan.py
+          python3 scripts/test_dns_incident_readiness.py
           python3 -m py_compile scripts/dns-incident-readiness.py
   inspect:
     needs: verify
