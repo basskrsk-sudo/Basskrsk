@@ -6,9 +6,9 @@ on:
         description: 'Inspect, enable/rollback customer MAX help, or existing reviewed QR operations'
         type: choice
         default: inspect
-        options: [inspect, health-hotfix-preflight, health-hotfix-enable, notice-preflight, notice-enable, notice-resume, notice-rollback, help-preflight, help-enable, help-rollback, start-v6-monitor, promote-v6-monitor, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
+        options: [inspect, budget-preflight, budget-enable, health-hotfix-preflight, health-hotfix-enable, notice-preflight, notice-enable, notice-resume, notice-rollback, help-preflight, help-enable, help-rollback, start-v6-monitor, promote-v6-monitor, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
       confirmation:
-        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6 / start-v6-monitor / promote-v6-monitor: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS; help-enable/help-rollback: REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP; help-enable with expired failed trial retirement: REVIEWED_BUDGET_AND_RETIRE_FAILED_QR_TRIAL; notice-enable/notice-rollback: REVIEWED_BUDGET_AND_MAX_ROUTE_NOTICES; notice-enable replacing old help rollback: REVIEWED_BUDGET_AND_REPLACE_HELP_ROLLBACK; notice-resume: REVIEWED_BUDGET_AND_RESUME_MAX_NOTICES; health-hotfix-enable: REVIEWED_QR_HEALTH_HOTFIX (or REVIEWED_QR_HEALTH_HOTFIX_AND_REPLACE_OLD_ROLLBACK if preflight requires exact old rollback replacement)'
+        description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6 / start-v6-monitor / promote-v6-monitor: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS; help-enable/help-rollback: REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP; help-enable with expired failed trial retirement: REVIEWED_BUDGET_AND_RETIRE_FAILED_QR_TRIAL; notice-enable/notice-rollback: REVIEWED_BUDGET_AND_MAX_ROUTE_NOTICES; notice-enable replacing old help rollback: REVIEWED_BUDGET_AND_REPLACE_HELP_ROLLBACK; notice-resume: REVIEWED_BUDGET_AND_RESUME_MAX_NOTICES; health-hotfix-enable: REVIEWED_QR_HEALTH_HOTFIX (or REVIEWED_QR_HEALTH_HOTFIX_AND_REPLACE_OLD_ROLLBACK if preflight requires exact old rollback replacement); budget-enable: REVIEWED_ACCOUNT_BILLING_AND_YDB_BUDGET_RELEASE (or REVIEWED_ACCOUNT_BILLING_AND_YDB_BUDGET_RELEASE_REPLACE_OLD_ROLLBACK)'
         type: string
         required: false
   push:
@@ -50,6 +50,8 @@ on:
       - 'scripts/test_reserve_auto_release.py'
       - 'scripts/test_reserve_max_help_release.py'
       - 'scripts/test_reserve_health_hotfix.py'
+      - 'scripts/reserve_ydb_budget_release.py'
+      - 'scripts/test_reserve_ydb_budget_release.py'
       - 'scripts/reserve_release_plan.py'
       - 'scripts/test_reserve_release_plan.py'
       - 'scripts/reserve-auto-router*.cjs'
@@ -88,6 +90,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_max_help_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_health_hotfix.py'
+          python3 -m unittest discover -s scripts -p 'test_reserve_ydb_budget_release.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_release_plan.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_auto_budget.py'
           python3 -m unittest discover -s scripts -p 'test_reserve_combined_diagnostic.py'
@@ -100,7 +103,7 @@ jobs:
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-auto-prepare.yml").read_text(); compile(textwrap.dedent(s.split("          # auto-prepare-v1\n",1)[1].split("          # auto-prepare-end",1)[0]),"prepare.py","exec")'
   prepare:
     needs: validate
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     concurrency:
@@ -203,6 +206,27 @@ jobs:
           AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
         run: |
           test "$AUTO_QR_CONFIRM" = 'REVIEWED_QR_HEALTH_HOTFIX' || test "$AUTO_QR_CONFIRM" = 'REVIEWED_QR_HEALTH_HOTFIX_AND_REPLACE_OLD_ROLLBACK'
+      - name: Verify explicit YDB budget review before cloud authentication
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'budget-enable'
+        env:
+          AUTO_QR_CONFIRM: ${{ inputs.confirmation }}
+        run: |
+          test "$AUTO_QR_CONFIRM" = 'REVIEWED_ACCOUNT_BILLING_AND_YDB_BUDGET_RELEASE' || test "$AUTO_QR_CONFIRM" = 'REVIEWED_ACCOUNT_BILLING_AND_YDB_BUDGET_RELEASE_REPLACE_OLD_ROLLBACK'
+      - name: Assemble reviewed QR budget candidate without unrelated checkout changes
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'budget-enable'
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/auto-v5"
+          git fetch --no-tags --depth=1 origin 22e884206ade794e41f86464f75afa344d8385ce
+          git show 22e884206ade794e41f86464f75afa344d8385ce:scripts/build-emergency-payment.cjs > "$RUNNER_TEMP/auto-v5/build-emergency-payment.cjs"
+          cp scripts/reserve-auto-router.cjs "$RUNNER_TEMP/auto-v5/index.js"
+          cp scripts/{reserve-cloud-entry,reserve-flow,reserve-event-journal,reserve-ydb-store,reserve-notification-outbox,reserve-failover-control,reserve-failover-max,reserve-qr-redirect,reserve-health-observer,reserve-club-max-ingress,reserve-manual-router}.cjs "$RUNNER_TEMP/auto-v5/"
+          cd "$RUNNER_TEMP/auto-v5"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-audit --no-fund ydb-sdk@5.11.1
+          node -e 'if(typeof require("./index.js").handler!== "function")process.exit(1)'
+          zip -q "$RUNNER_TEMP/auto-v5.zip" index.js *.cjs package.json package-lock.json
       - name: Assemble one private live candidate after explicit review
         if: github.event_name == 'workflow_dispatch' && (inputs.action == 'activate-v5' || inputs.action == 'activate-v6' || inputs.action == 'verify-v6-timer' || inputs.action == 'help-enable' || inputs.action == 'notice-enable' || inputs.action == 'health-hotfix-enable')
         run: |
@@ -296,7 +320,7 @@ jobs:
               from reserve_combined_diagnostic import run
               run(cloud,os.environ,Path(os.environ["GITHUB_WORKSPACE"]),tmp/"auto-prepare-report.json")
           else:
-              release(cloud,os.environ,tmp/"auto-prepare-report.json",bundle=tmp/"auto-v5.zip" if os.environ.get("AUTO_QR_ACTION") in ("activate-v5","activate-v6","verify-v6-timer","help-enable","notice-enable","health-hotfix-enable") else None,catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
+              release(cloud,os.environ,tmp/"auto-prepare-report.json",bundle=tmp/"auto-v5.zip" if os.environ.get("AUTO_QR_ACTION") in ("activate-v5","activate-v6","verify-v6-timer","help-enable","notice-enable","health-hotfix-enable","budget-enable") else None,catalog_preflight=lambda:ensure_fresh_catalog(iam,Path(os.environ["GITHUB_WORKSPACE"]),tmp))
           # auto-prepare-end
           PY
       - name: Summarize read-only QR recovery evidence
