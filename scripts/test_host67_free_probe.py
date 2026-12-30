@@ -79,6 +79,13 @@ class TestGuard(unittest.TestCase):
                 with self.assertRaises(p.Guard):
                     p.detect_profile()
                 self.assertFalse(all(p.public_probe(profile,strict_html=True).values()))
+    def test_html_identity(self):
+        expected = b"<html>\n<body>x</body>\n</html>\n"
+        self.assertTrue(p.html_identity(expected,expected))
+        self.assertTrue(p.html_identity(expected[:-1],expected))
+        self.assertTrue(p.html_identity(expected.replace(b"\n",b"\r\n"),expected))
+        for changed in [expected+b"x",expected+b"\n",expected.replace(b"x",b"y"),expected.replace(b"<body>",b"<body><script>1</script>"),expected.replace(b"\n",b" "),b"\xef\xbb\xbf"+expected]:
+            self.assertFalse(p.html_identity(changed,expected))
     def test_router_archive(self):
         with zipfile.ZipFile(io.BytesIO(p.make_archive("router"))) as z:
             self.assertEqual(set(z.namelist()),{"index.html","router.js","router.css"})
