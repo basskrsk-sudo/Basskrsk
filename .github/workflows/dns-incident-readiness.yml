@@ -1,0 +1,36 @@
+name: DNS incident readiness (read only)
+on:
+  pull_request:
+    paths:
+      - 'edge/host67-dns-incident/**'
+      - 'scripts/dns_incident_plan.py'
+      - 'scripts/test_dns_incident_plan.py'
+      - 'scripts/dns-incident-readiness.py'
+      - '.github/workflows/dns-incident-readiness.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          node --test edge/host67-dns-incident/incident.test.cjs
+          python3 scripts/test_dns_incident_plan.py
+          python3 -m py_compile scripts/dns-incident-readiness.py
+  inspect:
+    needs: verify
+    if: github.repository == 'basskrsk-sudo/Basskrsk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          command -v dig
+          python3 scripts/dns-incident-readiness.py
