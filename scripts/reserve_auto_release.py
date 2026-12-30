@@ -1038,6 +1038,24 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
       "operatorConfirmedReview":action in ("activate","activate-v5","activate-v6")+STAGED_V6_ACTIONS,"dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
     def save(stage,**fields):
         report.update(stage=stage,**fields);write_report(report_path,report)
+    if action=="budget-preflight":
+        # Read-only evidence when historical gateway reconstruction fails.
+        # Do not authorize publication on this evidence alone.
+        g=get(GATEWAYS+"/"+QR_ID)
+        binding=gateway_binding(g)
+        actual=spec(get,g)
+        paths=actual.get("paths",{})
+        require(isinstance(paths,dict),"Invalid gateway paths")
+        try:
+            gateway_pair(actual)
+        except SystemExit:
+            save("budget_gateway_review_required",readOnly=True,
+                 gatewaySpecSha256=digest(actual),
+                 expectedPathSet=set(paths)==OLD|NEW|{STATUS},
+                 customQrDomainAttached=binding is not None,
+                 historicalSpecVerified=False,activationAuthorized=False,
+                 gatewayChanged=False,newCloudVersionsCreated=0)
+            return report
     g,before,after,caller,route,t=inventory(get)
     binding=gateway_binding(g)
     v=candidate(get)
