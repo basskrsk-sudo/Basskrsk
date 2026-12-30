@@ -37,6 +37,13 @@ class Tests(unittest.TestCase):
         s["paths"]["/pay"]["post"]["x-yc-apigateway-integration"]["service_account_id"]="c"*20
         self.assertIsNone(route_info(s,FID)[1])
 
+    def test_reviewed_checkout_tag_does_not_log_unrecognized_cloud_data(self):
+        from reserve_scanner_release import TAGS
+        for tag in TAGS:
+            self.assertEqual(reviewed_checkout_tag(tag),tag)
+        for tag in ("$latest","unexpected-custom-value",None):
+            self.assertEqual(reviewed_checkout_tag(tag),"unrecognized")
+
     def test_flags_and_rollback(self):
         env={"YOOKASSA_SHOP_ID":SHOP,"YOOKASSA_SECRET_KEY":"live_secret_test",
              "EMERGENCY_SIGNING_KEY":"a"*64,"EMERGENCY_BASE_URL":"https://"+PAY_HOST,

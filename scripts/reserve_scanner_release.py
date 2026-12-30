@@ -73,7 +73,12 @@ def compatible(v,base,tag):
 def destination(action,serving):
     need(serving in TAGS,"Unexpected serving tag")
     if action=="direct_origin":
-        need(serving in (RECEIPT_COPY_TAG,DIRECT_TAG),"Verified receipt-copy checkout required")
+        # Both reviewed support-phone versions use the same signed attempt,
+        # fiscal flags and worker. The direct bundle includes the receipt-copy
+        # improvement; publishing that cosmetic intermediate version is not
+        # required. All environment, pin, readiness and worker checks below
+        # remain mandatory before the gateway can be changed.
+        need(serving in (CONTACT_TAG,RECEIPT_COPY_TAG,DIRECT_TAG),"Verified support-phone checkout required")
         return DIRECT_TAG
     if serving==DIRECT_TAG:
         raise SystemExit("Direct-origin checkout requires a compatible reviewed successor")
@@ -323,6 +328,8 @@ def release(request,provider,public,storage,bundle,settings,action):
     if action=="direct_origin":need(g["id"]==DIRECT_PAY_ID,"Technical checkout gateway identity differs")
     before=spec(get,g);serving,caller=operations(before,fid,set(ROUTES))
     need(caller==CALLER_ID and serving in TAGS,"Unexpected serving checkout")
+    # Only emit known checkout tag names, never arbitrary cloud metadata.
+    print("Reviewed checkout route: "+serving,flush=True)
     target=destination(action,serving)
     old=version(get,fid,REPAIR_TAG);old_env=old["environment"]
     try:since=int(old_env.get("RESERVE_MAINTENANCE_SINCE","0"))
@@ -416,6 +423,7 @@ def release(request,provider,public,storage,bundle,settings,action):
 
     _,active_worker=maintenance()
     need(worker_ready_for(serving,active_worker),"Checkout without compatible private-contact worker")
+    print("Verified maintenance worker: "+active_worker,flush=True)
     catalog=catalog_state(storage,dt.datetime.now(dt.timezone.utc))
     need(catalog.get("bucket")=="private" and catalog.get("object")=="fresh" and catalog.get("ageHours",999)<=12,"Fresh private catalog not confirmed")
     verify_public(serving)
