@@ -62,6 +62,7 @@ HELP_RETIRE_CONFIRM="REVIEWED_BUDGET_AND_RETIRE_FAILED_QR_TRIAL"
 WARM_NOTICE_DESC="Prepared automatic QR warm v6 route notices "
 NOTICE_ACTIONS=("notice-preflight","notice-enable","notice-rollback","notice-resume")
 HOTFIX_ACTIONS=("health-hotfix-preflight","health-hotfix-enable")
+BUDGET_ACTIONS=("budget-preflight","budget-enable")
 HOTFIX_CONFIRM="REVIEWED_QR_HEALTH_HOTFIX"
 HOTFIX_ROTATE_CONFIRM="REVIEWED_QR_HEALTH_HOTFIX_AND_REPLACE_OLD_ROLLBACK"
 NOTICE_CONFIRM="REVIEWED_BUDGET_AND_MAX_ROUTE_NOTICES"
@@ -87,7 +88,7 @@ STATUS="/q/status"
 def authorize(settings):
     action=settings.get("AUTO_QR_ACTION","inspect")
     event=settings.get("GITHUB_EVENT_NAME")
-    require(action in ("inspect","activate","activate-v5","activate-v6","verify-v6-timer","rollback")+STAGED_V6_ACTIONS+HELP_ACTIONS+NOTICE_ACTIONS+HOTFIX_ACTIONS and event in ("push","workflow_dispatch"),"Unexpected release operation")
+    require(action in ("inspect","activate","activate-v5","activate-v6","verify-v6-timer","rollback")+STAGED_V6_ACTIONS+HELP_ACTIONS+NOTICE_ACTIONS+HOTFIX_ACTIONS+BUDGET_ACTIONS and event in ("push","workflow_dispatch"),"Unexpected release operation")
     require(action=="inspect" or event=="workflow_dispatch","Live changes require explicit manual workflow")
     require(action not in ("activate","activate-v5") or settings.get("AUTO_QR_CONFIRM")==CONFIRM,"Review actual billing and Amvera metrics before activation")
     require(action not in ("activate-v6",)+STAGED_V6_ACTIONS or settings.get("AUTO_QR_CONFIRM")==WARM_CONFIRM,"Review whole-account billing before v6 activation")
@@ -98,6 +99,9 @@ def authorize(settings):
             action=="notice-enable" and settings.get("AUTO_QR_CONFIRM")==NOTICE_ROTATE_CONFIRM,"Explicit MAX notice release or rollback confirmation required")
     require(action!="notice-resume" or settings.get("AUTO_QR_CONFIRM")==NOTICE_RESUME_CONFIRM,"Explicit existing notice version resume confirmation required")
     require(action!="health-hotfix-enable" or settings.get("AUTO_QR_CONFIRM") in (HOTFIX_CONFIRM,HOTFIX_ROTATE_CONFIRM),"Explicit QR health hotfix review required")
+    if action=="budget-enable":
+        from reserve_ydb_budget_release import CONFIRM as budget_confirm, ROTATE_CONFIRM
+        require(settings.get("AUTO_QR_CONFIRM") in (budget_confirm,ROTATE_CONFIRM),"Review actual whole-account billing before budget release")
     return action
 
 def every_minute(value):
@@ -1037,6 +1041,9 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     g,before,after,caller,route,t=inventory(get)
     binding=gateway_binding(g)
     v=candidate(get)
+    if action in BUDGET_ACTIONS:
+        from reserve_ydb_budget_release import operate
+        return operate(request,get,settings,bundle,action,save,report)
     if action in HOTFIX_ACTIONS:
         from reserve_health_hotfix import operate
         return operate(request,get,settings,bundle,action,save,report)
