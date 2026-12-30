@@ -215,6 +215,13 @@ def route_info(s,fid):
             "coreUsesLatest":core_tag=="$latest"},core_tag
 
 
+def reviewed_checkout_tag(tag):
+    # Local import keeps the read-only inventory independent at load time.
+    # Return only known public release labels, never arbitrary cloud values.
+    from reserve_scanner_release import TAGS
+    return tag if tag in TAGS else "unrecognized"
+
+
 def alias(env,keys):
     values={env[k] for k in keys if isinstance(env.get(k),str) and env[k]}
     return next(iter(values)) if len(values)==1 else None
@@ -410,6 +417,8 @@ def audit(get,provider,public,storage,settings,now=None):
                 report["complete"]=False
             if tag and access and access["private"]:
                 current=version(get,fid,tag)
+                if info["singleVersion"] and info["singleInvoker"] and not info["unexpectedPaths"]:
+                    c["checkoutGateway"]["verifiedServingTag"]=reviewed_checkout_tag(tag)
     except (Exception,SystemExit):
         c.setdefault("checkoutGateway",{"status":"unavailable_or_invalid"})
     if not access or not access["private"]:

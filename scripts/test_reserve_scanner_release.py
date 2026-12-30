@@ -196,12 +196,20 @@ class Tests(unittest.TestCase):
         old=release_env(base,RECEIPT_COPY_TAG,"a"*64)
         new=release_env(base,DIRECT_TAG,"c"*64)
         self.assertEqual({k:v for k,v in old.items() if k!="RESERVE_RUNTIME_DIGEST"},{k:v for k,v in new.items() if k!="RESERVE_RUNTIME_DIGEST"})
+        contact=release_env(base,CONTACT_TAG,"d"*64)
+        self.assertEqual({k:v for k,v in contact.items() if k!="RESERVE_RUNTIME_DIGEST"},
+                         {k:v for k,v in new.items() if k!="RESERVE_RUNTIME_DIGEST"})
+        self.assertEqual(destination("direct_origin",CONTACT_TAG),DIRECT_TAG)
         self.assertEqual(destination("direct_origin",RECEIPT_COPY_TAG),DIRECT_TAG)
         self.assertEqual(destination("direct_origin",DIRECT_TAG),DIRECT_TAG)
         self.assertTrue(worker_ready_for(DIRECT_TAG,CONTACT_TAG))
         self.assertNotIn(DIRECT_TAG,WORKER_TAGS)
-        for tag in (REPAIR_TAG,SCANNER_TAG,CONTACT_TAG):
+        for tag in (REPAIR_TAG,PREVIEW_TAG,SCANNER_TAG,COMPACT_TAG,MANUAL_TAG,BROWSER_TAG,"unknown"):
             with self.assertRaises(SystemExit):destination("direct_origin",tag)
+        for tag in (CONTACT_TAG,RECEIPT_COPY_TAG,DIRECT_TAG):
+            self.assertTrue(worker_ready_for(tag,CONTACT_TAG))
+            for worker in (REPAIR_TAG,MANUAL_TAG):
+                self.assertFalse(worker_ready_for(tag,worker))
         for action in ("receipt_copy","rollback_copy","rollback","browser_fix"):
             with self.assertRaises(SystemExit):destination(action,DIRECT_TAG)
         def page(origin):
