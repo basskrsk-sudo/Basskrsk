@@ -261,12 +261,23 @@ async function checkBenefitButtons(browserType,device){
    await page.addScriptTag({content:"var el=id=>document.getElementById(id),checkoutStepRun=null,checkoutLaunchRunning=false,checkoutFormEpoch=1,catalogConfirmedCheckout=null,QR_PAYMENT_BUSY=false,QR_PAYMENT_PREPARING=false,miniPayRunning=false,state={view:'checkout',paymentUncertain:false};var quoteCount=0;function readPendingQrPayment(){return null}function quote(){quoteCount++;document.getElementById('quote').textContent=document.getElementById("+JSON.stringify(id)+").value==='reward'?'1000':'850';return Promise.resolve(true)}function validateFirstPurchasePromo(){return quote()}function validateQrPromo(){return quote()}function applyPromo(){return quote()}function catalogConfirmationCurrent(v){return !!v}function backToStep1(){document.getElementById('modal-step-2').style.display='none'}async function goToPayment(){await quote();catalogConfirmedCheckout={};setCatalogBenefitLocked(false)}"+script+"\nif("+JSON.stringify(prefix)+"==='mini')document.addEventListener('click',e=>{var t=e.target.closest('[data-hm-benefit]');if(t)void chooseMiniBenefit(t.dataset.hmBenefit==='reward'?1:0)});"});
    const wrap=page.locator('#'+id+'Wrap'),discount=page.locator('#'+id+'Discount'),reward=page.locator('#'+id+'Reward');
    assert.equal(await wrap.isVisible(),false,file+' hidden until server quote');
+   // The default is visually selected while eligibility is checked. The
+   // separate quote-controller tests exercise the real two-step API flow.
+   assert.equal(await discount.getAttribute('aria-pressed'),'false');
+   assert.equal(await reward.getAttribute('aria-pressed'),'true');
+   await page.evaluate(p=>{
+     if(p==='o')setCatalogBenefitValue('reward');else if(p==='qr')setQrBenefitValue('reward');else setMiniBenefitValue('reward');
+   },prefix);
+   await page.locator('#'+({o:'oFirstPurchasePromo',qr:'qrPromo',mini:'promoInput'}[prefix])).fill('');
    await wrap.evaluate(e=>e.hidden=false);
-   assert.equal(await discount.getAttribute('aria-pressed'),'true');
-   assert.equal(await reward.getAttribute('aria-pressed'),'false');
+   await page.evaluate(()=>quote());
+   assert.equal(await page.locator('#'+id).inputValue(),'reward');
    assert.equal(await wrap.locator('select').count(),0);
    const widths=await wrap.evaluate(e=>Array.from(e.querySelectorAll('button'),b=>({width:b.getBoundingClientRect().width,height:b.getBoundingClientRect().height,overflow:b.scrollWidth>b.clientWidth+1})));
    assert.ok(widths.every(b=>b.height>=44&&b.width>90&&!b.overflow),JSON.stringify(widths));
+   assert.equal(await page.locator('#quote').textContent(),'1000');
+   await discount.click();await page.waitForFunction(()=>document.getElementById('quote').textContent==='850');
+   assert.equal(await page.locator('#'+id).inputValue(),'discount');
    await reward.click();await page.waitForFunction(()=>document.getElementById('quote').textContent==='1000');
    assert.equal(await reward.getAttribute('aria-pressed'),'true');
    assert.equal(await discount.getAttribute('aria-pressed'),'false');
