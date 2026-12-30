@@ -86,6 +86,36 @@ class TestGuard(unittest.TestCase):
         self.assertTrue(p.html_identity(expected.replace(b"\n",b"\r\n"),expected))
         for changed in [expected+b"x",expected+b"\n",expected.replace(b"x",b"y"),expected.replace(b"<body>",b"<body><script>1</script>"),expected.replace(b"\n",b" "),b"\xef\xbb\xbf"+expected]:
             self.assertFalse(p.html_identity(changed,expected))
+    def test_known_provider_insertion(self):
+        import base64, hashlib
+        # Public diagnostic run 52684347085; inert bytes, never executed.
+        delta = base64.b64decode("c2NyaXB0PihmdW5jdGlvbigpe3RyeXtuZXcgSW1hZ2UoKS5zcmM9Imh0dHBzOi8vYXBwLjY3aG9zdGluZy5ydS9weD9oPSIrZW5jb2RlVVJJQ29tcG9uZW50KGxvY2F0aW9uLmhvc3RuYW1lKSsiJnA9IitlbmNvZGVVUklDb21wb25lbnQobG9jYXRpb24ucGF0aG5hbWUpKyImcj0iK2VuY29kZVVSSUNvbXBvbmVudChkb2N1bWVudC5yZWZlcnJlcil9Y2F0Y2goZSl7fX0pKCk7PC9zY3JpcHQ+PGEgaHJlZj0iaHR0cHM6Ly82N2hvc3RpbmcucnUiIHRhcmdldD0iX2JsYW5rIiByZWw9Im5vb3BlbmVyIiBzdHlsZT0icG9zaXRpb246Zml4ZWQ7Ym90dG9tOjE2cHg7cmlnaHQ6MTZweDt6LWluZGV4OjIxNDc0ODM2NDc7ZGlzcGxheTpmbGV4O2FsaWduLWl0ZW1zOmNlbnRlcjtnYXA6NnB4O3BhZGRpbmc6N3B4IDEycHg7YmFja2dyb3VuZDojMGYxNzJhO2NvbG9yOiNmZmY7Zm9udDo2MDAgMTNweC8xIHN5c3RlbS11aSwtYXBwbGUtc3lzdGVtLFNlZ29lIFVJLFJvYm90byxzYW5zLXNlcmlmO3RleHQtZGVjb3JhdGlvbjpub25lO2JvcmRlci1yYWRpdXM6OTk5cHg7Ym94LXNoYWRvdzowIDRweCAxNHB4IHJnYmEoMCwwLDAsLjI1KSI+4pqhINCg0LDQsdC+0YLQsNC10YIg0L3QsCZuYnNwOzxzcGFuIHN0eWxlPSJjb2xvcjojODE4Y2Y4Ij42N2hvc3Rpbmc8L3NwYW4+PC9hPjw=")
+        self.assertEqual(len(delta), 662)
+        self.assertEqual(hashlib.sha256(delta).hexdigest(), p.HOST67_INSERTION_SHA256)
+        for profile in p.PROFILES:
+            original = p.profile_files(profile)["index.html"]
+            offset = original.rfind(b"</body>") + 1
+            self.assertGreater(offset, 0)
+            served = original[:offset] + delta + original[offset:]
+            self.assertEqual(p.html_match_kind(served, original), "known_provider_insertion")
+            self.assertTrue(p.html_identity(served, original))
+            for bad in [
+                original[:offset] + b"X" + delta[1:] + original[offset:],
+                original[:offset-1] + delta + original[offset-1:],
+                served + b"x",
+                served.replace(b"default-src 'none'", b"default-src *"),
+                original[:offset] + delta + delta + original[offset:],
+            ]:
+                self.assertFalse(p.html_identity(bad, original))
+            self.assertIn(b"script-src 'self'", original)
+            self.assertIn(b"default-src 'none'", original)
+            self.assertIn(b"connect-src 'none'", original)
+            self.assertIn(b"form-action 'none'", original)
+        # Reconstruct the exact published V1 bytes, not just a generic fixture.
+        original = p.profile_files("probe")["index.html"]
+        offset = original.rfind(b"</body>") + 1
+        self.assertEqual(hashlib.sha256(original[:offset]+delta+original[offset:]).hexdigest(),
+                         "809f627bac66d46a0ecd06ef82e8f1c20e2f03487bc75d50f3e6294217781238")
     def test_router_archive(self):
         with zipfile.ZipFile(io.BytesIO(p.make_archive("router"))) as z:
             self.assertEqual(set(z.namelist()),{"index.html","router.js","router.css"})
