@@ -109,7 +109,7 @@ jobs:
   gateway-audit:
     needs: validate
     # One-time audit after this exact reviewed base; never publish on push.
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.before == '7d7267634fab9173400be03457834f508b685c4c') || (github.event_name == 'workflow_dispatch' && inputs.action == 'gateway-audit'))
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.before == 'dc5cb90b976a30c268254038ee4cb9dbed82dae6') || (github.event_name == 'workflow_dispatch' && inputs.action == 'gateway-audit'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:

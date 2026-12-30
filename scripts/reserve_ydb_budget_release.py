@@ -8,7 +8,7 @@ import time
 import zipfile
 
 import reserve_auto_release as r
-from reserve_active_manual import current, public_verify
+from reserve_active_manual import public_verify
 from reserve_auto_prepare import exact_manual, invoke, object_body, tag_capacity
 from reserve_auto_stage import publish_request
 from reserve_live_activation import versions
@@ -26,6 +26,15 @@ PIN="ydb-budget-v6-rollback"
 # Exact accepted live source plus ONLY the two reviewed performance blobs.
 EXPECTED={("index.js" if p.endswith("/reserve-auto-router.cjs") else p.split("/")[-1]):sha for p,sha in RUNTIME.items()}
 EXPECTED.update({"index.js":"ad43ef68dd67ad09043ad445724c0cf10a1f5f50","reserve-ydb-store.cjs":"1e557b611b2397b57a038fad05973ed633d8f0ad"})
+
+def current(get):
+    g,_,actual,caller,route,t=r.inventory(get,budget_only=True)
+    binding=r.gateway_binding(g)
+    v=r.candidate(get)
+    r.require(route=="automatic" and r.timer_kind(t,caller)=="live3v6"
+              and t.get("status")=="ACTIVE" and bool(r.warm_source(v)),
+              "Only the exact active v6 QR controller is supported")
+    return g,actual,caller,t,binding,v
 
 def verify_bundle(bundle):
     r.require(bundle is not None and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"Budget bundle unavailable")

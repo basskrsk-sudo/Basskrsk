@@ -7,7 +7,7 @@ only: this module cannot change any resource or authorize any release.
 import copy
 from urllib.parse import urlsplit
 from reserve_auto_prepare import digest, proposal, write_report
-from reserve_auto_release import gateway_binding, gateway_pair, AFTER_SPEC, STATUS
+from reserve_auto_release import gateway_binding, gateway_pair, budget_gateway_pair, without_attached_server, AFTER_SPEC, STATUS
 from reserve_auto_recovery import FID, OLD_SPEC
 from reserve_manual_deploy import OLD, NEW, EXT, ANY, TAG, extend, same_spec
 from reserve_auto_stage import LIVE_TAG
@@ -115,8 +115,14 @@ def inspect_gateway(request,report_path):
         seen.add(url)
         return request(url,data=None,label="Read-only QR gateway audit",method="GET")
     gateway=get(base)
-    gateway_binding(gateway)
-    result=compare(spec(get,gateway))
+    binding=gateway_binding(gateway)
+    actual=spec(get,gateway)
+    result=compare(actual)
+    proof=attempt(lambda:without_attached_server(actual,binding))
+    result["attachedServerProofAvailable"]=proof is not None
+    result["attachedServerProofSha256"]=digest(proof) if proof is not None else None
+    result["attachedServerHistoricalGuardAccepted"]=proof is not None and attempt(lambda:gateway_pair(proof)) is not None
+    result["budgetGuardAccepted"]=attempt(lambda:budget_gateway_pair(actual,binding)) is not None
     result.update(gatewayIdentityVerified=True,customQrDomainAttached=bool(gateway.get("attachedDomains")),managementReads=len(seen))
     write_report(report_path,result)
     return result

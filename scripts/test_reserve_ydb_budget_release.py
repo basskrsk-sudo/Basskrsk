@@ -1,3 +1,4 @@
+import copy
 import tempfile
 import unittest
 import zipfile
@@ -6,6 +7,71 @@ from unittest.mock import patch
 import reserve_auto_release as r
 import reserve_ydb_budget_release as b
 from reserve_release_plan import RUNTIME, SERVING_VERSION, SERVING_SOURCE
+
+from reserve_manual_deploy import OLD,ANY,EXT,TAG,extend
+from reserve_auto_prepare import digest,proposal
+
+def gateway_fixture():
+    op={"responses":{"302":{"description":"Redirect"}},EXT:{"type":"cloud_functions","function_id":r.FID,"tag":"qr-redirect","service_account_id":"b"*20,"payload_format_version":"1.0"}}
+    old=extend({"openapi":"3.0.0","info":{"title":"QR","version":"1"},"servers":[{"url":"https://"+r.QR_HOST}],"paths":{p:{ANY:copy.deepcopy(op)} for p in OLD}},r.FID,TAG)
+    baseline=proposal(old,r.FID,r.LIVE_TAG)
+    strict=copy.deepcopy(baseline)
+    strict["paths"][r.STATUS]["x-yc-apigateway-cors"]={"origin":False}
+    attached=copy.deepcopy(strict)
+    attached["servers"].append({"url":"https://"+r.NEW_HOST})
+    return old,baseline,strict,attached
+
+class BudgetGatewayTests(unittest.TestCase):
+    def test_exact_pins_with_verified_attached_host(self):
+        old,baseline,strict,attached=gateway_fixture()
+        original=copy.deepcopy(attached)
+        binding=(r.NEW_HOST,"d"*20,"c"*20)
+        with patch.object(r,"OLD_SPEC",digest(old)),patch.object(r,"AFTER_SPEC",digest(baseline)),patch.object(r,"ATTACHED_BUDGET_SPEC",digest(attached)):
+            self.assertEqual(r.budget_gateway_pair(attached,binding),(old,attached,"b"*20,"automatic"))
+            self.assertEqual(r.budget_gateway_pair(strict,None),(old,strict,"b"*20,"automatic"))
+            self.assertEqual(attached,original)
+            with self.assertRaises(SystemExit):r.gateway_pair(attached)
+            for wrong in (None,(r.NEW_HOST,"bad","c"*20),("evil.example","d"*20,"c"*20)):
+                with self.assertRaises(SystemExit):r.budget_gateway_pair(attached,wrong)
+
+    def test_rejects_unreviewed_drift_and_wrong_cors(self):
+        old,baseline,strict,attached=gateway_fixture()
+        binding=(r.NEW_HOST,"d"*20,"c"*20)
+        changes=[]
+        v=copy.deepcopy(attached);v["paths"]["/q"]["get"][EXT]["tag"]="$latest";changes.append(v)
+        v=copy.deepcopy(attached);v["paths"]["/q"]["get"][EXT]["service_account_id"]="e"*20;changes.append(v)
+        v=copy.deepcopy(attached);v["paths"][r.STATUS]["x-yc-apigateway-cors"]={"origin":"*"};changes.append(v)
+        v=copy.deepcopy(attached);v["paths"]["/q/status"]["get"][EXT]["function_id"]="e"*20;changes.append(v)
+        v=copy.deepcopy(attached);v["servers"][1]["url"]="https://evil.example";changes.append(v)
+        v=copy.deepcopy(attached);v["servers"][1]["url"]="https://"+r.NEW_HOST+"?q=1";changes.append(v)
+        v=copy.deepcopy(attached);v["servers"][1]["variables"]={};changes.append(v)
+        v=copy.deepcopy(attached);v["info"]["title"]="Changed";changes.append(v)
+        v=copy.deepcopy(attached);v["servers"].append({"url":"https://"+r.NEW_HOST});changes.append(v)
+        with patch.object(r,"OLD_SPEC",digest(old)),patch.object(r,"AFTER_SPEC",digest(baseline)),patch.object(r,"ATTACHED_BUDGET_SPEC",digest(attached)):
+            for change in changes:
+                with self.subTest(change=digest(change)):
+                    with self.assertRaises(SystemExit):r.budget_gateway_pair(change,binding)
+                    with patch.object(r,"ATTACHED_BUDGET_SPEC",digest(change)):
+                        with self.assertRaises(SystemExit):r.budget_gateway_pair(change,binding)
+            with self.assertRaises(SystemExit):r.budget_gateway_pair(baseline,None)
+
+    def test_budget_dispatch_does_not_run_legacy_inventory(self):
+        with tempfile.TemporaryDirectory() as td,patch.object(r,"inventory") as legacy,patch.object(b,"operate",return_value={"readOnly":True}) as op:
+            result=r.release(None,{"GITHUB_EVENT_NAME":"workflow_dispatch","AUTO_QR_ACTION":"budget-preflight"},Path(td)/"report.json")
+            self.assertTrue(result["readOnly"])
+            legacy.assert_not_called()
+            op.assert_called_once()
+
+    def test_current_uses_alias_only_inventory_and_exact_timer(self):
+        _,_,_,actual=gateway_fixture()
+        timer={"id":r.LIVE_TRIGGER,"status":"ACTIVE"}
+        v={"id":SERVING_VERSION}
+        binding=(r.NEW_HOST,"d"*20,"c"*20)
+        with patch.object(r,"inventory",return_value=({},None,actual,"b"*20,"automatic",timer)) as inv,patch.object(r,"gateway_binding",return_value=binding),patch.object(r,"candidate",return_value=v),patch.object(r,"timer_kind",return_value="live3v6"),patch.object(r,"warm_source",return_value=SERVING_SOURCE):
+            self.assertEqual(b.current(None),({},actual,"b"*20,timer,binding,v))
+            inv.assert_called_once_with(None,budget_only=True)
+            timer["status"]="PAUSED"
+            with self.assertRaises(SystemExit):b.current(None)
 
 class BudgetReleaseTests(unittest.TestCase):
     def test_explicit_authorization(self):

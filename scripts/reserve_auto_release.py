@@ -358,10 +358,57 @@ def candidate(get):
     return v
 
 
-def inventory(get):
+# Exact live read-only audit 52773339174 (30 December 2026).
+# This pin alone is NOT permission to publish or rewrite a gateway.
+ATTACHED_BUDGET_SPEC="618e4176b63f6e9d56c19c09be806a115c20cfb95c96358fca8a7002b91c811b"
+
+def without_attached_server(actual,binding):
+    """Produce a proof copy, excluding only the verified custom QR host."""
+    from urllib.parse import urlsplit
+    require(isinstance(binding,tuple) and len(binding)==3 and binding[0]==NEW_HOST
+            and all(valid_id(x) for x in binding[1:]),"Known attached QR domain required")
+    rows=actual.get("servers")
+    require(isinstance(rows,list) and len(rows)==2,"Unexpected gateway server list")
+    names=[]
+    for row in rows:
+        require(isinstance(row,dict) and set(row) in ({"url"},{"url","description"})
+                and isinstance(row.get("url"),str)
+                and ("description" not in row or isinstance(row["description"],str)),
+                "Unexpected gateway server fields")
+        try:
+            u=urlsplit(row["url"])
+            host=idna(u.hostname) if u.hostname else None
+            good=u.scheme=="https" and u.username is None and u.password is None and u.port is None and u.path in ("","/") and not u.query and not u.fragment
+        except (ValueError,TypeError,AttributeError,UnicodeError):
+            raise SystemExit("Unexpected gateway server URL") from None
+        require(good and host in (QR_HOST,NEW_HOST),"Unexpected gateway server URL")
+        names.append(host)
+    require(set(names)=={QR_HOST,NEW_HOST},"Exact technical and attached servers required")
+    proof=copy.deepcopy(actual)
+    proof["servers"]=[copy.deepcopy(rows[names.index(QR_HOST)])]
+    return proof
+
+def budget_gateway_pair(actual,binding):
+    """Alias-only release proof; never used for gateway activation/rollback."""
+    require(isinstance(actual,dict) and isinstance(actual.get("paths"),dict)
+            and isinstance(actual["paths"].get(STATUS),dict)
+            and actual["paths"][STATUS].get("x-yc-apigateway-cors")=={"origin":False},
+            "Budget release requires strict public status CORS")
+    try:
+        old,_,caller,kind=gateway_pair(actual)
+    except SystemExit:
+        require(digest(actual)==ATTACHED_BUDGET_SPEC,"Attached gateway differs from reviewed audit")
+        proof=without_attached_server(actual,binding)
+        old,_,caller,kind=gateway_pair(proof)
+    require(kind=="automatic","Budget release requires existing automatic gateway")
+    # Guard the actual full specification throughout alias publication/rollback.
+    return old,copy.deepcopy(actual),caller,kind
+
+def inventory(get,budget_only=False):
     g=get(GATEWAYS+"/"+QR_ID)
-    gateway_binding(g)
-    before,after,caller,route=gateway_pair(spec(get,g))
+    binding=gateway_binding(g)
+    actual=spec(get,g)
+    before,after,caller,route=(budget_gateway_pair(actual,binding) if budget_only else gateway_pair(actual))
     check_pins(get)
     candidate(get)
     for other in cloud_list(get,GATEWAYS,"apiGateways"):
@@ -1038,12 +1085,13 @@ def release(request,settings,report_path,bundle=None,catalog_preflight=None):
       "operatorConfirmedReview":action in ("activate","activate-v5","activate-v6")+STAGED_V6_ACTIONS,"dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
     def save(stage,**fields):
         report.update(stage=stage,**fields);write_report(report_path,report)
+    if action in BUDGET_ACTIONS:
+        # Alias-only path independently verifies the full live gateway.
+        from reserve_ydb_budget_release import operate
+        return operate(request,get,settings,bundle,action,save,report)
     g,before,after,caller,route,t=inventory(get)
     binding=gateway_binding(g)
     v=candidate(get)
-    if action in BUDGET_ACTIONS:
-        from reserve_ydb_budget_release import operate
-        return operate(request,get,settings,bundle,action,save,report)
     if action in HOTFIX_ACTIONS:
         from reserve_health_hotfix import operate
         return operate(request,get,settings,bundle,action,save,report)
