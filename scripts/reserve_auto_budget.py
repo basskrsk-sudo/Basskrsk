@@ -168,9 +168,23 @@ def read_live_metrics(request,version_id,now=None):
             "metrics":read_version_metrics(request,version_id,first,last,"Read-only live metric")}
 
 
+def audit_inventory(get):
+    # This read-only audit may recognize the exact attached-domain snapshot
+    # already accepted by the December 30 budget release. Never reconstruct
+    # or authorize a gateway rollback from that snapshot.
+    from reserve_auto_release import gateway_binding
+    from reserve_ydb_budget_release import budget_gateway_pair, AUDITED_GATEWAY_SHA256
+    result=release_inventory(get,gateway_pair_fn=budget_gateway_pair)
+    g,before,after,caller,route,t=result
+    if digest(after)==AUDITED_GATEWAY_SHA256:
+        require(before is None and route=="automatic" and gateway_binding(g) is not None,
+                "Audited custom QR binding missing")
+    return result
+
+
 def audit(request,report_path,include_metrics=True):
     get=lambda url:request(url,label="Read-only cloud inspection")
-    report={"readOnly":True,"amveraRequests":0,"permanentMonitorEnabled":False,
+    report={"readOnly":True,"amveraRequests":0,"inventoryVerified":False,"permanentMonitorEnabled":None,
       "billingVerified":False,"activationAuthorized":False,"trialMetricsIncludeStatusAndCleanupCalls":True,
       "handlerProjection":estimate(DURATIONS),"handlerProjection31Days":estimate(DURATIONS,days=31),
       "economyFiveMinuteProjection":economy_projection(DURATIONS),
@@ -180,13 +194,13 @@ def audit(request,report_path,include_metrics=True):
         print("Reserve cloud budget: "+json.dumps(report,sort_keys=True),flush=True)
     save()
     # Read the exact prepared/activated deployment without invoking it.
-    g,before,after,caller,route,t=release_inventory(get)
+    g,before,after,caller,route,t=audit_inventory(get)
     rows=versions(get,FID)
     v=version(get,FID,TRIAL_TAG)
     require(v.get("id")==TRIAL_VERSION and str(v.get("resources",{}).get("memory"))=="268435456","Trial memory allocation not verified")
     require(not any(x.get("id")==TRIAL_TRIGGER for x in timers(get)),"Disposable trial still exists")
     kind=timer_kind(t,caller)
-    report.update({"tagCapacity":tag_capacity(rows,FID,LIVE_TAG),"bootstrapPaused":True,"disposableRemoved":True,
+    report.update({"inventoryVerified":True,"tagCapacity":tag_capacity(rows,FID,LIVE_TAG),"bootstrapPaused":True,"disposableRemoved":True,
       "servingPinsVerified":True,"trialMemoryVerified":True,"gateway":route,"timerKind":kind,"timerStatus":t["status"],
       "stagedTimerPaused":kind=="staged" and t["status"]=="PAUSED",
       "permanentMonitorEnabled":kind in ("live","live10","live10v4","live10v5","live3v6","legacy","mixed") and t["status"]=="ACTIVE"})
@@ -199,7 +213,7 @@ def audit(request,report_path,include_metrics=True):
         live_id=owner(rows,LIVE_TAG)
         require(valid_id(live_id) and live.get("id")==live_id,"Live version changed during audit")
         require(str(live.get("resources",{}).get("memory"))=="268435456","Live memory allocation not verified")
-        report["liveVersionMetrics"]={"allocatedMemoryMiB":256,**read_live_metrics(request,live_id)}
+        report["liveVersionMetrics"]={"allocatedMemoryMiB":256,**read_live_metrics(request,live_id)} if include_metrics else {"available":False,"reason":"manual_audit_only","versionId":live_id,"allocatedMemoryMiB":256,"billingVerified":False}
     else:
         report["liveVersionMetrics"]={"available":False,"reason":"v6_monitor_not_active"}
     save()
