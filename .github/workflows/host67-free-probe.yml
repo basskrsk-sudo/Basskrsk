@@ -1,0 +1,62 @@
+name: Host67 free static probe
+on:
+  pull_request:
+    paths:
+      - 'edge/host67-free-probe/**'
+      - 'scripts/host67-free-probe.py'
+      - 'scripts/test_host67_free_probe.py'
+      - '.github/workflows/host67-free-probe.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'edge/host67-free-probe/**'
+      - 'scripts/host67-free-probe.py'
+      - 'scripts/test_host67_free_probe.py'
+      - '.github/workflows/host67-free-probe.yml'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Inspect (read only) or publish the existing empty static test site'
+        type: choice
+        options: [inspect, publish]
+        default: inspect
+      confirmation:
+        description: 'For publish: PUBLISH_EMPTY_747_FREE_SITE'
+        type: string
+        required: false
+      no_custom_domains:
+        description: 'I verified site 747 has ONLY its free host67.net address, no custom domains'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 scripts/test_host67_free_probe.py
+          node -e 'const t=require("./edge/host67-free-probe/probe.js").selfTest(); console.log(t); if(t.passed!==19||t.total!==19)process.exit(1)'
+  host67:
+    needs: verify
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: hm-host67-free-probe-747
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restricted MCP check or explicitly requested static publish
+        env:
+          HM_HOST67_MCP_TOKEN: ${{ secrets.HM_HOST67_MCP_TOKEN }}
+          HM_HOST67_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'inspect' }}
+          HM_HOST67_CONFIRMATION: ${{ inputs.confirmation }}
+          HM_HOST67_NO_CUSTOM_DOMAINS: ${{ inputs.no_custom_domains }}
+        run: python3 scripts/host67-free-probe.py
