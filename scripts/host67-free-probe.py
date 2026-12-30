@@ -1,4 +1,4 @@
-"""Narrow MCP client for the existing EMPTY static site 747 only.
+"""Narrow MCP client for existing static test site 747, known versions only.
 No paid tools, REST, DNS, production requests, automatic retries or secrets in logs.
 """
 import base64
@@ -21,6 +21,11 @@ MARKER = b"hm-host67-free-probe-v1"
 FILES = ("index.html", "probe.css", "probe.js")
 ROOT = Path(__file__).resolve().parents[1] / "edge/host67-free-probe"
 MAX_REPLY = 1024 * 1024
+ROUTER_ROOT = ROOT.parent / "host67-router"
+PROFILES = {
+    "probe": (ROOT, FILES, MARKER),
+    "router": (ROUTER_ROOT, ("index.html", "router.css", "router.js"), b"hm-host67-router-v2"),
+}
 
 class Guard(Exception):
     pass
@@ -191,11 +196,15 @@ def get_verified(client, schemas):
         domain_list_available=domains is not None, only_test_domain=domains)
     return b, domains
 
-def make_archive():
+def profile_files(profile):
+    need(profile in PROFILES, "profile")
+    root, names, _ = PROFILES[profile]
+    return {name: (root / name).read_bytes() for name in names}
+
+def make_archive(profile="probe"):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        for name in FILES:
-            data = (ROOT / name).read_bytes()
+        for name, data in profile_files(profile).items():
             need(0 < len(data) <= 32 * 1024, "probe_asset_size")
             info = zipfile.ZipInfo(name, date_time=(2026, 12, 30, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
@@ -203,28 +212,58 @@ def make_archive():
     need(len(buf.getvalue()) <= 64 * 1024, "probe_archive_size")
     return buf.getvalue()
 
-def public_probe():
-    tests = [("root", "/", MARKER), ("legacy", "/?ref=TEST&product=TEST", MARKER),
-             ("path", "/p/TEST/TEST", MARKER), ("return", "/p/TEST/TEST?payment_return=TEST", MARKER),
-             ("js", "/probe.js", (ROOT / "probe.js").read_bytes()),
-             ("css", "/probe.css", (ROOT / "probe.css").read_bytes())]
+def read_public(path):
+    c = http.client.HTTPSConnection(HOST, timeout=8, context=ssl.create_default_context())
+    try:
+        c.request("GET", path, headers={"Cache-Control": "no-cache", "Accept-Encoding": "identity", "User-Agent": "HM-static-probe/2"})
+        r = c.getresponse()
+        body = r.read(128 * 1024 + 1)
+        return r.status, bool(r.getheader("Location")), body, True
+    except (OSError, http.client.HTTPException):
+        return None, False, b"", False
+    finally:
+        c.close()
+
+def public_probe(profile="probe", strict_html=False):
+    files = profile_files(profile)
+    root, names, marker = PROFILES[profile]
+    checks = [("root", "/", "index.html"), ("legacy", "/?ref=TEST&product=TEST", "index.html"),
+              ("path", "/p/TEST/TEST", "index.html"), ("return", "/p/TEST/TEST?payment_return=TEST", "index.html")]
+    checks += [(name.split(".")[-1], "/" + name, name) for name in names if name != "index.html"]
     outcomes = {}
-    for name, path, expected in tests:
-        c = http.client.HTTPSConnection(HOST, timeout=8, context=ssl.create_default_context())
-        try:
-            c.request("GET", path, headers={"Cache-Control": "no-cache", "Accept-Encoding": "identity", "User-Agent": "HM-static-probe/1"})
-            r = c.getresponse()
-            body = r.read(128 * 1024 + 1)
-            asset = name in ("js", "css")
-            ok = r.status == 200 and not r.getheader("Location") and len(body) <= 128 * 1024 and (body == expected if asset else expected in body)
-            outcomes[name] = ok
-            log(stage="public_probe", probe=name, http=r.status, tls=True, expected_content=ok)
-        except (OSError, http.client.HTTPException):
-            outcomes[name] = False
-            log(stage="public_probe", probe=name, tls=False, expected_content=False)
-        finally:
-            c.close()
+    for name, path, asset in checks:
+        status, redirect, body, tls = read_public(path)
+        exact = strict_html or asset != "index.html"
+        ok = tls and status == 200 and not redirect and len(body) <= 128 * 1024 and (body == files[asset] if exact else marker in body)
+        outcomes[name] = ok
+        log(stage="public_probe", profile=profile, probe=name, http=status, tls=tls, expected_content=ok)
     return outcomes
+
+def detect_profile():
+    status, redirect, body, tls = read_public("/")
+    need(tls and status == 200 and not redirect, "published_root_unavailable")
+    matches = [name for name in PROFILES if body == profile_files(name)["index.html"]]
+    need(len(matches) == 1, "unknown_public_version")
+    return matches[0]
+
+def update_guard(site, domains, confirmation, operator_confirmed, old_profile):
+    exact_site(site)
+    expected = {"probe": "UPDATE_TEST_ROUTER_747", "router": "RESTORE_TEST_PROBE_747"}
+    need(old_profile in expected and confirmation == expected[old_profile], "update_confirmation")
+    need(site["published"] is True and site["spa"] is True, "update_requires_published_spa")
+    need(domains is not False, "unexpected_attached_domain")
+    need(domains is True or operator_confirmed is True, "confirm_no_custom_domains")
+    size = sum(map(len, profile_files(old_profile).values()))
+    # The provider reports byte count, not a complete file listing. Never
+    # overwrite an unknown larger site. Permit only the tiny SPA marker.
+    need(size <= site["disk_bytes"] <= size + 64, "unknown_disk_contents")
+
+def verify_unchanged(client, schemas, before, domains, operator_confirmed):
+    after = exact_site(site_record(client.call("get_site", tool_args(schemas["get_site"], "get_site"))))
+    for k in ("id", "url", "region", "blocked", "published", "spa", "disk_bytes"):
+        need(before[k] == after[k], "site_changed_before_publish")
+    state = domains_state(after)
+    need(state is not False and (state is True or domains is True or operator_confirmed is True), "unexpected_attached_domain")
 
 def publish_guard(site, domains, confirmation, operator_confirmed):
     exact_site(site)
@@ -236,32 +275,45 @@ def publish_guard(site, domains, confirmation, operator_confirmed):
 
 def main():
     mode = os.environ.get("HM_HOST67_ACTION", "inspect")
-    need(mode in ("inspect", "publish"), "action")
+    need(mode in ("inspect", "publish", "upgrade_router", "rollback_probe"), "action")
     client = MCP(os.environ.get("HM_HOST67_MCP_TOKEN", ""))
     schemas = client.initialize()
     site, domains = get_verified(client, schemas)
     if mode == "inspect":
-        # No writes on merge, even if a token is present.
         log(stage="inspection_complete", read_only=True, publish_calls=0)
         if site["published"]:
-            outcomes = public_probe()
-            need(all(outcomes.values()), "public_acceptance_incomplete")
+            profile = detect_profile()
+            log(stage="public_version", profile=profile, live_gateway_enabled=False)
+            need(all(public_probe(profile, strict_html=True).values()), "public_acceptance_incomplete")
         return
-    publish_guard(site, domains, os.environ.get("HM_HOST67_CONFIRMATION"), os.environ.get("HM_HOST67_NO_CUSTOM_DOMAINS") == "true")
-    archive = make_archive()
+    confirmation = os.environ.get("HM_HOST67_CONFIRMATION")
+    operator_confirmed = os.environ.get("HM_HOST67_NO_CUSTOM_DOMAINS") == "true"
+    new_profile = "probe"
+    if mode == "publish":
+        publish_guard(site, domains, confirmation, operator_confirmed)
+    else:
+        old_profile, new_profile = ("probe", "router") if mode == "upgrade_router" else ("router", "probe")
+        update_guard(site, domains, confirmation, operator_confirmed, old_profile)
+        need(detect_profile() == old_profile, "unexpected_predecessor")
+        need(all(public_probe(old_profile, strict_html=True).values()), "predecessor_content_mismatch")
+        log(stage="predecessor_verified", profile=old_profile, exact_content=True)
+    verify_unchanged(client, schemas, site, domains, operator_confirmed)
+    archive = make_archive(new_profile)
     args = tool_args(schemas["publish_site"], "publish_site", archive)
-    log(stage="publish_start", site_id=SITE_ID, static_files=len(FILES), archive_bytes=len(archive))
-    # Exactly one call. An ambiguous timeout is never automatically replayed.
+    log(stage="publish_start", site_id=SITE_ID, profile=new_profile, static_files=len(profile_files(new_profile)), archive_bytes=len(archive))
+    # Exactly one write. Never replay a timeout; rollback is a separate
+    # manually confirmed action from the exact known successor.
     try:
         result = exact_site(site_record(client.call("publish_site", args)))
-        need(result["published"] is True, "publish_not_confirmed")
+        need(result["published"] is True and result["spa"] is True, "publish_not_confirmed")
     except Exception:
         log(stage="publish_result_unknown", verify_before_retry=True)
         raise Guard("publish_verify_manually") from None
-    log(stage="publish_confirmed", published=True, spa=result["spa"])
-    outcome = public_probe()
+    log(stage="publish_confirmed", published=True, spa=result["spa"], profile=new_profile)
+    outcome = public_probe(new_profile, strict_html=True)
     need(all(outcome.values()), "public_acceptance_incomplete")
-    log(stage="complete", published=True, public_checks=len(outcome), payments_created=0, dns_changed=False)
+    log(stage="complete", published=True, profile=new_profile, public_checks=len(outcome),
+        live_gateway_enabled=False, yandex_requests=0, payments_created=0, dns_changed=False)
 
 if __name__ == "__main__":
     try:

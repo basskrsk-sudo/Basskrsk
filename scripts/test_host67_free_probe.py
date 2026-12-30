@@ -49,6 +49,44 @@ class TestGuard(unittest.TestCase):
             s.update(changed)
             with self.assertRaises(p.Guard):
                 p.publish_guard(s, True, confirmation, True)
+    def test_update_guard(self):
+        for old, phrase in [("probe","UPDATE_TEST_ROUTER_747"),("router","RESTORE_TEST_PROBE_747")]:
+            size = sum(map(len,p.profile_files(old).values()))
+            site = self.site()
+            site.update(published=True,disk_bytes=size+16)
+            p.update_guard(site,True,phrase,False,old)
+            p.update_guard(site,None,phrase,True,old)
+            for changed in [{"disk_bytes":size+65},{"disk_bytes":size-1},{"spa":False},{"published":False},{"id":748}]:
+                other = dict(site,**changed)
+                with self.assertRaises(p.Guard):
+                    p.update_guard(other,True,phrase,True,old)
+            for d, c, operator in [(False,phrase,True),(None,phrase,False),(True,"",True)]:
+                with self.assertRaises(p.Guard):
+                    p.update_guard(site,d,c,operator,old)
+    def test_version_detection_and_exact_probe(self):
+        from unittest.mock import patch
+        for profile in p.PROFILES:
+            files=p.profile_files(profile)
+            def read(uri):
+                name=uri.lstrip("/")
+                if name not in files:
+                    name="index.html"
+                return 200,False,files[name],True
+            with patch.object(p,"read_public",side_effect=read):
+                self.assertEqual(p.detect_profile(),profile)
+                self.assertTrue(all(p.public_probe(profile,strict_html=True).values()))
+            with patch.object(p,"read_public",return_value=(200,False,files["index.html"]+b"x",True)):
+                with self.assertRaises(p.Guard):
+                    p.detect_profile()
+                self.assertFalse(all(p.public_probe(profile,strict_html=True).values()))
+    def test_router_archive(self):
+        with zipfile.ZipFile(io.BytesIO(p.make_archive("router"))) as z:
+            self.assertEqual(set(z.namelist()),{"index.html","router.js","router.css"})
+            self.assertIn(b"hm-host67-router-v2",z.read("index.html"))
+            self.assertIn(b"LIVE_GATEWAY_ENABLED=false",z.read("router.js"))
+            self.assertIn(b"connect-src 'none'",z.read("index.html"))
+            self.assertNotIn(b"fetch(",z.read("router.js"))
+        self.assertEqual(p.make_archive("router"),p.make_archive("router"))
     def test_archive(self):
         with zipfile.ZipFile(io.BytesIO(p.make_archive())) as z:
             self.assertEqual(set(z.namelist()),set(p.FILES))

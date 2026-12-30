@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'edge/host67-free-probe/**'
+      - 'edge/host67-router/**'
       - 'scripts/host67-free-probe.py'
       - 'scripts/test_host67_free_probe.py'
       - '.github/workflows/host67-free-probe.yml'
@@ -10,18 +11,19 @@ on:
     branches: [main]
     paths:
       - 'edge/host67-free-probe/**'
+      - 'edge/host67-router/**'
       - 'scripts/host67-free-probe.py'
       - 'scripts/test_host67_free_probe.py'
       - '.github/workflows/host67-free-probe.yml'
   workflow_dispatch:
     inputs:
       action:
-        description: 'Inspect (read only) or publish the existing empty static test site'
+        description: 'Inspect or explicitly update/restore the known test site 747'
         type: choice
-        options: [inspect, publish]
+        options: [inspect, publish, upgrade_router, rollback_probe]
         default: inspect
       confirmation:
-        description: 'For publish: PUBLISH_EMPTY_747_FREE_SITE'
+        description: 'publish: PUBLISH_EMPTY_747_FREE_SITE; upgrade_router: UPDATE_TEST_ROUTER_747; rollback_probe: RESTORE_TEST_PROBE_747'
         type: string
         required: false
       no_custom_domains:
@@ -40,6 +42,7 @@ jobs:
           persist-credentials: false
       - run: |
           python3 scripts/test_host67_free_probe.py
+          node --test edge/host67-router/router.test.cjs
           node -e 'const t=require("./edge/host67-free-probe/probe.js").selfTest(); console.log(t); if(t.passed!==19||t.total!==19)process.exit(1)'
   host67:
     needs: verify
