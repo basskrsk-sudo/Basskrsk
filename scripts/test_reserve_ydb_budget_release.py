@@ -1,3 +1,4 @@
+import copy
 import tempfile
 import unittest
 import zipfile
@@ -6,8 +7,60 @@ from unittest.mock import patch
 import reserve_auto_release as r
 import reserve_ydb_budget_release as b
 from reserve_release_plan import RUNTIME, SERVING_VERSION, SERVING_SOURCE
+from reserve_manual_deploy import ANY, extend
 
 class BudgetReleaseTests(unittest.TestCase):
+    def audited_fixture(self):
+        caller="b"*20
+        op={"responses":{"302":{"description":"Redirect"}},
+            r.EXT:{"type":"cloud_functions","function_id":r.FID,"tag":"qr-redirect",
+                   "service_account_id":caller,"payload_format_version":"1.0"}}
+        old=extend({"openapi":"3.0.0","info":{"title":"QR","version":"1"},
+                    "servers":[{"url":"https://"+r.QR_HOST},{"url":"https://"+r.NEW_HOST}],
+                    "paths":{p:{ANY:copy.deepcopy(op)} for p in r.OLD}},r.FID,r.MANUAL_TAG)
+        after=r.proposal(old,r.FID,r.LIVE_TAG)
+        after["paths"][r.STATUS]["x-yc-apigateway-cors"]={"origin":False}
+        return after,caller
+
+    def test_audited_gateway_only_in_budget_path_and_no_gateway_rollback(self):
+        actual,caller=self.audited_fixture()
+        with patch.object(b,"AUDITED_GATEWAY_SHA256",r.digest(actual)):
+            self.assertEqual(b.budget_gateway_pair(actual),(None,actual,caller,"automatic"))
+            with self.assertRaises(SystemExit):
+                r.gateway_pair(actual)
+            changed=copy.deepcopy(actual)
+            changed["info"]["title"]="Changed"
+            with self.assertRaises(SystemExit):
+                b.budget_gateway_pair(changed)
+
+    def test_audit_hash_alone_cannot_accept_changed_runtime_semantics(self):
+        actual,_=self.audited_fixture()
+        mutations=[
+            lambda s:s["paths"][r.STATUS].update({"x-yc-apigateway-cors":{"origin":True}}),
+            lambda s:s["paths"][r.STATUS]["get"][r.EXT].update({"tag":"$latest"}),
+            lambda s:s["paths"]["/q"]["get"][r.EXT].update({"service_account_id":"c"*20}),
+            lambda s:s["servers"][1].update({"url":"https://unknown.example"}),
+            lambda s:s["paths"].update({"/unexpected":{}}),
+            lambda s:s.update({"security":[{}]})
+        ]
+        for change in mutations:
+            wrong=copy.deepcopy(actual)
+            change(wrong)
+            with patch.object(b,"AUDITED_GATEWAY_SHA256",r.digest(wrong)):
+                with self.assertRaises(SystemExit):
+                    b.budget_gateway_pair(wrong)
+
+    def test_audited_gateway_requires_existing_domain_and_active_timer(self):
+        actual,caller=self.audited_fixture()
+        state=({},None,actual,caller,"automatic",{"status":"ACTIVE"})
+        with patch.object(b,"AUDITED_GATEWAY_SHA256",r.digest(actual)),patch.object(r,"inventory",return_value=state) as inv,patch.object(r,"gateway_binding",return_value=None) as binding,patch.object(r,"candidate",return_value={"id":SERVING_VERSION}),patch.object(r,"timer_kind",return_value="live3v6") as kind,patch.object(r,"warm_source",return_value=SERVING_SOURCE):
+            with self.assertRaises(SystemExit):b.current(None)
+            binding.return_value=("attached","domain-id","cert-id")
+            self.assertEqual(b.current(None)[1],actual)
+            inv.assert_called_with(None,gateway_pair_fn=b.budget_gateway_pair)
+            kind.return_value="staged"
+            with self.assertRaises(SystemExit):b.current(None)
+
     def test_explicit_authorization(self):
         for action in b.ACTIONS:
             with self.assertRaises(SystemExit):

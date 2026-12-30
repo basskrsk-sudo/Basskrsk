@@ -2,13 +2,15 @@
 No payment, owner mode, timer, DNS, gateway, IAM or subscription writes.
 Never activate on push. Retain the serving version before alias movement.
 """
+import copy
 import hashlib
 import re
 import time
 import zipfile
+from urllib.parse import urlsplit
 
 import reserve_auto_release as r
-from reserve_active_manual import current, public_verify
+from reserve_active_manual import public_verify
 from reserve_auto_prepare import exact_manual, invoke, object_body, tag_capacity
 from reserve_auto_stage import publish_request
 from reserve_live_activation import versions
@@ -26,6 +28,59 @@ PIN="ydb-budget-v6-rollback"
 # Exact accepted live source plus ONLY the two reviewed performance blobs.
 EXPECTED={("index.js" if p.endswith("/reserve-auto-router.cjs") else p.split("/")[-1]):sha for p,sha in RUNTIME.items()}
 EXPECTED.update({"index.js":"ad43ef68dd67ad09043ad445724c0cf10a1f5f50","reserve-ydb-store.cjs":"1e557b611b2397b57a038fad05973ed633d8f0ad"})
+
+# Exact live snapshot from read-only gateway audit 52773339174,
+# 2026-12-30 14:46 UTC. Do not repin automatically or use this as a
+# reconstructed manual rollback. The audit itself did not authorize writes.
+AUDITED_GATEWAY_SHA256="618e4176b63f6e9d56c19c09be806a115c20cfb95c96358fca8a7002b91c811b"
+
+def budget_gateway_pair(actual):
+    """Recognize only the audited attached-domain automatic spec for
+    the YDB-only release. All other states use the original exact guard."""
+    if r.digest(actual)!=AUDITED_GATEWAY_SHA256:
+        return r.gateway_pair(actual)
+    r.require(set(actual)=={"openapi","info","paths","servers"},
+              "Audited gateway root differs")
+    r.require(set(actual.get("paths",{}))==r.OLD|r.NEW|{r.STATUS},
+              "Audited gateway routes differ")
+    servers=actual.get("servers")
+    r.require(isinstance(servers,list) and len(servers)==2,"Audited servers differ")
+    hosts=set()
+    for row in servers:
+        r.require(isinstance(row,dict) and isinstance(row.get("url"),str),"Invalid audited server")
+        u=urlsplit(row["url"])
+        r.require(u.scheme=="https" and u.hostname and not u.username and not u.password
+                  and u.port is None and not u.query and not u.fragment and u.path in ("","/"),
+                  "Unexpected audited server URL")
+        hosts.add(r.idna(u.hostname.rstrip(".")))
+    r.require(hosts=={r.QR_HOST,r.NEW_HOST},"Audited servers are not the two known QR hosts")
+    old=copy.deepcopy(actual)
+    old["paths"].pop(r.STATUS)
+    for path in r.NEW:
+        route=old["paths"][path]
+        r.require(isinstance(route,dict) and set(route)==({"post"} if path==r.HOOK else {"get","head"}),
+                  "Audited route methods differ")
+        for op in route.values():
+            r.require(isinstance(op,dict) and isinstance(op.get(r.EXT),dict)
+                      and op[r.EXT].get("tag")==r.LIVE_TAG,"Audited live tag differs")
+            op[r.EXT]["tag"]=r.MANUAL_TAG
+    caller=r.integration(old,r.FID)
+    wanted=r.proposal(old,r.FID,r.LIVE_TAG)
+    wanted["paths"][r.STATUS]["x-yc-apigateway-cors"]={"origin":False}
+    r.require(r.same_spec(actual,wanted),"Audited gateway semantics differ")
+    # No manual rollback spec is claimed. This path does not write a gateway.
+    return None,copy.deepcopy(actual),caller,"automatic"
+
+def current(get):
+    g,_,actual,caller,route,t=r.inventory(get,gateway_pair_fn=budget_gateway_pair)
+    binding=r.gateway_binding(g)
+    if r.digest(actual)==AUDITED_GATEWAY_SHA256:
+        r.require(binding is not None,"Audited custom QR binding missing")
+    v=r.candidate(get)
+    r.require(route=="automatic" and r.timer_kind(t,caller)=="live3v6" and
+              t.get("status")=="ACTIVE" and bool(r.warm_source(v)),
+              "Only the exact active v6 QR controller is supported")
+    return g,actual,caller,t,binding,v
 
 def verify_bundle(bundle):
     r.require(bundle is not None and bundle.is_file() and 0<bundle.stat().st_size<=3500000,"Budget bundle unavailable")

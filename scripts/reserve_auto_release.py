@@ -358,10 +358,10 @@ def candidate(get):
     return v
 
 
-def inventory(get):
+def inventory(get, gateway_pair_fn=None):
     g=get(GATEWAYS+"/"+QR_ID)
     gateway_binding(g)
-    before,after,caller,route=gateway_pair(spec(get,g))
+    before,after,caller,route=(gateway_pair_fn or gateway_pair)(spec(get,g))
     check_pins(get)
     candidate(get)
     for other in cloud_list(get,GATEWAYS,"apiGateways"):
@@ -1034,16 +1034,18 @@ def read_only_inspection(request,url):
 def release(request,settings,report_path,bundle=None,catalog_preflight=None):
     action=authorize(settings)
     get=lambda url:read_only_inspection(request,url)
-    report={"readOnly":action=="inspect","operation":action,"billingVerifiedByApi":False,
+    report={"readOnly":action in ("inspect","budget-preflight"),"operation":action,"billingVerifiedByApi":False,
       "operatorConfirmedReview":action in ("activate","activate-v5","activate-v6")+STAGED_V6_ACTIONS,"dnsChanged":False,"paymentsCreated":0,"modeChanged":False}
     def save(stage,**fields):
         report.update(stage=stage,**fields);write_report(report_path,report)
-    g,before,after,caller,route,t=inventory(get)
-    binding=gateway_binding(g)
-    v=candidate(get)
+    # The YDB-only release has its own exact serving-spec check. It cannot
+    # consume a reconstructed rollback spec or change any gateway/timer.
     if action in BUDGET_ACTIONS:
         from reserve_ydb_budget_release import operate
         return operate(request,get,settings,bundle,action,save,report)
+    g,before,after,caller,route,t=inventory(get)
+    binding=gateway_binding(g)
+    v=candidate(get)
     if action in HOTFIX_ACTIONS:
         from reserve_health_hotfix import operate
         return operate(request,get,settings,bundle,action,save,report)
