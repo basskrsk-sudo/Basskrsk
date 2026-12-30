@@ -372,13 +372,20 @@ const CANONICAL_CHECKOUT_ORIGIN=new URL("https://pay.хвостмаркет.рф
 const DIRECT_CHECKOUT_ORIGIN="https://d5d5naouddt051botnm9.kocrdvxt.apigw.yandexcloud.net";
 function checkoutOriginForRequest(event,c){
   const host=header(event,"host");
+  // Private invocations and unit fixtures may omit Host. Real API Gateway
+  // requests carry the hostname that the user actually visited.
+  if(host==="")return c.origin;
+  if(typeof host!=="string")return null;
+  const actual=host.toLowerCase(),canonical=new URL(c.origin);
   const directHost=new URL(DIRECT_CHECKOUT_ORIGIN).host;
-  if(c.origin===CANONICAL_CHECKOUT_ORIGIN&&typeof host==="string"&&
-     [directHost,directHost+":443"].includes(host.toLowerCase()))return DIRECT_CHECKOUT_ORIGIN;
-  return c.origin;
+  if(c.origin===CANONICAL_CHECKOUT_ORIGIN&&
+     [directHost,directHost+":443"].includes(actual))return DIRECT_CHECKOUT_ORIGIN;
+  if(actual===canonical.host||
+     (canonical.protocol==="https:"&&!canonical.port&&actual===canonical.hostname+":443"))return c.origin;
+  return null;
 }
 function checkoutPostAllowed(event,c,checkoutOrigin=checkoutOriginForRequest(event,c)){
-  if(header(event,"content-type").split(";")[0].trim().toLowerCase()!=="application/x-www-form-urlencoded")return false;
+  if(!checkoutOrigin||header(event,"content-type").split(";")[0].trim().toLowerCase()!=="application/x-www-form-urlencoded")return false;
   const origin=header(event,"origin"),site=header(event,"sec-fetch-site");
   if(site&&site!=="same-origin")return false;
   if(origin===checkoutOrigin)return true;
@@ -671,7 +678,9 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
       const q=event.queryStringParameters,multi=event.multiValueQueryStringParameters;
       const preview=(c.qrScannerPreview===true||c.compactReceiptPreview===true)&&path==="/"&&q?.scanner==="1"&&Object.keys(q).length===1&&(!multi||(Object.keys(multi).length===1&&Array.isArray(multi.scanner)&&multi.scanner.length===1&&multi.scanner[0]==="1"));
       const scan=scannerReady(c)&&(c.qrScannerPreview!==true||preview);
-      return respond(200,form(cat,c,point,product,scan,preview,checkoutOriginForRequest(event,c)),scan?{"Content-Security-Policy":SCANNER_CSP,"Permissions-Policy":"camera=(self), microphone=()"}:{});
+      const checkoutOrigin=checkoutOriginForRequest(event,c);
+      if(!checkoutOrigin)return respond(400,html("Проверьте адрес","<p>Недопустимый адрес магазина.</p>"));
+      return respond(200,form(cat,c,point,product,scan,preview,checkoutOrigin),scan?{"Content-Security-Policy":SCANNER_CSP,"Permissions-Policy":"camera=(self), microphone=()"}:{});
     }catch{return respond(503,html("Каталог недоступен","<p>Обратитесь к сотруднику; не оплачивайте товар через неизвестные ссылки.</p>"));}
   }
   if(method!=="POST"||path!=="/pay")return respond(405,html("Метод не поддерживается",""));
