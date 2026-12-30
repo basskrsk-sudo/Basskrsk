@@ -114,6 +114,15 @@ async function reconcileWindow({since,now,readCursor,writeCursor,get,known,confi
  if(complete)await writeCursor(end);
  return {complete,checked:ids.length,recorded,refunded};
 }
+// Publish the trace and heartbeat atomically. Readers must never see a
+// successful heartbeat for a different trace. Do not combine with the
+// payment watermark or the notification journal.
+async function writeCompletion(query,trace,heartbeat){
+ need(trace?.v===2&&heartbeat?.v===2&&trace.release===RELEASE&&heartbeat.release===RELEASE&&
+   trace.at===heartbeat.at&&trace.stage===heartbeat.stage&&STAGES.has(trace.stage));
+ await query('DECLARE $t AS Utf8; DECLARE $tv AS Utf8; DECLARE $h AS Utf8; DECLARE $hv AS Utf8; UPSERT INTO reserve_events (event_key,payload) VALUES ($t,$tv),($h,$hv);',
+   {'$t':TRACE,'$tv':JSON.stringify(trace),'$h':HEARTBEAT,'$hv':JSON.stringify(heartbeat)});
+}
 async function open(){
  const driver=await checkout.getDriver(),{TypedValues:typed,TypedData}=require('ydb-sdk'),pool=driver.tableClient,decode=set=>TypedData.createNativeObjects(set);
  const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
@@ -129,7 +138,7 @@ async function open(){
    need([CURSOR,HEARTBEAT,TRACE].includes(key));
    await query('DECLARE $key AS Utf8; DECLARE $value AS Utf8; UPSERT INTO reserve_events (event_key,payload) VALUES ($key,$value);',{'$key':key,'$value':JSON.stringify(value)});
  }
- return {pool,typed,decode,read,write,known:keys=>lookupJournalPresence(pool,typed,keys),
+ return {pool,typed,decode,read,write,writeCompletion:(trace,heartbeat)=>writeCompletion(query,trace,heartbeat),known:keys=>lookupJournalPresence(pool,typed,keys),
    repository:createNotificationRepository(pool,typed,decode,{testNamespace:false})};
 }
 function createHandler({env=process.env,clock=Date.now,loadCatalog=resolveCatalog,openResource=open,call=provider,verifyMax=verifyPrivateMaxIdentity,serve=checkout.handler,notify=(kind,order)=>sendReserveNotification(kind,order,env)}={}){
@@ -192,11 +201,11 @@ function createHandler({env=process.env,clock=Date.now,loadCatalog=resolveCatalo
    const ok=!!poll&&!!drain&&!drain.partial;
    const stage=!poll?'poll_failed':!drain||drain.partial?'outbox_failed':!poll.complete?'incomplete':'done';
    const heartbeat={v:2,at:clock(),triggerId:trigger,release:RELEASE,stage,ok,complete:!!poll?.complete,receiptWorker:RECEIPT_WORKER,contactWorker:CONTACT_WORKER};
-   await trace(stage,heartbeat.at);
-   try{await resource.write(HEARTBEAT,heartbeat);}
-   catch{await trace('heartbeat_failed');throw Error('reserve_timer_heartbeat_write');}
+   try{
+     await resource.writeCompletion({v:2,release:RELEASE,at:heartbeat.at,stage,shape},heartbeat);
+   }catch{await trace('heartbeat_failed');throw Error('reserve_timer_heartbeat_write');}
    if(!ok)throw Error('reserve_timer_'+stage);
    return json(200,{ok,complete:heartbeat.complete,checked:poll?.checked??0,recorded:poll?.recorded??0,refunded:poll?.refunded??0,retries:drain?.retries??0});
  };
 }
-module.exports={handler:createHandler(),createHandler,configuration,timerMessage,timerShape,captured,reconcileWindow,TRIGGER_ID,RELEASE};
+module.exports={handler:createHandler(),createHandler,configuration,timerMessage,timerShape,captured,reconcileWindow,writeCompletion,TRIGGER_ID,RELEASE};
