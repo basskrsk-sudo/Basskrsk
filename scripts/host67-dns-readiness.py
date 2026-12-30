@@ -115,7 +115,7 @@ class DNSPreviewMCP(DNSMCP):
                "preview_argument_schema")
         p.need(all(isinstance(props[k],dict) and props[k].get("type")==typ
                    for k,typ in (("zone","string"),("revision","integer"),
-                                 ("remove_ids","array"),("add","array")),"preview_argument_types")
+                                 ("remove_ids","array"),("add","array"))),"preview_argument_types")
         return self._invoke("preview_dns_changes",args)
 
 
