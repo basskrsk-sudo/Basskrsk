@@ -19,6 +19,17 @@ const json=(statusCode,body,headers={})=>({statusCode,headers:{'Content-Type':'a
 const hold=()=>({statusCode:503,headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','Retry-After':'60'},body:'Маршрут временно не подтверждён. Основной магазин: https://хвостмаркет.рф. Резерв: https://pay.хвостмаркет.рф. Не повторяйте уже начатую оплату.'});
 const int=n=>Number.isSafeInteger(n)&&n>=0;
 const REQUEST_SAMPLE_MS=60000,REQUEST_CACHE_MS=30000,REQUEST_BUDGET_MS=45000;
+// Retention is housekeeping, not health evidence. Keep every observation.
+const PRUNE_PERIOD_MINUTES=15;
+function pruneDue(at,profile){return profile!==WARM_PROFILE||Math.floor(at/MINUTE)%PRUNE_PERIOD_MINUTES===0;}
+async function deleteExpiredSamples(query,keys){
+ // The caller has already checked the exact sample namespace and cutoff.
+ // One bounded primary-key transaction instead of one DELETE per expired row.
+ need(Array.isArray(keys)&&keys.length<=20&&new Set(keys).size===keys.length);
+ if(!keys.length)return;
+ const names=keys.map((_,i)=>'$k'+i);
+ await query(names.map(n=>'DECLARE '+n+' AS Utf8;').join(' ')+' DELETE FROM reserve_events WHERE event_key IN ('+names.join(',')+');',Object.fromEntries(names.map((n,i)=>[n,keys[i]])));
+}
 function config(env){
  const c=manual.configuration(env);
  need(env.RESERVE_AUTO_ROUTER==='1'&&/^[a-z0-9]{20}$/.test(env.RESERVE_AUTO_TRIGGER_ID||'')&&['3','5','10'].includes(env.RESERVE_AUTO_CADENCE_MINUTES)&&/^[a-f0-9]{40}$/.test(env.RESERVE_AUTO_SOURCE_SHA||''));
@@ -93,7 +104,7 @@ async function openResource({testId,profile}={}){
      need(testId===undefined);
      const cutoff=Math.max(0,Math.floor(now/MINUTE)-1440);
      const rows=read(await query('DECLARE $a AS Utf8; DECLARE $b AS Utf8; SELECT event_key AS k FROM reserve_events WHERE event_key >= $a AND event_key < $b ORDER BY event_key LIMIT 20;',{'$a':prefix,'$b':prefix+String(cutoff).padStart(12,'0')}),20);
-     for(const k of oldSampleKeys(rows,cutoff,prefix))await query('DECLARE $k AS Utf8; DELETE FROM reserve_events WHERE event_key=$k;',{'$k':k});
+     await deleteExpiredSamples(query,oldSampleKeys(rows,cutoff,prefix));
    }};
 }
 const TIMER_SHAPE=['object','hasMessages','bounded','type','folder','trigger','payload','fresh','noOperatorAction'];
@@ -229,7 +240,7 @@ async function runObservationCycle(resource,context,at,{clock=Date.now,started=c
    {onCommitted:change=>{transition=change;}});
  try{
    if(requirePrune)need(typeof resource.prune==='function');
-   if(resource.prune)await resource.prune(clock());
+   if(resource.prune&&(requirePrune||pruneDue(at,profile)))await resource.prune(clock());
  }catch(e){if(requirePrune)throw e;console.log('reserve_auto_sample_prune_failed');}
  // Existing timer only; no extra state or retries after an ambiguous send.
  let notice;
@@ -322,4 +333,4 @@ function createHandler({env=process.env,clock=Date.now,open=openResource,inspect
    }catch{return json(503,{ok:false,stage:'auto_router'});}
  };
 }
-module.exports={handler:createHandler(),createHandler,runObservationCycle,maintenanceCode,readMaintenance,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE,WARM_PAYLOAD,WARM_PROFILE};
+module.exports={handler:createHandler(),createHandler,runObservationCycle,maintenanceCode,readMaintenance,config,timerEvent,openResource,readObservation,oldSampleKeys,pruneDue,deleteExpiredSamples,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE,WARM_PAYLOAD,WARM_PROFILE};
