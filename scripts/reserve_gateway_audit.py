@@ -120,3 +120,83 @@ def inspect_gateway(request,report_path):
     result.update(gatewayIdentityVerified=True,customQrDomainAttached=bool(gateway.get("attachedDomains")),managementReads=len(seen))
     write_report(report_path,result)
     return result
+
+
+# Published and rollback-pinned by run 52778270058, attempt 1; attempt 2
+# failed before alias movement. Never republish or move a tag from this audit.
+BUDGET_CANDIDATE_VERSION="d4e6rfrlov7p64kqlq1r"
+BUDGET_CANDIDATE_SOURCE="5e805eb35c9a18ed7442b4270d527d31094d55c6"
+
+def readiness_failures(status):
+    from reserve_auto_release import WARM_PROFILE
+    conditions=(
+        ("owner_not_auto",status.get("mode")=="auto"),
+        ("route_not_serving",status.get("target") in ("main","reserve")),
+        ("telemetry_stale_or_missing",status.get("telemetryFresh") is True),
+        ("scheduled_warm_sample_missing",status.get("sampleProfile")==WARM_PROFILE),
+        ("reserve_not_ready",status.get("reserveReady") is True),
+        ("scheduled_reserve_not_ready",status.get("sampleReserveReady") is True),
+        ("main_not_healthy_for_main_route",status.get("target")!="main" or status.get("mainHealthy") is True))
+    failures=[code for code,ok in conditions if not ok]
+    d=status.get("readiness",{})
+    failures.extend("scheduled_"+key+"_not_ready" for key in ("form","catalog","maintenance") if d.get(key) is False)
+    return failures
+
+def inspect_budget_readiness(request,report_path):
+    """Exactly four management GETs and at most one authenticated live status
+    invocation. No candidate invocation, health probes, publication, alias,
+    timer, mode, gateway, DNS, payment or subscription mutation."""
+    from urllib.parse import urlencode
+    import reserve_auto_release as r
+    from reserve_rollout_preflight import FUNCTIONS,version
+    from reserve_release_plan import SERVING_VERSION,SERVING_SOURCE
+    from reserve_max_help_release import ROLLBACK_TAG
+    from reserve_health_hotfix import ready
+
+    tags=(LIVE_TAG,"$latest",ROLLBACK_TAG)
+    urls={FUNCTIONS+"/versions:byTag?"+urlencode({"functionId":FID,"tag":tag}):
+          2 if tag==LIVE_TAG else 1 for tag in tags}
+    invoke_url="https://functions.yandexcloud.net/"+FID+"?"+urlencode({"tag":LIVE_TAG,"integration":"raw"})
+    result={"readOnly":True,"operation":"budget-readiness","stage":"readiness_inventory",
+            "managementReads":0,"functionInvocations":0,"cloudWrites":0,
+            "paymentsCreated":0,"gatewayChanged":False,"timerChanged":False,
+            "dnsChanged":False,"modeChanged":False,"subscriptionsChanged":False,
+            "billingVerifiedByApi":False,"activationAllowed":False}
+    def get(url):
+        r.require(url in urls and urls[url]>0,"Unexpected readiness metadata read")
+        urls[url]-=1
+        result["managementReads"]+=1
+        return request(url,data=None,label="Read-only budget readiness metadata",method="GET")
+    def status_request(url,data=None,label=None,method=None):
+        r.require(url==invoke_url and data=={"action":"reserve-auto-status"} and
+                  label=="Private QR read-only invocation" and method in (None,"POST") and
+                  result["functionInvocations"]==0,"Unexpected readiness invocation")
+        result["functionInvocations"]+=1
+        return request(url,data=data,label=label,method="POST")
+    def exact_live(v):
+        return v["id"]==SERVING_VERSION and r.warm_source(v)==SERVING_SOURCE
+    try:
+        live=version(get,FID,LIVE_TAG)
+        r.require(exact_live(live),"Serving runtime differs from interrupted budget release")
+        latest=version(get,FID,"$latest")
+        r.require(latest["id"]==BUDGET_CANDIDATE_VERSION and
+                  r.warm_source(latest)==BUDGET_CANDIDATE_SOURCE and
+                  r.notice_predecessor(latest)==SERVING_VERSION and
+                  latest.get("tags")==["$latest"],"Published candidate differs")
+        pin=version(get,FID,ROLLBACK_TAG)
+        r.require(exact_live(pin),"Serving rollback pin differs")
+        result.update(servingVersion=SERVING_VERSION,candidateVersion=BUDGET_CANDIDATE_VERSION,
+                      rollbackPinVerified=True,candidatePublished=True,stage="readiness_status")
+        status=r.read_status(status_request)
+        r.require(status.get("sourceSha")==SERVING_SOURCE and status.get("cadenceMinutes")==3
+                  and status.get("probeProfile")==r.WARM_PROFILE,"Live status source differs")
+        r.require(exact_live(version(get,FID,LIVE_TAG)),"Live alias changed during diagnostic")
+        result.update(stage="readiness_complete",status=status,readyForRelease=ready(status),
+                      blockingConditions=readiness_failures(status))
+    except (Exception,SystemExit):
+        result.update(readyForRelease=False,diagnosticComplete=False)
+        write_report(report_path,result)
+        raise SystemExit("Read-only readiness diagnostic unconfirmed; see last stage") from None
+    result["diagnosticComplete"]=True
+    write_report(report_path,result)
+    return result
