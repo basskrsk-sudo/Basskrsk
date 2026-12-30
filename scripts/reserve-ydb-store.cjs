@@ -3,6 +3,16 @@
 // The transaction must be serializable read-write; retry aborted transactions
 // through the SDK session pool, never substitute a process-local Map.
 const SCHEMA = 'CREATE TABLE reserve_events (event_key Utf8 NOT NULL, payload Utf8, PRIMARY KEY (event_key));';
+// Scoped facade for the reserve adapters, all of which use executeQuery
+// only. Cache compiled parameterized plans on the server, not result rows.
+// Preserve the SDK's default transaction and retry semantics. The flag
+// never declares a write idempotent or caches payment state locally.
+function cachedQueryPool(pool,settings){
+  if(typeof pool?.withSessionRetry!=='function'||settings?.keepInCache!==true||settings.idempotent!==false)throw Error('Explicit YDB plan cache settings required');
+  return {withSessionRetry:fn=>pool.withSessionRetry(session=>fn({
+    executeQuery:(sql,params)=>session.executeQuery(sql,params,undefined,settings)
+  }))};
+}
 function createStore(pool,typed,{testNamespace=false}={}){
   if(typeof testNamespace!=='boolean')throw Error('Explicit test namespace required');
   if(!pool||typeof pool.withSessionRetry!=='function'||typeof typed?.utf8!=='function')throw Error('YDB session pool and typed values required');
@@ -93,4 +103,4 @@ async function lookupJournalPresence(pool,typed,keys){
      sets.some(s=>!Array.isArray(s?.rows)||s.rows.length>1))throw Error('Unexpected query result');
   return new Map(unique.map((key,i)=>[key,sets[i].rows.length===1]));
 }
-module.exports={SCHEMA,createStore,auditJournal,lookupJournalPresence};
+module.exports={SCHEMA,createStore,auditJournal,lookupJournalPresence,cachedQueryPool};
