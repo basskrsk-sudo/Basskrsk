@@ -1,0 +1,239 @@
+"""Read-only Host67 DNS capability inventory. Never preview or apply changes.
+The static publisher's existing token and exact scope are not modified.
+Unknown provider response shapes are reported as field names, never values.
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+spec=importlib.util.spec_from_file_location("static_probe",Path(__file__).with_name("host67-free-probe.py"))
+p=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(p)
+from dns_incident_plan import DOMAIN
+
+SCOPE=frozenset(("list_dns_zones","get_dns_zone","preview_dns_changes"))
+READS=frozenset(("list_dns_zones","get_dns_zone"))
+KNOWN_MAIN="185.147.26.234"
+PROTECTED={"pay":"d5d5naouddt051botnm9.kocrdvxt.apigw.yandexcloud.net.",
+           "qr":"d5dq1bmrrc88057n5bub.wnq2w1o5.apigw.yandexcloud.net."}
+MAX_PAGES=10
+# Do not expose arbitrary provider field names or values (including TXT).
+FIELDS=frozenset(("zone","zones","name","domain","hostname","state","status","revision",
+    "publication_revision","records","items","next_offset","offset","total","count","id",
+    "type","ttl","value","content","routes","routing_pro","routing_editable",
+    "eligible_domains","serial","record_id","rrtype","data","result","record","owner",
+    "rrsets","published","zone_id","pagination","has_more","ns","nameservers"))
+
+def log(**fields):
+    print("HOST67 DNS: "+json.dumps(fields,ensure_ascii=False),flush=True)
+
+def shape(obj):
+    if not isinstance(obj,dict):
+        return {"object":False}
+    keys=set(obj)
+    return {"fields":sorted(keys&FIELDS),"other_fields":len(keys-FIELDS)}
+
+def schema_args(schema,values):
+    p.need(isinstance(schema,dict) and schema.get("type")=="object","dns_schema")
+    props=schema.get("properties")
+    required=schema.get("required",[])
+    p.need(isinstance(props,dict) and isinstance(required,list)
+           and set(required)<=set(values)<=set(props),"dns_schema_arguments")
+    for k,v in values.items():
+        field=props[k]
+        typ="integer" if type(v) is int else "string"
+        p.need(isinstance(field,dict) and field.get("type")==typ,"dns_schema_type")
+    return values
+
+class DNSMCP(p.MCP):
+    def __init__(self,token):
+        p.need(isinstance(token,str) and token.startswith("h67_mcp_"),"restricted_dns_token_required")
+        super().__init__(token)
+        self.schemas=None
+
+    def initialize(self):
+        r=self.request("initialize",{"protocolVersion":self.protocol,"capabilities":{},
+            "clientInfo":{"name":"hvostmarket-dns-readonly","version":"1.0"}})
+        version=r.get("protocolVersion")
+        p.need(version in ("2024-11-05","2025-03-26","2025-06-18","2025-11-25"),"rpc_protocol")
+        self.protocol=version
+        self.request("notifications/initialized",{},notification=True)
+        result=self.request("tools/list",{})
+        listed=result.get("tools")
+        p.need(isinstance(listed,list) and not result.get("nextCursor")
+               and all(isinstance(t,dict) and isinstance(t.get("name"),str) for t in listed),"tools_list")
+        names={t["name"] for t in listed}
+        log(stage="scope",expected_present=SCOPE<=names,extra_tools=len(names-SCOPE))
+        p.need(names==SCOPE and len(listed)==len(SCOPE),"dns_scope_not_exact")
+        schemas={t["name"]:t.get("inputSchema") for t in listed}
+        schema_args(schemas["list_dns_zones"],{})
+        schema_args(schemas["get_dns_zone"],{"zone":DOMAIN,"offset":0})
+        preview=schemas["preview_dns_changes"]
+        p.need(isinstance(preview,dict) and preview.get("type")=="object"
+               and isinstance(preview.get("properties"),dict),"preview_schema")
+        props=preview["properties"]
+        p.need({"zone","revision","remove_ids","add"}<=set(props),"preview_schema_fields")
+        log(stage="documented_schema",read_args_verified=True,preview_fields_present=True)
+        self.schemas=schemas
+
+    def call(self,name,args):
+        p.need(self.schemas is not None and name in READS,"dns_read_only")
+        schema_args(self.schemas[name],args)
+        if name=="list_dns_zones":
+            p.need(args=={},"dns_list_args")
+        else:
+            p.need(set(args)=={"zone","offset"} and args["zone"]==DOMAIN
+                   and type(args["offset"]) is int and 0<=args["offset"]<=1000,"dns_zone_args")
+        result=self.request("tools/call",{"name":name,"arguments":args})
+        p.need(result.get("isError") is not True,"dns_tool_error")
+        if isinstance(result.get("structuredContent"),dict):
+            return result["structuredContent"]
+        content=result.get("content")
+        p.need(isinstance(content,list) and len(content)==1 and isinstance(content[0],dict)
+               and content[0].get("type")=="text","dns_tool_result_format")
+        value=json.loads(content[0]["text"])
+        p.need(isinstance(value,dict),"dns_result_object")
+        return value
+
+def fqdn(value):
+    if not isinstance(value,str):
+        return None
+    try:
+        return value.rstrip(".").encode("idna").decode("ascii").lower()
+    except (UnicodeError,ValueError):
+        return None
+
+def exact_identity(obj):
+    if not isinstance(obj,dict):
+        return False
+    names=[obj[k] for k in ("zone","name","domain","hostname") if isinstance(obj.get(k),str)]
+    return bool(names) and all(fqdn(s)==DOMAIN for s in names)
+
+def page_parts(raw):
+    p.need(isinstance(raw,dict),"dns_page_object")
+    meta=raw.get("zone") if isinstance(raw.get("zone"),dict) else raw
+    p.need(exact_identity(meta),"dns_zone_identity")
+    def field(name):
+        if name in raw and name in meta:
+            p.need(raw[name]==meta[name],"dns_conflicting_fields")
+        return raw.get(name,meta.get(name))
+    state=field("state")
+    status=field("status")
+    if state is None:
+        state=status
+    elif status is not None:
+        p.need(state==status,"dns_conflicting_state")
+    revision=field("revision")
+    published=field("publication_revision")
+    p.need(state=="active" and type(revision) is int and revision>=0
+           and type(published) is int and published==revision,"dns_revision_unpublished")
+    records=field("records")
+    p.need(isinstance(records,list) and len(records)<=100
+           and all(isinstance(r,dict) for r in records),"dns_records_shape")
+    routes=field("routes")
+    p.need(isinstance(routes,list),"dns_routes_shape")
+    p.need(not routes,"dns_routes_present")
+    offset=field("next_offset")
+    p.need(offset is None or type(offset) is int,"dns_offset_shape")
+    total=field("total")
+    p.need(total is None or type(total) is int and 0<=total<=MAX_PAGES*100,"dns_total_shape")
+    return revision,records,offset,total
+
+def record_id(row):
+    value=row.get("id")
+    p.need(isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",value) is not None,"dns_record_id")
+    return value
+
+def owner(value):
+    if value=="@":
+        return DOMAIN
+    if isinstance(value,str) and "." not in value:
+        return fqdn(value+"."+DOMAIN)
+    name=fqdn(value)
+    p.need(name is not None and (name==DOMAIN or name.endswith("."+DOMAIN)),"dns_record_owner")
+    return name
+
+def summarize(rows,revision):
+    ids=set()
+    root=[]
+    sub={k:[] for k in PROTECTED}
+    for r in rows:
+        ident=record_id(r)
+        p.need(ident not in ids,"dns_duplicate_record_id")
+        ids.add(ident)
+        name=owner(r.get("name"))
+        typ=r.get("type")
+        ttl=r.get("ttl")
+        p.need(isinstance(typ,str) and re.fullmatch(r"[A-Z0-9]{1,16}",typ)
+               and type(ttl) is int and 0<=ttl<=86400 and isinstance(r.get("value"),str),"dns_record_shape")
+        if name==DOMAIN and typ in ("A","AAAA","CNAME","HTTPS","SVCB"):
+            root.append(r)
+        for k in sub:
+            if name==k+"."+DOMAIN and typ in ("A","AAAA","CNAME","HTTPS","SVCB"):
+                sub[k].append(r)
+    root_ok=(len(root)==1 and root[0]["type"]=="A" and root[0]["value"]==KNOWN_MAIN
+             and root[0]["ttl"]==300)
+    protected={k:len(items)==1 and items[0]["type"]=="CNAME"
+                 and fqdn(items[0]["value"])==fqdn(PROTECTED[k]) for k,items in sub.items()}
+    return {"full_zone_read":True,"record_count":len(rows),"revision":revision,
+            "publication_revision":revision,"active":True,"routing_absent":True,
+            "root_a_matches_reviewed_main_ttl_300":root_ok,
+            "protected_cnames_match":protected,
+            "api_zone_matches_public_baseline":root_ok and all(protected.values()),
+            "zone_backup_verified":False,"root_ssl_verified":False,
+            "preview_calls":0,"dns_writes":0,"activation_allowed":False}
+
+def inspect(client):
+    client.initialize()
+    listing=client.call("list_dns_zones",{})
+    log(stage="list_response",shape=shape(listing))
+    zones=listing.get("zones")
+    p.need(isinstance(zones,list),"dns_list_shape")
+    selected=[z for z in zones if exact_identity(z)]
+    p.need(len(selected)==1,"dns_list_identity")
+    offset=0
+    revision=None
+    rows=[]
+    expected_total=None
+    for _ in range(MAX_PAGES):
+        raw=client.call("get_dns_zone",{"zone":DOMAIN,"offset":offset})
+        # Shape only; no record data or private zone names in logs.
+        meta=raw.get("zone") if isinstance(raw.get("zone"),dict) else raw
+        sample=raw.get("records",meta.get("records",[]))
+        log(stage="zone_response",offset=offset,shape=shape(raw),
+            zone_shape=shape(meta),record_shape=shape(sample[0]) if isinstance(sample,list) and sample else {})
+        r,batch,next_offset,total=page_parts(raw)
+        if revision is None:
+            revision=r
+            expected_total=total
+        p.need(r==revision and total==expected_total,"dns_changed_during_pagination")
+        rows.extend(batch)
+        if next_offset is None:
+            p.need(expected_total is None or len(rows)==expected_total,"dns_incomplete_records")
+            report=summarize(rows,revision)
+            log(stage="complete",**report)
+            return report
+        p.need(len(batch)>0 and next_offset==offset+len(batch),"dns_offset_progress")
+        offset=next_offset
+    raise p.Guard("dns_page_limit")
+
+def main():
+    token=os.environ.get("HM_HOST67_DNS_READ_TOKEN","")
+    if not token:
+        log(stage="blocked",reason="missing_separate_restricted_token",dns_writes=0,activation_allowed=False)
+        return
+    inspect(DNSMCP(token))
+
+if __name__=="__main__":
+    try:
+        main()
+    except p.Guard as exc:
+        code=str(exc)
+        print("HOST67 DNS STOP: "+(code if re.fullmatch(r"[a-z_]{1,80}",code) else "guard"),flush=True)
+        sys.exit(1)
+    except Exception:
+        print("HOST67 DNS STOP: unexpected_response_or_transport",flush=True)
+        sys.exit(1)
