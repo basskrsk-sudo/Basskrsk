@@ -137,13 +137,39 @@ jobs:
           for (name,host,path),result in zip(checks,results):
               emit(stage="https",service=name,result=result)
               if result["http"]!=200 or not result["tls"] or result.get("location_present") or result.get("app_live") is False:errors.append(["https",name,"unconfirmed"])
+          # Direct entry points bypass the domain during DNS migration.
+          # Only ordinary GETs; no order creation, callbacks or redirects.
+          def direct(host,path,canonical=False):
+              conn=http.client.HTTPSConnection(host,timeout=12,context=ssl.create_default_context())
+              try:
+                  headers={"Cache-Control":"no-cache","User-Agent":"HM-delegation-audit/1"}
+                  if canonical:headers["Host"]=D.rstrip(".")
+                  conn.request("GET",path,headers=headers)
+                  response=conn.getresponse()
+                  body=response.read(32768)
+                  result={"http":response.status,"tls":True,"location_present":bool(response.getheader("Location"))}
+                  if canonical:
+                      result["app_live"]=json.loads(body).get("status")=="ok"
+                  else:
+                      result["html"]="text/html" in response.getheader("Content-Type","").lower()
+                  return result
+              except Exception as e:
+                  return {"http":None,"tls":False,"error_type":type(e).__name__}
+              finally:conn.close()
+          direct_checks=[("amvera_origin","tajga-basskrsk.msk1.amvera.tech","/api/live",True),("reserve_gateway","d5d5naouddt051botnm9.kocrdvxt.apigw.yandexcloud.net","/",False)]
+          with cf.ThreadPoolExecutor(max_workers=2) as ex:
+              direct_results=list(ex.map(lambda t:direct(t[1],t[2],t[3]),direct_checks))
+          for (name,*_),result in zip(direct_checks,direct_results):
+              emit(stage="direct_https",service=name,result=result)
+          # An HTTP 200 on the direct gateway proves only page availability.
+          # Do not infer successful payment or QR scanning from it.
           # No AXFR, no private API, no mutations. This verifies named RRsets,
           # not arbitrary undisclosed labels or the provider's future billing.
           emit(stage="complete",all_checks_passed=not errors,errors=errors,
                current_expected_servers=list(OLD),candidate_servers=list(NEW),
                expected_custom_records=7,candidate_ttl=300,
                arbitrary_labels_not_enumerated=True,billing_verified=False,
-               dns_writes=0,production_requests=3,management_api_calls=0,
+               dns_writes=0,production_requests=5,management_api_calls=0,
                delegation_states=delegation_states,all_parent_new=bool(delegation_states) and all(v=="new" for v in delegation_states),
                deployment_changed=False,host67_root_ssl_verified=False,payments_created=0)
           if errors:sys.exit(1)
