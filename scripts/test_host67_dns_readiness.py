@@ -62,6 +62,37 @@ class Tests(unittest.TestCase):
                       [page(rows()+rows()[:1])]):
             with self.assertRaises(m.p.Guard):
                 m.inspect(Client(pages))
+    def test_relative_nested_owners_and_absolute_names(self):
+        for raw,expected in (("@",m.DOMAIN),("qr","qr."+m.DOMAIN),
+                             ("_acme-challenge.qr","_acme-challenge.qr."+m.DOMAIN),
+                             ("selector._domainkey","selector._domainkey."+m.DOMAIN),
+                             ("*.shop","*.shop."+m.DOMAIN),
+                             ("QR."+m.DOMAIN+".","qr."+m.DOMAIN),
+                             (m.DOMAIN+".",m.DOMAIN)):
+            self.assertEqual(m.owner(raw),expected)
+        data=rows()+[
+            {"id":"r5","name":"_acme-challenge.qr","type":"TXT","ttl":300,"value":"PRIVATE_FIXTURE_NOT_LOGGED"},
+            {"id":"r6","name":"selector._domainkey","type":"TXT","ttl":300,"value":"PRIVATE_FIXTURE_NOT_LOGGED"},
+            {"id":"r7","name":"*.shop","type":"A","ttl":300,"value":"192.0.2.1"}]
+        with patch.object(m,"log") as log:
+            result=m.inspect(Client([page(data)]))
+            self.assertTrue(result["api_zone_matches_public_baseline"])
+            self.assertEqual(result["record_count"],7)
+            self.assertNotIn("PRIVATE_FIXTURE_NOT_LOGGED",str(log.call_args_list))
+            self.assertNotIn("_acme-challenge.qr",str(log.call_args_list))
+    def test_no_ambiguous_protected_owner_or_foreign_absolute(self):
+        for name in (None,"",".","qr..","qr.."+m.DOMAIN+".","evil.example.","/qr","qr\\\\pay",
+                     " qr","qr@","a.*","a/b","a\n"):
+            with self.assertRaises(m.p.Guard):
+                m.owner(name)
+        # A dotted relative name is not an alias for an absolute owner.
+        self.assertEqual(m.owner("qr."+m.DOMAIN),"qr."+m.DOMAIN+"."+m.DOMAIN)
+        data=rows()
+        data[1]["name"]="pay."+m.DOMAIN
+        self.assertFalse(m.inspect(Client([page(data)]))["api_zone_matches_public_baseline"])
+        data=rows()
+        data.append({"id":"r8","name":"qr."+m.DOMAIN+".","type":"AAAA","ttl":300,"value":"2001:db8::1"})
+        self.assertFalse(m.inspect(Client([page(data)]))["api_zone_matches_public_baseline"])
     def test_extra_address_or_bad_ttl_not_ready(self):
         for mode in ("ttl","extra","cname"):
             records=rows()

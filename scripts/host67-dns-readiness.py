@@ -148,12 +148,30 @@ def record_id(row):
     return value
 
 def owner(value):
+    # Host67 documents relative owner names, including @ for the apex.
+    # A relative name can contain multiple labels (e.g. _acme-challenge.qr).
+    # An explicitly absolute owner must end in this exact zone.
+    # Never infer the apex or a protected name from an invalid owner.
     if value=="@":
         return DOMAIN
-    if isinstance(value,str) and "." not in value:
-        return fqdn(value+"."+DOMAIN)
-    name=fqdn(value)
-    p.need(name is not None and (name==DOMAIN or name.endswith("."+DOMAIN)),"dns_record_owner")
+    p.need(isinstance(value,str) and 0<len(value)<=254 and
+           not any(c.isspace() or ord(c)<33 or ord(c)==127 for c in value) and
+           not any(c in value for c in "/\\@"),"dns_record_owner")
+    absolute=value.endswith(".")
+    raw=value[:-1] if absolute else value
+    p.need(bool(raw) and all(raw.split(".")),"dns_record_owner")
+    try:
+        labels=[part.encode("idna").decode("ascii").lower() for part in raw.split(".")]
+    except (UnicodeError,ValueError):
+        raise p.Guard("dns_record_owner") from None
+    p.need(all((i==0 and label=="*") or re.fullmatch(r"[a-z0-9_-]{1,63}",label)
+               for i,label in enumerate(labels)),"dns_record_owner")
+    name=".".join(labels)
+    if absolute:
+        p.need(name==DOMAIN or name.endswith("."+DOMAIN),"dns_record_owner_outside_zone")
+    else:
+        name+="."+DOMAIN
+    p.need(len(name)<=253,"dns_record_owner")
     return name
 
 def summarize(rows,revision):
