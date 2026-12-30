@@ -13,6 +13,11 @@ on:
         type: boolean
         required: true
         default: false
+      retire_scanner_confirmed:
+        description: 'If tag quota blocks direct_origin: retire only historical live-qr-scanner-v1 label; retain its version and current rollback pins'
+        type: boolean
+        required: true
+        default: false
   pull_request:
     paths:
       - '.github/workflows/reserve-scanner-release.yml'
@@ -83,6 +88,7 @@ jobs:
           RESERVE_MAX_BOT_TOKEN: ${{ secrets.RESERVE_MAX_BOT_TOKEN }}
           RESERVE_CLUB_BINDING: ${{ secrets.RESERVE_CLUB_BINDING }}
           SCANNER_ACTION: ${{ inputs.action }}
+          SCANNER_RETIRE_CONFIRMED: ${{ inputs.retire_scanner_confirmed }}
         run: |
           python3 - <<'PY'
           # reserve-scanner-release-v1
