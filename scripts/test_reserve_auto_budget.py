@@ -76,20 +76,73 @@ class TestReserveBudget(unittest.TestCase):
         current={"id":live,"functionId":FID,"tags":[LIVE_TAG,"$latest"],"resources":{"memory":"268435456"}}
         request=lambda *args,**kwargs:self.fail("Unexpected direct cloud request")
         with TemporaryDirectory() as tmp:
-            for status in ("ACTIVE","PAUSED"):
-                with patch("reserve_auto_budget.release_inventory",return_value=({}, {}, {}, "c"*20,"automatic",{"status":status})),patch("reserve_auto_budget.versions",return_value=[old,current]),patch("reserve_auto_budget.version",side_effect=lambda get,fid,tag:old if tag==TRIAL_TAG else current),patch("reserve_auto_budget.timers",return_value=[]),patch("reserve_auto_budget.timer_kind",return_value="live3v6"),patch("reserve_auto_budget.read_metrics") as trial,patch("reserve_auto_budget.read_live_metrics",return_value={"versionId":live,"notAnActualBill":True}) as metrics,patch("builtins.print"):
-                    report=audit(request,Path(tmp)/"budget.json",include_metrics=False)
-                    trial.assert_not_called()
+            for status,include_metrics in (("ACTIVE",False),("ACTIVE",True),("PAUSED",False)):
+                with patch("reserve_auto_budget.release_inventory",return_value=({}, {}, {}, "c"*20,"automatic",{"status":status})),patch("reserve_auto_budget.versions",return_value=[old,current]),patch("reserve_auto_budget.version",side_effect=lambda get,fid,tag:old if tag==TRIAL_TAG else current),patch("reserve_auto_budget.timers",return_value=[]),patch("reserve_auto_budget.timer_kind",return_value="live3v6"),patch("reserve_auto_budget.read_metrics",return_value={}) as trial,patch("reserve_auto_budget.read_live_metrics",return_value={"versionId":live,"notAnActualBill":True}) as metrics,patch("builtins.print"):
+                    report=audit(request,Path(tmp)/"budget.json",include_metrics=include_metrics)
+                    if include_metrics:trial.assert_called_once_with(request)
+                    else:trial.assert_not_called()
+                    self.assertTrue(report["inventoryVerified"])
                     self.assertEqual(report["permanentMonitorEnabled"],status=="ACTIVE")
                     self.assertFalse(report["billingVerified"])
                     self.assertEqual(report["amveraRequests"],0)
                     if status=="ACTIVE":
-                        metrics.assert_called_once_with(request,live)
                         self.assertEqual(report["liveVersionMetrics"]["allocatedMemoryMiB"],256)
                         self.assertEqual(report["liveVersionMetrics"]["versionId"],live)
+                        if include_metrics:metrics.assert_called_once_with(request,live)
+                        else:
+                            metrics.assert_not_called()
+                            self.assertEqual(report["liveVersionMetrics"]["reason"],"manual_audit_only")
                     else:
                         metrics.assert_not_called()
                         self.assertEqual(report["liveVersionMetrics"]["reason"],"v6_monitor_not_active")
+
+    def test_read_only_audit_reuses_exact_gateway_guard_without_rollback_spec(self):
+        import copy
+        import reserve_auto_release as r
+        import reserve_ydb_budget_release as b
+        from reserve_auto_budget import audit_inventory
+        from reserve_manual_deploy import ANY,extend
+        from unittest.mock import patch
+        caller="b"*20
+        op={"responses":{"302":{"description":"Redirect"}},
+            r.EXT:{"type":"cloud_functions","function_id":r.FID,"tag":"qr-redirect",
+                   "service_account_id":caller,"payload_format_version":"1.0"}}
+        old=extend({"openapi":"3.0.0","info":{"title":"QR","version":"1"},
+                    "servers":[{"url":"https://"+r.QR_HOST},{"url":"https://"+r.NEW_HOST}],
+                    "paths":{p:{ANY:copy.deepcopy(op)} for p in r.OLD}},r.FID,r.MANUAL_TAG)
+        actual=r.proposal(old,r.FID,r.LIVE_TAG)
+        actual["paths"][r.STATUS]["x-yc-apigateway-cors"]={"origin":False}
+        gateway={"id":r.QR_ID,"folderId":r.FOLDER,"status":"ACTIVE","domain":r.QR_HOST,
+                 "attachedDomains":[{"domain":r.NEW_HOST,"enabled":True,"domainId":"d"*20,"certificateId":"e"*20}]}
+        def inventory(get,gateway_pair_fn=None):
+            self.assertIs(gateway_pair_fn,b.budget_gateway_pair)
+            before,after,who,route=gateway_pair_fn(actual)
+            return gateway,before,after,who,route,{"status":"ACTIVE"}
+        with patch.object(b,"AUDITED_GATEWAY_SHA256",r.digest(actual)),patch("reserve_auto_budget.release_inventory",side_effect=inventory):
+            result=audit_inventory(None)
+            self.assertIsNone(result[1])
+            self.assertEqual(result[2],actual)
+            self.assertEqual(result[4],"automatic")
+            gateway["attachedDomains"]=[]
+            with self.assertRaises(SystemExit):audit_inventory(None)
+            gateway["attachedDomains"]=[{"domain":"unapproved.example","enabled":True,"domainId":"d"*20,"certificateId":"e"*20}]
+            with self.assertRaises(SystemExit):audit_inventory(None)
+            actual["info"]["title"]="changed"
+            with self.assertRaises(SystemExit):audit_inventory(None)
+
+    def test_failed_inventory_is_not_reported_as_disabled_monitor(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from reserve_auto_budget import audit
+        with TemporaryDirectory() as tmp,patch("reserve_auto_budget.audit_inventory",side_effect=SystemExit("unknown")),patch("builtins.print"):
+            p=Path(tmp)/"budget.json"
+            with self.assertRaises(SystemExit):audit(None,p,include_metrics=False)
+            result=json.loads(p.read_text())
+            self.assertFalse(result["inventoryVerified"])
+            self.assertIsNone(result["permanentMonitorEnabled"])
+            self.assertFalse(result["activationAuthorized"])
 
     def test_economy_forecast_31_days_includes_allowance_and_rejects_slow_cycles(self):
         p=economy_projection(DURATIONS)
