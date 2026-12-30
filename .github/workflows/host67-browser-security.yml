@@ -1,0 +1,27 @@
+name: Host67 browser security and root migration audit
+on:
+  pull_request:
+    paths:
+      - 'scripts/host67-browser-audit.py'
+      - 'scripts/qr-root-cutover-inventory.py'
+      - '.github/workflows/host67-browser-security.yml'
+      - 'edge/host67-router/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Static inventory, no app startup or production requests
+        run: python3 scripts/qr-root-cutover-inventory.py
+      - name: Install pinned browser test client on ephemeral runner
+        run: |
+          python3 -m venv "$RUNNER_TEMP/host67-browser-audit"
+          "$RUNNER_TEMP/host67-browser-audit/bin/pip" install --disable-pip-version-check playwright==1.57.0
+      - name: Verify published V2 in isolated Chromium, no secrets
+        run: '"$RUNNER_TEMP/host67-browser-audit/bin/python" scripts/host67-browser-audit.py'
