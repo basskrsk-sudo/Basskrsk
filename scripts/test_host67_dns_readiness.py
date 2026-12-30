@@ -29,7 +29,58 @@ def page(records,offset=None,**change):
     return dict({"zone":m.DOMAIN,"state":"active","revision":5,"publication_revision":5,
                  "records":records,"routes":[],"next_offset":offset},**change)
 
+class PreviewClient(Client):
+    def __init__(self,pages):
+        super().__init__(pages)
+        self.previews=[]
+    def rehearsal(self,records,revision):
+        self.previews.append(m.rehearsal_args(records,revision))
+        return {"preview_id":"PRIVATE_PREVIEW_FIXTURE","before":records,
+                "after":[{"value":"PRIVATE_FIXTURE_NOT_LOGGED"}]}
+
 class Tests(unittest.TestCase):
+    def test_preview_contract_fixed_args_and_no_state_change(self):
+        c=PreviewClient([page(rows()),page(rows())])
+        with patch.object(m,"log") as log:
+            result=m.inspect(c,preview_contract=True)
+            self.assertTrue(result["post_preview_zone_unchanged"])
+            self.assertFalse(result["production_failover_diff_verified"])
+            self.assertFalse(result["activation_allowed"])
+            self.assertEqual(result["dns_writes"],0)
+            self.assertEqual(result["preview_calls"],1)
+            self.assertEqual(c.previews,[{"zone":m.DOMAIN,"revision":5,"remove_ids":["r1"],
+                "add":[{"name":"@","type":"A","ttl":600,"value":m.KNOWN_MAIN}]}])
+            self.assertNotIn("PRIVATE_PREVIEW_FIXTURE",str(log.call_args_list))
+            self.assertNotIn("PRIVATE_FIXTURE_NOT_LOGGED",str(log.call_args_list))
+        self.assertEqual([x[0] for x in c.calls],["list_dns_zones","get_dns_zone",
+                                                "list_dns_zones","get_dns_zone"])
+
+    def test_preview_rejects_changed_baseline_and_reread(self):
+        bad=rows()
+        bad[0]["value"]="192.0.2.1"
+        c=PreviewClient([page(bad)])
+        with self.assertRaises(m.p.Guard):
+            m.inspect(c,preview_contract=True)
+        self.assertEqual(c.previews,[])
+        c=PreviewClient([page(rows()),page(rows(),revision=6,publication_revision=6)])
+        with self.assertRaises(m.p.Guard):
+            m.inspect(c,preview_contract=True)
+        changed=rows()
+        changed[-1]["value"]="different"
+        with self.assertRaises(m.p.Guard):
+            m.inspect(PreviewClient([page(rows()),page(changed)]),preview_contract=True)
+
+    def test_preview_rpc_has_no_general_write_capability(self):
+        c=m.DNSPreviewMCP("h67_mcp_fixture_12345")
+        c.schemas={"preview_dns_changes":{"properties":{
+            "zone":{"type":"string"},"revision":{"type":"integer"},
+            "remove_ids":{"type":"array"},"add":{"type":"array"}}}}
+        with patch.object(c,"_invoke",return_value={"preview_id":"fixture"}) as invoke:
+            c.rehearsal(rows(),5)
+            invoke.assert_called_once_with("preview_dns_changes",m.rehearsal_args(rows(),5))
+            for name in ("apply_dns_changes","preview_dns_changes","add_domain"):
+                with self.assertRaises(m.p.Guard):
+                    c.call(name,{})
     def test_exact_scope_required(self):
         with self.assertRaises(m.p.Guard):
             m.DNSMCP("h67_full_token_fixture_123")
