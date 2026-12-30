@@ -4,7 +4,7 @@
 const checkout=require('./reserve-cloud-entry.cjs');
 const {paymentCredentials,provider,resolveCatalog,CATALOG_BUCKET,maxNotificationConfig,verifyPrivateMaxIdentity,sendReserveNotification}=require('./build-emergency-payment.cjs');
 const {reconcilePayment}=require('./reserve-event-journal.cjs');
-const {lookupJournalPresence}=require('./reserve-ydb-store.cjs');
+const {lookupJournalPresence,cachedQueryPool}=require('./reserve-ydb-store.cjs');
 const {createNotificationRepository}=require('./reserve-notification-outbox.cjs');
 const {createWorker}=require('./reserve-notice-worker.cjs');
 const SHOP='1409606',FOLDER='b1ga2ubagm7oghmjb5i1',SOURCE='hvostmarket_emergency_v2';
@@ -124,7 +124,7 @@ async function writeCompletion(query,trace,heartbeat){
    {'$t':TRACE,'$tv':JSON.stringify(trace),'$h':HEARTBEAT,'$hv':JSON.stringify(heartbeat)});
 }
 async function open(){
- const driver=await checkout.getDriver(),{TypedValues:typed,TypedData}=require('ydb-sdk'),pool=driver.tableClient,decode=set=>TypedData.createNativeObjects(set);
+ const driver=await checkout.getDriver(),{TypedValues:typed,TypedData,ExecuteQuerySettings}=require('ydb-sdk'),pool=cachedQueryPool(driver.tableClient,new ExecuteQuerySettings().withKeepInCache(true)),decode=set=>TypedData.createNativeObjects(set);
  const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));
  async function read(key){
    need([CURSOR,HEARTBEAT,TRACE].includes(key));
