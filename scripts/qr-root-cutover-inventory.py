@@ -53,7 +53,7 @@ def main():
     blockers = {
         "backup_accepts_100_mib": "readBinaryBody(req, 100 * 1024 * 1024)" in special,
         "json_limit_22_mib": "22 * 1024 * 1024" in parser,
-        "alias_get_redirects_to_canonical": "ALIAS_HOSTS.includes(hostHeader)" in special and "https://\${CANONICAL_HOST}\${req.url}" in special,
+        "alias_get_redirects_to_canonical": "ALIAS_HOSTS.includes(hostHeader)" in special and "https://${CANONICAL_HOST}${req.url}" in special,
         "gateway_main_target_current_root": "const MAIN=new URL('https://хвостмаркет.рф')" in manual and "Location:MAIN+url.pathname" in manual,
         "health_probes_current_root": "const MAIN=new URL('https://хвостмаркет.рф')" in health and "MAIN+'/api/checkout-health'" in health,
         "payment_returns_use_public_url": "process.env.PUBLIC_URL" in server["server/routes-payment.js"] and "?payment_return=" in server["server/routes-payment.js"],
