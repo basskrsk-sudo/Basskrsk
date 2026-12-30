@@ -191,6 +191,26 @@ class Tests(unittest.TestCase):
 
 
 
+    def test_direct_origin_release_and_session(self):
+        base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}
+        old=release_env(base,RECEIPT_COPY_TAG,"a"*64)
+        new=release_env(base,DIRECT_TAG,"c"*64)
+        self.assertEqual({k:v for k,v in old.items() if k!="RESERVE_RUNTIME_DIGEST"},{k:v for k,v in new.items() if k!="RESERVE_RUNTIME_DIGEST"})
+        self.assertEqual(destination("direct_origin",RECEIPT_COPY_TAG),DIRECT_TAG)
+        self.assertEqual(destination("direct_origin",DIRECT_TAG),DIRECT_TAG)
+        self.assertTrue(worker_ready_for(DIRECT_TAG,CONTACT_TAG))
+        self.assertNotIn(DIRECT_TAG,WORKER_TAGS)
+        for tag in (REPAIR_TAG,SCANNER_TAG,CONTACT_TAG):
+            with self.assertRaises(SystemExit):destination("direct_origin",tag)
+        for action in ("receipt_copy","rollback_copy","rollback","browser_fix"):
+            with self.assertRaises(SystemExit):destination(action,DIRECT_TAG)
+        def page(origin):
+            data=base64.urlsafe_b64encode(json.dumps({"kind":"attempt","checkoutOrigin":origin}).encode()).decode().rstrip("=")
+            return '<input name="a" value="'+data+"."+"A"*43+'">'
+        check_direct_session(page("https://"+DIRECT_PAY_HOST))
+        for html in (page("https://"+PAY_HOST),page("https://"+DIRECT_PAY_HOST+".evil.example"),''):
+            with self.assertRaises(SystemExit):check_direct_session(html)
+
     def test_receipt_copy_keeps_support_phone_and_existing_worker(self):
         base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}
         old=release_env(base,CONTACT_TAG,"a"*64)
