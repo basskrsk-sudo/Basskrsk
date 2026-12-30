@@ -55,4 +55,63 @@ class GatewayAudit(unittest.TestCase):
             with self.assertRaises(SystemExit):a.inspect_gateway(request,Path(td)/"report.json")
         self.assertEqual(calls,[a.GATEWAYS+"/"+QR_ID])
 
+class BudgetReadinessAudit(unittest.TestCase):
+    def status(self,**changes):
+        import reserve_auto_release as r
+        from reserve_release_plan import SERVING_SOURCE
+        return {"mode":"auto","revision":2,"target":"main","main":"healthy","mainHealthy":True,
+                "reserveReady":False,"telemetryFresh":True,"healthy":2,"failures":0,
+                "cadenceMinutes":3,"sampleAt":180000000,"observationMs":200,
+                "probeProfile":r.WARM_PROFILE,"sampleProfile":r.WARM_PROFILE,
+                "sourceSha":SERVING_SOURCE,"sampleMain":"healthy","sampleReserveReady":False,
+                "warmFallback":False,"readiness":{"form":True,"catalog":True,"maintenance":False},
+                "probeCodes":{"first":{k:"ok" for k in r.PROBE_NAMES},"second":None},**changes}
+
+    def run_audit(self,wrong_candidate=False):
+        import reserve_auto_release as r
+        from urllib.parse import parse_qs,urlsplit
+        from reserve_release_plan import SERVING_VERSION,SERVING_SOURCE
+        from reserve_max_help_release import ROLLBACK_TAG
+        from reserve_rollout_preflight import FUNCTIONS
+        calls=[]
+        def request(url,**kw):
+            calls.append((url,kw))
+            if url.startswith(FUNCTIONS+"/versions:byTag?"):
+                self.assertEqual(kw["method"],"GET");self.assertIsNone(kw["data"])
+                tag=parse_qs(urlsplit(url).query)["tag"][0]
+                self.assertIn(tag,(a.LIVE_TAG,"$latest",ROLLBACK_TAG))
+                ident=("z"*20 if wrong_candidate else a.BUDGET_CANDIDATE_VERSION) if tag=="$latest" else SERVING_VERSION
+                sha=a.BUDGET_CANDIDATE_SOURCE if tag=="$latest" else SERVING_SOURCE
+                return {"id":ident,"functionId":a.FID,"status":"ACTIVE","tags":[tag],
+                        "environment":{"source":sha,"secret":"NEVER_REPORT_THIS"}}
+            self.assertEqual(url,"https://functions.yandexcloud.net/"+a.FID+"?tag="+a.LIVE_TAG+"&integration=raw")
+            self.assertEqual(kw["method"],"POST")
+            self.assertEqual(kw["data"],{"action":"reserve-auto-status"})
+            return {"statusCode":200,"body":json.dumps({"ok":True,"status":self.status()})}
+        with tempfile.TemporaryDirectory() as td,patch.object(r,"warm_source",side_effect=lambda v:v["environment"]["source"]),patch.object(r,"notice_predecessor",return_value=SERVING_VERSION):
+            p=Path(td)/"report.json"
+            if wrong_candidate:
+                with self.assertRaises(SystemExit):a.inspect_budget_readiness(request,p)
+                self.assertEqual(len(calls),2)
+                self.assertEqual(json.loads(p.read_text())["functionInvocations"],0)
+            else:
+                result=a.inspect_budget_readiness(request,p)
+                self.assertEqual(len(calls),5)
+                self.assertEqual(result["managementReads"],4)
+                self.assertEqual(result["functionInvocations"],1)
+                self.assertEqual(result["cloudWrites"],0)
+                self.assertTrue(result["rollbackPinVerified"])
+                self.assertFalse(result["readyForRelease"])
+                self.assertFalse(result["activationAllowed"])
+                self.assertEqual(result["blockingConditions"],["reserve_not_ready","scheduled_reserve_not_ready","scheduled_maintenance_not_ready"])
+                self.assertNotIn("NEVER_REPORT_THIS",p.read_text())
+
+    def test_exact_read_only_readiness(self):self.run_audit()
+    def test_unknown_candidate_no_invocation(self):self.run_audit(wrong_candidate=True)
+    def test_readiness_flags(self):
+        healthy=self.status(reserveReady=True,sampleReserveReady=True,readiness={"form":True,"catalog":True,"maintenance":True})
+        self.assertEqual(a.readiness_failures(healthy),[])
+        stale={**healthy,"target":"hold","telemetryFresh":False,"sampleProfile":None}
+        self.assertEqual(a.readiness_failures(stale),["route_not_serving","telemetry_stale_or_missing","scheduled_warm_sample_missing"])
+
 if __name__=="__main__":unittest.main()

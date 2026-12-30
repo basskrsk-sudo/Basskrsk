@@ -6,7 +6,7 @@ on:
         description: 'Inspect, enable/rollback customer MAX help, or existing reviewed QR operations'
         type: choice
         default: inspect
-        options: [inspect, gateway-audit, budget-preflight, budget-enable, health-hotfix-preflight, health-hotfix-enable, notice-preflight, notice-enable, notice-resume, notice-rollback, help-preflight, help-enable, help-rollback, start-v6-monitor, promote-v6-monitor, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
+        options: [inspect, gateway-audit, budget-readiness, budget-preflight, budget-enable, health-hotfix-preflight, health-hotfix-enable, notice-preflight, notice-enable, notice-resume, notice-rollback, help-preflight, help-enable, help-rollback, start-v6-monitor, promote-v6-monitor, verify-v6-timer, activate-v6, activate-v5, activate, rollback, diagnostic, diagnostic-warm, trial-v6]
       confirmation:
         description: 'Activate / activate-v5: REVIEWED_50_PERCENT_BUDGET_AND_AMVERA; diagnostic / diagnostic-warm: REVIEWED_BILLING_FOR_SIX_READ_ONLY_CLOUD_PROBES (review actual billing first); trial-v6: REVIEWED_BILLING_FOR_SIX_ISOLATED_V6_CYCLES; activate-v6 / start-v6-monitor / promote-v6-monitor: REVIEWED_ACCOUNT_BILLING_AND_V6_ACTIVATION; verify-v6-timer: RUN_SIX_FINITE_V6_TIMER_EVENTS; help-enable/help-rollback: REVIEWED_BUDGET_AND_MAX_CUSTOMER_HELP; help-enable with expired failed trial retirement: REVIEWED_BUDGET_AND_RETIRE_FAILED_QR_TRIAL; notice-enable/notice-rollback: REVIEWED_BUDGET_AND_MAX_ROUTE_NOTICES; notice-enable replacing old help rollback: REVIEWED_BUDGET_AND_REPLACE_HELP_ROLLBACK; notice-resume: REVIEWED_BUDGET_AND_RESUME_MAX_NOTICES; health-hotfix-enable: REVIEWED_QR_HEALTH_HOTFIX (or REVIEWED_QR_HEALTH_HOTFIX_AND_REPLACE_OLD_ROLLBACK if preflight requires exact old rollback replacement); budget-enable: REVIEWED_ACCOUNT_BILLING_AND_YDB_BUDGET_RELEASE (or REVIEWED_ACCOUNT_BILLING_AND_YDB_BUDGET_RELEASE_REPLACE_OLD_ROLLBACK)'
         type: string
@@ -108,8 +108,9 @@ jobs:
           python3 -c 'from pathlib import Path; import textwrap; s=Path(".github/workflows/reserve-auto-prepare.yml").read_text(); compile(textwrap.dedent(s.split("          # gateway-audit-v1\n",1)[1].split("          # gateway-audit-end",1)[0]),"gateway-audit.py","exec")'
   gateway-audit:
     needs: validate
-    # One-time audit after this exact reviewed base; never publish on push.
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.before == '7d7267634fab9173400be03457834f508b685c4c') || (github.event_name == 'workflow_dispatch' && inputs.action == 'gateway-audit'))
+    # One-time read-only readiness audit after this exact reviewed base.
+    # No release or write-capable function action may run on push.
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.event.before == '5e805eb35c9a18ed7442b4270d527d31094d55c6') || (github.event_name == 'workflow_dispatch' && (inputs.action == 'gateway-audit' || inputs.action == 'budget-readiness')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -122,9 +123,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Read existing QR gateway and compare pinned specification
+      - name: Read only the existing gateway or exact live runtime readiness
         env:
           GATEWAY_AUDIT_ONLY: '1'
+          AUDIT_ACTION: ${{ github.event_name == 'push' && 'budget-readiness' || inputs.action }}
         run: |
           python3 - <<'PY'
           # gateway-audit-v1
@@ -137,6 +139,12 @@ jobs:
           if os.environ.get("GITHUB_REPOSITORY")!="basskrsk-sudo/Basskrsk" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!="basskrsk-sudo/Basskrsk/.github/workflows/reserve-auto-prepare.yml@refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch"):
               raise SystemExit("Unexpected QR preparation caller")
           if os.environ.get("GATEWAY_AUDIT_ONLY")!="1":raise SystemExit("Read-only audit required")
+          action=os.environ.get("AUDIT_ACTION")
+          if action not in ("gateway-audit","budget-readiness"):raise SystemExit("Unknown read-only action")
+          if os.environ["GITHUB_EVENT_NAME"]=="push":
+              event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+              if action!="budget-readiness" or event.get("before")!="5e805eb35c9a18ed7442b4270d527d31094d55c6" or event.get("after")!=os.environ["GITHUB_SHA"]:
+                  raise SystemExit("Unexpected one-time readiness audit")
           def valid_id(value):
               return isinstance(value,str) and bool(re.fullmatch(r"[a-z0-9]{20}",value))
           class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -188,8 +196,9 @@ jobs:
           print("Verified OIDC identity and cloud authentication")
           import sys
           sys.path.insert(0,str(Path(os.environ["GITHUB_WORKSPACE"])/"scripts"))
-          from reserve_gateway_audit import inspect_gateway
-          inspect_gateway(lambda url,**kw:request(url,iam,**kw),Path(os.environ["RUNNER_TEMP"])/"gateway-audit.json")
+          from reserve_gateway_audit import inspect_gateway,inspect_budget_readiness
+          audit=inspect_budget_readiness if action=="budget-readiness" else inspect_gateway
+          audit(lambda url,**kw:request(url,iam,**kw),Path(os.environ["RUNNER_TEMP"])/"gateway-audit.json")
           # gateway-audit-end
           PY
       - uses: actions/upload-artifact@v4
@@ -201,7 +210,7 @@ jobs:
           if-no-files-found: warn
   prepare:
     needs: validate
-    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.action != 'gateway-audit'
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.action != 'gateway-audit' && inputs.action != 'budget-readiness'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     concurrency:
