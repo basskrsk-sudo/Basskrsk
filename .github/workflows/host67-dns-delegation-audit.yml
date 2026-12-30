@@ -1,0 +1,121 @@
+name: Host67 DNS delegation parity (read only)
+on:
+  push:
+    branches: [audit/host67-dns-delegation-20261230]
+    paths: ['.github/workflows/host67-dns-delegation-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/audit/host67-dns-delegation-20261230'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Compare old and prospective authoritative nameservers
+        run: |
+          command -v dig
+          python3 - <<'PY'
+          import concurrent.futures as cf
+          import json, re, subprocess, sys
+          D="xn--80adktilqfjfx.xn--p1ai."
+          OLD=("ns1.reg.ru","ns2.reg.ru")
+          NEW=("ns1.host67.com","ns2.host67.com","ns3.host67.com")
+          EXPECT={
+            ("@","A"):"185.147.26.234",
+            ("_acme-challenge","CNAME"):"fpqdsi1j0ake2pale596.cm.yandexcloud.net.",
+            ("_acme-challenge.pay","CNAME"):"fpq67a6c29lrthbp257k.cm.yandexcloud.net.",
+            ("_acme-challenge.qr","CNAME"):"fpqlfnuisj1i1fcbfngp.cm.yandexcloud.net.",
+            ("pay","CNAME"):"d5d5naouddt051botnm9.kocrdvxt.apigw.yandexcloud.net.",
+            ("qr","CNAME"):"d5dq1bmrrc88057n5bub.wnq2w1o5.apigw.yandexcloud.net.",
+            ("_amvera","TXT"):'"basskrsk-tajga"'
+          }
+          def fqdn(label):
+              return D if label=="@" else label+"."+D
+          def query(server,name,kind):
+              args=["dig","+time=3","+tries=1","+noall","+answer","+authority","+comments","+nocookie"]
+              if server: args+=["@"+server,"+norecurse"]
+              args += [name,kind]
+              try:
+                  p=subprocess.run(args,capture_output=True,text=True,timeout=8,check=True)
+                  status=re.search(r"status: ([A-Z]+)",p.stdout)
+                  flags=re.search(r"flags: ([^;]+);",p.stdout)
+                  if not status or not flags:return {"status":"unconfirmed","aa":False,"rows":[]}
+                  rows=[]
+                  for l in p.stdout.splitlines():
+                      if not l or l.startswith(";"):continue
+                      parts=l.split(maxsplit=4)
+                      if len(parts)==5 and parts[0].lower()==name.lower() and parts[1].isdigit() and parts[2]=="IN" and parts[3]==kind:
+                          rows.append({"ttl":int(parts[1]),"value":parts[4].lower() if kind in ("CNAME","NS") else parts[4]})
+                  return {"status":status.group(1),"aa":"aa" in flags.group(1).split(),"rows":rows}
+              except (OSError,subprocess.SubprocessError):
+                  return {"status":"transport_unconfirmed","aa":False,"rows":[]}
+          def emit(**kw):
+              print("DNS PARITY: "+json.dumps(kw,ensure_ascii=True,sort_keys=True),flush=True)
+          def values(r):
+              return sorted(x["value"] for x in r["rows"])
+          def authoritative(r):
+              return r["aa"] and r["status"] in ("NOERROR","NXDOMAIN")
+          tasks=set(EXPECT)
+          tasks.update(("@",k) for k in ("NS","SOA","AAAA","CNAME","MX","TXT","CAA","HTTPS","SVCB","SRV","NAPTR","DNAME"))
+          for label in ("www","pay","qr","mail","autodiscover","*","hm-delegation-audit-20261230"):
+              tasks.update((label,k) for k in ("A","AAAA","CNAME"))
+          tasks.update((label,"TXT") for label in ("_dmarc","_acme-challenge","_acme-challenge.pay","_acme-challenge.qr"))
+          tasks.update((label,"MX") for label in ("mail","*"))
+          keys=[(s,label,k) for s in OLD+NEW for label,k in sorted(tasks)]
+          with cf.ThreadPoolExecutor(max_workers=10) as ex:
+              answers=dict(zip(keys,ex.map(lambda z:query(z[0],fqdn(z[1]),z[2]),keys)))
+          errors=[]
+          for s in OLD+NEW:
+              checked=0
+              for (label,k),want in EXPECT.items():
+                  r=answers[s,label,k]
+                  ok=authoritative(r) and r["status"]=="NOERROR" and values(r)==[want] and (s in OLD or all(x["ttl"]==300 for x in r["rows"]))
+                  emit(stage="record",server=s,label=label,type=k,status=r["status"],aa=r["aa"],rows=r["rows"],matches=ok)
+                  if not ok:errors.append([s,label,k,"record_mismatch"])
+                  else:checked+=1
+              r=answers[s,"@","NS"]
+              want=sorted(x+"." for x in (OLD if s in OLD else NEW))
+              ok=authoritative(r) and r["status"]=="NOERROR" and values(r)==want
+              emit(stage="zone_ns",server=s,result=r,matches=ok)
+              if not ok:errors.append([s,"@","NS","zone_ns_mismatch"])
+              r=answers[s,"@","SOA"]
+              ok=authoritative(r) and r["status"]=="NOERROR" and len(r["rows"])==1
+              emit(stage="soa",server=s,result=r,matches=ok)
+              if not ok:errors.append([s,"@","SOA","soa_unconfirmed"])
+              for label,k in sorted(tasks-set(EXPECT)-{("@","NS"),("@","SOA")}):
+                  r=answers[s,label,k]
+                  # The screenshot/import contains exactly seven user records.
+                  # Unexpected RRsets (even if both providers have them) require review.
+                  ok=authoritative(r) and not r["rows"]
+                  if not ok:
+                      errors.append([s,label,k,"additional_or_unconfirmed_rrset"])
+                      emit(stage="extra",server=s,label=label,type=k,result=r)
+              emit(stage="server",server=s,expected_records_matched=checked,expected_records=7,probed_types=len(tasks))
+          for group in (OLD,NEW):
+              soa=[values(answers[s,"@","SOA"]) for s in group]
+              if not all(v==soa[0] for v in soa):errors.append([list(group),"SOA","inconsistent"])
+          parent=query(None,"xn--p1ai.","NS")
+          parents=values(parent)
+          valid_parent=parent["status"]=="NOERROR" and 1<=len(parents)<=10 and all(re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,253}\.",s) for s in parents)
+          emit(stage="parent_nameservers",confirmed=valid_parent,servers=parents if valid_parent else [])
+          if not valid_parent:errors.append(["parent","NS","unconfirmed"])
+          else:
+              for ns in parents:
+                  rr=query(ns,D,"NS")
+                  ds=query(ns,D,"DS")
+                  old_delegated=rr["status"]=="NOERROR" and values(rr)==sorted(x+"." for x in OLD)
+                  # A DS must be absent with an authoritative NOERROR response.
+                  no_ds=ds["status"]=="NOERROR" and ds["aa"] and not ds["rows"]
+                  emit(stage="parent",server=ns,delegation=rr,ds=ds,old_delegated=old_delegated,no_ds=no_ds)
+                  if not old_delegated or not no_ds:errors.append([ns,"parent_delegation_or_dnssec_unconfirmed"])
+          # No AXFR, no private API, no mutations. This verifies named RRsets,
+          # not arbitrary undisclosed labels or the provider's future billing.
+          emit(stage="complete",all_checks_passed=not errors,errors=errors,
+               current_expected_servers=list(OLD),candidate_servers=list(NEW),
+               expected_custom_records=7,candidate_ttl=300,
+               arbitrary_labels_not_enumerated=True,billing_verified=False,
+               dns_writes=0,production_requests=0,cloud_api_calls=0,
+               deployment_changed=False,ssl_verified=False)
+          if errors:sys.exit(1)
+          PY
