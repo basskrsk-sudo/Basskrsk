@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Read exact scoped DNS zone without preview or writes
+      - name: Read exact scoped zone and rehearse a hypothetical TTL-only preview (never apply)
         env:
           HM_HOST67_DNS_READ_TOKEN: ${{ secrets.HM_HOST67_DNS_READ_TOKEN }}
-        run: python3 scripts/host67-dns-readiness.py
+        run: python3 scripts/host67-dns-readiness.py --preview-contract

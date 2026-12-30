@@ -21,6 +21,17 @@ class ReadinessTests(unittest.TestCase):
         return {"ok":True,"aa":ns is not None and not referral,"status":"NOERROR",
                 "rows":[{"type":kind,"ttl":300,"value":v} for v in vals]}
 
+    def test_direct_origin_requires_checkout_semantics(self):
+        path="/api/checkout-health"
+        self.assertTrue(m.origin_health(path,200,False,b'{"status":"ok","code":"ok"}')["checkout_ready"])
+        for status,redirect,body in ((200,False,b'{"status":"ok"}'),
+                (200,False,b'{"status":"ok","code":"database_busy"}'),
+                (200,False,b"<html>ok</html>"),(200,False,b"[]"),
+                (200,True,b'{"status":"ok","code":"ok"}'),
+                (503,False,b'{"status":"ok","code":"ok"}')):
+            self.assertFalse(m.origin_health(path,status,redirect,body)["checkout_ready"])
+        self.assertTrue(m.origin_health("/api/live",200,False,b'{"status":"ok"}')["live"])
+
     def test_exact_host67_delegation_and_gateways(self):
         r=m.dns_inventory(self.lookup)
         self.assertTrue(r["host67_dns_readiness"])

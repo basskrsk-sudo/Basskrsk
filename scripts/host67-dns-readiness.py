@@ -1,4 +1,4 @@
-"""Read-only Host67 DNS capability inventory. Never preview or apply changes.
+"""Read-only Host67 DNS inventory and opt-in preview rehearsal. Never apply changes.
 The static publisher's existing token and exact scope are not modified.
 Unknown provider response shapes are reported as field names, never values.
 """
@@ -25,7 +25,9 @@ FIELDS=frozenset(("zone","zones","name","domain","hostname","state","status","re
     "publication_revision","records","items","next_offset","offset","total","count","id",
     "type","ttl","value","content","routes","routing_pro","routing_editable",
     "eligible_domains","serial","record_id","rrtype","data","result","record","owner",
-    "rrsets","published","zone_id","pagination","has_more","ns","nameservers"))
+    "rrsets","published","zone_id","pagination","has_more","ns","nameservers",
+    "preview_id","before","after","diff","added","removed","add","remove","remove_ids",
+    "records_before","records_after","routes_before","routes_after","warnings","changes"))
 
 def log(**fields):
     print("HOST67 DNS: "+json.dumps(fields,ensure_ascii=False),flush=True)
@@ -87,6 +89,9 @@ class DNSMCP(p.MCP):
         else:
             p.need(set(args)=={"zone","offset"} and args["zone"]==DOMAIN
                    and type(args["offset"]) is int and 0<=args["offset"]<=1000,"dns_zone_args")
+        return self._invoke(name,args)
+
+    def _invoke(self,name,args):
         result=self.request("tools/call",{"name":name,"arguments":args})
         p.need(result.get("isError") is not True,"dns_tool_error")
         if isinstance(result.get("structuredContent"),dict):
@@ -97,6 +102,22 @@ class DNSMCP(p.MCP):
         value=json.loads(content[0]["text"])
         p.need(isinstance(value,dict),"dns_result_object")
         return value
+
+class DNSPreviewMCP(DNSMCP):
+    """Fixed preview only. Generic call() remains restricted to reads."""
+    def rehearsal(self,rows,revision):
+        args=rehearsal_args(rows,revision)
+        p.need(self.schemas is not None,"preview_not_initialized")
+        schema=self.schemas["preview_dns_changes"]
+        props=schema.get("properties",{})
+        required=schema.get("required",[])
+        p.need(isinstance(required,list) and set(required)<=set(args)<=set(props),
+               "preview_argument_schema")
+        p.need(all(isinstance(props[k],dict) and props[k].get("type")==typ
+                   for k,typ in (("zone","string"),("revision","integer"),
+                                 ("remove_ids","array"),("add","array")),"preview_argument_types")
+        return self._invoke("preview_dns_changes",args)
+
 
 def fqdn(value):
     if not isinstance(value,str):
@@ -204,8 +225,7 @@ def summarize(rows,revision):
             "zone_backup_verified":False,"root_ssl_verified":False,
             "preview_calls":0,"dns_writes":0,"activation_allowed":False}
 
-def inspect(client):
-    client.initialize()
+def read_zone(client):
     listing=client.call("list_dns_zones",{})
     log(stage="list_response",shape=shape(listing))
     zones=listing.get("zones")
@@ -232,18 +252,52 @@ def inspect(client):
         if next_offset is None:
             p.need(expected_total is None or len(rows)==expected_total,"dns_incomplete_records")
             report=summarize(rows,revision)
-            log(stage="complete",**report)
-            return report
+            return rows,revision,report
         p.need(len(batch)>0 and next_offset==offset+len(batch),"dns_offset_progress")
         offset=next_offset
     raise p.Guard("dns_page_limit")
 
+def rehearsal_args(rows,revision):
+    baseline=summarize(rows,revision)
+    p.need(type(revision) is int and revision>=0 and baseline["api_zone_matches_public_baseline"],
+           "preview_baseline_mismatch")
+    root=[r for r in rows if owner(r["name"])==DOMAIN and r["type"]=="A"]
+    p.need(len(root)==1,"preview_root_count")
+    # Hypothetical TTL-only edit. NEVER apply. Keep the actual known IP.
+    return {"zone":DOMAIN,"revision":revision,"remove_ids":[record_id(root[0])],
+            "add":[{"name":"@","type":"A","ttl":600,"value":KNOWN_MAIN}]}
+
+def inspect(client,*,preview_contract=False):
+    client.initialize()
+    rows,revision,report=read_zone(client)
+    if preview_contract:
+        rehearsal_args(rows,revision)
+        try:
+            result=client.rehearsal(rows,revision)
+        finally:
+            after,rev,check=read_zone(client)
+            p.need(rev==revision and sorted(after,key=record_id)==sorted(rows,key=record_id)
+                   and check["api_zone_matches_public_baseline"],"preview_zone_changed")
+            log(stage="post_preview_read",zone_unchanged=True,record_count=len(after),
+                revision=rev,dns_writes=0,activation_allowed=False)
+        log(stage="preview_response",shape=shape(result))
+        p.need(isinstance(result,dict) and isinstance(result.get("preview_id"),str)
+               and bool(result["preview_id"]),"preview_id_not_confirmed")
+        report.update(preview_calls=1,preview_contract_rehearsed=True,
+                      hypothetical_ttl_only=True,post_preview_zone_unchanged=True,
+                      production_failover_diff_verified=False)
+    log(stage="complete",**report)
+    return report
+
 def main():
+    p.need(sys.argv[1:] in ([],["--preview-contract"]),"unknown_arguments")
+    preview_contract=sys.argv[1:]==["--preview-contract"]
     token=os.environ.get("HM_HOST67_DNS_READ_TOKEN","")
     if not token:
         log(stage="blocked",reason="missing_separate_restricted_token",dns_writes=0,activation_allowed=False)
         return
-    inspect(DNSMCP(token))
+    client=DNSPreviewMCP(token) if preview_contract else DNSMCP(token)
+    inspect(client,preview_contract=preview_contract)
 
 if __name__=="__main__":
     try:

@@ -1,6 +1,6 @@
 """Public DNS and fixed synthetic static-site HTTP checks.
 No registrar credentials, no DNS writes, no requests to reserve Yandex or
-live webhooks. One direct read of the existing Amvera liveness endpoint.
+live webhooks. Two direct GETs of existing Amvera health endpoints.
 """
 import http.client
 import json
@@ -59,12 +59,23 @@ def request(host,path,method="GET",host_header=None):
         data=r.read(16385)
         result={"http":r.status,"tls":True,"redirect":bool(r.getheader("Location"))}
         if host==ORIGIN:
-            try:result["live"]=r.status==200 and json.loads(data).get("status")=="ok"
-            except (ValueError,AttributeError):result["live"]=False
+            result.update(origin_health(path,r.status,result["redirect"],data))
         return result
     except (OSError,http.client.HTTPException):
         return {"tls":False,"http":None}
     finally:conn.close()
+
+def origin_health(path,status,redirect,body):
+    try:
+        data=json.loads(body)
+    except (ValueError,TypeError):
+        data={}
+    ready=(status==200 and redirect is False and isinstance(data,dict) and data.get("status")=="ok")
+    if path=="/api/live":
+        return {"live":ready}
+    if path=="/api/checkout-health":
+        return {"checkout_ready":ready and data.get("code")=="ok"}
+    return {}
 
 def values(result,typ):
     return sorted({row["value"].rstrip(".").lower() if typ=="NS" else row["value"]
@@ -130,6 +141,7 @@ def main():
     report.update(read_only_dns=True,dns_writes=0,root=DOMAIN,
         technical_stage_dns_not_panel_ip=stage,
         direct_amvera_live=request(ORIGIN,"/api/live",host_header=DOMAIN),
+        direct_amvera_checkout=request(ORIGIN,"/api/checkout-health",host_header=DOMAIN),
         synthetic_posts_to_static_test_site_only=synthetic,
         static_post_rejection_confirmed=reject,
         host67_dns_api_access_verified=False,
