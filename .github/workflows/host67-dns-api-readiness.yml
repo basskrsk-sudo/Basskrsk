@@ -1,0 +1,42 @@
+name: Host67 DNS API read only
+on:
+  pull_request:
+    paths:
+      - 'scripts/host67-dns-readiness.py'
+      - 'scripts/test_host67_dns_readiness.py'
+      - '.github/workflows/host67-dns-api-readiness.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/host67-dns-readiness.py'
+      - '.github/workflows/host67-dns-api-readiness.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 scripts/test_host67_dns_readiness.py
+          python3 scripts/test_host67_free_probe.py
+  inspect:
+    needs: verify
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: hm-host67-dns-read-only
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read exact scoped DNS zone without preview or writes
+        env:
+          HM_HOST67_DNS_READ_TOKEN: ${{ secrets.HM_HOST67_DNS_READ_TOKEN }}
+        run: python3 scripts/host67-dns-readiness.py

@@ -1,0 +1,77 @@
+import importlib.util
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+spec=importlib.util.spec_from_file_location("dns",Path(__file__).with_name("host67-dns-readiness.py"))
+m=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+class Client:
+    def __init__(self,pages):
+        self.pages=iter(pages)
+        self.calls=[]
+    def initialize(self):
+        pass
+    def call(self,name,args):
+        self.calls.append((name,args))
+        if name=="list_dns_zones":
+            return {"zones":[{"zone":m.DOMAIN}]}
+        assert name=="get_dns_zone"
+        return next(self.pages)
+
+def rows():
+    return [{"id":"r1","name":"@","type":"A","ttl":300,"value":m.KNOWN_MAIN},
+            {"id":"r2","name":"pay","type":"CNAME","ttl":300,"value":m.PROTECTED["pay"]},
+            {"id":"r3","name":"qr","type":"CNAME","ttl":300,"value":m.PROTECTED["qr"]},
+            {"id":"r4","name":"@","type":"TXT","ttl":300,"value":"PRIVATE_FIXTURE_NOT_LOGGED"}]
+
+def page(records,offset=None,**change):
+    return dict({"zone":m.DOMAIN,"state":"active","revision":5,"publication_revision":5,
+                 "records":records,"routes":[],"next_offset":offset},**change)
+
+class Tests(unittest.TestCase):
+    def test_exact_scope_required(self):
+        with self.assertRaises(m.p.Guard):
+            m.DNSMCP("h67_full_token_fixture_123")
+        c=m.DNSMCP("h67_mcp_fixture_12345")
+        c.schemas={}
+        for name in ("apply_dns_changes","publish_site","add_domain","preview_dns_changes"):
+            with self.assertRaises(m.p.Guard):
+                c.call(name,{})
+    def test_complete_read_only_and_no_private_values(self):
+        c=Client([page(rows()[:2],2),page(rows()[2:])])
+        with patch.object(m,"log") as log:
+            r=m.inspect(c)
+            self.assertTrue(r["api_zone_matches_public_baseline"])
+            self.assertEqual(r["record_count"],4)
+            self.assertEqual(r["dns_writes"],0)
+            self.assertFalse(r["activation_allowed"])
+            self.assertNotIn("PRIVATE_FIXTURE_NOT_LOGGED",str(log.call_args_list))
+        self.assertEqual([x[0] for x in c.calls],["list_dns_zones","get_dns_zone","get_dns_zone"])
+    def test_reject_stale_wrong_zone_routing_and_missing_record_id(self):
+        for change in ({"publication_revision":4},{"zone":"example.org"},{"routes":[{}]},{"state":"syncing"}):
+            with self.assertRaises(m.p.Guard):
+                m.inspect(Client([page(rows(),**change)]))
+        bad=rows()
+        bad[0].pop("id")
+        with self.assertRaises(m.p.Guard):
+            m.inspect(Client([page(bad)]))
+    def test_reject_duplicate_and_pagination_race(self):
+        for pages in ([page(rows()[:2],2),page(rows()[2:],revision=6,publication_revision=6)],
+                      [page(rows()[:2],1)],
+                      [page(rows()+rows()[:1])]):
+            with self.assertRaises(m.p.Guard):
+                m.inspect(Client(pages))
+    def test_extra_address_or_bad_ttl_not_ready(self):
+        for mode in ("ttl","extra","cname"):
+            records=rows()
+            if mode=="ttl":
+                records[0]["ttl"]=3600
+            elif mode=="extra":
+                records.append({"id":"r5","name":"@","type":"AAAA","ttl":300,"value":"2001:db8::1"})
+            else:
+                records[1]["value"]="elsewhere.example."
+            self.assertFalse(m.inspect(Client([page(records)]))["api_zone_matches_public_baseline"])
+
+if __name__=="__main__":
+    unittest.main()
