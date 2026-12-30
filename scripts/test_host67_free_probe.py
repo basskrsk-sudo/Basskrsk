@@ -50,19 +50,40 @@ class TestGuard(unittest.TestCase):
             with self.assertRaises(p.Guard):
                 p.publish_guard(s, True, confirmation, True)
     def test_update_guard(self):
-        for old, phrase in [("probe","UPDATE_TEST_ROUTER_747"),("router","RESTORE_TEST_PROBE_747")]:
+        for old, new, phrase in p.UPDATE_ACTIONS.values():
             size = sum(map(len,p.profile_files(old).values()))
             site = self.site()
             site.update(published=True,disk_bytes=size+16)
-            p.update_guard(site,True,phrase,False,old)
-            p.update_guard(site,None,phrase,True,old)
+            p.update_guard(site,True,phrase,False,old,new)
+            p.update_guard(site,None,phrase,True,old,new)
             for changed in [{"disk_bytes":size+65},{"disk_bytes":size-1},{"spa":False},{"published":False},{"id":748}]:
                 other = dict(site,**changed)
                 with self.assertRaises(p.Guard):
-                    p.update_guard(other,True,phrase,True,old)
+                    p.update_guard(other,True,phrase,True,old,new)
             for d, c, operator in [(False,phrase,True),(None,phrase,False),(True,"",True)]:
                 with self.assertRaises(p.Guard):
-                    p.update_guard(site,d,c,operator,old)
+                    p.update_guard(site,d,c,operator,old,new)
+    def test_incident_archive_and_direction_guards(self):
+        from unittest.mock import patch
+        with zipfile.ZipFile(io.BytesIO(p.make_archive("incident"))) as z:
+            self.assertEqual(set(z.namelist()), {"index.html", "incident.css", "incident.js"})
+            self.assertIn(b"const ROOT_INCIDENT_ARMED=false;", z.read("incident.js"))
+        for old, new, phrase in p.UPDATE_ACTIONS.values():
+            site = self.site()
+            site.update(published=True, disk_bytes=sum(map(len, p.profile_files(old).values()))+1)
+            for wrong_old, wrong_new, wrong_phrase in p.UPDATE_ACTIONS.values():
+                if (old,new) != (wrong_old,wrong_new):
+                    with self.assertRaises(p.Guard):
+                        p.update_guard(site, True, wrong_phrase, True, old, new)
+        root,names,marker = p.PROFILES["incident"]
+        files=p.profile_files("incident")
+        original=Path.read_bytes
+        def armed(path):
+            raw=original(path)
+            return raw.replace(b"const ROOT_INCIDENT_ARMED=false;",b"const ROOT_INCIDENT_ARMED=true;") if path==root/"incident.js" else raw
+        with patch.object(Path,"read_bytes",armed):
+            with self.assertRaises(p.Guard):
+                p.make_archive("incident")
     def test_version_detection_and_exact_probe(self):
         from unittest.mock import patch
         for profile in p.PROFILES:
