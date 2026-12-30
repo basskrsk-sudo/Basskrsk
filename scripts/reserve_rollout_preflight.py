@@ -17,6 +17,8 @@ ORG = "https://organization-manager.api.cloud.yandex.net/organization-manager/v1
 YDB_ID = "etn61avdo771bma82st2"
 YDB = "https://ydb.api.cloud.yandex.net/ydb/v1/databases/" + YDB_ID
 PAY_HOST = "pay." + "хвостмаркет.рф".encode("idna").decode("ascii")
+DIRECT_PAY_ID = "d5d5naouddt051botnm9"
+DIRECT_PAY_HOST = DIRECT_PAY_ID + ".kocrdvxt.apigw.yandexcloud.net"
 MAIN_HOSTS = {s.encode("idna").decode("ascii") for s in ("хвостмаркет.рф","тайга-корм.рф")}
 QR_ID = "d5dq1bmrrc88057n5bub"
 QR_HOST = QR_ID + ".wnq2w1o5.apigw.yandexcloud.net"
@@ -78,7 +80,7 @@ def http(url,shop=None,secret=None):
         require(p.hostname=="api.yookassa.ru" and p.path=="/v3/payments" and shop==SHOP and isinstance(secret,str) and re.fullmatch(r"live_[A-Za-z0-9_-]+",secret))
         headers["Authorization"]="Basic "+base64.b64encode((shop+":"+secret).encode()).decode()
     else:
-        require(p.hostname in {PAY_HOST,QR_HOST} and secret is None)
+        require(p.hostname in {PAY_HOST,QR_HOST,DIRECT_PAY_HOST} and secret is None)
     request=req.Request(url,method="GET",headers=headers)
     try:
         with req.build_opener(NoRedirect()).open(request,timeout=12) as r:
