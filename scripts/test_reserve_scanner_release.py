@@ -300,3 +300,88 @@ class Tests(unittest.TestCase):
         free_retired_preview(request,get,fid,base,"unclassified",lambda:None)
         self.assertEqual(len(calls),1)
         self.assertTrue(calls[0][0].endswith(":removeTag"))
+
+    def direct_quota_fixture(self):
+        fid="f"*20
+        base={"RESERVE_MAINTENANCE_RELEASE":REPAIR_TAG,"EMERGENCY_SIGNING_KEY":"fixture","RESERVE_RUNTIME_DIGEST":"b"*64}
+        rows=[]
+        for tag,vid in AUDITED_DIRECT_PINS.items():
+            existing=next((v for v in rows if v["id"]==vid),None)
+            if existing:
+                existing["tags"].append(tag)
+            else:
+                env=base if tag==REPAIR_TAG else release_env(base,tag,"a"*64) if tag in TAGS else {}
+                rows.append({"id":vid,"functionId":fid,"status":"ACTIVE","tags":[tag],
+                             "environment":env,"description":"Integrated live reserve "+tag,
+                             "runtime":"nodejs22","entrypoint":"index.handler","serviceAccountId":RUNTIME})
+        for i in range(3):
+            rows.append({"id":str(i)*20,"functionId":fid,"status":"ACTIVE","tags":["historical-"+str(i)]})
+        scanner=next(v for v in rows if SCANNER_TAG in v["tags"])
+        calls=[]
+        def get(url):
+            if "/scalingPolicies?" in url:return {"scalingPolicies":[]}
+            if url==FUNCTIONS+"/versions/"+scanner["id"]:return copy.deepcopy(scanner)
+            if "/versions?" in url:return {"versions":copy.deepcopy(rows)}
+            if "/versions:byTag?" in url and "tag="+SCANNER_TAG in url:return copy.deepcopy(scanner)
+            raise AssertionError("Unexpected read")
+        def request(url,data,label):
+            calls.append((url,data,label))
+            self.assertEqual(data,{"tag":SCANNER_TAG})
+            self.assertTrue(url.startswith(FUNCTIONS+"/versions/"+scanner["id"]+":"))
+            if url.endswith(":removeTag"):scanner["tags"].remove(SCANNER_TAG)
+            elif url.endswith(":setTag"):scanner["tags"].append(SCANNER_TAG)
+            else:raise AssertionError("Unexpected write")
+            return {"done":True,"response":{}}
+        return fid,base,rows,scanner,calls,get,request
+
+    def test_direct_retirement_requires_explicit_approval_and_exact_serving_worker(self):
+        for action,serving,worker,flag in (
+            ("direct_origin",CONTACT_TAG,CONTACT_TAG,"false"),
+            ("direct_origin",CONTACT_TAG,MANUAL_TAG,"true"),
+            ("direct_origin",RECEIPT_COPY_TAG,CONTACT_TAG,"true"),
+            ("receipt_copy",CONTACT_TAG,CONTACT_TAG,"true")):
+            self.assertFalse(direct_retirement_allowed(action,serving,worker,{"SCANNER_RETIRE_CONFIRMED":flag}))
+        self.assertTrue(direct_retirement_allowed("direct_origin",CONTACT_TAG,CONTACT_TAG,{"SCANNER_RETIRE_CONFIRMED":"true"}))
+
+    def test_direct_retirement_preserves_all_other_pins_and_version_then_restores(self):
+        for reason in ("serverless.functionTags.count","unclassified"):
+            fid,base,rows,scanner,calls,get,request=self.direct_quota_fixture()
+            original=tag_inventory(rows,fid)
+            checks=[]
+            before=free_retired_scanner(request,get,fid,base,reason,lambda:checks.append(True))
+            self.assertEqual(before,original)
+            self.assertEqual(scanner["tags"],[])
+            self.assertEqual(tag_inventory(rows,fid),{k:v for k,v in original.items() if k!=SCANNER_TAG})
+            self.assertEqual(len(calls),1)
+            self.assertEqual(len(checks),3)
+            restore_retired_scanner(request,get,fid,before,lambda:None)
+            self.assertEqual(tag_inventory(rows,fid),original)
+            self.assertEqual(len(calls),2)
+
+    def test_direct_retirement_rejects_inventory_changes_other_quota_and_scaling_policy(self):
+        for mode in ("other_quota","fewer_tags","different_id","shared","policy","consumer"):
+            fid,base,rows,scanner,calls,get,request=self.direct_quota_fixture()
+            reason="unclassified"
+            if mode=="other_quota":reason="serverless.concurrentFunctionOperations.count"
+            if mode=="fewer_tags":rows.pop()
+            if mode=="different_id":scanner["id"]="z"*20
+            if mode=="shared":
+                scanner["tags"].append(rows[-1]["tags"].pop())
+            if mode=="policy":
+                original=get
+                def get(url):
+                    if "/scalingPolicies?" in url:return {"scalingPolicies":[{"functionId":fid,"tag":SCANNER_TAG}]}
+                    return original(url)
+            def guard():
+                if mode=="consumer":raise SystemExit("Gateway changed")
+            with self.assertRaises(SystemExit):
+                free_retired_scanner(request,get,fid,base,reason,guard)
+            self.assertEqual(calls,[])
+
+    def test_direct_retirement_does_not_restore_after_candidate_created(self):
+        fid,base,rows,scanner,calls,get,request=self.direct_quota_fixture()
+        before=free_retired_scanner(request,get,fid,base,"unclassified",lambda:None)
+        rows.append({"id":"z"*20,"functionId":fid,"tags":[DIRECT_TAG]})
+        restore_retired_scanner(request,get,fid,before,lambda:None)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(scanner["tags"],[])

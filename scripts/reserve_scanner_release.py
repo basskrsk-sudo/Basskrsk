@@ -14,7 +14,7 @@ from reserve_live_activation import (REPAIR_TAG,REPAIR_DESCRIPTION,TRIGGER_ID,CA
     operations,tagged,versions,owner,gateway_update,live_env,timers,timer_rule,timer_matches,timer_result,smoke,need,body)
 from reserve_integrated_deploy import wait
 from reserve_rollout_preflight import (FUNCTIONS,GATEWAYS,PAY_HOST,DIRECT_PAY_HOST,DIRECT_PAY_ID,OBJECT,ROUTES,cloud_list,by_name,private_access,spec,version,
-    checkout_gateway,domains,creds,rollback_state,provider_pending,catalog_state,valid_id,object_list)
+    checkout_gateway,domains,creds,rollback_state,provider_pending,catalog_state,valid_id,object_list,ROLLBACK)
 
 PREVIEW_TAG="live-qr-preview-v1"
 SCANNER_TAG="live-qr-scanner-v1"
@@ -315,6 +315,82 @@ def restore_retired_preview(request,get,fid,before,verify_consumers):
     print("Restored retired preview tag; live checkout unchanged",flush=True)
 
 
+# Exact known version pins from read-only inventory run 52811671996,
+# 2026-12-30 18:22 UTC. Three unknown historical labels are not candidates.
+AUDITED_DIRECT_PINS={
+    "$latest":"d4e1249lhgh2mhs8419e",
+    CONTACT_TAG:"d4e1249lhgh2mhs8419e",
+    REPAIR_TAG:"d4e7so6epjcdmq95pf5h",
+    SCANNER_TAG:"d4e803g8h6gu9t3ecqpr",
+    COMPACT_TAG:"d4e49e716639cmrdrsl5",
+    MANUAL_TAG:"d4epcphmcgp5hvbhru48",
+    BROWSER_TAG:"d4epsg8710q0l0r8o037",
+    ROLLBACK:"d4eks8sev1pe170kce99",
+}
+
+
+def direct_retirement_allowed(action,serving,worker,settings):
+    return (action=="direct_origin" and serving==CONTACT_TAG and worker==CONTACT_TAG
+            and settings.get("SCANNER_RETIRE_CONFIRMED")=="true")
+
+
+def free_retired_scanner(request,get,fid,base,reason,verify_consumers):
+    """Retire only the reviewed first scanner label, never its version.
+    Manual explicit approval is required by the caller. A full, unchanged
+    inventory and a tag quota (or unclassified 429) are both required.
+    """
+    before=tag_inventory(versions(get,fid),fid)
+    print("Direct checkout tag inventory: "+str(len(before)-1)+" custom tags; quota reason: "+reason,flush=True)
+    need(reason in ("serverless.functionTags.count","unclassified") and len(before)-1==10,
+         "Reviewed tag capacity not established; no tag removed")
+    need(all(before.get(k)==v for k,v in AUDITED_DIRECT_PINS.items())
+         and not any(k in before for k in (PREVIEW_TAG,RECEIPT_COPY_TAG,DIRECT_TAG)),
+         "Audited checkout pins changed; no tag removed")
+    retired_id=AUDITED_DIRECT_PINS[SCANNER_TAG]
+    need([k for k,v in before.items() if v==retired_id]==[SCANNER_TAG],
+         "Retired scanner version has another pin; no tag removed")
+    retired=version(get,fid,SCANNER_TAG)
+    compatible(retired,base,SCANNER_TAG)
+    need(retired["id"]==retired_id and retired.get("tags")==[SCANNER_TAG],
+         "Retired scanner version changed; no tag removed")
+    verify_consumers()
+    raw=get(FUNCTIONS+"/functions/"+fid+"/scalingPolicies?pageSize=100")
+    need(isinstance(raw,dict) and set(raw)<={"scalingPolicies","nextPageToken"},"Scaling policy inventory unavailable")
+    policies=object_list({"scalingPolicies":raw.get("scalingPolicies",[]),"nextPageToken":raw.get("nextPageToken")},"scalingPolicies")
+    need(all(p.get("functionId")==fid and p.get("tag") in before and p["tag"]!=SCANNER_TAG for p in policies),
+         "Scanner scaling policy or unexpected policy; no tag removed")
+    need(tag_inventory(versions(get,fid),fid)==before,"Version inventory changed; no tag removed")
+    verify_consumers()
+    print("Removing only reviewed historical scanner tag; checkout and worker unchanged",flush=True)
+    wait(get,request(FUNCTIONS+"/versions/"+retired_id+":removeTag",{"tag":SCANNER_TAG},label="Remove only reviewed historical scanner tag"))
+    need(tag_inventory(versions(get,fid),fid)=={k:v for k,v in before.items() if k!=SCANNER_TAG},
+         "Historical tag removal not confirmed; inspect cloud")
+    retained=get(FUNCTIONS+"/versions/"+retired_id)
+    need(retained.get("id")==retired_id and retained.get("functionId")==fid and retained.get("status")=="ACTIVE" and not retained.get("tags",[]),
+         "Historical scanner version retention not confirmed")
+    verify_consumers()
+    print("Historical scanner tag removed; immutable version retained; serving, worker and rollback pins unchanged",flush=True)
+    return before
+
+
+def restore_retired_scanner(request,get,fid,before,verify_consumers):
+    """Restore the exact historical label only if failed publication made no change."""
+    after=tag_inventory(versions(get,fid),fid)
+    if after!={k:v for k,v in before.items() if k!=SCANNER_TAG}:
+        print("Version inventory changed; historical tag restoration requires inspection",flush=True)
+        return
+    verify_consumers()
+    retired_id=AUDITED_DIRECT_PINS[SCANNER_TAG]
+    need(before.get(SCANNER_TAG)==retired_id,"Unexpected restoration pin")
+    retained=get(FUNCTIONS+"/versions/"+retired_id)
+    need(retained.get("id")==retired_id and retained.get("functionId")==fid and retained.get("status")=="ACTIVE" and not retained.get("tags",[]),
+         "Historical scanner version changed; no automatic restoration")
+    wait(get,request(FUNCTIONS+"/versions/"+retired_id+":setTag",{"tag":SCANNER_TAG},label="Restore reviewed historical scanner tag"))
+    need(tag_inventory(versions(get,fid),fid)==before,"Historical scanner tag restoration not confirmed")
+    verify_consumers()
+    print("Historical scanner tag restored; live checkout unchanged",flush=True)
+
+
 def release(request,provider,public,storage,bundle,settings,action):
     get=lambda url:request(url,label="Read-only scanner release inspection")
     need(settings.get("GITHUB_REPOSITORY")=="basskrsk-sudo/Basskrsk" and settings.get("GITHUB_REF")=="refs/heads/main","Unexpected scanner release caller")
@@ -457,7 +533,10 @@ def release(request,provider,public,storage,bundle,settings,action):
         try:
             result=create()
         except VersionCreateThrottled as exc:
-            need(action=="contact_phone" and serving==BROWSER_TAG and active_worker==MANUAL_TAG,"No approved retired tag recovery for this release")
+            preview_recovery=action=="contact_phone" and serving==BROWSER_TAG and active_worker==MANUAL_TAG
+            direct_recovery=direct_retirement_allowed(action,serving,active_worker,settings)
+            print("Scanner version creation throttled: "+exc.reason,flush=True)
+            need(preview_recovery or direct_recovery,"No approved retired tag recovery for this release")
             def verify_consumers():
                 current=checkout_gateway(cloud_list(get,GATEWAYS,"apiGateways"))
                 need(current and current["id"]==g["id"] and spec(get,current)==before and private_access(get,fid),"Live gateway or access changed; no tag removed")
@@ -465,11 +544,13 @@ def release(request,provider,public,storage,bundle,settings,action):
                     if other["id"]!=g["id"]:need(fid not in json.dumps(spec(get,other)),"Another gateway references checkout; no tag removed")
                 _,worker=maintenance()
                 need(worker==active_worker and version(get,fid,serving)["id"]==previous["id"] and version(get,fid,REPAIR_TAG)["id"]==old["id"],"Live or rollback identity changed; no tag removed")
-            retired=free_retired_preview(request,get,fid,base,exc.reason,verify_consumers)
+            retire=free_retired_scanner if direct_recovery else free_retired_preview
+            restore=restore_retired_scanner if direct_recovery else restore_retired_preview
+            retired=retire(request,get,fid,base,exc.reason,verify_consumers)
             try:
                 result=create()
             except (Exception,SystemExit):
-                restore_retired_preview(request,get,fid,retired,verify_consumers)
+                restore(request,get,fid,retired,verify_consumers)
                 raise
         new=version(get,fid,target);need(new["id"]==result.get("id"),"Scanner version identity not confirmed")
     compatible(new,base,target)
