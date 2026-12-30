@@ -1,4 +1,4 @@
-"""Read the published Host67 V2 bytes, then exercise them in an isolated Chromium.
+"""Read the published Host67 router or incident candidate, then exercise it in an isolated Chromium.
 Only fixed synthetic GET paths on the existing free static site are retrieved.
 No MCP secret, Yandex, Amvera, DNS changes, payment requests, or actual
 browser egress to other hosts. A real Chromium enforces the served CSP.
@@ -68,11 +68,23 @@ def get_fixture(path, expected, is_html):
     finally:
         c.close()
 
-def build_fixtures():
-    files = P.profile_files("router")
-    fixtures = {ORIGIN + path: get_fixture(path, files["index.html"], True) for _, path, *_ in CASES}
-    for name in ("router.js", "router.css"):
-        fixtures[ORIGIN + "/" + name] = get_fixture("/" + name, files[name], False)
+INCIDENT_CASES = (
+    ("home", "/", "Основной магазин временно недоступен. Не повторяйте начатую оплату."),
+    ("legacy", "/?ref=TEST&product=TEST", "Товарный QR распознан. Переход на резерв пока не включён."),
+    ("path", "/p/TEST/TEST", "Товарный QR распознан. Переход на резерв пока не включён."),
+    ("tracking", "/p/TEST/TEST?utm_source=qr_test", "Товарный QR распознан. Переход на резерв пока не включён."),
+    ("return", "/p/TEST/TEST?payment_return=TEST", "Возврат по уже начатому заказу. Повторная оплата не предлагается."),
+    ("duplicate", "/?ref=TEST&ref=OTHER&product=TEST", "Основной магазин временно недоступен. Не повторяйте начатую оплату."),
+    ("api", "/api/yookassa-webhook", "Серверный запрос не поддерживается аварийной страницей."),
+)
+
+def build_fixtures(profile):
+    files = P.profile_files(profile)
+    cases = CASES if profile == "router" else INCIDENT_CASES
+    fixtures = {ORIGIN + path: get_fixture(path, files["index.html"], True) for _, path, *_ in cases}
+    for name in files:
+        if name != "index.html":
+            fixtures[ORIGIN + "/" + name] = get_fixture("/" + name, files[name], False)
     return fixtures
 
 INIT = """(() => {
@@ -86,8 +98,12 @@ INIT = """(() => {
   });
 })();"""
 
-def browser_case(browser, fixtures, case):
-    label, path, kind, target, recognized = case
+def browser_case(browser, fixtures, case, profile="router"):
+    label, path, *_ = case
+    if profile == "router":
+        _, _, kind, target, recognized = case
+    else:
+        _, _, expected_status = case
     context = browser.new_context(service_workers="block", accept_downloads=False)
     context.add_init_script(INIT)
     blocked = []
@@ -109,25 +125,29 @@ def browser_case(browser, fixtures, case):
     page.on("pageerror", lambda _: errors.append("page_error"))
     try:
         page.goto(ORIGIN + path, wait_until="load", timeout=12000)
-        page.wait_for_function("document.getElementById('status')?.textContent !== 'Проверяем адрес…'", timeout=5000)
+        placeholder = "Проверяем адрес…" if profile == "router" else "Проверяем ссылку…"
+        page.wait_for_function("expected => document.getElementById('status')?.textContent !== expected", arg=placeholder, timeout=5000)
         page.wait_for_function(
             "window.__hmCspViolations.some(e => e.blocked === 'inline' && e.directive.startsWith('script-src') && e.disposition === 'enforce')",
             timeout=5000)
         data = page.evaluate("""() => ({
-            kind: document.getElementById('kind').textContent,
-            target: document.getElementById('target').textContent,
+            kind: document.getElementById('kind')?.textContent,
+            target: document.getElementById('target')?.textContent,
             status: document.getElementById('status').textContent,
-            mode: document.getElementById('mode').textContent,
-            hidden: document.getElementById('continue').hidden,
-            hasHref: document.getElementById('continue').hasAttribute('href'),
+            mode: document.getElementById('mode')?.textContent,
+            hidden: (document.getElementById('continue') || document.getElementById('open')).hidden,
+            hasHref: (document.getElementById('continue') || document.getElementById('open')).hasAttribute('href'),
             providerScriptPresent: Array.from(document.scripts).some(s => !s.src && s.textContent.includes('app.67hosting.ru/px')),
             meta: document.querySelector('meta[http-equiv="Content-Security-Policy"]').content,
             events: window.__hmCspViolations
         })""")
         require(page.url == ORIGIN + path, "unexpected_navigation")
-        require(data["kind"] == kind and data["target"].startswith(target), "unexpected_classification")
-        require(data["mode"] == "Проверка без внешних запросов", "unexpected_live_mode")
-        require(data["status"] == ("Маршрут распознан. Переход не выполняется." if recognized else "Автоматический переход заблокирован."), "unexpected_status")
+        if profile == "router":
+            require(data["kind"] == kind and data["target"].startswith(target), "unexpected_classification")
+            require(data["mode"] == "Проверка без внешних запросов", "unexpected_live_mode")
+            require(data["status"] == ("Маршрут распознан. Переход не выполняется." if recognized else "Автоматический переход заблокирован."), "unexpected_status")
+        else:
+            require(data["status"] == expected_status, "unexpected_status")
         require(data["hidden"] and not data["hasHref"], "live_link_present")
         require(data["providerScriptPresent"], "provider_script_missing")
         require(all(s in data["meta"] for s in ("default-src 'none'", "script-src 'self'", "connect-src 'none'", "form-action 'none'")), "weak_csp")
@@ -140,8 +160,11 @@ def browser_case(browser, fixtures, case):
         context.close()
 
 def main():
-    fixtures = build_fixtures()
-    record(stage="verified_public_bytes", fixed_https_gets=len(fixtures), real_payments=0, yandex_requests=0)
+    profile = P.detect_profile()
+    require(profile in ("router", "incident"), "unexpected_public_profile")
+    cases = CASES if profile == "router" else INCIDENT_CASES
+    fixtures = build_fixtures(profile)
+    record(stage="verified_public_bytes", profile=profile, fixed_https_gets=len(fixtures), real_payments=0, yandex_requests=0)
     executable = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
     require(executable is not None, "chrome_missing")
     with sync_playwright() as pw:
@@ -150,11 +173,11 @@ def main():
                   "--no-first-run", "--no-default-browser-check",
                   "--host-resolver-rules=MAP * ~NOTFOUND", "--no-proxy-server"])
         try:
-            for case in CASES:
-                browser_case(browser, fixtures, case)
+            for case in cases:
+                browser_case(browser, fixtures, case, profile)
         finally:
             browser.close()
-    record(stage="complete", browser_cases=len(CASES), passed=len(CASES), live_gateway_enabled=False,
+    record(stage="complete", profile=profile, browser_cases=len(cases), passed=len(cases), live_gateway_enabled=False,
            external_page_requests=0, payments_created=0, dns_changed=False)
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ ROUTER_ROOT = ROOT.parent / "host67-router"
 PROFILES = {
     "probe": (ROOT, FILES, MARKER),
     "router": (ROUTER_ROOT, ("index.html", "router.css", "router.js"), b"hm-host67-router-v2"),
+    "incident": (ROOT.parent / "host67-dns-incident", ("index.html", "incident.css", "incident.js"), b"hm-dns-incident-candidate-v1"),
 }
 
 class Guard(Exception):
@@ -200,7 +201,13 @@ def get_verified(client, schemas):
 def profile_files(profile):
     need(profile in PROFILES, "profile")
     root, names, _ = PROFILES[profile]
-    return {name: (root / name).read_bytes() for name in names}
+    files = {name: (root / name).read_bytes() for name in names}
+    if profile == "incident":
+        # No publication to the existing test site may arm the root router.
+        need(files["incident.js"].count(b"const ROOT_INCIDENT_ARMED=false;") == 1, "incident_not_disarmed")
+        need(b"script-src 'self'" in files["index.html"] and b"connect-src 'none'" in files["index.html"]
+             and b"form-action 'none'" in files["index.html"] and b"default-src 'none'" in files["index.html"], "incident_csp")
+    return files
 
 def make_archive(profile="probe"):
     buf = io.BytesIO()
@@ -311,10 +318,19 @@ def detect_profile():
     need(len(matches) == 1, "unknown_public_version")
     return matches[0]
 
-def update_guard(site, domains, confirmation, operator_confirmed, old_profile):
+UPDATE_ACTIONS = {
+    "upgrade_router": ("probe", "router", "UPDATE_TEST_ROUTER_747"),
+    "rollback_probe": ("router", "probe", "RESTORE_TEST_PROBE_747"),
+    "stage_incident": ("router", "incident", "STAGE_INCIDENT_747"),
+    "rollback_incident": ("incident", "router", "RESTORE_TEST_ROUTER_747"),
+}
+
+def update_guard(site, domains, confirmation, operator_confirmed, old_profile, new_profile=None):
     exact_site(site)
-    expected = {"probe": "UPDATE_TEST_ROUTER_747", "router": "RESTORE_TEST_PROBE_747"}
-    need(old_profile in expected and confirmation == expected[old_profile], "update_confirmation")
+    # The confirmation binds BOTH versions, not just the existing version.
+    allowed = [x for x in UPDATE_ACTIONS.values() if x[0] == old_profile and
+               (new_profile is None or x[1] == new_profile)]
+    need(any(confirmation == x[2] for x in allowed), "update_confirmation")
     need(site["published"] is True and site["spa"] is True, "update_requires_published_spa")
     need(domains is not False, "unexpected_attached_domain")
     need(domains is True or operator_confirmed is True, "confirm_no_custom_domains")
@@ -340,7 +356,7 @@ def publish_guard(site, domains, confirmation, operator_confirmed):
 
 def main():
     mode = os.environ.get("HM_HOST67_ACTION", "inspect")
-    need(mode in ("inspect", "publish", "upgrade_router", "rollback_probe"), "action")
+    need(mode in ("inspect", "publish", *UPDATE_ACTIONS), "action")
     client = MCP(os.environ.get("HM_HOST67_MCP_TOKEN", ""))
     schemas = client.initialize()
     site, domains = get_verified(client, schemas)
@@ -357,8 +373,8 @@ def main():
     if mode == "publish":
         publish_guard(site, domains, confirmation, operator_confirmed)
     else:
-        old_profile, new_profile = ("probe", "router") if mode == "upgrade_router" else ("router", "probe")
-        update_guard(site, domains, confirmation, operator_confirmed, old_profile)
+        old_profile, new_profile, _ = UPDATE_ACTIONS[mode]
+        update_guard(site, domains, confirmation, operator_confirmed, old_profile, new_profile)
         need(detect_profile() == old_profile, "unexpected_predecessor")
         need(all(public_probe(old_profile, strict_html=True).values()), "predecessor_content_mismatch")
         log(stage="predecessor_verified", profile=old_profile, exact_content=True)
