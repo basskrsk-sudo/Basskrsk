@@ -2469,7 +2469,7 @@
         </div>
       </div>
 
-      <div id="oPartnerBenefitHome"><div id="oPartnerBenefitWrap" class="hm-benefit-wrap" hidden><div id="oPartnerBenefitTitle" class="hm-benefit-title">Выберите вариант покупки</div><input type="hidden" id="oPartnerBenefit" value=""><div class="hm-benefit-choices" role="group" aria-labelledby="oPartnerBenefitTitle"><button type="button" class="hm-benefit-choice" id="oPartnerBenefitDiscount" aria-pressed="true" onclick="chooseCatalogBenefit(0)"><strong>Своим −15%</strong><small>Для себя</small></button><button type="button" class="hm-benefit-choice" id="oPartnerBenefitReward" aria-pressed="false" onclick="chooseCatalogBenefit(1)"><strong>Вознаграждение</strong><small>Для клиента</small></button></div><p class="hm-benefit-note">Только один вариант. Вознаграждение владельца — по действующим правилам.</p></div></div>
+      <div id="oPartnerBenefitHome"><div id="oPartnerBenefitWrap" class="hm-benefit-wrap" hidden><div id="oPartnerBenefitTitle" class="hm-benefit-title">Выберите вариант покупки</div><input type="hidden" id="oPartnerBenefit" value=""><div class="hm-benefit-choices" role="group" aria-labelledby="oPartnerBenefitTitle"><button type="button" class="hm-benefit-choice" id="oPartnerBenefitReward" aria-pressed="true" onclick="chooseCatalogBenefit(1)"><strong>Вознаграждение</strong><small>Партнёру, без скидки</small></button><button type="button" class="hm-benefit-choice" id="oPartnerBenefitDiscount" aria-pressed="false" onclick="chooseCatalogBenefit(0)"><strong>Своим −15%</strong><small>Без комиссии грумеру</small></button></div><p class="hm-benefit-note">Только один вариант. Вознаграждение владельца — по действующим правилам.</p></div></div>
       <input type="hidden" id="oComment" value="">
       <div class="form-group" style="margin-bottom:.9rem;">
         <label style="display:flex;align-items:flex-start;gap:.6rem;cursor:pointer;font-weight:400;color:var(--text);font-size:.82rem;">
@@ -2970,9 +2970,10 @@ let catalogBenefitLocked=false,catalogBenefitTimer=null;
 function setCatalogBenefitValue(value){
   const field=document.getElementById('oPartnerBenefit');
   if(!field)return;
-  field.value=value==='reward'?'reward':'';
-  document.getElementById('oPartnerBenefitDiscount')?.setAttribute('aria-pressed',String(field.value===''));
-  document.getElementById('oPartnerBenefitReward')?.setAttribute('aria-pressed',String(field.value==='reward'));
+  // Empty means the quote has not yet established eligibility; discount is an explicit opt-in.
+  field.value=value==='reward'||value==='discount'?value:'';
+  document.getElementById('oPartnerBenefitDiscount')?.setAttribute('aria-pressed',String(field.value==='discount'));
+  document.getElementById('oPartnerBenefitReward')?.setAttribute('aria-pressed',String(field.value!=='discount'));
 }
 function setCatalogBenefitLocked(locked){
   catalogBenefitLocked=!!locked;
@@ -2999,7 +3000,7 @@ function scheduleCatalogBenefitQuote(){
 }
 async function chooseCatalogBenefit(reward){
   const field=document.getElementById('oPartnerBenefit'),wrap=document.getElementById('oPartnerBenefitWrap');
-  const value=reward===1?'reward':'';
+  const value=reward===1?'reward':'discount';
   if(!field||!wrap||wrap.hidden||field.value===value||catalogBenefitLocked||checkoutStepRun||checkoutLaunchRunning||window.HvostAndroidPayment?.pending())return;
   const atPay=document.getElementById('modal-step-2')?.style.display!=='none';
   const pay=document.getElementById('pay-btn');
@@ -3070,6 +3071,15 @@ async function validateFirstPurchasePromo(showEmptyError = false) {
     if(!current())return false;
     lastCheckedFirstPurchasePromoKey = key;
     const benefitWrap=document.getElementById('oPartnerBenefitWrap');
+    // Only the authoritative quote can reveal this choice. Do not send reward
+    // for an ordinary customer or turn an explicit discount back into reward.
+    if(!benefit&&data.valid===true&&data.personal===true&&data.reward_available===true&&benefitWrap&&document.getElementById('oPartnerBenefit')){
+      setCatalogBenefitValue('reward');
+      codeInput.value='';
+      firstPurchasePromoValid=false;firstPurchasePromoPersonal=false;firstPurchasePromoPercent=0;firstPurchasePromoPartnerName='';lastCheckedFirstPurchasePromoKey='';
+      renderBonesBlock();
+      return validateFirstPurchasePromo(false);
+    }
     if(benefitWrap)benefitWrap.hidden=data.reward_available!==true;
     const rewardConfirmed=benefit==='reward'&&data.valid===true&&data.reward===true&&data.reward_available===true;
     if(benefit==='reward'&&!rewardConfirmed){firstPurchasePromoValid=false;firstPurchasePromoPersonal=false;firstPurchasePromoPercent=0;if(msg){msg.textContent=data.error||'Не удалось подтвердить выбор вознаграждения. Проверьте данные.';msg.style.color='#9B2335';}if(benefitWrap)benefitWrap.hidden=false;renderBonesBlock();return false;}
@@ -3079,7 +3089,7 @@ async function validateFirstPurchasePromo(showEmptyError = false) {
     firstPurchasePromoPartnerName = data.valid ? (data.partner_name || data.point_name || '') : '';
     if (msg) {
       msg.textContent = rewardConfirmed ? '✓ Выбрано вознаграждение по тарифу, без скидки' : data.valid
-        ? (data.personal ? '✓ Скидка «Для своих» −15% применена автоматически' : '✓ Скидка ' + data.discount_percent + '% применена' + ((data.partner_name || data.point_name) ? ' · ' + (data.partner_name || data.point_name) : ''))
+        ? (data.personal ? (benefit==='discount'?'✓ Выбрана скидка «Своим» −15%':'✓ Скидка «Для своих» −15% применена автоматически') : '✓ Скидка ' + data.discount_percent + '% применена' + ((data.partner_name || data.point_name) ? ' · ' + (data.partner_name || data.point_name) : ''))
         : code || showEmptyError ? '⚠ ' + (data.error || 'Введите промокод') : '';
       msg.style.color = data.valid ? '#2D7D46' : '#9B2335';
     }

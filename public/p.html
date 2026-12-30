@@ -725,7 +725,7 @@ function showPhoneStep(useBasket) {
     + '<p class="small" id="qrPromoMsg" style="min-height:18px;margin-bottom:6px"></p>'
     + '<p class="small" style="color:#775000;margin:0 0 12px;line-height:1.5">' + esc(window.HvostFirstPurchasePromo.checkoutNotice()) + '</p>'
     + advisorField
-    + '<div id="qrPartnerBenefitWrap" class="hm-benefit-wrap" hidden><div id="qrPartnerBenefitTitle" class="hm-benefit-title">Выберите вариант покупки</div><input type="hidden" id="qrPartnerBenefit" value=""><div class="hm-benefit-choices" role="group" aria-labelledby="qrPartnerBenefitTitle"><button type="button" class="hm-benefit-choice" id="qrPartnerBenefitDiscount" aria-pressed="true" onclick="chooseQrBenefit(0)"><strong>Своим −15%</strong><small>Для себя</small></button><button type="button" class="hm-benefit-choice" id="qrPartnerBenefitReward" aria-pressed="false" onclick="chooseQrBenefit(1)"><strong>Вознаграждение</strong><small>Для клиента</small></button></div><p class="hm-benefit-note">Только один вариант. Вознаграждение владельца — по действующим правилам.</p></div>'
+    + '<div id="qrPartnerBenefitWrap" class="hm-benefit-wrap" hidden><div id="qrPartnerBenefitTitle" class="hm-benefit-title">Выберите вариант покупки</div><input type="hidden" id="qrPartnerBenefit" value=""><div class="hm-benefit-choices" role="group" aria-labelledby="qrPartnerBenefitTitle"><button type="button" class="hm-benefit-choice" id="qrPartnerBenefitReward" aria-pressed="true" onclick="chooseQrBenefit(1)"><strong>Вознаграждение</strong><small>Партнёру, без скидки</small></button><button type="button" class="hm-benefit-choice" id="qrPartnerBenefitDiscount" aria-pressed="false" onclick="chooseQrBenefit(0)"><strong>Своим −15%</strong><small>Без комиссии грумеру</small></button></div><p class="hm-benefit-note">Только один вариант. Вознаграждение владельца — по действующим правилам.</p></div>'
     + '<div class="note" style="display:block">📍 Точка уже определена по QR-коду товара. Повторно выбирать её не нужно.</div>'
     + '<p class="checkout-vpn-notice" style="background:#FFF4D6;color:#704600;border:1px solid #E8C379;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:18px;font-weight:750;line-height:1.4;text-align:center;">⚠️ Если оплата не проходит, отключите VPN и попробуйте ещё раз.</p>'
     + '<button class="cta" id="payBtn" onclick="startPayment()">Оплатить ' + fmtPrice(subtotal) + '</button>'
@@ -743,6 +743,9 @@ function showPhoneStep(useBasket) {
     var restoredAdvisor = restored.advisorSelection === 'self' ? 'self' : String(restored.partnerId || '');
     if (Array.from(advisor.options).some(function(opt) { return opt.value === restoredAdvisor; })) advisor.value = restoredAdvisor;
   }
+  // A restored checkout keeps its previous selection. Pending payment
+  // snapshots themselves are never changed by the new default.
+  if(restored)setQrBenefitValue(restored.personalBenefit==='reward'?'reward':'discount');
   if(advisor)advisor.onchange=function(){invalidateQrPromo();void validateQrPromo(false);};
   var inp = document.getElementById('phone');
   inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -763,9 +766,10 @@ function updateQrPayButton() {
 var qrBenefitTimer=null;
 function setQrBenefitValue(value){
   var field=document.getElementById('qrPartnerBenefit');if(!field)return;
-  field.value=value==='reward'?'reward':'';
-  document.getElementById('qrPartnerBenefitDiscount')?.setAttribute('aria-pressed',String(field.value===''));
-  document.getElementById('qrPartnerBenefitReward')?.setAttribute('aria-pressed',String(field.value==='reward'));
+  // Empty means the quote has not yet established eligibility; discount is an explicit opt-in.
+  field.value=value==='reward'||value==='discount'?value:'';
+  document.getElementById('qrPartnerBenefitDiscount')?.setAttribute('aria-pressed',String(field.value==='discount'));
+  document.getElementById('qrPartnerBenefitReward')?.setAttribute('aria-pressed',String(field.value!=='discount'));
 }
 function cancelQrBenefitQuote(){if(qrBenefitTimer!==null){clearTimeout(qrBenefitTimer);qrBenefitTimer=null;}}
 function scheduleQrBenefitQuote(){
@@ -779,7 +783,7 @@ function scheduleQrBenefitQuote(){
   },350);
 }
 async function chooseQrBenefit(reward){
-  var field=document.getElementById('qrPartnerBenefit'),wrap=document.getElementById('qrPartnerBenefitWrap'),value=reward===1?'reward':'';
+  var field=document.getElementById('qrPartnerBenefit'),wrap=document.getElementById('qrPartnerBenefitWrap'),value=reward===1?'reward':'discount';
   if(!field||!wrap||wrap.hidden||field.value===value||QR_PAYMENT_BUSY||QR_PAYMENT_PREPARING||readPendingQrPayment()||window.HvostAndroidPayment?.pending())return;
   cancelQrBenefitQuote();setQrBenefitValue(value);
   var input=document.getElementById('qrPromo');if(value==='reward'&&input)input.value='';
@@ -818,7 +822,16 @@ async function validateQrPromo(showEmptyError) {
     var data = await res.json();
     if(res.ok===false)throw Error('Discount unavailable');
     if(!current())return false;
-    var wrap=document.getElementById('qrPartnerBenefitWrap');if(wrap)wrap.hidden=data.reward_available!==true;
+    var wrap=document.getElementById('qrPartnerBenefitWrap');
+    // Reward is preferred only for the existing eligible partner choice.
+    if(!benefit&&data.valid===true&&data.personal===true&&data.reward_available===true&&wrap&&document.getElementById('qrPartnerBenefit')){
+      setQrBenefitValue('reward');
+      input.value='';
+      QR_PROMO_VALID=false;QR_PROMO_PERCENT=0;QR_PROMO_CODE='';
+      updateQrPayButton();
+      return validateQrPromo(false);
+    }
+    if(wrap)wrap.hidden=data.reward_available!==true;
     var rewardConfirmed=benefit==='reward'&&data.valid===true&&data.reward===true&&data.reward_available===true;
     if(benefit==='reward'&&!rewardConfirmed){QR_PROMO_VALID=false;QR_PROMO_PERCENT=0;QR_PROMO_CODE='';if(wrap)wrap.hidden=false;if(msg){msg.textContent=data.error||'Не удалось подтвердить выбор вознаграждения';msg.style.color='#9B2335';}updateQrPayButton();return false;}
     QR_PROMO_VALID = !!data.valid&&!data.reward;
@@ -826,14 +839,18 @@ async function validateQrPromo(showEmptyError) {
     QR_PROMO_CODE = data.valid && !data.personal ? (data.promo_code||'') : '';
     if (msg) {
       msg.textContent = rewardConfirmed ? '✓ Выбрано вознаграждение по тарифу, без скидки' : data.valid
-        ? (data.personal?'✓ Скидка «Для своих» −15% применена автоматически. ':'✓ Скидка ' + data.discount_percent + '% применена. ') + (data.notice||'')
+        ? (data.personal?(benefit==='discount'?'✓ Выбрана скидка «Своим» −15%. ':'✓ Скидка «Для своих» −15% применена автоматически. '):'✓ Скидка ' + data.discount_percent + '% применена. ') + (data.notice||'')
         : code||showEmptyError?'⚠ ' + (data.error || 'Введите промокод'):'';
       msg.style.color = data.valid ? '#2D7D46' : '#9B2335';
     }
     updateQrPayButton();
     return !!data.valid||(!code&&!showEmptyError);
   } catch (e) {
-    if(current()){invalidateQrPromo();if(msg){msg.textContent='Не удалось проверить скидку';msg.style.color='#9B2335';}}
+    if(current()){
+      // A transient quote error must not erase a choice the user already made.
+      QR_PROMO_VALID=false;QR_PROMO_PERCENT=0;QR_PROMO_CODE='';updateQrPayButton();
+      if(msg){msg.textContent='Не удалось проверить скидку';msg.style.color='#9B2335';}
+    }
     return false;
   }
 }
