@@ -365,11 +365,30 @@ function header(event,name){
 // browser-controlled same-origin navigation metadata. Never accept a foreign
 // Origin, even if other headers claim same-origin. The signed attempt,
 // exact media type, catalog and provider idempotency checks remain mandatory.
-function checkoutPostAllowed(event,c){
-  if(header(event,"content-type").split(";")[0].trim().toLowerCase()!=="application/x-www-form-urlencoded")return false;
+// The existing Yandex gateway has two HTTPS entry points. Only its exact
+// assigned technical hostname may bypass a DNS incident; never trust a
+// forwarded host, a supplied return URL, or a wildcard cloud hostname.
+const CANONICAL_CHECKOUT_ORIGIN=new URL("https://pay.хвостмаркет.рф").origin;
+const DIRECT_CHECKOUT_ORIGIN="https://d5d5naouddt051botnm9.kocrdvxt.apigw.yandexcloud.net";
+function checkoutOriginForRequest(event,c){
+  const host=header(event,"host");
+  // Private invocations and unit fixtures may omit Host. Real API Gateway
+  // requests carry the hostname that the user actually visited.
+  if(host==="")return c.origin;
+  if(typeof host!=="string")return null;
+  const actual=host.toLowerCase(),canonical=new URL(c.origin);
+  const directHost=new URL(DIRECT_CHECKOUT_ORIGIN).host;
+  if(c.origin===CANONICAL_CHECKOUT_ORIGIN&&
+     [directHost,directHost+":443"].includes(actual))return DIRECT_CHECKOUT_ORIGIN;
+  if(actual===canonical.host||
+     (canonical.protocol==="https:"&&!canonical.port&&actual===canonical.hostname+":443"))return c.origin;
+  return null;
+}
+function checkoutPostAllowed(event,c,checkoutOrigin=checkoutOriginForRequest(event,c)){
+  if(!checkoutOrigin||header(event,"content-type").split(";")[0].trim().toLowerCase()!=="application/x-www-form-urlencoded")return false;
   const origin=header(event,"origin"),site=header(event,"sec-fetch-site");
   if(site&&site!=="same-origin")return false;
-  if(origin===c.origin)return true;
+  if(origin===checkoutOrigin)return true;
   return (origin===""||origin==="null")&&site==="same-origin"&&
     header(event,"sec-fetch-mode")==="navigate"&&header(event,"sec-fetch-dest")==="document";
 }
@@ -570,9 +589,9 @@ const SCANNER_CSP="default-src 'none'; script-src 'self'; style-src 'unsafe-inli
 function scannerPanel(){
   return '<section id="reserve-qr-panel" hidden><button type="button" id="reserve-qr-open">Сканировать QR на упаковке</button><div id="reserve-qr-camera" hidden><video id="reserve-qr-video" playsinline muted autoplay style="display:block;width:100%;max-height:45vh;background:#15352a;border-radius:8px"></video><button type="button" id="reserve-qr-close">Закрыть камеру</button></div><p id="reserve-qr-status" role="status" aria-live="polite">Сканируйте упаковку или выберите товар вручную.</p><details><summary>Вставить ссылку QR вручную</summary><label for="reserve-qr-link">Ссылка с упаковки</label><input id="reserve-qr-link" type="text" inputmode="url" maxlength="2048" autocomplete="off"><button type="button" id="reserve-qr-paste">Добавить по ссылке</button></details><div id="reserve-qr-choices" hidden><label for="reserve-qr-choice">Фасовка на упаковке</label><select id="reserve-qr-choice"></select><button type="button" id="reserve-qr-add-choice">Добавить выбранную фасовку</button></div></section>';
 }
-function form(cat,c,point,product,scan=false,preview=false){
+function form(cat,c,point,product,scan=false,preview=false,checkoutOrigin=c.origin){
   // A phone-test page cannot initiate payment: it has no signed attempt.
-  const a=preview?"scanner-preview":sign(c,{kind:"attempt",nonce:crypto.randomBytes(16).toString("hex"),iat:Date.now(),version:catalogVersion(cat),...(c.manualReceiptEmail?{receiptMode:"manual-v1",archiveKey:crypto.createHash("sha256").update(c.manualReceiptEmail).digest("hex")}:{}) ,...(c.contactPhoneRequired===true?{contactMode:"phone-v1"}:{})});
+  const a=preview?"scanner-preview":sign(c,{kind:"attempt",nonce:crypto.randomBytes(16).toString("hex"),iat:Date.now(),version:catalogVersion(cat),...(checkoutOrigin!==c.origin?{checkoutOrigin}:{}),...(c.manualReceiptEmail?{receiptMode:"manual-v1",archiveKey:crypto.createHash("sha256").update(c.manualReceiptEmail).digest("hex")}:{}) ,...(c.contactPhoneRequired===true?{contactMode:"phone-v1"}:{})});
   const points='<option value="">Выберите салон</option>'+cat.points.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===point?" selected":"")+(scan?' data-default="'+esc(p.defaultPartner||"")+'" data-partners="'+esc(JSON.stringify(p.partners||[]))+'"':"")+'>'+esc(p.name+(p.address?" — "+p.address:""))+'</option>').join("");
   const selectedPoint=cat.points.find(p=>p.id===point);
   const advisorOptions='<option value="auto">Автоматически</option><option value="self">Выбрал всё сам</option>'+ (selectedPoint?.partners||[]).map(p=>'<option value="'+esc(p.id)+'"'+(p.id===selectedPoint.defaultPartner?' selected':'')+'>'+esc(p.name)+'</option>').join("");
@@ -631,6 +650,7 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
     try{
       const token=event.queryStringParameters?.a;
       a=verify(c,token,"attempt",2*86400000);
+      if((a.checkoutOrigin||c.origin)!==checkoutOriginForRequest(event,c))fail("Mismatch");
       ref=verify(c,cookie(event,cookieName(a.nonce)),"payment",2*86400000);
       if(ref.nonce!==a.nonce||!/^[a-zA-Z0-9-]{10,100}$/.test(ref.id)||!Number.isSafeInteger(ref.total))fail("Mismatch");
       const code=codeFor(a.nonce),url="/return?a="+encodeURIComponent(token);
@@ -658,13 +678,16 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
       const q=event.queryStringParameters,multi=event.multiValueQueryStringParameters;
       const preview=(c.qrScannerPreview===true||c.compactReceiptPreview===true)&&path==="/"&&q?.scanner==="1"&&Object.keys(q).length===1&&(!multi||(Object.keys(multi).length===1&&Array.isArray(multi.scanner)&&multi.scanner.length===1&&multi.scanner[0]==="1"));
       const scan=scannerReady(c)&&(c.qrScannerPreview!==true||preview);
-      return respond(200,form(cat,c,point,product,scan,preview),scan?{"Content-Security-Policy":SCANNER_CSP,"Permissions-Policy":"camera=(self), microphone=()"}:{});
+      const checkoutOrigin=checkoutOriginForRequest(event,c);
+      if(!checkoutOrigin)return respond(400,html("Проверьте адрес","<p>Недопустимый адрес магазина.</p>"));
+      return respond(200,form(cat,c,point,product,scan,preview,checkoutOrigin),scan?{"Content-Security-Policy":SCANNER_CSP,"Permissions-Policy":"camera=(self), microphone=()"}:{});
     }catch{return respond(503,html("Каталог недоступен","<p>Обратитесь к сотруднику; не оплачивайте товар через неизвестные ссылки.</p>"));}
   }
   if(method!=="POST"||path!=="/pay")return respond(405,html("Метод не поддерживается",""));
   let params,a,payload,cart,receiptRequest,support;
+  const checkoutOrigin=checkoutOriginForRequest(event,c);
   try{
-    if(!checkoutPostAllowed(event,c))fail("Недопустимый запрос.");
+    if(!checkoutPostAllowed(event,c,checkoutOrigin))fail("Недопустимый запрос.");
     const body=event.isBase64Encoded?Buffer.from(event.body||"","base64").toString("utf8"):event.body||"";
     if(typeof body!=="string"||Buffer.byteLength(body)>8192)fail("Слишком большой запрос.");
     params=new URLSearchParams(body);
@@ -672,6 +695,10 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
     for(const k of params.keys())if(!allowed.has(k))fail("Некорректные данные.");
     for(const k of ["a","point","amount","advisor"])if(params.getAll(k).length!==1)fail("Некорректные данные.");
     a=verify(c,params.get("a"),"attempt",20*60000);
+    // Keep old canonical attempts and their provider idempotency payload
+    // unchanged. A new technical-host attempt stays bound to that host,
+    // including retries with missing Origin and payment return.
+    if((a.checkoutOrigin||c.origin)!==checkoutOrigin)fail("Адрес сессии изменился. Если платёж начат, обратитесь к сотруднику.");
     const cat=await loadCatalog(context,true);
     if(a.version!==catalogVersion(cat))fail("Каталог изменился. Если платёж начат, обратитесь к сотруднику.");
     const ids=params.getAll("item"),qty=params.getAll("qty");
@@ -679,7 +706,7 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
     support=supportContact(params,c,a);
     const contact=receiptContact(params,c,a);
     cart=priceCart(cat,params.get("point"),ids.map((id,i)=>({id,qty:qty[i]})).filter(v=>v.id),params.get("amount"),contact.email,params.get("advisor"),contact.phone);
-    payload=paymentPayload(cart,codeFor(a.nonce),c.origin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
+    payload=paymentPayload(cart,codeFor(a.nonce),checkoutOrigin+"/return?a="+encodeURIComponent(params.get("a")),a.version);
     const requestAddress=contact.requestAddress||(contact.requestEmail?contact.email:undefined);
     if(requestAddress){
       // Bind the private request to the exact payment without exposing its email in metadata.

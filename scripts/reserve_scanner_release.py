@@ -8,12 +8,12 @@ import json
 import re
 import time
 import zipfile
-from urllib.parse import urlencode
+from urllib.parse import urlencode, quote
 
 from reserve_live_activation import (REPAIR_TAG,REPAIR_DESCRIPTION,TRIGGER_ID,CALLER_ID,TRIGGERS,NAME,TIMER,RUNTIME,MAX_SIZE,
     operations,tagged,versions,owner,gateway_update,live_env,timers,timer_rule,timer_matches,timer_result,smoke,need,body)
 from reserve_integrated_deploy import wait
-from reserve_rollout_preflight import (FUNCTIONS,GATEWAYS,PAY_HOST,ROUTES,cloud_list,by_name,private_access,spec,version,
+from reserve_rollout_preflight import (FUNCTIONS,GATEWAYS,PAY_HOST,DIRECT_PAY_HOST,DIRECT_PAY_ID,OBJECT,ROUTES,cloud_list,by_name,private_access,spec,version,
     checkout_gateway,domains,creds,rollback_state,provider_pending,catalog_state,valid_id,object_list)
 
 PREVIEW_TAG="live-qr-preview-v1"
@@ -23,7 +23,8 @@ MANUAL_TAG="live-qr-manual-receipt-v1"
 BROWSER_TAG="live-qr-manual-receipt-r2"
 CONTACT_TAG="live-qr-support-phone-v1"
 RECEIPT_COPY_TAG="live-qr-support-phone-v2"
-CONTACT_CHECKOUT_TAGS=(CONTACT_TAG,RECEIPT_COPY_TAG)
+DIRECT_TAG="live-qr-direct-origin-v1"
+CONTACT_CHECKOUT_TAGS=(CONTACT_TAG,RECEIPT_COPY_TAG,DIRECT_TAG)
 MANUAL_CHECKOUT_TAGS=(MANUAL_TAG,BROWSER_TAG,*CONTACT_CHECKOUT_TAGS)
 CONTACT_WORKER="contact-worker-v1"
 WORKER_TAGS=(REPAIR_TAG,MANUAL_TAG,CONTACT_TAG)
@@ -71,6 +72,11 @@ def compatible(v,base,tag):
 
 def destination(action,serving):
     need(serving in TAGS,"Unexpected serving tag")
+    if action=="direct_origin":
+        need(serving in (RECEIPT_COPY_TAG,DIRECT_TAG),"Verified receipt-copy checkout required")
+        return DIRECT_TAG
+    if serving==DIRECT_TAG:
+        raise SystemExit("Direct-origin checkout requires a compatible reviewed successor")
     if action=="preview":
         need(serving in (REPAIR_TAG,PREVIEW_TAG),"Preview would replace enabled scanner")
         return PREVIEW_TAG
@@ -126,7 +132,7 @@ def page_check(html,tag,preview=False):
             need(0<=phone<button<checkbox<close and re.search(r'<button>Перейти к оплате через ЮKassa</button>\s*<fieldset><legend>Кассовый чек</legend>',html),"Optional receipt must follow the payment button inside the form")
         need(bool(re.search(r'name="contact_phone" type="tel"[^>]*\brequired\b',html))==(tag in CONTACT_CHECKOUT_TAGS),"Support phone field differs")
         need('name="receipt_mode" value="manual-v1"' in html and 'name="send_receipt_email" type="checkbox"' in html and 'name="phone"' not in html and not re.search(r'name="email"[^>]*\brequired\b',html) and 'name="a" value="scanner-preview"' not in html and COMPANY_EMAIL not in html,"Optional receipt form not verified")
-        if tag==RECEIPT_COPY_TAG:
+        if tag in (RECEIPT_COPY_TAG,DIRECT_TAG):
             receipt=re.search(r"<fieldset><legend>Кассовый чек</legend>.*?</fieldset>",html,re.S)
             need(receipt and "<small" not in receipt[0] and "Отправить чек на почту" in receipt[0] and 'class="receipt-email"' in receipt[0] and 'name="email"' in receipt[0],"Receipt explanatory copy was not removed")
     elif tag==PREVIEW_TAG and preview:
@@ -161,6 +167,34 @@ def verify_pinned_public(verify,check_pin,tag,*,attempts=4,pause=time.sleep):
             check_pin()
             print("Public scanner form, headers and assets verified",flush=True)
             return
+
+
+def check_direct_session(html):
+    # Inspect only the non-secret payload of the signed token, never log it.
+    # This proves the live gateway actually forwarded its technical Host.
+    match=re.search(r'name="a" value="([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]{43}"',html)
+    need(match is not None,"Direct gateway session unavailable")
+    try:
+        part=match.group(1)
+        data=json.loads(base64.urlsafe_b64decode(part+"="*(-len(part)%4)))
+    except Exception:
+        raise SystemExit("Direct gateway session unreadable") from None
+    need(isinstance(data,dict) and data.get("kind")=="attempt" and data.get("checkoutOrigin")=="https://"+DIRECT_PAY_HOST,"Direct gateway Host not verified")
+
+
+def direct_catalog_smoke(public,storage):
+    code,_,raw=storage(OBJECT)
+    need(code==200 and len(raw)<=2*1024*1024,"Private catalog unavailable for direct QR smoke")
+    c=json.loads(raw);p=next((x for x in c["points"] if x.get("defaultPartner")),None)
+    v=next((x for x in c["variants"] if sum(1 for y in c["variants"] if y["slug"]==x["slug"] or y["productId"]==x["slug"])==1),None)
+    need(p and v,"No catalog entry for direct QR smoke")
+    for path in ("/point/"+quote(p["id"],safe=""),"/p/"+quote(p["id"],safe="")+"/"+quote(v["slug"],safe="")):
+        code,_,raw=public("https://"+DIRECT_PAY_HOST+path)
+        html=raw.decode("utf-8","replace")
+        need(code==200 and 'value="'+p["id"]+'" selected' in html and 'value="'+p["defaultPartner"]+'" selected' in html,"Direct QR point or advisor smoke failed")
+        if path.startswith("/p/"):
+            need('value="'+v["id"]+'" selected' in html,"Direct QR product smoke failed")
+    print("Direct catalog QR GET checks passed; public DNS routing not certified",flush=True)
 
 
 def worker_tag(timer,fid,caller):
@@ -286,6 +320,7 @@ def release(request,provider,public,storage,bundle,settings,action):
     need(g and g.get("status")=="ACTIVE" and domains(g)=={PAY_HOST} and str((g.get("canary") or {}).get("weight","0"))=="0","Reserve-only gateway unavailable")
     for other in gs:
         if other["id"]!=g["id"]:need(fid not in json.dumps(spec(get,other)),"Another gateway references checkout")
+    if action=="direct_origin":need(g["id"]==DIRECT_PAY_ID,"Technical checkout gateway identity differs")
     before=spec(get,g);serving,caller=operations(before,fid,set(ROUTES))
     need(caller==CALLER_ID and serving in TAGS,"Unexpected serving checkout")
     target=destination(action,serving)
@@ -343,18 +378,24 @@ def release(request,provider,public,storage,bundle,settings,action):
         need(all(v["complete"] and v["reserveCount"]==0 for v in p.values()),"Open reserve payments or incomplete list; no checkout switch")
 
     def verify_public(tag):
-        smoke(public,storage)
+        direct=action=="direct_origin"
+        host=DIRECT_PAY_HOST if direct else PAY_HOST
+        if direct:
+            direct_catalog_smoke(public,storage)
+        else:
+            smoke(public,storage)
         for q,preview in [("",False),("?scanner=1",True)]:
-            code,headers,raw=public("https://"+PAY_HOST+"/"+q)
+            code,headers,raw=public("https://"+host+"/"+q)
             need(code==200,"Public scanner form unavailable")
             print("Public scanner page check: "+("preview" if preview else "checkout"),flush=True)
             page_check(raw.decode("utf-8","replace"),tag,preview)
+            if tag==DIRECT_TAG and direct and not preview:check_direct_session(raw.decode("utf-8","replace"))
             print("Public scanner header check: "+("preview" if preview else "checkout"),flush=True)
             browser_headers(headers,tag)
         if tag!=REPAIR_TAG:
             for name in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if tag in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) else ASSETS):
                 print("Public scanner asset check: "+name,flush=True)
-                code,headers,raw=public("https://"+PAY_HOST+"/?hm_asset="+name)
+                code,headers,raw=public("https://"+host+"/?hm_asset="+name)
                 need(code==200 and "javascript" in next((v for k,v in headers.items() if k.lower()=="content-type"),"") and 1000<len(raw)<400000,"Public scanner asset unavailable")
 
     if action in ("rollback","rollback_compact","rollback_receipt","rollback_phone","rollback_copy"):
@@ -381,7 +422,7 @@ def release(request,provider,public,storage,bundle,settings,action):
     if target==serving:
         print("Requested checkout mode already verified; maintenance unchanged",flush=True)
         return
-    if action not in ("browser_fix","contact_phone","receipt_copy"):pending()
+    if action not in ("browser_fix","contact_phone","receipt_copy","direct_origin"):pending()
     source=digest(bundle)
     if action=="enable":
         need(previous["environment"].get("RESERVE_RUNTIME_DIGEST")==source,"Preview source differs; re-test exact bundle before enabling")
@@ -392,7 +433,8 @@ def release(request,provider,public,storage,bundle,settings,action):
         need(active_worker in (MANUAL_TAG,CONTACT_TAG) and {k:v for k,v in env.items() if k!="RESERVE_RUNTIME_DIGEST"}=={k:v for k,v in previous["environment"].items() if k!="RESERVE_RUNTIME_DIGEST"},"Browser fix changed payment protocol")
     if action=="contact_phone":
         need({k:v for k,v in env.items() if k not in ("RESERVE_RUNTIME_DIGEST","RESERVE_CONTACT_PHONE_REQUIRED")}=={k:v for k,v in previous["environment"].items() if k not in ("RESERVE_RUNTIME_DIGEST","RESERVE_CONTACT_PHONE_REQUIRED")},"Support phone changed existing payment settings")
-    if action=="receipt_copy":
+    if action in ("receipt_copy","direct_origin"):
+        # Exact existing payment configuration and compatible worker.
         # Cosmetic checkout release: exact existing payment configuration,
         # the same contact-capable worker, and no new trigger or routing change.
         need(active_worker==CONTACT_TAG and {k:v for k,v in env.items() if k!="RESERVE_RUNTIME_DIGEST"}=={k:v for k,v in previous["environment"].items() if k!="RESERVE_RUNTIME_DIGEST"},"Receipt copy changed payment protocol")
@@ -433,6 +475,10 @@ def release(request,provider,public,storage,bundle,settings,action):
         need(page.get("statusCode")==200,"Private scanner form unavailable")
         page_check(page.get("body"),target,preview)
         browser_headers(page.get("headers"),target)
+    if target==DIRECT_TAG:
+        direct_page=invoke(target,{"httpMethod":"GET","path":"/","headers":{"Host":DIRECT_PAY_HOST}})
+        need(direct_page.get("statusCode")==200,"Private direct form unavailable")
+        check_direct_session(direct_page.get("body",""))
     with zipfile.ZipFile(bundle) as z:
         for name,filename in ({**ASSETS,"qr-scanner-v2":"reserve-qr-scanner.cjs"} if target in (COMPACT_TAG,*MANUAL_CHECKOUT_TAGS) else ASSETS).items():
             asset=invoke(target,{"httpMethod":"GET","path":"/","queryStringParameters":{"hm_asset":name}})
@@ -441,8 +487,8 @@ def release(request,provider,public,storage,bundle,settings,action):
     if target in (MANUAL_TAG,CONTACT_TAG):upgrade_worker(new,target)
     _,current_worker=maintenance()
     need(worker_ready_for(target,current_worker),"Private-contact worker changed during checkout release")
-    if action=="receipt_copy":need(current_worker==active_worker==CONTACT_TAG,"Receipt-copy release must keep maintenance timer pinned")
-    if action not in ("browser_fix","contact_phone","receipt_copy"):pending()
+    if action in ("receipt_copy","direct_origin"):need(current_worker==active_worker==CONTACT_TAG,"Checkout release must keep maintenance timer pinned")
+    if action not in ("browser_fix","contact_phone","receipt_copy","direct_origin"):pending()
     need(spec(get,g)==before and version(get,fid,serving)["id"]==previous["id"] and version(get,fid,target)["id"]==new["id"],"Pinned releases or gateway changed")
     after=tagged(before,target)
     def check_pin(expected,tag,version_id):
@@ -457,6 +503,9 @@ def release(request,provider,public,storage,bundle,settings,action):
     except (Exception,SystemExit):
         observed=spec(get,g)
         if observed==after:
+            # The old handler can verify the existing signed cookie/attempt on
+            # GET /return, but cannot retry direct POST. Preserve the journal
+            # and warn rather than repeat a payment after rollback.
             gateway_update(request,get,g,after,before)
             verify_pinned_public(verify_public,lambda:check_pin(before,serving,previous["id"]),serving)
             maintenance()
