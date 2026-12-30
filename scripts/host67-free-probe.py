@@ -2,6 +2,7 @@
 No paid tools, REST, DNS, production requests, automatic retries or secrets in logs.
 """
 import base64
+import hashlib
 import http.client
 import io
 import json
@@ -224,6 +225,25 @@ def read_public(path):
     finally:
         c.close()
 
+def html_identity(body, expected):
+    # Only a final newline / CRLF conversion is tolerated. No HTML parser,
+    # whitespace folding, script removal, marker-only acceptance or arbitrary
+    # injected provider markup. UTF-8 bytes otherwise remain exact.
+    def normalize(data):
+        data = data.replace(b"\r\n", b"\n")
+        return data[:-1] if data.endswith(b"\n") else data
+    return normalize(body) == normalize(expected)
+
+def html_diagnostic(body, expected, profile):
+    # Never print HTML or customer data. Hashes of the publicly served static
+    # test page, sizes and counts are sufficient to diagnose a mismatch.
+    log(stage="html_identity", profile=profile, received_bytes=len(body),
+        expected_bytes=len(expected), received_sha256=hashlib.sha256(body).hexdigest(),
+        expected_sha256=hashlib.sha256(expected).hexdigest(),
+        received_crlf=body.count(b"\r\n"), expected_crlf=expected.count(b"\r\n"),
+        received_final_lf=body.endswith(b"\n"), expected_final_lf=expected.endswith(b"\n"),
+        exact=body==expected, newline_equivalent=html_identity(body, expected))
+
 def public_probe(profile="probe", strict_html=False):
     files = profile_files(profile)
     root, names, marker = PROFILES[profile]
@@ -234,7 +254,10 @@ def public_probe(profile="probe", strict_html=False):
     for name, path, asset in checks:
         status, redirect, body, tls = read_public(path)
         exact = strict_html or asset != "index.html"
-        ok = tls and status == 200 and not redirect and len(body) <= 128 * 1024 and (body == files[asset] if exact else marker in body)
+        matched = (html_identity(body, files[asset]) if asset == "index.html" else body == files[asset]) if exact else marker in body
+        ok = tls and status == 200 and not redirect and len(body) <= 128 * 1024 and matched
+        if asset == "index.html" and exact and body != files[asset]:
+            html_diagnostic(body, files[asset], profile)
         outcomes[name] = ok
         log(stage="public_probe", profile=profile, probe=name, http=status, tls=tls, expected_content=ok)
     return outcomes
@@ -242,7 +265,24 @@ def public_probe(profile="probe", strict_html=False):
 def detect_profile():
     status, redirect, body, tls = read_public("/")
     need(tls and status == 200 and not redirect, "published_root_unavailable")
-    matches = [name for name in PROFILES if body == profile_files(name)["index.html"]]
+    matches = []
+    for name in PROFILES:
+        expected = profile_files(name)["index.html"]
+        html_diagnostic(body, expected, name)
+        if html_identity(body, expected):
+            matches.append(name)
+    if not matches:
+        # Distinguish a changed / response from the actual index file. The
+        # latter is diagnostic only and never authorizes a write by itself.
+        s, r, index, t = read_public("/index.html")
+        log(stage="explicit_index", http=s, tls=t, redirect=r)
+        if t and s == 200 and not r:
+            for name in PROFILES:
+                html_diagnostic(index, profile_files(name)["index.html"], name)
+        # Assets can reveal whether the known static bundle is present even
+        # if the provider alters the HTML response. This is diagnostic only.
+        for name in PROFILES:
+            public_probe(name, strict_html=True)
     need(len(matches) == 1, "unknown_public_version")
     return matches[0]
 
