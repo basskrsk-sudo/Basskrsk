@@ -1,0 +1,46 @@
+{
+  "index.js": {
+    "before": "8bbece5d005b89700c3065810e6662d2dd85cec1",
+    "after": "ad43ef68dd67ad09043ad445724c0cf10a1f5f50",
+    "hunks": [
+      [
+        "const manual=require('./reserve-manual-router.cjs');\nconst {getDriver}=require('./reserve-cloud-entry.cjs');\nconst {cachedQueryPool}=require('./reserve-ydb-store.cjs');\nconst {createController,createRepository,heartbeatReady,classifyObservation,MINUTE,MAX_AGE,ECONOMY_STEP,TEN_STEP,COMBINED_PROFILE,WARM_STEP,WARM_PROFILE,OUTAGE_CLASSES,recoveredTimeout,probeSummary}=require('./reserve-failover-control.cjs');\nconst {observe,observeCombined,observeWarmFirst,probe,probeCombined,PROBES}=require('./reserve-health-observer.cjs');\n",
+        "const manual=require('./reserve-manual-router.cjs');\nconst {getDriver}=require('./reserve-cloud-entry.cjs');\nconst {createController,createRepository,heartbeatReady,classifyObservation,MINUTE,MAX_AGE,ECONOMY_STEP,TEN_STEP,COMBINED_PROFILE,WARM_STEP,WARM_PROFILE,OUTAGE_CLASSES,recoveredTimeout,probeSummary}=require('./reserve-failover-control.cjs');\nconst {observe,observeCombined,observeWarmFirst,probe,probeCombined,PROBES}=require('./reserve-health-observer.cjs');\n"
+      ],
+      [
+        "const int=n=>Number.isSafeInteger(n)&&n>=0;\nconst REQUEST_SAMPLE_MS=60000,REQUEST_CACHE_MS=30000,REQUEST_BUDGET_MS=45000;\n// Retention is housekeeping, not health evidence. Keep every observation.\nconst PRUNE_PERIOD_MINUTES=15;\nfunction pruneDue(at,profile){return profile!==WARM_PROFILE||Math.floor(at/MINUTE)%PRUNE_PERIOD_MINUTES===0;}\nasync function deleteExpiredSamples(query,rows,cutoff,prefix){\n // Validate the entire batch before any deletion. Never delete non-sample keys.\n const keys=oldSampleKeys(rows,cutoff,prefix);\n need(new Set(keys).size===keys.length);\n if(!keys.length)return;\n const names=keys.map((_,i)=>'$k'+i);\n await query(names.map(n=>'DECLARE '+n+' AS Utf8;').join(' ')+' DELETE FROM reserve_events WHERE event_key IN ('+names.join(',')+');',Object.fromEntries(names.map((n,i)=>[n,keys[i]])));\n}\nfunction config(env){\n const c=manual.configuration(env);\n",
+        "const int=n=>Number.isSafeInteger(n)&&n>=0;\nconst REQUEST_SAMPLE_MS=60000,REQUEST_CACHE_MS=30000,REQUEST_BUDGET_MS=45000;\nfunction config(env){\n const c=manual.configuration(env);\n"
+      ],
+      [
+        " const warm=profile===WARM_PROFILE;\n const prefix=warm?WARM_SAMPLE_PREFIX:combined?COMBINED_SAMPLE_PREFIX:SAMPLE_PREFIX;\n const {TypedValues:typed,TypedData,ExecuteQuerySettings}=require('ydb-sdk'),driver=await getDriver();\n const pool=cachedQueryPool(driver.tableClient,new ExecuteQuerySettings().withKeepInCache(true)),decode=set=>TypedData.createNativeObjects(set);\n const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));\n function read(r,max){\n",
+        " const warm=profile===WARM_PROFILE;\n const prefix=warm?WARM_SAMPLE_PREFIX:combined?COMBINED_SAMPLE_PREFIX:SAMPLE_PREFIX;\n const {TypedValues:typed,TypedData}=require('ydb-sdk'),driver=await getDriver();\n const pool=driver.tableClient,decode=set=>TypedData.createNativeObjects(set);\n const query=(sql,params)=>pool.withSessionRetry(s=>s.executeQuery(sql,Object.fromEntries(Object.entries(params).map(([k,v])=>[k,typed.utf8(v)]))));\n function read(r,max){\n"
+      ],
+      [
+        "     const cutoff=Math.max(0,Math.floor(now/MINUTE)-1440);\n     const rows=read(await query('DECLARE $a AS Utf8; DECLARE $b AS Utf8; SELECT event_key AS k FROM reserve_events WHERE event_key >= $a AND event_key < $b ORDER BY event_key LIMIT 20;',{'$a':prefix,'$b':prefix+String(cutoff).padStart(12,'0')}),20);\n     await deleteExpiredSamples(query,rows,cutoff,prefix);\n   }};\n}\n",
+        "     const cutoff=Math.max(0,Math.floor(now/MINUTE)-1440);\n     const rows=read(await query('DECLARE $a AS Utf8; DECLARE $b AS Utf8; SELECT event_key AS k FROM reserve_events WHERE event_key >= $a AND event_key < $b ORDER BY event_key LIMIT 20;',{'$a':prefix,'$b':prefix+String(cutoff).padStart(12,'0')}),20);\n     for(const k of oldSampleKeys(rows,cutoff,prefix))await query('DECLARE $k AS Utf8; DELETE FROM reserve_events WHERE event_key=$k;',{'$k':k});\n   }};\n}\n"
+      ],
+      [
+        " try{\n   if(requirePrune)need(typeof resource.prune==='function');\n   if(resource.prune&&(requirePrune||pruneDue(at,profile)))await resource.prune(clock());\n }catch(e){if(requirePrune)throw e;console.log('reserve_auto_sample_prune_failed');}\n // Existing timer only; no extra state or retries after an ambiguous send.\n",
+        " try{\n   if(requirePrune)need(typeof resource.prune==='function');\n   if(resource.prune)await resource.prune(clock());\n }catch(e){if(requirePrune)throw e;console.log('reserve_auto_sample_prune_failed');}\n // Existing timer only; no extra state or retries after an ambiguous send.\n"
+      ],
+      [
+        " };\n}\nmodule.exports={handler:createHandler(),createHandler,runObservationCycle,maintenanceCode,readMaintenance,config,timerEvent,openResource,readObservation,oldSampleKeys,pruneDue,deleteExpiredSamples,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE,WARM_PAYLOAD,WARM_PROFILE};\n",
+        " };\n}\nmodule.exports={handler:createHandler(),createHandler,runObservationCycle,maintenanceCode,readMaintenance,config,timerEvent,openResource,readObservation,oldSampleKeys,publicStatus,chosen,requiresRequestProbe,createRequestProbe,ALLOWED_ORIGINS,PAYLOAD,ECONOMY_PAYLOAD,TEN_PAYLOAD,SERIAL_PAYLOAD,SERIAL_PROFILE,COMBINED_PAYLOAD,COMBINED_PROFILE,WARM_PAYLOAD,WARM_PROFILE};\n"
+      ]
+    ]
+  },
+  "reserve-ydb-store.cjs": {
+    "before": "ae0b3d911e40955dbc5f794a1521d8e72875dfcc",
+    "after": "1e557b611b2397b57a038fad05973ed633d8f0ad",
+    "hunks": [
+      [
+        "// through the SDK session pool, never substitute a process-local Map.\nconst SCHEMA = 'CREATE TABLE reserve_events (event_key Utf8 NOT NULL, payload Utf8, PRIMARY KEY (event_key));';\n// Scoped facade for the reserve adapters, all of which use executeQuery\n// only. Cache compiled parameterized plans on the server, not result rows.\n// Preserve the SDK's default transaction and retry semantics. The flag\n// never declares a write idempotent or caches payment state locally.\nfunction cachedQueryPool(pool,settings){\n  if(typeof pool?.withSessionRetry!=='function'||settings?.keepInCache!==true||settings.idempotent!==false)throw Error('Explicit YDB plan cache settings required');\n  return {withSessionRetry:fn=>pool.withSessionRetry(session=>fn({\n    executeQuery:(sql,params)=>session.executeQuery(sql,params,undefined,settings)\n  }))};\n}\nfunction createStore(pool,typed,{testNamespace=false}={}){\n  if(typeof testNamespace!=='boolean')throw Error('Explicit test namespace required');\n",
+        "// through the SDK session pool, never substitute a process-local Map.\nconst SCHEMA = 'CREATE TABLE reserve_events (event_key Utf8 NOT NULL, payload Utf8, PRIMARY KEY (event_key));';\nfunction createStore(pool,typed,{testNamespace=false}={}){\n  if(typeof testNamespace!=='boolean')throw Error('Explicit test namespace required');\n"
+      ],
+      [
+        "  return new Map(unique.map((key,i)=>[key,sets[i].rows.length===1]));\n}\nmodule.exports={SCHEMA,createStore,auditJournal,lookupJournalPresence,cachedQueryPool};\n",
+        "  return new Map(unique.map((key,i)=>[key,sets[i].rows.length===1]));\n}\nmodule.exports={SCHEMA,createStore,auditJournal,lookupJournalPresence};\n"
+      ]
+    ]
+  }
+}

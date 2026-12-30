@@ -360,3 +360,45 @@ test('notice status is IAM-private and opt-in config requires existing customer 
  const r=JSON.parse((await handler({action:'reserve-route-notice-status'})).body);
  a.deepEqual(r,{ok:true,routeNoticesEnabled:true,customerHelpEnabled:true,sourceSha:warm.RESERVE_AUTO_SOURCE_SHA});
 });
+
+test('warm-v6 keeps all health samples but prunes only every fifth cycle',async()=>{
+ const {WARM_PROFILE,runObservationCycle,pruneDue}=require('./reserve-auto-router.cjs');
+ const first=Math.ceil(t/(15*MINUTE))*15*MINUTE;
+ let now=first,sample=null,reads=0,probes=0,writes=0,prunes=0;
+ const clean={live:'ok',health:'ok',checkout:'ok',reserve:'form_available'};
+ const repo={getMode:async()=>({rev:1,mode:'auto',at:first,actor:'owner'}),getSample:async()=>{reads++;return sample;},insertSample:async s=>{writes++;sample=s;return true;}};
+ const resource={repo,prune:async()=>{prunes++;}};
+ const opts={clock:()=>now,profile:WARM_PROFILE,cadenceMinutes:3,inspect:async(_r,_c,at)=>{probes++;return {at,main:'healthy',reserveReady:true,probeCodes:{first:clean,second:null},readiness:{form:true,catalog:true,maintenance:true},warmFallback:false};}};
+ for(let i=0;i<480;i++){
+   now=first+i*3*MINUTE;
+   const reply=await runObservationCycle(resource,{},now,{...opts,started:now});
+   a.equal(reply.status.telemetryFresh,true);a.equal(reply.status.target,'main');
+ }
+ a.equal(probes,480);a.equal(writes,480);a.equal(prunes,96);
+ const before={reads,probes,writes,prunes};
+ a.equal((await runObservationCycle(resource,{},now,{...opts,started:now})).duplicate,true);
+ a.deepEqual({reads,probes,writes,prunes},{...before,reads:before.reads+1});
+ a.equal(pruneDue(first+3*MINUTE,WARM_PROFILE),false);
+ a.equal(pruneDue(first+15*MINUTE,WARM_PROFILE),true);
+ a.equal(pruneDue(first+5*MINUTE,undefined),true);
+ now+=3*MINUTE;
+ await runObservationCycle(resource,{},now,{...opts,started:now,requirePrune:true});
+ a.equal(prunes,97);
+});
+test('retention groups only validated expired live sample keys into one delete',async()=>{
+ const {deleteExpiredSamples}=require('./reserve-auto-router.cjs');
+ const prefix='control:reserve:v6:sample:',key=n=>prefix+String(n).padStart(12,'0');
+ const calls=[],query=async(sql,params)=>calls.push({sql,params});
+ await deleteExpiredSamples(query,[],100,prefix);
+ a.equal(calls.length,0);
+ const rows=[1,2,3,4,5].map(n=>({k:key(n)}));
+ await deleteExpiredSamples(query,rows,100,prefix);
+ a.equal(calls.length,1);
+ a.match(calls[0].sql,/DELETE FROM reserve_events WHERE event_key IN \(\$k0,\$k1,\$k2,\$k3,\$k4\);$/);
+ a.deepEqual(Object.values(calls[0].params),rows.map(r=>r.k));
+ for(const invalid of [[{k:key(100)}],[{k:'paid:payment-123456'}],[{k:'control:reserve:v1:mode:000000000001'}],[rows[0],rows[0]],Array.from({length:21},(_,i)=>({k:key(i+1)}))]){
+   await a.rejects(deleteExpiredSamples(query,invalid,100,prefix));
+ }
+ await a.rejects(deleteExpiredSamples(query,rows,100,'test:control:reserve:sample:'));
+ a.equal(calls.length,1);
+});
