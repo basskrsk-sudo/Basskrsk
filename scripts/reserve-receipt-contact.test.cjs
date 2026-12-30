@@ -236,3 +236,56 @@ test('live manual receipt checkbox contains only its label and conditional email
  assert.doesNotMatch(receipt,/<small\b|Кассовый чек оформляется независимо|После оплаты администратор/);
  assert.match(r.body,/#receipt-by-email:not\(:checked\)~\.receipt-email/);
 });
+
+test('direct reserve gateway uses its own signed session, exact origin, return and idempotent retry',async()=>{
+ const canonical=new URL('https://pay.хвостмаркет.рф').origin;
+ const direct='https://d5d5naouddt051botnm9.kocrdvxt.apigw.yandexcloud.net';
+ const host=new URL(direct).host;
+ const calls=[],attempts=[];
+ const c={origin:canonical,key:'a'.repeat(64),enabled:true,test:true,manualReceiptEmail:'merchant@example.com'};
+ const h=createHandler(async()=>({attempt:async(...a)=>{attempts.push(a);return {recorded:true};},confirm:async()=>({confirmed:true,recorded:true})}),{
+  loadConfig:()=>c,loadCatalog:async()=>cat,requireDurableAttempt:true,
+  callProvider:async(config,path,payload,key)=>{
+   if(path==='/payments'){calls.push({payload,key});return {id:'synthetic-payment-123456',test:true,metadata:payload.metadata,amount:payload.amount,status:'pending',paid:false,confirmation:{confirmation_url:'https://yookassa.ru/checkout/example'}};}
+   assert.equal(path,'/payments/synthetic-payment-123456');
+   return {id:'synthetic-payment-123456',test:true,metadata:calls[0].payload.metadata,amount:calls[0].payload.amount,status:'succeeded',paid:true};
+  }
+ });
+ async function token(headers){const r=await h({httpMethod:'GET',path:'/',headers});assert.equal(r.statusCode,200);return r.body.match(/name="a" value="([^"]+)"/)[1];}
+ const directToken=await token({host}),canonicalToken=await token({host:new URL(canonical).host});
+ const type={'content-type':'application/x-www-form-urlencoded'};
+ const same={'sec-fetch-site':'same-origin','sec-fetch-mode':'navigate','sec-fetch-dest':'document'};
+ const post=(a,headers)=>h({httpMethod:'POST',path:'/pay',headers:{...type,...headers},body:new URLSearchParams({a,point:'salon',advisor:'self',item:'10',qty:'1',amount:'',receipt_mode:'manual-v1'}).toString()});
+ for(const headers of [
+   {host,origin:direct,...same},
+   {host,origin:'null',...same},
+   {host:host+':443',origin:direct}
+ ]){
+  const r=await post(directToken,headers);assert.equal(r.statusCode,303);
+  assert.equal(r.headers.Location,'https://yookassa.ru/checkout/example');
+  const expected=direct+'/return?a='+encodeURIComponent(directToken);
+  assert.equal(calls.at(-1).payload.confirmation.return_url,expected);
+  assert.deepEqual(calls.at(-1),calls[0]);
+  const cookie=r.headers['Set-Cookie'].split(';')[0];
+  const returned=await h({httpMethod:'GET',path:'/return',headers:{host,cookie},queryStringParameters:{a:directToken}});
+  assert.equal(returned.statusCode,200);assert.match(returned.body,/Тестовый платёж подтверждён/);
+  const wrongReturn=await h({httpMethod:'GET',path:'/return',headers:{host:new URL(canonical).host,cookie},queryStringParameters:{a:directToken}});
+  assert.equal(wrongReturn.statusCode,503);
+ }
+ const n=calls.length;
+ for(const [a,headers] of [
+  [directToken,{host,origin:canonical}],
+  [directToken,{host,origin:direct+'.evil.example',...same}],
+  [directToken,{host,origin:direct,'sec-fetch-site':'cross-site'}],
+  [directToken,{host:'evil.example',origin:direct}],
+  [directToken,{host:new URL(canonical).host,origin:direct}],
+  [directToken,{host:new URL(canonical).host,origin:canonical}],
+  [canonicalToken,{host,origin:direct}],
+  [directToken,{host:new URL(canonical).host,'x-forwarded-host':host,origin:direct}],
+  [directToken,{host:'other.apigw.yandexcloud.net',origin:'https://other.apigw.yandexcloud.net'}]
+ ])assert.equal((await post(a,headers)).statusCode,400);
+ assert.equal(calls.length,n);assert.equal(attempts.length,n);
+ assert.equal((await post(canonicalToken,{host:new URL(canonical).host,origin:canonical})).statusCode,303);
+ assert.equal(calls.at(-1).payload.confirmation.return_url,canonical+'/return?a='+encodeURIComponent(canonicalToken));
+ assert.notEqual(calls.at(-1).key,calls[0].key);
+});
