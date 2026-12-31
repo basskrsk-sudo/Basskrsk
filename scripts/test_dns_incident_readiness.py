@@ -32,6 +32,32 @@ class ReadinessTests(unittest.TestCase):
             self.assertFalse(m.origin_health(path,status,redirect,body)["checkout_ready"])
         self.assertTrue(m.origin_health("/api/live",200,False,b'{"status":"ok"}')["live"])
 
+    def test_registry_transport_failure_allows_diagnostic_not_production(self):
+        def lookup(name,kind,ns=None,*,referral=False):
+            if name==m.TLD and kind=="NS":
+                return {"ok":True,"rows":[{"type":"NS","ttl":300,"value":n}
+                    for n in ("a.registry.example.","b.registry.example.","c.registry.example.")]}
+            if referral and ns=="c.registry.example":
+                return {"ok":False,"reason":"dns_probe_failed"}
+            return self.lookup(name,kind,ns,referral=referral)
+        r=m.dns_inventory(lookup)
+        self.assertFalse(r["host67_dns_readiness"])
+        self.assertTrue(m.test_diagnostic_baseline(r))
+        for mode in ("registry_mismatch","negative_reply","only_one_matching","root_mismatch","gateway_mismatch"):
+            r=m.dns_inventory(lookup)
+            if mode=="registry_mismatch":
+                r["delegation"]["registry_results"]["c.registry.example"]={
+                    "ok":True,"rows":[{"type":"NS","ttl":300,"value":"unexpected.example."}]}
+            elif mode=="negative_reply":
+                r["delegation"]["registry_results"]["c.registry.example"]={"ok":False,"status":"NXDOMAIN"}
+            elif mode=="only_one_matching":
+                r["delegation"]["registry_results"]["b.registry.example"]={"ok":False,"reason":"dns_probe_failed"}
+            elif mode=="root_mismatch":
+                r["root_on_known_main"]=False
+            else:
+                r["protected_gateway_cnames_match"]["pay"]=False
+            self.assertFalse(m.test_diagnostic_baseline(r),mode)
+
     def test_isolated_ssl_checks_only_exact_consistent_public_test_a(self):
         ip="93.184.216.34"
         calls=[]
@@ -44,6 +70,8 @@ class ReadinessTests(unittest.TestCase):
             return {"tls":True,"hostname_verified":True,"candidate_page":True}
         report=m.isolated_test_inventory(lookup,probe,baseline_ok=True)
         self.assertTrue(report["test_https_ready"])
+        self.assertTrue(report["diagnostic_only"])
+        self.assertFalse(report["production_dns_baseline_confirmed"])
         self.assertEqual(calls,[ip])
         self.assertFalse(report["root_ssl_verified"])
         self.assertFalse(report["panel_ip_verified"])
@@ -93,6 +121,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertTrue(r["delegation"]["public_agrees"])
         self.assertFalse(r["delegation"]["confirmed"])
         self.assertFalse(r["host67_dns_readiness"])
+        self.assertFalse(m.test_diagnostic_baseline(r))
 
     def test_missing_authority_mismatched_cname_and_long_ttl(self):
         for mode in ("ns_timeout","wrong_gateway","ttl","cached_root","extra_aaaa"):

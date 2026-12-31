@@ -178,11 +178,44 @@ def probe_test_certificate(ip):
         if raw is not None:
             raw.close()
 
-def isolated_test_inventory(lookup=dig,probe=probe_test_certificate,*,baseline_ok=False):
+def test_diagnostic_baseline(report):
+    """Only permit a read-only TLS observation when missing registry
+    replies are the sole unresolved part of the production DNS check.
+    Never substitute this result for the strict production gate.
+    """
+    if report.get("host67_dns_readiness") is True:
+        return True
+    delegation=report.get("delegation",{})
+    results=delegation.get("registry_results",{})
+    expected=sorted(NS)
+    if not (delegation.get("public_agrees") is True
+            and delegation.get("expected")==expected
+            and isinstance(results,dict) and 2<=len(results)<=12
+            and len(results)==delegation.get("registry_servers")):
+        return False
+    # At least two matching referrals; tolerate only transport failures,
+    # never a conflicting, malformed or negative authoritative response.
+    matched=0
+    for response in results.values():
+        if response.get("ok") is True and values(response,"NS")==expected:
+            matched+=1
+        elif response!={"ok":False,"reason":"dns_probe_failed"}:
+            return False
+    return (matched>=2 and matched<len(results)
+            and all(report.get(k) is True for k in (
+                "authority_ns_agreement","root_a_agreement",
+                "root_only_a_no_extra_addressing","root_on_known_main",
+                "public_root_matches_authorities","ttl_at_most_300"))
+            and report.get("protected_gateway_cnames_match")=={"pay":True,"qr":True})
+
+def isolated_test_inventory(lookup=dig,probe=probe_test_certificate,*,baseline_ok=False,
+                            production_baseline_confirmed=False):
     result={"host":TEST_HOST,"dns_writes":0,"root_ssl_verified":False,
-            "activation_allowed":False,"panel_ip_verified":False}
+            "activation_allowed":False,"panel_ip_verified":False,
+            "production_dns_baseline_confirmed":production_baseline_confirmed is True,
+            "diagnostic_only":True}
     if baseline_ok is not True:
-        return dict(result,reason="production_dns_baseline_not_confirmed")
+        return dict(result,reason="test_diagnostic_baseline_not_confirmed")
     kinds=("A","AAAA","CNAME","HTTPS","SVCB")
     auth={ns:{kind:lookup(TEST_HOST,kind,ns) for kind in kinds} for ns in NS}
     public={kind:lookup(TEST_HOST,kind) for kind in kinds}
@@ -211,7 +244,8 @@ def isolated_test_inventory(lookup=dig,probe=probe_test_certificate,*,baseline_o
 
 def main():
     report=dns_inventory()
-    test=isolated_test_inventory(baseline_ok=report["host67_dns_readiness"])
+    test=isolated_test_inventory(baseline_ok=test_diagnostic_baseline(report),
+                                 production_baseline_confirmed=report["host67_dns_readiness"])
     print("HOST67 TEST SSL: "+json.dumps(test,ensure_ascii=False),flush=True)
     # This is the technical hostname, NOT an approved custom-domain IP.
     stage=dig(STAGE,"A")
