@@ -80,4 +80,42 @@ class TestTrial(unittest.TestCase):
     def test_before_requires_original_marker(self):
         with patch.object(m,"BASELINE","b"*64):
             with self.assertRaises(m.d.p.Guard):m.snapshot(rows(),5,TOKEN,"before")
+    def test_missing_authority_blocks_even_if_recursive_is_healthy(self):
+        base=lookup_for(m.MAIN)
+        def lookup(name,kind,ns=None):
+            if ns==m.pub.NS[1] and name==m.DOMAIN and kind=="A":
+                return {"ok":False,"reason":"dns_probe_failed"}
+            return base(name,kind,ns)
+        self.assertEqual(m.public_check(m.MAIN,lookup),
+            {"authorities_confirmed":False,"recursive_confirmed":True,"public_confirmed":False})
+        c=Client(rows())
+        with patch.object(m,"BASELINE",baseline()):
+            r=m.inspect(c,TOKEN,"before",lookup=lookup,probe=lambda *x:self.fail("unexpected TLS"))
+        self.assertEqual(r["reason"],"public_dns_unconfirmed")
+        self.assertFalse(r["phase_ready"])
+        self.assertFalse(r["activation_allowed"])
+        self.assertEqual(r["dns_writes"],0)
+        self.assertEqual(r["yandex_requests"],0)
+        self.assertEqual(c.calls,["list_dns_zones","get_dns_zone"])
+
+    def test_conflicting_or_incomplete_authoritative_answer_never_passes(self):
+        base=lookup_for(m.MAIN)
+        cases=[
+            (m.DOMAIN,"A",{"ok":True,"aa":True,"rows":[{"type":"A","ttl":300,"value":"192.0.2.1"}]}),
+            (m.DOMAIN,"A",{"ok":True,"aa":True,"rows":[{"type":"A","ttl":600,"value":m.MAIN}]}),
+            (m.DOMAIN,"A",{"ok":True,"aa":False,"rows":[{"type":"A","ttl":300,"value":m.MAIN}]}),
+            (m.DOMAIN,"SVCB",{"ok":True,"aa":True,"rows":[{"type":"SVCB","ttl":300,"value":"1 fixture.invalid."}]}),
+            ("pay."+m.DOMAIN,"CNAME",{"ok":False,"reason":"dns_probe_failed"}),
+            ("pay."+m.DOMAIN,"CNAME",{"ok":True,"aa":True,"rows":[{"type":"CNAME","ttl":300,"value":"fixture.invalid."}]}),
+        ]
+        for wanted_name,wanted_kind,answer in cases:
+            with self.subTest(name=wanted_name,kind=wanted_kind,answer=answer):
+                def lookup(name,kind,ns=None):
+                    if (name,kind,ns)==(wanted_name,wanted_kind,m.pub.NS[1]):
+                        return answer
+                    return base(name,kind,ns)
+                r=m.public_check(m.MAIN,lookup)
+                self.assertFalse(r["authorities_confirmed"])
+                self.assertTrue(r["recursive_confirmed"])
+                self.assertFalse(r["public_confirmed"])
 if __name__=="__main__":unittest.main()

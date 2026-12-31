@@ -371,7 +371,10 @@ test('six-month founder sales keep the same net figures with one grouped SQL que
   assert.deepEqual(november,{month:'2026-11',revenue:0,orders:0,avg_check:0});
 });
 
-test('founder-only receipt drilldown paginates sales and excludes customer personal data',()=>{
+test('founder-only receipt drilldown paginates sales and excludes customer personal data',(t)=>{
+  // The route uses the current Krasnoyarsk calendar year, but these fixtures are from 2026.
+  // Freeze only Date for this test; the test context restores it automatically.
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-31T12:00:00Z')});
   const founderToken=signToken({role:'founder',id:1});
   const adminToken=signToken({role:'admin',id:admin('super',1),adminRole:'super'});
   const endpoint='/api/business-founder/point-orders';
