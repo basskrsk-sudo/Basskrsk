@@ -2,15 +2,25 @@
 No registrar credentials, no DNS writes, no requests to reserve Yandex or
 live webhooks. Two direct GETs of existing Amvera health endpoints.
 """
+import hashlib
 import http.client
 import json
 import re
+import socket
 import ssl
 import subprocess
 from ipaddress import IPv4Address
 
 DOMAIN="xn--80adktilqfjfx.xn--p1ai"
 STAGE="hvostmarket-edge.host67.net"
+TEST_HOST="edge-test."+DOMAIN
+# Verified test address and certificate in run 52930561832.
+# Not a verified production panel IP.
+TEST_BASELINE_IP="82.148.241.230"
+TEST_BASELINE_CERT="7602528382ece1220c0d03130b16607705f3cb479a4e3f591cc01cc3fc49bbec"
+# RFC 5737 documentation address: DNS experiment only, never connect.
+TEST_AWAY_IP="192.0.2.1"
+TEST_PAGE_MARKER=b'<meta name="hm-release" content="hm-dns-incident-candidate-v1">'
 ORIGIN="tajga-basskrsk.msk1.amvera.tech"
 NS=("ns1.host67.com","ns2.host67.com","ns3.host67.com")
 TLD="xn--p1ai"
@@ -39,7 +49,7 @@ def dig(name, kind, ns=None, *, referral=False):
             fields=line.split(maxsplit=4)
             if len(fields)!=5 or fields[2]!="IN" or not fields[1].isdigit():continue
             owner,ttl,_,typ,value=fields
-            if owner.rstrip(".").lower()==name.lower() and typ in ("A","AAAA","CNAME","HTTPS","NS","SOA","CAA"):
+            if owner.rstrip(".").lower()==name.lower() and typ in ("A","AAAA","CNAME","HTTPS","SVCB","NS","SOA","CAA"):
                 rows.append({"type":typ,"ttl":int(ttl),"value":value})
         return {"ok":status.group(1)=="NOERROR" and (aa or ns is None or referral),"aa":aa,"status":status.group(1),"rows":rows}
     except (OSError,subprocess.SubprocessError):
@@ -130,8 +140,131 @@ def dns_inventory(lookup=dig):
             "host67_dns_readiness":bool(delegation["confirmed"] and ns_agree and agree and only_a
                  and main_expected and public_match and ttl_ok and all(protected_ok.values()))}
 
+def test_endpoint_ip(value):
+    try:
+        ip=IPv4Address(value)
+        return (str(ip)==value and ip.is_global and not ip.is_multicast
+                and not ip.is_reserved and value!=MAIN_IP)
+    except (ValueError,TypeError):
+        return False
+
+def probe_test_certificate(ip):
+    # Connect to the agreed public test address, but send only the fixed
+    # test hostname as both SNI and Host. No redirects, POSTs or payment calls.
+    if not test_endpoint_ip(ip):
+        return {"tls":False,"reason":"invalid_test_ip"}
+    conn=http.client.HTTPSConnection(TEST_HOST,timeout=10,context=CTX)
+    raw=None
+    try:
+        raw=socket.create_connection((ip,443),timeout=10)
+        conn.sock=CTX.wrap_socket(raw,server_hostname=TEST_HOST)
+        cert=conn.sock.getpeercert()
+        der=conn.sock.getpeercert(binary_form=True)
+        result={"tls":True,"hostname_verified":True,
+                "fingerprint_sha256":hashlib.sha256(der).hexdigest(),
+                "not_before":cert.get("notBefore"),"not_after":cert.get("notAfter")}
+        try:
+            conn.request("GET","/",headers={"Host":TEST_HOST,
+                "User-Agent":"HM-SSL-test-read-only/1","Accept-Encoding":"identity",
+                "Cache-Control":"no-cache"})
+            resp=conn.getresponse()
+            body=resp.read(16385)
+            result.update(http=resp.status,redirect=bool(resp.getheader("Location")),
+                          candidate_page=(resp.status==200 and not resp.getheader("Location")
+                                          and TEST_PAGE_MARKER in body))
+        except (OSError,http.client.HTTPException):
+            result.update(http=None,candidate_page=False,reason="http_unconfirmed")
+        return result
+    except ssl.SSLCertVerificationError:
+        return {"tls":False,"reason":"certificate_verification_failed"}
+    except (OSError,http.client.HTTPException):
+        return {"tls":False,"reason":"tls_connection_unconfirmed"}
+    finally:
+        conn.close()
+        if raw is not None:
+            raw.close()
+
+def test_diagnostic_baseline(report):
+    """Only permit a read-only TLS observation when missing registry
+    replies are the sole unresolved part of the production DNS check.
+    Never substitute this result for the strict production gate.
+    """
+    if report.get("host67_dns_readiness") is True:
+        return True
+    delegation=report.get("delegation",{})
+    results=delegation.get("registry_results",{})
+    expected=sorted(NS)
+    if not (delegation.get("public_agrees") is True
+            and delegation.get("expected")==expected
+            and isinstance(results,dict) and 2<=len(results)<=12
+            and len(results)==delegation.get("registry_servers")):
+        return False
+    # At least two matching referrals; tolerate only transport failures,
+    # never a conflicting, malformed or negative authoritative response.
+    matched=0
+    for response in results.values():
+        if response.get("ok") is True and values(response,"NS")==expected:
+            matched+=1
+        elif response!={"ok":False,"reason":"dns_probe_failed"}:
+            return False
+    return (matched>=2 and matched<len(results)
+            and all(report.get(k) is True for k in (
+                "authority_ns_agreement","root_a_agreement",
+                "root_only_a_no_extra_addressing","root_on_known_main",
+                "public_root_matches_authorities","ttl_at_most_300"))
+            and report.get("protected_gateway_cnames_match")=={"pay":True,"qr":True})
+
+def isolated_test_inventory(lookup=dig,probe=probe_test_certificate,*,baseline_ok=False,
+                            production_baseline_confirmed=False):
+    result={"host":TEST_HOST,"dns_writes":0,"root_ssl_verified":False,
+            "activation_allowed":False,"panel_ip_verified":False,
+            "production_dns_baseline_confirmed":production_baseline_confirmed is True,
+            "diagnostic_only":True}
+    if baseline_ok is not True:
+        return dict(result,reason="test_diagnostic_baseline_not_confirmed")
+    kinds=("A","AAAA","CNAME","HTTPS","SVCB")
+    auth={ns:{kind:lookup(TEST_HOST,kind,ns) for kind in kinds} for ns in NS}
+    public={kind:lookup(TEST_HOST,kind) for kind in kinds}
+    result["authorities"]={ns:{k:{"ok":v.get("ok"),"status":v.get("status"),
+        "rows":v.get("rows",[])} for k,v in answers.items()} for ns,answers in auth.items()}
+    result["public"]=public
+    all_sets=[answers["A"] for answers in auth.values()]
+    ips=values(all_sets[0],"A")
+    single_a=(len(ips)==1 and all(x.get("ok") is True and x.get("aa") is True
+              and values(x,"A")==ips for x in all_sets))
+    extras_absent=all(v.get("ok") is True and v.get("aa") is True and not v.get("rows")
+                       for ans in auth.values() for k,v in ans.items() if k!="A")
+    public_match=(public["A"].get("ok") is True and values(public["A"],"A")==ips
+                  and all(v.get("ok") is True and not v.get("rows")
+                          for k,v in public.items() if k!="A"))
+    result.update(authorities_single_a=single_a,other_addressing_absent=extras_absent,
+                  public_matches=public_match,dns_ready=False)
+    if not (single_a and extras_absent and public_match):
+        return dict(result,reason="test_dns_not_confirmed")
+    if ips[0] not in (TEST_BASELINE_IP,TEST_AWAY_IP):
+        return dict(result,reason="unexpected_test_address")
+    if not test_endpoint_ip(TEST_BASELINE_IP):
+        return dict(result,reason="invalid_pinned_host67_ip")
+    away=ips[0]==TEST_AWAY_IP
+    result.update(dns_ready=True,test_public_ip=ips[0],
+                  dns_points_away=away,probe_ip=TEST_BASELINE_IP,
+                  certificate=probe(TEST_BASELINE_IP))
+    cert=result["certificate"]
+    valid=(cert.get("tls") is True and cert.get("hostname_verified") is True
+           and cert.get("candidate_page") is True)
+    same=cert.get("fingerprint_sha256")==TEST_BASELINE_CERT
+    result.update(pinned_host67_https_ready=valid,
+                  certificate_matches_initial_fingerprint=valid and same,
+                  certificate_retained_while_dns_away=away and valid and same,
+                  test_https_ready=not away and valid,
+                  renewal_verified=False)
+    return result
+
 def main():
     report=dns_inventory()
+    test=isolated_test_inventory(baseline_ok=test_diagnostic_baseline(report),
+                                 production_baseline_confirmed=report["host67_dns_readiness"])
+    print("HOST67 TEST SSL: "+json.dumps(test,ensure_ascii=False),flush=True)
     # This is the technical hostname, NOT an approved custom-domain IP.
     stage=dig(STAGE,"A")
     synthetic={}
