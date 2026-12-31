@@ -1,6 +1,6 @@
 """Public DNS and fixed synthetic static-site HTTP checks.
 No registrar credentials, no DNS writes, no requests to reserve Yandex or
-live webhooks. Two direct GETs of existing Amvera health endpoints.
+live webhooks. Four serial direct GETs of existing Amvera health endpoints.
 """
 import hashlib
 import http.client
@@ -85,7 +85,43 @@ def origin_health(path,status,redirect,body):
         return {"live":ready}
     if path=="/api/checkout-health":
         return {"checkout_ready":ready and data.get("code")=="ok"}
+    if path=="/api/health":
+        checks=data.get("checks") if isinstance(data,dict) else None
+        return {"storage_ready":ready and isinstance(checks,dict)
+                and checks.get("database")=="ok" and checks.get("storage")=="ok"}
+    if path=="/api/qr-readiness":
+        h=data.get("health") if isinstance(data,dict) else None
+        c=data.get("checkout") if isinstance(data,dict) else None
+        checks=h.get("checks") if isinstance(h,dict) else None
+        return {"combined_ready":ready and type(data.get("version")) is int
+                and data["version"]==1 and isinstance(h,dict) and h.get("status")=="ok"
+                and isinstance(checks,dict) and checks.get("database")=="ok"
+                and checks.get("storage")=="ok" and isinstance(c,dict)
+                and c.get("status")=="ok" and c.get("code")=="ok"}
     return {}
+
+def direct_origin_inventory(probe=request):
+    """Fixed provider origin, canonical Host, independent from root DNS.
+    One bounded serial GET per route. Never change current observer, timers,
+    routing state, or payment status. This is diagnostic, not a recovery sample.
+    """
+    checks=(("live","/api/live","live"),
+            ("storage","/api/health","storage_ready"),
+            ("checkout","/api/checkout-health","checkout_ready"),
+            ("combined","/api/qr-readiness","combined_ready"))
+    results={name:probe(ORIGIN,path,host_header=DOMAIN) for name,path,_ in checks}
+    def passed(name,key):
+        row=results[name]
+        return (row.get("http")==200 and row.get("tls") is True
+                and row.get("redirect") is False and row.get(key) is True)
+    ready={name:passed(name,key) for name,_,key in checks}
+    return {"origin":ORIGIN,"canonical_host":DOMAIN,"checks":results,
+            "all_routes_confirmed":all(ready.values()),
+            "independent_health_routes_confirmed":all(ready[k] for k in ("live","storage","checkout")),
+            "warm_first_combined_confirmed":ready["combined"],
+            "running_monitor_origin_changed":False,
+            "recovery_sample_verified":False,"activation_allowed":False,
+            "dns_writes":0,"yandex_requests":0}
 
 def values(result,typ):
     return sorted({row["value"].rstrip(".").lower() if typ=="NS" else row["value"]
@@ -271,10 +307,13 @@ def main():
     for path in ("/api/yookassa-webhook","/api/max/webhook","/api/telegram/webhook-preflight","/api/create-payment"):
         synthetic[path]=request(STAGE,path,"POST")
     reject=all(isinstance(r.get("http"),int) and 400<=r["http"]<=599 and not r.get("redirect") for r in synthetic.values())
+    direct=direct_origin_inventory()
+    print("HOST67 DIRECT ORIGIN: "+json.dumps(direct,ensure_ascii=False),flush=True)
     report.update(read_only_dns=True,dns_writes=0,root=DOMAIN,
         technical_stage_dns_not_panel_ip=stage,
-        direct_amvera_live=request(ORIGIN,"/api/live",host_header=DOMAIN),
-        direct_amvera_checkout=request(ORIGIN,"/api/checkout-health",host_header=DOMAIN),
+        direct_amvera_live=direct["checks"]["live"],
+        direct_amvera_checkout=direct["checks"]["checkout"],
+        direct_origin_inventory=direct,
         synthetic_posts_to_static_test_site_only=synthetic,
         static_post_rejection_confirmed=reject,
         host67_dns_api_access_verified=False,
