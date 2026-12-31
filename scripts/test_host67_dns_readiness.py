@@ -39,6 +39,41 @@ class PreviewClient(Client):
                 "after":[{"value":"PRIVATE_FIXTURE_NOT_LOGGED"}]}
 
 class Tests(unittest.TestCase):
+    def test_experiment_marker_preserves_all_original_records(self):
+        token="h67_mcp_test_fixture_not_real"
+        a=m.experiment_snapshot(rows(),5,token)
+        b=m.experiment_snapshot(rows()+[
+            {"id":"r5","name":"edge-test","type":"A","ttl":300,"value":"192.0.2.1"},
+            {"id":"r6","name":"_acme-challenge.edge-test","type":"TXT","ttl":300,
+             "value":"PRIVATE_FIXTURE_NOT_LOGGED"}],6,token)
+        self.assertEqual(a["non_test_records_marker_v1"],b["non_test_records_marker_v1"])
+        self.assertEqual(b["test_subtree_record_count"],2)
+        self.assertTrue(b["test_subtree_has_only_expected_owners"])
+        self.assertFalse(b["test_name_preflight_ok"])
+        self.assertFalse(b["zone_backup_verified"])
+        self.assertNotIn("PRIVATE_FIXTURE_NOT_LOGGED",str(b))
+        self.assertNotIn(token,str(b))
+        data=rows()
+        data[-1]["value"]="another private fixture"
+        self.assertNotEqual(a["non_test_records_marker_v1"],
+                            m.experiment_snapshot(data,5,token)["non_test_records_marker_v1"])
+        self.assertNotEqual(a["non_test_records_marker_v1"],
+                            m.experiment_snapshot(rows(),5,"different_token")["non_test_records_marker_v1"])
+
+    def test_experiment_baseline_requires_exact_seven_and_no_wildcard(self):
+        data=rows()+[
+            {"id":"r5","name":"one","type":"TXT","ttl":300,"value":"fixture"},
+            {"id":"r6","name":"two","type":"TXT","ttl":300,"value":"fixture"},
+            {"id":"r7","name":"three","type":"TXT","ttl":300,"value":"fixture"}]
+        token="h67_mcp_test_fixture_not_real"
+        self.assertTrue(m.experiment_snapshot(data,5,token)["test_name_preflight_ok"])
+        data[-1]["name"]="*"
+        self.assertFalse(m.experiment_snapshot(data,5,token)["test_name_preflight_ok"])
+        data[-1]["name"]="unexpected.edge-test"
+        result=m.experiment_snapshot(data,5,token)
+        self.assertFalse(result["test_name_preflight_ok"])
+        self.assertFalse(result["test_subtree_has_only_expected_owners"])
+
     def test_preview_contract_fixed_args_and_no_state_change(self):
         c=PreviewClient([page(rows()),page(rows())])
         with patch.object(m,"log") as log:

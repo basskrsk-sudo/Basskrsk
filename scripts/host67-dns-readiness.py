@@ -3,6 +3,8 @@ The static publisher's existing token and exact scope are not modified.
 Unknown provider response shapes are reported as field names, never values.
 """
 import importlib.util
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ from dns_incident_plan import DOMAIN
 SCOPE=frozenset(("list_dns_zones","get_dns_zone","preview_dns_changes"))
 READS=frozenset(("list_dns_zones","get_dns_zone"))
 KNOWN_MAIN="185.147.26.234"
+TEST_HOST="edge-test."+DOMAIN
 PROTECTED={"pay":"d5d5naouddt051botnm9.kocrdvxt.apigw.yandexcloud.net.",
            "qr":"d5dq1bmrrc88057n5bub.wnq2w1o5.apigw.yandexcloud.net."}
 MAX_PAGES=10
@@ -225,6 +228,40 @@ def summarize(rows,revision):
             "zone_backup_verified":False,"root_ssl_verified":False,
             "preview_calls":0,"dns_writes":0,"activation_allowed":False}
 
+def experiment_snapshot(rows,revision,token):
+    """Private comparison marker, NOT a restorable zone backup.
+    The public repository must never contain the complete record list.
+    Use a domain-separated keyed digest so a public log cannot be used to
+    guess private TXT values with an unkeyed hash. Compare with the same token.
+    """
+    base=summarize(rows,revision)
+    original=[]
+    experiment=[]
+    wildcard=False
+    for row in rows:
+        name=owner(row["name"])
+        if name==TEST_HOST or name.endswith("."+TEST_HOST):
+            experiment.append(row)
+        else:
+            original.append(row)
+            # Do not claim that a test name is unused if the zone has a wildcard.
+            wildcard=wildcard or name.startswith("*.")
+    key=hmac.new(token.encode("ascii"),b"HM_HOST67_EDGE_TEST_BASELINE_v1",hashlib.sha256).digest()
+    snapshot=json.dumps(sorted(original,key=record_id),sort_keys=True,
+                        ensure_ascii=True,separators=(",",":")).encode("ascii")
+    marker=hmac.new(key,snapshot,hashlib.sha256).hexdigest()
+    permitted={TEST_HOST,"www."+TEST_HOST,"_acme-challenge."+TEST_HOST,
+               "_acme-challenge.www."+TEST_HOST}
+    return {"test_host":TEST_HOST,"original_record_count":len(original),
+            "test_subtree_record_count":len(experiment),
+            "test_subtree_absent":not experiment,
+            "wildcard_present_outside_test":wildcard,
+            "test_subtree_has_only_expected_owners":all(owner(row["name"]) in permitted for row in experiment),
+            "non_test_records_marker_v1":marker,
+            "test_name_preflight_ok":base["api_zone_matches_public_baseline"]
+                 and len(original)==7 and not experiment and not wildcard,
+            "zone_backup_verified":False,"activation_allowed":False}
+
 def read_zone(client):
     listing=client.call("list_dns_zones",{})
     log(stage="list_response",shape=shape(listing))
@@ -267,7 +304,7 @@ def rehearsal_args(rows,revision):
     return {"zone":DOMAIN,"revision":revision,"remove_ids":[record_id(root[0])],
             "add":[{"name":"@","type":"A","ttl":600,"value":KNOWN_MAIN}]}
 
-def inspect(client,*,preview_contract=False):
+def inspect(client,*,preview_contract=False,experiment_token=None):
     client.initialize()
     rows,revision,report=read_zone(client)
     if preview_contract:
@@ -286,6 +323,8 @@ def inspect(client,*,preview_contract=False):
         report.update(preview_calls=1,preview_contract_rehearsed=True,
                       hypothetical_ttl_only=True,post_preview_zone_unchanged=True,
                       production_failover_diff_verified=False)
+    if experiment_token is not None:
+        log(stage="edge_test_inventory",**experiment_snapshot(rows,revision,experiment_token))
     log(stage="complete",**report)
     return report
 
@@ -297,7 +336,7 @@ def main():
         log(stage="blocked",reason="missing_separate_restricted_token",dns_writes=0,activation_allowed=False)
         return
     client=DNSPreviewMCP(token) if preview_contract else DNSMCP(token)
-    inspect(client,preview_contract=preview_contract)
+    inspect(client,preview_contract=preview_contract,experiment_token=token)
 
 if __name__=="__main__":
     try:
