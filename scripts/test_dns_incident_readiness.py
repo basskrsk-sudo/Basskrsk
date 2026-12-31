@@ -59,7 +59,7 @@ class ReadinessTests(unittest.TestCase):
             self.assertFalse(m.test_diagnostic_baseline(r),mode)
 
     def test_isolated_ssl_checks_only_exact_consistent_public_test_a(self):
-        ip="93.184.216.34"
+        ip=m.TEST_BASELINE_IP
         calls=[]
         def lookup(name,kind,ns=None):
             self.assertEqual(name,m.TEST_HOST)
@@ -85,7 +85,7 @@ class ReadinessTests(unittest.TestCase):
         for mode in ("ns_timeout","other_cname","stale_public","main_ip","private_ip","multicast"):
             def lookup(name,kind,ns=None):
                 ip={"main_ip":m.MAIN_IP,"private_ip":"127.0.0.1",
-                    "multicast":"224.0.0.1"}.get(mode,"93.184.216.34")
+                    "multicast":"224.0.0.1"}.get(mode,m.TEST_BASELINE_IP)
                 if mode=="stale_public" and ns is None:
                     ip="93.184.216.35"
                 rows=[{"type":"A","ttl":300,"value":ip}] if kind=="A" else []
@@ -98,10 +98,45 @@ class ReadinessTests(unittest.TestCase):
                 self.fail("Unexpected TLS probe: "+mode)
             self.assertFalse(m.isolated_test_inventory(lookup,unexpected,baseline_ok=True)["dns_ready"],mode)
 
-    def test_isolated_ssl_requires_certificate_and_candidate_page(self):
+    def test_dns_away_checks_only_pinned_host67_ip_and_initial_certificate(self):
+        def lookup(name,kind,ns=None):
+            self.assertEqual(name,m.TEST_HOST)
+            return {"ok":True,"aa":ns is not None,"status":"NOERROR","rows":
+                [{"type":"A","ttl":300,"value":m.TEST_AWAY_IP}] if kind=="A" else []}
+        for same in (True,False):
+            calls=[]
+            def probe(ip):
+                calls.append(ip)
+                return {"tls":True,"hostname_verified":True,"candidate_page":True,
+                        "fingerprint_sha256":m.TEST_BASELINE_CERT if same else "different"}
+            report=m.isolated_test_inventory(lookup,probe,baseline_ok=True)
+            self.assertEqual(calls,[m.TEST_BASELINE_IP])
+            self.assertTrue(report["dns_points_away"])
+            self.assertTrue(report["pinned_host67_https_ready"])
+            self.assertEqual(report["certificate_retained_while_dns_away"],same)
+            self.assertFalse(report["test_https_ready"])
+            self.assertFalse(report["renewal_verified"])
+            self.assertFalse(report["activation_allowed"])
+        def mismatched(name,kind,ns=None):
+            report=lookup(name,kind,ns)
+            if kind=="A" and ns is None:
+                report["rows"][0]["value"]=m.TEST_BASELINE_IP
+            return report
+        self.assertFalse(m.isolated_test_inventory(mismatched,
+            lambda ip:self.fail("probe during propagation"),baseline_ok=True)["dns_ready"])
+
+    def test_unexpected_public_address_is_not_probed(self):
         def lookup(name,kind,ns=None):
             return {"ok":True,"aa":ns is not None,"status":"NOERROR","rows":
                 [{"type":"A","ttl":300,"value":"93.184.216.34"}] if kind=="A" else []}
+        self.assertEqual(m.isolated_test_inventory(lookup,
+            lambda ip:self.fail("unexpected address"),baseline_ok=True)["reason"],
+            "unexpected_test_address")
+
+    def test_isolated_ssl_requires_certificate_and_candidate_page(self):
+        def lookup(name,kind,ns=None):
+            return {"ok":True,"aa":ns is not None,"status":"NOERROR","rows":
+                [{"type":"A","ttl":300,"value":m.TEST_BASELINE_IP}] if kind=="A" else []}
         for report in ({"tls":False},{"tls":True,"hostname_verified":True,"candidate_page":False}):
             self.assertFalse(m.isolated_test_inventory(lookup,lambda _:report,baseline_ok=True)["test_https_ready"])
 

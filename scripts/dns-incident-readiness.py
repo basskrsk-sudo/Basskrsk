@@ -14,6 +14,12 @@ from ipaddress import IPv4Address
 DOMAIN="xn--80adktilqfjfx.xn--p1ai"
 STAGE="hvostmarket-edge.host67.net"
 TEST_HOST="edge-test."+DOMAIN
+# Verified test address and certificate in run 52930561832.
+# Not a verified production panel IP.
+TEST_BASELINE_IP="82.148.241.230"
+TEST_BASELINE_CERT="7602528382ece1220c0d03130b16607705f3cb479a4e3f591cc01cc3fc49bbec"
+# RFC 5737 documentation address: DNS experiment only, never connect.
+TEST_AWAY_IP="192.0.2.1"
 TEST_PAGE_MARKER=b'<meta name="hm-release" content="hm-dns-incident-candidate-v1">'
 ORIGIN="tajga-basskrsk.msk1.amvera.tech"
 NS=("ns1.host67.com","ns2.host67.com","ns3.host67.com")
@@ -233,13 +239,25 @@ def isolated_test_inventory(lookup=dig,probe=probe_test_certificate,*,baseline_o
                           for k,v in public.items() if k!="A"))
     result.update(authorities_single_a=single_a,other_addressing_absent=extras_absent,
                   public_matches=public_match,dns_ready=False)
-    if not (single_a and extras_absent and public_match and test_endpoint_ip(ips[0])):
+    if not (single_a and extras_absent and public_match):
         return dict(result,reason="test_dns_not_confirmed")
+    if ips[0] not in (TEST_BASELINE_IP,TEST_AWAY_IP):
+        return dict(result,reason="unexpected_test_address")
+    if not test_endpoint_ip(TEST_BASELINE_IP):
+        return dict(result,reason="invalid_pinned_host67_ip")
+    away=ips[0]==TEST_AWAY_IP
     result.update(dns_ready=True,test_public_ip=ips[0],
-                  certificate=probe(ips[0]))
-    result["test_https_ready"]=(result["certificate"].get("tls") is True
-                              and result["certificate"].get("hostname_verified") is True
-                              and result["certificate"].get("candidate_page") is True)
+                  dns_points_away=away,probe_ip=TEST_BASELINE_IP,
+                  certificate=probe(TEST_BASELINE_IP))
+    cert=result["certificate"]
+    valid=(cert.get("tls") is True and cert.get("hostname_verified") is True
+           and cert.get("candidate_page") is True)
+    same=cert.get("fingerprint_sha256")==TEST_BASELINE_CERT
+    result.update(pinned_host67_https_ready=valid,
+                  certificate_matches_initial_fingerprint=valid and same,
+                  certificate_retained_while_dns_away=away and valid and same,
+                  test_https_ready=not away and valid,
+                  renewal_verified=False)
     return result
 
 def main():
