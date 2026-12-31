@@ -1,0 +1,66 @@
+name: Host67 root SSL trial (read only)
+on:
+  pull_request:
+    paths:
+      - 'scripts/host67-root-ssl-trial.py'
+      - 'scripts/test_host67_root_ssl_trial.py'
+      - '.github/workflows/host67-root-ssl-trial.yml'
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [before, during, after]
+        default: before
+      protected_marker:
+        description: 'Protected records marker from before (during/after only)'
+        type: string
+        default: ''
+      reserve_certificate:
+        description: 'Certificate fingerprint from during (after only)'
+        type: string
+        default: ''
+      panel_ip:
+        description: 'Exact apex panel IP (during/after only; must match reviewed test IP)'
+        type: string
+        default: ''
+      panel_confirmed:
+        description: 'I verified the apex panel IP and authorized this read-only phase'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 scripts/test_host67_root_ssl_trial.py
+          python3 scripts/test_host67_dns_readiness.py
+          python3 scripts/test_dns_incident_readiness.py
+  inspect:
+    needs: verify
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    concurrency:
+      group: hm-host67-dns-read-only
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Observe only; never change DNS or activate
+        env:
+          HM_HOST67_DNS_READ_TOKEN: ${{ secrets.HM_HOST67_DNS_READ_TOKEN }}
+          HM_ROOT_TRIAL_PHASE: ${{ inputs.phase }}
+          HM_ROOT_TRIAL_MARKER: ${{ inputs.protected_marker }}
+          HM_ROOT_TRIAL_CERT: ${{ inputs.reserve_certificate }}
+          HM_ROOT_TRIAL_PANEL_IP: ${{ inputs.panel_ip }}
+          HM_ROOT_TRIAL_PANEL_CONFIRMED: ${{ inputs.panel_confirmed }}
+        run: |
+          command -v dig
+          python3 scripts/host67-root-ssl-trial.py
