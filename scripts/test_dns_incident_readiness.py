@@ -32,6 +32,51 @@ class ReadinessTests(unittest.TestCase):
             self.assertFalse(m.origin_health(path,status,redirect,body)["checkout_ready"])
         self.assertTrue(m.origin_health("/api/live",200,False,b'{"status":"ok"}')["live"])
 
+    def test_isolated_ssl_checks_only_exact_consistent_public_test_a(self):
+        ip="93.184.216.34"
+        calls=[]
+        def lookup(name,kind,ns=None):
+            self.assertEqual(name,m.TEST_HOST)
+            return {"ok":True,"aa":ns is not None,"status":"NOERROR","rows":
+                [{"type":"A","ttl":300,"value":ip}] if kind=="A" else []}
+        def probe(target):
+            calls.append(target)
+            return {"tls":True,"hostname_verified":True,"candidate_page":True}
+        report=m.isolated_test_inventory(lookup,probe,baseline_ok=True)
+        self.assertTrue(report["test_https_ready"])
+        self.assertEqual(calls,[ip])
+        self.assertFalse(report["root_ssl_verified"])
+        self.assertFalse(report["panel_ip_verified"])
+        self.assertFalse(report["activation_allowed"])
+        self.assertEqual(report["dns_writes"],0)
+        calls.clear()
+        self.assertFalse(m.isolated_test_inventory(lookup,probe)["activation_allowed"])
+        self.assertEqual(calls,[])
+
+    def test_isolated_ssl_blocks_ambiguous_dns_or_production_ip(self):
+        for mode in ("ns_timeout","other_cname","stale_public","main_ip","private_ip","multicast"):
+            def lookup(name,kind,ns=None):
+                ip={"main_ip":m.MAIN_IP,"private_ip":"127.0.0.1",
+                    "multicast":"224.0.0.1"}.get(mode,"93.184.216.34")
+                if mode=="stale_public" and ns is None:
+                    ip="93.184.216.35"
+                rows=[{"type":"A","ttl":300,"value":ip}] if kind=="A" else []
+                if mode=="other_cname" and kind=="CNAME":
+                    rows=[{"type":"CNAME","ttl":300,"value":"unexpected.example."}]
+                if mode=="ns_timeout" and ns==m.NS[1]:
+                    return {"ok":False}
+                return {"ok":True,"aa":ns is not None,"status":"NOERROR","rows":rows}
+            def unexpected(ip):
+                self.fail("Unexpected TLS probe: "+mode)
+            self.assertFalse(m.isolated_test_inventory(lookup,unexpected,baseline_ok=True)["dns_ready"],mode)
+
+    def test_isolated_ssl_requires_certificate_and_candidate_page(self):
+        def lookup(name,kind,ns=None):
+            return {"ok":True,"aa":ns is not None,"status":"NOERROR","rows":
+                [{"type":"A","ttl":300,"value":"93.184.216.34"}] if kind=="A" else []}
+        for report in ({"tls":False},{"tls":True,"hostname_verified":True,"candidate_page":False}):
+            self.assertFalse(m.isolated_test_inventory(lookup,lambda _:report,baseline_ok=True)["test_https_ready"])
+
     def test_exact_host67_delegation_and_gateways(self):
         r=m.dns_inventory(self.lookup)
         self.assertTrue(r["host67_dns_readiness"])
