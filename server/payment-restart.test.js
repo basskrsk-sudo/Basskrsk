@@ -17,7 +17,7 @@ function deadline(p,ms,label){
 }
 function harness(t,{deposit=false,benefit=null}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-payment-restart-'));
-  const all=[],calls=[],errors=[],ledger=new Map();
+  const all=[],calls=[],providerReads=[],errors=[],ledger=new Map();
   let hold=null,seed=true;
   const code='TG-'+Date.now()+'-1234567890abcdef';
   const expectedTotal=benefit==='reward'?800:680;
@@ -42,7 +42,9 @@ function harness(t,{deposit=false,benefit=null}={}){
         }
         if(hold){const paused=hold;hold=null;paused.resolve(()=>reply(row.payment));}
         else reply(row.payment);
-      }else if(m.method==='GET'&&m.path==='/v3/payments/restart-payment-1'&&ledger.has(key))reply(ledger.get(key).payment);
+      }else if(m.method==='GET'&&m.path==='/v3/payments/restart-payment-1'&&ledger.has(key)){
+        providerReads.push({status:ledger.get(key).payment.status});reply(ledger.get(key).payment);
+      }
       else throw Error('Unexpected gateway operation '+m.method+' '+m.path);
     }catch(error){errors.push(error);reply({description:'test gateway mismatch'},409);}
   }
@@ -53,12 +55,22 @@ function harness(t,{deposit=false,benefit=null}={}){
         TOKEN_SECRET:'restart-fixture-only',PUBLIC_URL:'https://restart.invalid',YOOKASSA_SHOP_ID:'restart-fixture',
         YOOKASSA_SECRET_KEY:'synthetic-only',HM_RESTART_FIXTURE:'1',HM_RESTART_SEED:seed?'1':'0',
         HM_RESTART_HOLD_PAID_ACK:holdPaidAck?'1':'0',HM_RESTART_BENEFIT:benefit||'',HM_RESTART_DEPOSIT:deposit?'1':'0',HM_RESTART_DEPOSIT_RECOVER:recoverDeposit?'1':'0'}});
-    seed=false;let stderr='';
+    seed=false;let stderr='',accountingReply=null;
     child.stderr.on('data',data=>{stderr=(stderr+data).slice(-6000);});
     child.once('error',error=>ready.reject(error));
     child.once('exit',(code,signal)=>{ended.resolve({code,signal,stderr});ready.reject(Error('Fixture exited before ready: '+code+' '+signal+' '+stderr));});
-    child.on('message',m=>{if(m?.type==='ready')ready.resolve(m.port);else if(m?.type==='gateway')handle(child,m);else if(m?.type==='draining')draining.resolve();else if(m?.type==='paid-before-ack')paidBeforeAck.resolve();});
+    child.on('message',m=>{if(m?.type==='ready')ready.resolve(m.port);else if(m?.type==='gateway')handle(child,m);else if(m?.type==='draining')draining.resolve();else if(m?.type==='paid-before-ack')paidBeforeAck.resolve();else if(m?.type==='accounting-observation'&&accountingReply){accountingReply.resolve(m.state);accountingReply=null;}});
     const p={child,ended:ended.promise,draining:draining.promise,paidBeforeAck:paidBeforeAck.promise};
+    // Test-only IPC read of the already committed DB state. No browser
+    // request, webhook, provider read or accounting action can be triggered.
+    p.observeAccounting=async()=>{
+      assert.equal(accountingReply,null);
+      accountingReply=deferred();
+      const pending=accountingReply.promise;
+      child.send({type:'observe-accounting',code});
+      try{return await deadline(pending,3000,'Accounting observation unavailable');}
+      finally{accountingReply=null;}
+    };
     all.push(p);
     p.port=await deadline(ready.promise,15000,'Fixture startup timed out');
     return p;
@@ -114,11 +126,33 @@ function harness(t,{deposit=false,benefit=null}={}){
     assert.equal(ledger.size,1);assert.deepEqual(errors,[]);
   }
   function markPaid(){const p=ledger.get(key).payment;p.status='succeeded';p.paid=true;}
+  function elapseReservation(){
+    // Advance only the disposable fixture's reservation deadline while all
+    // server processes are stopped. No real-time 15-minute wait or live DB.
+    assert.ok(all.every(p=>p.child.exitCode!==null||p.child.signalCode!==null));
+    const db=new DatabaseSync(path.join(dir,'taiga.db'));
+    try{
+      assert.equal(Number(db.prepare("UPDATE orders SET reservation_expires_at=datetime('now','-1 minute') WHERE order_code=? AND status='pending' AND reservation_status='active' AND yookassa_payment_id IS NOT NULL").run(code).changes),1);
+    }finally{db.close();}
+  }
+  async function waitBackgroundPaid(p){
+    const until=Date.now()+20000;
+    let last=null;
+    do{
+      last=await p.observeAccounting();
+      if(last?.status==='paid'){
+        assert.equal(last.reservation_status,'consumed');
+        return;
+      }
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }while(Date.now()<until);
+    assert.fail('Background reconciliation did not commit: '+JSON.stringify(last));
+  }
   t.after(async()=>{
     for(const p of all)if(p.child.exitCode===null&&p.child.signalCode===null){p.child.kill('SIGKILL');await deadline(p.ended,5000,'Fixture cleanup timed out');}
     fs.rmSync(dir,{recursive:true,force:true});
   });
-  return {launch,post,poll,hook,resume,pause,stop,inspect,markPaid,calls};
+  return {launch,post,poll,hook,resume,pause,stop,inspect,markPaid,calls,providerReads,elapseReservation,waitBackgroundPaid};
 }
 for(const via of ['same checkout','late webhook']){
   test('SIGKILL after provider accepts but before local ID commit: '+via,{timeout:60000},async t=>{
@@ -232,3 +266,34 @@ for(const benefit of ['discount','reward']){
   h.inspect({linked:true,paid:true});assert.equal(h.calls.length,1);
  });
 }
+
+// The provider succeeds while the customer-facing server is absent. Neither
+// a late webhook nor a buyer polling the status may be used for recovery.
+test('no webhook and no buyer return: overdue paid order reconciles at startup exactly once',{timeout:60000},async t=>{
+  const h=harness(t,{deposit:true});
+  const first=await h.launch();
+  assert.equal((await h.post(first)).status,201);
+  assert.equal((await h.stop(first,'SIGKILL')).signal,'SIGKILL');
+  h.inspect({linked:true});
+  assert.equal(h.calls.length,1);
+  h.markPaid();
+  h.elapseReservation();
+  const beforeReads=h.providerReads.length;
+  const next=await h.launch();
+  // Only the real registered reservation cleanup scheduler can observe
+  // provider success and account for the order. The IPC reads local state.
+  await h.waitBackgroundPaid(next);
+  assert.ok(h.providerReads.slice(beforeReads).some(r=>r.status==='succeeded'));
+  assert.equal(h.calls.length,1,'no additional provider create request');
+  assert.equal((await h.stop(next,'SIGTERM')).code,0);
+  h.inspect({linked:true,paid:true,depositState:'pending'});
+  const again=await h.launch({recoverDeposit:true});
+  // The missing callback may eventually be delivered more than once.
+  assert.equal((await h.hook(again)).status,200);
+  assert.equal((await h.hook(again)).status,200);
+  assert.equal((await h.poll(again)).body.paid,true);
+  assert.equal((await h.post(again)).body.paid,true);
+  assert.equal((await h.stop(again,'SIGTERM')).code,0);
+  h.inspect({linked:true,paid:true,depositState:'settled'});
+  assert.equal(h.calls.length,1);
+});

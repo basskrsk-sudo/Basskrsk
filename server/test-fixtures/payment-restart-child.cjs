@@ -36,6 +36,19 @@ const {registerPaymentRoutes}=require('../routes-payment');
 const {Router,parseJsonBody,sendJson}=require('../http-utils');
 const {installGracefulShutdown}=require('../graceful-shutdown');
 const router=new Router();registerPaymentRoutes(router);
+// An isolated IPC observation, never exposed by the HTTP router. Read only:
+// do not call the payment provider, scheduler, webhook, or deposit worker.
+process.on('message',message=>{
+  if(message?.type!=='observe-accounting'||typeof message.code!=='string'||
+    !/^TG-[0-9]+-[a-f0-9]{16}$/.test(message.code))return;
+  let state=null;
+  try{
+    state=db.prepare('SELECT status,reservation_status FROM orders WHERE order_code=?').get(message.code)||null;
+  }catch(error){
+    if(!/database (?:table )?is locked|database is busy/i.test(error.message))throw error;
+  }
+  process.send({type:'accounting-observation',state});
+});
 if(process.env.HM_RESTART_SEED==='1'){
   db.prepare('INSERT INTO products(id,slug,name,category,icon,desc,comp,active) VALUES(1,?,?,?,?,?,?,1)').run('restart-lung','Test product 1','treats','test','Test','[]');
   db.prepare('INSERT INTO products(id,slug,name,category,icon,desc,comp,active) VALUES(2,?,?,?,?,?,?,1)').run('restart-toy','Test product 2','toys','test','Test','[]');
