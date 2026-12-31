@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const {EventEmitter}=require('node:events');
 const {Readable}=require('node:stream');
 const {PROBES,COMBINED_ROUTE}=require('./reserve-health-observer.cjs');
-const {ORIGIN,MAIN_HOST,MAIN_IP,AUTHORITIES,createOriginTransport,observeIndependent,recoveryRelease}=require('./reserve-origin-observer.cjs');
+const {ORIGIN,MAIN_HOST,MAIN_IP,AUTHORITIES,createOriginTransport,observeIndependent,recoveryRelease,inspectDirect}=require('./reserve-origin-observer.cjs');
 const form='<html>Резервная оплата<form action="/pay"><select name="point"></select></form></html>';
 const health={status:'ok',checks:{database:'ok',storage:'ok'}};
 const checkout={status:'ok',code:'ok'};
@@ -87,5 +87,27 @@ test('candidate return requires origin, published DNS and fresh canonical checko
  ]){
   const bad=evidence();change(bad);
   const r=recoveryRelease(bad);assert.equal(r.decision,'hold');assert.equal(r.applyAllowed,false);
+ }
+});
+
+test('one-shot Node diagnostic uses exactly four serial fixed origin GETs, no reserve requests or activation',async()=>{
+ const bodies={'/api/live':{status:'ok'},'/api/health':health,
+  '/api/checkout-health':checkout,'/api/qr-readiness':combined};
+ const f=fixture(o=>[200,json(bodies[o.path])]);
+ const r=await inspectDirect({request:f.request});
+ assert.deepEqual(f.calls.map(o=>o.path),Object.keys(bodies));
+ assert.ok(f.calls.every(o=>o.hostname===ORIGIN&&o.servername===ORIGIN&&o.headers.Host===MAIN_HOST&&o.rejectUnauthorized===true));
+ assert.equal(r.all_routes_confirmed,true);
+ assert.equal(r.transport,'node_https_candidate');
+ assert.equal(r.running_monitor_origin_changed,false);
+ assert.equal(r.recovery_sample_verified,false);
+ assert.equal(r.activation_allowed,false);
+ assert.equal(r.yandex_requests,0);
+ for(const failedPath of Object.keys(bodies)){
+  const g=fixture(o=>o.path===failedPath?[302,'redirect',{location:'https://example.com'}]:[200,json(bodies[o.path])]);
+  const bad=await inspectDirect({request:g.request});
+  assert.equal(g.calls.length,4);
+  assert.equal(bad.all_routes_confirmed,false);
+  assert.equal(bad.recovery_sample_verified,false);
  }
 });

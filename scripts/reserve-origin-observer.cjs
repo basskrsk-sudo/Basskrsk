@@ -3,7 +3,7 @@
 // Reuse the existing warm-first classification without changing its request
 // cadence, retry policy or public customer redirects.
 const https=require('node:https');
-const {PROBES,COMBINED_ROUTE,observeWarmFirst}=require('./reserve-health-observer.cjs');
+const {PROBES,COMBINED_ROUTE,observeWarmFirst,probe,probeCombined}=require('./reserve-health-observer.cjs');
 const ORIGIN='tajga-basskrsk.msk1.amvera.tech';
 const MAIN_HOST=new URL('https://хвостмаркет.рф').hostname;
 const MAIN_IP='185.147.26.234';
@@ -86,4 +86,40 @@ function recoveryRelease({now,revision,originSamples,dns,publicCheckout}={}){
   return hold('public_checkout_unconfirmed');
  return {decision:'candidate_main',routeChanged:false,applyAllowed:false};
 }
-module.exports={ORIGIN,MAIN_HOST,MAIN_IP,AUTHORITIES,createOriginTransport,observeIndependent,recoveryRelease};
+// One-shot diagnostic on the existing CI runner, not a periodic observation.
+// Four serial GETs only, reusing actual candidate HTTPS transport and the
+// existing production response classifiers. Reserve/Yandex never contacted.
+async function inspectDirect({request}={}){
+ const transport=createOriginTransport({request,reserveFetch:async()=>{throw Error('reserve_disabled_for_diagnostic');}});
+ const checks={};
+ for(const [name,entry,key] of [
+  ['live',PROBES[0],'live'],['storage',PROBES[1],'storage_ready'],
+  ['checkout',PROBES[2],'checkout_ready'],['combined',null,'combined_ready']
+ ]){
+  let http=null;
+  const fetchImpl=async(url,options)=>{
+   if(!PRIMARY.has(url))throw Error('direct_diagnostic_guard');
+   const response=await transport(url,options);
+   http=response.status;
+   return response;
+  };
+  const verdict=entry?await probe(entry,{fetchImpl,serialReads:true}):
+   await probeCombined({fetchImpl});
+  const ready=http===200&&(entry?verdict.state==='ok':
+   verdict.health.state==='ok'&&verdict.checkout.state==='ok');
+  checks[name]={http,tls:http!==null,redirect:http===null?null:false,[key]:ready};
+ }
+ const independent=checks.live.live&&checks.storage.storage_ready&&checks.checkout.checkout_ready;
+ return {origin:ORIGIN,canonical_host:MAIN_HOST,transport:'node_https_candidate',
+  checks,all_routes_confirmed:independent&&checks.combined.combined_ready,
+  independent_health_routes_confirmed:independent,warm_first_combined_confirmed:checks.combined.combined_ready,
+  running_monitor_origin_changed:false,recovery_sample_verified:false,activation_allowed:false,
+  dns_writes:0,yandex_requests:0};
+}
+module.exports={ORIGIN,MAIN_HOST,MAIN_IP,AUTHORITIES,createOriginTransport,observeIndependent,recoveryRelease,inspectDirect};
+if(require.main===module){
+ if(process.argv.slice(2).join(' ')!=='--inspect-direct'){process.exitCode=2;}
+ else inspectDirect().then(result=>console.log(JSON.stringify(result))).catch(()=>{
+  console.error('direct_origin_diagnostic_failed');process.exitCode=1;
+ });
+}

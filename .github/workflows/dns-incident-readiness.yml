@@ -7,6 +7,8 @@ on:
       - 'scripts/test_dns_incident_plan.py'
       - 'scripts/test_dns_incident_readiness.py'
       - 'scripts/dns-incident-readiness.py'
+      - 'scripts/reserve-origin-observer.cjs'
+      - 'scripts/reserve-origin-observer.test.cjs'
       - '.github/workflows/dns-incident-readiness.yml'
   workflow_dispatch:
 permissions:
@@ -35,4 +37,4 @@ jobs:
           persist-credentials: false
       - run: |
           command -v dig
-          python3 scripts/dns-incident-readiness.py
+          python3 scripts/dns-incident-readiness.py --node-origin

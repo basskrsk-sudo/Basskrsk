@@ -9,6 +9,8 @@ import re
 import socket
 import ssl
 import subprocess
+import sys
+from pathlib import Path
 from ipaddress import IPv4Address
 
 DOMAIN="xn--80adktilqfjfx.xn--p1ai"
@@ -296,7 +298,33 @@ def isolated_test_inventory(lookup=dig,probe=probe_test_certificate,*,baseline_o
                   renewal_verified=False)
     return result
 
+def node_origin_inventory():
+    # Separate actual Node HTTPS candidate inspection; no fallback (would
+    # repeat Amvera requests). No response bodies or secrets in diagnostics.
+    try:
+        proc=subprocess.run(["node",str(Path(__file__).with_name("reserve-origin-observer.cjs")),
+                             "--inspect-direct"],capture_output=True,text=True,timeout=60,check=True)
+        data=json.loads(proc.stdout)
+        if (not isinstance(data,dict) or data.get("origin")!=ORIGIN
+            or data.get("canonical_host")!=DOMAIN or data.get("transport")!="node_https_candidate"
+            or data.get("activation_allowed") is not False
+            or data.get("recovery_sample_verified") is not False
+            or data.get("running_monitor_origin_changed") is not False
+            or data.get("dns_writes")!=0 or data.get("yandex_requests")!=0
+            or not isinstance(data.get("checks"),dict)
+            or set(data["checks"])!={"live","storage","checkout","combined"}):
+            raise ValueError("unexpected_node_report")
+        return data
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return {"origin":ORIGIN,"canonical_host":DOMAIN,"transport":"node_https_candidate",
+                "checks":{key:{"http":None,"tls":False} for key in ("live","storage","checkout","combined")},
+                "all_routes_confirmed":False,"reason":"node_diagnostic_unconfirmed",
+                "activation_allowed":False,"recovery_sample_verified":False,
+                "running_monitor_origin_changed":False,"dns_writes":0,"yandex_requests":0}
+
 def main():
+    if sys.argv[1:] not in ([],["--node-origin"]):
+        raise SystemExit("unsupported diagnostic option")
     report=dns_inventory()
     test=isolated_test_inventory(baseline_ok=test_diagnostic_baseline(report),
                                  production_baseline_confirmed=report["host67_dns_readiness"])
@@ -307,7 +335,7 @@ def main():
     for path in ("/api/yookassa-webhook","/api/max/webhook","/api/telegram/webhook-preflight","/api/create-payment"):
         synthetic[path]=request(STAGE,path,"POST")
     reject=all(isinstance(r.get("http"),int) and 400<=r["http"]<=599 and not r.get("redirect") for r in synthetic.values())
-    direct=direct_origin_inventory()
+    direct=node_origin_inventory() if sys.argv[1:]==["--node-origin"] else direct_origin_inventory()
     print("HOST67 DIRECT ORIGIN: "+json.dumps(direct,ensure_ascii=False),flush=True)
     report.update(read_only_dns=True,dns_writes=0,root=DOMAIN,
         technical_stage_dns_not_panel_ip=stage,
