@@ -32,6 +32,49 @@ class ReadinessTests(unittest.TestCase):
             self.assertFalse(m.origin_health(path,status,redirect,body)["checkout_ready"])
         self.assertTrue(m.origin_health("/api/live",200,False,b'{"status":"ok"}')["live"])
 
+    def test_direct_origin_storage_and_combined_positive_semantics(self):
+        storage={"status":"ok","checks":{"database":"ok","storage":"ok"}}
+        combined={"status":"ok","version":1,"health":storage,
+                  "checkout":{"status":"ok","code":"ok"}}
+        import json
+        self.assertTrue(m.origin_health("/api/health",200,False,json.dumps(storage).encode())["storage_ready"])
+        self.assertTrue(m.origin_health("/api/qr-readiness",200,False,json.dumps(combined).encode())["combined_ready"])
+        for bad in ({"status":"ok"},{"status":"ok","checks":None},
+                    {"status":"ok","checks":{"database":"ok","storage":"error"}}):
+            self.assertFalse(m.origin_health("/api/health",200,False,json.dumps(bad).encode())["storage_ready"])
+        for bad in (dict(combined,version=True),dict(combined,version=2),
+                    dict(combined,checkout={"status":"ok","code":"no_stock"}),
+                    dict(combined,health={"status":"ok","checks":{"database":"error","storage":"ok"}})):
+            self.assertFalse(m.origin_health("/api/qr-readiness",200,False,json.dumps(bad).encode())["combined_ready"])
+        for status,redirect in ((503,False),(200,True)):
+            self.assertFalse(m.origin_health("/api/qr-readiness",status,redirect,json.dumps(combined).encode())["combined_ready"])
+
+    def test_direct_origin_inventory_fixed_host_routes_and_no_activation(self):
+        keys={"/api/live":"live","/api/health":"storage_ready",
+              "/api/checkout-health":"checkout_ready","/api/qr-readiness":"combined_ready"}
+        calls=[]
+        def probe(host,path,*,host_header):
+            self.assertEqual(host,m.ORIGIN)
+            self.assertEqual(host_header,m.DOMAIN)
+            calls.append(path)
+            return {"http":200,"tls":True,"redirect":False,keys[path]:True}
+        report=m.direct_origin_inventory(probe)
+        self.assertEqual(calls,list(keys))
+        self.assertTrue(report["all_routes_confirmed"])
+        self.assertFalse(report["running_monitor_origin_changed"])
+        self.assertFalse(report["recovery_sample_verified"])
+        self.assertFalse(report["activation_allowed"])
+        for path in keys:
+            def failed(host,route,*,host_header):
+                result=probe(host,route,host_header=host_header)
+                if route==path:
+                    result["redirect"]=True
+                return result
+            r=m.direct_origin_inventory(failed)
+            self.assertFalse(r["all_routes_confirmed"],path)
+            self.assertFalse(r["recovery_sample_verified"])
+            self.assertFalse(r["activation_allowed"])
+
     def test_registry_transport_failure_allows_diagnostic_not_production(self):
         def lookup(name,kind,ns=None,*,referral=False):
             if name==m.TLD and kind=="NS":
