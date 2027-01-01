@@ -1,0 +1,48 @@
+name: Host67 isolated DNS rehearsal (preview only)
+on:
+  pull_request:
+    paths:
+      - 'scripts/host67_dns_rehearsal.py'
+      - 'scripts/test_host67_dns_rehearsal.py'
+      - '.github/workflows/host67-isolated-dns-rehearsal.yml'
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: 'Fixed isolated test record only; preview never applies'
+        type: choice
+        options: [prepare, enter, restore, cleanup]
+        default: prepare
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 scripts/test_host67_dns_rehearsal.py
+          python3 scripts/test_host67_root_ssl_trial.py
+          python3 scripts/test_host67_dns_readiness.py
+          python3 scripts/test_dns_incident_plan.py
+  inspect:
+    needs: verify
+    if: github.repository == 'basskrsk-sudo/Basskrsk' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: hm-host67-dns-read-only
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Preview isolated record; no apply
+        env:
+          HM_HOST67_DNS_READ_TOKEN: ${{ secrets.HM_HOST67_DNS_READ_TOKEN }}
+          HM_DNS_REHEARSAL_PHASE: ${{ inputs.phase }}
+        run: |
+          command -v dig
+          python3 scripts/host67_dns_rehearsal.py
