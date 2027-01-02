@@ -622,6 +622,27 @@ async function handle(event,flowFactory,context,{loadConfig=config,loadCatalog=r
   try{c=loadConfig();}catch{return respond(503,html("Оплата недоступна","<p>Резервная система ещё не настроена.</p>"));}
   const method=event.httpMethod||event.requestContext?.http?.method;
   const path=event.path||event.rawPath||"/";
+  // Apex is an entry point only: DNS may recover during checkout. Keep
+  // signed attempts, cookies and provider returns on the stable pay origin.
+  const apexHost="xn--80adktilqfjfx.xn--p1ai";
+  const requestHost=header(event,"host");
+  if(c.origin===CANONICAL_CHECKOUT_ORIGIN&&typeof requestHost==="string"&&
+     [apexHost,apexHost+":443"].includes(requestHost.toLowerCase())){
+    if(!c.enabled)return respond(503,html("Резервная оплата выключена","<p>Обратитесь к сотруднику салона.</p>"));
+    if(method!=="GET")return respond(405,"");
+    if(!/^\/(?:point\/[^/]+|p\/[^/]+\/[^/]+)?$/.test(path)||/[\\?#\u0000-\u001f\u007f]/.test(path))return respond(404,"");
+    try{
+      if(path.split("/").some(part=>{const p=decodeURIComponent(part);return p==="."||p===".."||/[\\/?#\u0000-\u001f\u007f]/.test(p);}))return respond(404,"");
+    }catch{return respond(404,"");}
+    const target=new URL(c.origin);
+    target.pathname=path;
+    const multi=event.multiValueQueryStringParameters;
+    for(const [key,value] of Object.entries(event.queryStringParameters||{})){
+      const values=multi&&Array.isArray(multi[key])?multi[key]:[value];
+      for(const v of values)if(typeof v==="string")target.searchParams.append(key,v);
+    }
+    return respond(302,"",{"Location":target.href});
+  }
   // Assets must never create journal connections, orders or provider requests.
   if(method==="GET"&&path==="/"&&event.queryStringParameters&&Object.hasOwn(event.queryStringParameters,"hm_asset")){
     const query=event.queryStringParameters,name=query.hm_asset;
